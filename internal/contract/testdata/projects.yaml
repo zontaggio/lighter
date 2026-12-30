@@ -1,0 +1,29 @@
+- GET /version
+- GET /nothing/here
+- {do: GET /projects, as: none}
+- {do: GET /projects, as: deploy}
+- {do: POST /projects, as: read, body: {name: Nope}}
+- {do: POST /projects, body: "{"}
+- {do: POST /projects, body: "{}"}
+- POST /projects
+- {do: POST /projects, body: {name: ab, description: "<b>x", color: red}}
+- {do: POST /projects, body: {name: 5}}
+- {do: POST /projects, body: {name: "  Contract Demo ", description: "It's a test"}, save: {project: uuid}}
+- GET /projects/$project
+- {do: GET /projects/$project, as: otherTeamRoot}
+- {do: PATCH /projects/$project, body: {description: null}}
+- {do: PATCH /projects/$project, body: {name: New name}, as: write}
+- {do: PATCH /projects/unknown, body: {name: New name}}
+- GET /projects/$project/environments
+- {do: POST /projects/$project/environments, body: {name: production}}
+- {do: POST /projects/$project/environments, body: {name: Feature/One}, save: {env: uuid}}
+- GET /projects/$project/$env
+- GET /projects/$project/production
+- GET /projects/$project/nope
+- {do: PATCH /projects/$project/environments/$env, body: {name: production}}
+- {do: PATCH /projects/$project/environments/$env, body: {name: staging, description: Later}}
+- {do: DELETE /projects/$project/environments/staging, as: write}
+- DELETE /projects/$project/environments/staging
+- DELETE /projects/$project/environments/staging
+- DELETE /projects/$project
+- DELETE /projects/$project

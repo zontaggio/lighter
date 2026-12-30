@@ -1,0 +1,350 @@
+// Package contract compares the API with the official Coolify. A scenario in testdata/*.yaml is a list of requests.
+// Its answers were recorded from the official image, and the test expects the same answers from this program.
+//
+//	go test ./internal/contract                                  compare with the recordings
+//	CONTRACT_RECORD=http://127.0.0.1:18000 go test ./internal/contract -run /projects -count=1     record again
+//
+// Recording needs the baseline (bench/baseline/run.sh up) and the tokens that bench/e2e.sh leaves in upstream/e2e/.auth.
+// A scenario must delete what it makes, so that the next recording starts from the same state.
+package contract
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+
+	"jangada/internal/api"
+	"jangada/internal/app"
+	"jangada/internal/sshkey"
+	"jangada/internal/store"
+)
+
+type step struct {
+	Do     string            // "POST /projects": the path is below /api/v1, unless it starts with /api/
+	As     string            // the token: root (default), read, write, deploy, delete, read:sensitive, otherTeamRoot, none
+	Body   any               // sent as JSON; a string is sent as it is
+	Save   map[string]string // variable: path in the answer. Use a variable as $name in Do and Body
+	Ignore []string          // paths in the answer that are not compared; "*" matches each element. Say why in a comment
+}
+
+func (s *step) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		s.Do = n.Value
+		return nil
+	}
+	type plain step
+	return n.Decode((*plain)(s))
+}
+
+type answer struct {
+	Do     string `json:"do"`
+	Status int    `json:"status"`
+	Body   any    `json:"body"`
+}
+
+type send func(method, path, token, body string) (int, []byte)
+
+func TestContract(t *testing.T) {
+	slog.SetDefault(slog.New(slog.NewTextHandler(testWriter{t}, &slog.HandlerOptions{Level: slog.LevelError})))
+	files, _ := filepath.Glob("testdata/*.yaml")
+	for _, file := range files {
+		name := strings.TrimSuffix(filepath.Base(file), ".yaml")
+		t.Run(name, func(t *testing.T) {
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var steps []step
+			if err := yaml.Unmarshal(raw, &steps); err != nil {
+				t.Fatal(err)
+			}
+			recorded := filepath.Join("testdata/recorded", name+".jsonl")
+			if base := os.Getenv("CONTRACT_RECORD"); base != "" {
+				var out bytes.Buffer
+				for _, a := range run(t, steps, official(t, base)) {
+					line, _ := json.Marshal(a)
+					out.Write(append(line, '\n'))
+				}
+				if err := os.WriteFile(recorded, out.Bytes(), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			raw, err = os.ReadFile(recorded)
+			if err != nil {
+				t.Fatal("no recording: ", err)
+			}
+			lines := bytes.Split(bytes.TrimSpace(raw), []byte("\n"))
+			if len(lines) != len(steps) {
+				t.Fatalf("the recording has %d answers for %d steps: record it again", len(lines), len(steps))
+			}
+			for i, got := range run(t, steps, ours(t)) {
+				var want answer
+				json.Unmarshal(lines[i], &want)
+				raw, _ := json.Marshal(got.Body)
+				got.Body = nil
+				json.Unmarshal(raw, &got.Body)
+				at := fmt.Sprintf("step %d, %s", i+1, steps[i].Do)
+				if got.Status != want.Status {
+					t.Errorf("%s: status %d, want %d: %.300s", at, got.Status, want.Status, raw)
+					continue
+				}
+				for _, d := range diff("", want.Body, got.Body) {
+					t.Errorf("%s: %s", at, d)
+				}
+			}
+		})
+	}
+}
+
+type testWriter struct{ t *testing.T }
+
+func (w testWriter) Write(b []byte) (int, error) { w.t.Log(strings.TrimSpace(string(b))); return len(b), nil }
+
+func run(t *testing.T, steps []step, do send) []answer {
+	vars := map[string]string{}
+	fill := func(s string) string {
+		return variable.ReplaceAllStringFunc(s, func(name string) string {
+			if v, ok := vars[name[1:]]; ok {
+				return v
+			}
+			return name
+		})
+	}
+	var out []answer
+	for _, s := range steps {
+		method, path, _ := strings.Cut(s.Do, " ")
+		body := ""
+		if text, ok := s.Body.(string); ok {
+			body = fill(text)
+		} else if s.Body != nil {
+			raw, err := json.Marshal(s.Body)
+			if err != nil {
+				t.Fatal(s.Do, err)
+			}
+			body = fill(string(raw))
+		}
+		if s.As == "" {
+			s.As = "root"
+		}
+		if !strings.HasPrefix(path, "/api/") {
+			path = "/api/v1" + path
+		}
+		status, raw := do(method, fill(path), s.As, body)
+		var v any
+		if json.Unmarshal(raw, &v) != nil {
+			v = string(raw)
+		}
+		for name, at := range s.Save {
+			found, _ := get(v, at)
+			if vars[name] = store.String(store.Normalize(found)); vars[name] == "" {
+				t.Fatalf("%s: no %s in the answer %d %.500s", s.Do, at, status, raw)
+			}
+		}
+		for _, at := range s.Ignore {
+			remove(v, strings.Split(at, "."))
+		}
+		out = append(out, answer{s.Do, status, normal(v, "", vars)})
+	}
+	return out
+}
+
+func get(v any, path string) (any, bool) {
+	for _, p := range strings.Split(path, ".") {
+		switch x := v.(type) {
+		case map[string]any:
+			v = x[p]
+		case []any:
+			var i int
+			if fmt.Sscan(p, &i); i >= len(x) {
+				return nil, false
+			}
+			v = x[i]
+		}
+	}
+	return v, true
+}
+
+func remove(v any, path []string) {
+	switch x := v.(type) {
+	case map[string]any:
+		if len(path) == 1 {
+			if _, ok := x[path[0]]; ok {
+				x[path[0]] = "<ignored>"
+			}
+			return
+		}
+		remove(x[path[0]], path[1:])
+	case []any:
+		for _, item := range x {
+			remove(item, path[1:])
+		}
+	}
+}
+
+var (
+	variable   = regexp.MustCompile(`\$[a-z][a-zA-Z0-9]*`)
+	uuidText   = regexp.MustCompile(`\b[a-z0-9]{24}\b`)
+	timeText   = regexp.MustCompile(`\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)?`)
+	secretText = regexp.MustCompile(`\b[A-Za-z0-9]{40,64}\b`)
+)
+
+// normal replaces the parts of an answer that differ each time.
+func normal(v any, key string, vars map[string]string) any {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, item := range x {
+			x[k] = normal(item, k, vars)
+		}
+	case []any:
+		for i, item := range x {
+			x[i] = normal(item, key, vars)
+		}
+	case float64:
+		if x != 0 && (key == "id" || strings.HasSuffix(key, "_id")) {
+			return "<number>"
+		}
+	case string:
+		names := make([]string, 0, len(vars))
+		for k := range vars {
+			names = append(names, k)
+		}
+		slices.Sort(names)
+		for _, k := range names {
+			if len(vars[k]) > 7 {
+				x = strings.ReplaceAll(x, vars[k], "$"+k)
+			}
+		}
+		x = timeText.ReplaceAllString(x, "<time>")
+		x = uuidText.ReplaceAllString(x, "<uuid>")
+		return secretText.ReplaceAllString(x, "<secret>")
+	}
+	return v
+}
+
+func diff(at string, want, got any) []string {
+	switch w := want.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			break
+		}
+		var out []string
+		for k := range w {
+			if _, ok := g[k]; !ok {
+				out = append(out, fmt.Sprintf("%s.%s is missing, want %.200s", at, k, show(w[k])))
+			} else {
+				out = append(out, diff(at+"."+k, w[k], g[k])...)
+			}
+		}
+		for k := range g {
+			if _, ok := w[k]; !ok {
+				out = append(out, fmt.Sprintf("%s.%s should not be there: %.200s", at, k, show(g[k])))
+			}
+		}
+		slices.Sort(out)
+		return out
+	case []any:
+		g, ok := got.([]any)
+		if !ok || len(g) != len(w) {
+			break
+		}
+		var out []string
+		for i := range w {
+			out = append(out, diff(fmt.Sprintf("%s.%d", at, i), w[i], g[i])...)
+		}
+		return out
+	}
+	if reflect.DeepEqual(want, got) {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s is %.600s, want %.600s", at, show(got), show(want))}
+}
+
+func show(v any) string { raw, _ := json.Marshal(v); return string(raw) }
+
+func official(t *testing.T, base string) send {
+	raw, err := os.ReadFile("../../upstream/e2e/.auth/state.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state struct {
+		Tokens struct {
+			Root, OtherTeamRoot string
+			Ability             map[string]string
+		}
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	tokens := state.Tokens.Ability
+	tokens["root"], tokens["otherTeamRoot"] = state.Tokens.Root, state.Tokens.OtherTeamRoot
+	return func(method, path, token, body string) (int, []byte) {
+		req := request(method, base+path, tokens[token], body)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, _ := io.ReadAll(res.Body)
+		return res.StatusCode, raw
+	}
+}
+
+func request(method, url, token, body string) *http.Request {
+	req, err := http.NewRequest(method, url, strings.NewReader(body))
+	if err != nil {
+		panic(err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return req
+}
+
+func ours(t *testing.T) send {
+	dir := t.TempDir()
+	key, _, _ := sshkey.Generate(0)
+	os.MkdirAll(filepath.Join(dir, "ssh/keys"), 0o700)
+	os.WriteFile(filepath.Join(dir, "ssh/keys/id.root@host.docker.internal"), []byte(key), 0o600)
+	t.Setenv("ROOT_USER_EMAIL", "root@example.com")
+	t.Setenv("ROOT_USER_PASSWORD", "Str0ng!pass")
+	a, err := app.New(app.Config{DataDir: dir, BasePath: "/data/coolify", AppKey: "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	s := api.New(a)
+	a.UpdateSettings(map[string]any{"is_api_enabled": true})
+	// The same users, teams, and tokens as in upstream/e2e/setup.
+	a.DB.Exec("UPDATE teams SET show_boarding = 0")
+	tokens := map[string]string{}
+	for name, abilities := range map[string][]string{"root": {"root"}, "read": {"read"}, "read:sensitive": {"read", "read:sensitive"}, "write": {"write"}, "delete": {"delete"}, "deploy": {"deploy"}} {
+		tokens[name], _ = api.CreateToken(a.DB, 0, 0, name, abilities, nil)
+	}
+	other := a.DB.Create("teams", map[string]any{"name": "e2e-other-team"})
+	a.DB.Create("team_user", map[string]any{"team_id": other.ID(), "user_id": 0, "role": "owner"})
+	tokens["otherTeamRoot"], _ = api.CreateToken(a.DB, 0, other.ID(), "other", []string{"root"}, nil)
+	return func(method, path, token, body string) (int, []byte) {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, request(method, path, tokens[token], body))
+		return w.Code, w.Body.Bytes()
+	}
+}

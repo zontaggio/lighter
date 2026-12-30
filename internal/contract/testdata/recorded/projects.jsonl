@@ -1,0 +1,29 @@
+{"do":"GET /version","status":200,"body":"4.7.13"}
+{"do":"GET /nothing/here","status":404,"body":{"docs":"https://coolify.io/docs","message":"Not found."}}
+{"do":"GET /projects","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"GET /projects","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"POST /projects","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /projects","status":400,"body":{"error":"Invalid JSON.","message":"Invalid request."}}
+{"do":"POST /projects","status":400,"body":{"error":"Empty JSON.","message":"Invalid request."}}
+{"do":"POST /projects","status":400,"body":{"error":"Content-Type must be application/json.","message":"Invalid request."}}
+{"do":"POST /projects","status":422,"body":{"errors":{"color":["This field is not allowed."],"description":["The description may only contain letters (including Unicode), numbers, spaces, and common punctuation: - _ . , ! ? ( ) ' \" + = * / @ \u0026"],"name":["The name must be at least 3 characters."]},"message":"Validation failed."}}
+{"do":"POST /projects","status":422,"body":{"errors":{"name":["The name field must be a string.","The name must be at least 3 characters."]},"message":"Validation failed."}}
+{"do":"POST /projects","status":201,"body":{"uuid":"$project"}}
+{"do":"GET /projects/$project","status":200,"body":{"canvas_position":null,"created_at":"\u003ctime\u003e","description":"It's a test","environments":[{"canvas_positions":null,"created_at":"\u003ctime\u003e","description":null,"id":"\u003cnumber\u003e","name":"production","project_id":"\u003cnumber\u003e","updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e"}],"icon_path":null,"icon_s3_storage_id":null,"icon_storage_type":null,"id":"\u003cnumber\u003e","name":"Contract Demo","team_id":0,"updated_at":"\u003ctime\u003e","uuid":"$project"}}
+{"do":"GET /projects/$project","status":404,"body":{"message":"Project not found."}}
+{"do":"PATCH /projects/$project","status":201,"body":{"description":null,"name":"Contract Demo","uuid":"$project"}}
+{"do":"PATCH /projects/$project","status":201,"body":{"description":null,"name":"New name","uuid":"$project"}}
+{"do":"PATCH /projects/unknown","status":404,"body":{"message":"Project not found."}}
+{"do":"GET /projects/$project/environments","status":200,"body":[{"id":"\u003cnumber\u003e","name":"production","uuid":"\u003cuuid\u003e"}]}
+{"do":"POST /projects/$project/environments","status":409,"body":{"message":"Environment with this name already exists."}}
+{"do":"POST /projects/$project/environments","status":201,"body":{"uuid":"$env"}}
+{"do":"GET /projects/$project/$env","status":200,"body":{"applications":[],"canvas_positions":null,"created_at":"\u003ctime\u003e","description":null,"id":"\u003cnumber\u003e","mariadbs":[],"mongodbs":[],"mysqls":[],"name":"feature-one","postgresqls":[],"project_id":"\u003cnumber\u003e","redis":[],"services":[],"updated_at":"\u003ctime\u003e","uuid":"$env"}}
+{"do":"GET /projects/$project/production","status":200,"body":{"applications":[],"canvas_positions":null,"created_at":"\u003ctime\u003e","description":null,"id":"\u003cnumber\u003e","mariadbs":[],"mongodbs":[],"mysqls":[],"name":"production","postgresqls":[],"project_id":"\u003cnumber\u003e","redis":[],"services":[],"updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e"}}
+{"do":"GET /projects/$project/nope","status":404,"body":{"message":"Environment not found."}}
+{"do":"PATCH /projects/$project/environments/$env","status":409,"body":{"message":"Environment with this name already exists."}}
+{"do":"PATCH /projects/$project/environments/$env","status":200,"body":{"description":"Later","name":"staging","uuid":"$env"}}
+{"do":"DELETE /projects/$project/environments/staging","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /projects/$project/environments/staging","status":200,"body":{"message":"Environment deleted."}}
+{"do":"DELETE /projects/$project/environments/staging","status":404,"body":{"message":"Environment not found."}}
+{"do":"DELETE /projects/$project","status":200,"body":{"message":"Project deleted."}}
+{"do":"DELETE /projects/$project","status":404,"body":{"message":"Project not found."}}
