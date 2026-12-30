@@ -59,7 +59,7 @@ func TestNewResource(t *testing.T) {
 	b.sees(path+"?type=dockerimage", "Select a server", ">second</button>")
 	url := path + "?type=dockerimage&server=" + srv.UUID()
 	dest := db.Create("standalone_dockers", body{"server_id": srv.ID(), "name": "additional", "network": "extra"})
-	b.sees(url, "Select a destination", "additional")
+	b.sees(url, "Select a destination", ">additional</button>", "destination="+dest.UUID())
 	b.sees(url+"&destination="+dest.UUID(), "Image name")
 	if status, _ := b.open(url + "&destination=" + db.Find("standalone_dockers", 0).UUID()); status != 404 {
 		t.Error("other server destination", status)

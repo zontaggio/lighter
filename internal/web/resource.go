@@ -59,6 +59,50 @@ var tabOrder = strings.Split("General|Compose|Domains|Environment Variables|Pers
 	"Terminal access|Cloud provider|Cloudflare tunnel|Docker cleanup|Docker images|Images|Log drains|Registries|GitHub Runners|Sysbox|"+
 	"Servers|DNS Records|Resource Limits|Swarm|Advanced|Maintenance|Tags|Resource Operations|Transfer|Delete|Danger zone", "|")
 
+// sideGroups gives the long menu of a record some order. The first group needs no heading.
+var sideGroups = []struct {
+	name string
+	tabs []string
+}{
+	{"", strings.Split("General|Compose|Domains|Environment Variables|Persistent Storage|Git Source|Connect Application|Private key|Destinations", "|")},
+	{"Reliability", strings.Split("Healthcheck|Backups|Import|Database Backups|Volume Backups|Rollback|Resource Limits|Servers", "|")},
+	{"Automation", strings.Split("Scheduled Tasks|Webhooks|Preview Deployments|DNS Records|Git host keys", "|")},
+	{"Docker", strings.Split("Docker cleanup|Docker images|Images|Registries|Sysbox", "|")},
+	{"Connections", strings.Split("Cloudflare tunnel|Cloud provider|Terminal access|Log drains|GitHub Runners", "|")},
+	{"More", strings.Split("Swarm|Advanced|Maintenance|Tags|Resource Operations|Transfer|Resource details|Delete|Danger zone", "|")},
+}
+
+func grouped(side []Link) []Link {
+	if len(side) < 8 {
+		return side
+	}
+	var out, rest []Link
+	placed := map[string]bool{}
+	for i, g := range sideGroups {
+		var part []Link
+		for _, label := range g.tabs {
+			for _, l := range side {
+				if l.Label == label {
+					part, placed[label] = append(part, l), true
+				}
+			}
+		}
+		if i == len(sideGroups)-1 {
+			for _, l := range side {
+				if !placed[l.Label] {
+					rest = append(rest, l)
+				}
+			}
+			part = append(rest, part...)
+		}
+		if len(part) > 0 && g.name != "" {
+			out = append(out, Link{Label: g.name})
+		}
+		out = append(out, part...)
+	}
+	return out
+}
+
 func (s *Server) sortTabs() {
 	rank := func(t *tab) int {
 		if i := slices.Index(tabOrder, t.Label); i >= 0 {
@@ -127,7 +171,7 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 		if t.Label == "" || !slices.Contains(t.Kinds, kind) || t.Show != nil && !t.Show(x) {
 			continue
 		}
-		link := Link{t.Label, strings.TrimSuffix(x.URL+"/"+t.Path, "/"), t == now}
+		link := Link{t.Label, strings.TrimSuffix(x.URL+"/"+t.Path, "/"), t == now || now.Label == "" && t.Path != "" && strings.HasPrefix(now.Path, t.Path+"/")}
 		if t.Group == "" {
 			page.Tabs = append(page.Tabs, link)
 			continue
@@ -140,14 +184,17 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 			page.Side = append(page.Side, link)
 		}
 	}
+	page.Side = grouped(page.Side)
 	page.Actions = []any{starButton(x)}
 	if kind == "server" {
+		page.Logo = icon("server")
 		page.Crumbs = []Link{{Label: "Servers", URL: "/servers"}, {Label: page.Heading, URL: x.URL}}
 		page.Note = LiveStatus{x.Row.UUID(), serverNote(s.DB, x.Row)}
 		return page
 	}
 	page.Crumbs = append(projectCrumbs(x.P, x.E), Link{Label: page.Heading, URL: x.URL})
-	note := []any{LiveStatus{x.Row.UUID(), s.resourceBadge(x.Row)}, HTML(" "), addresses(s.DB, x.Row)}
+	page.Logo = resourceLogo(x.Row)
+	note := Meta{LiveStatus{x.Row.UUID(), s.resourceBadge(x.Row)}, addresses(s.DB, x.Row)}
 	if kind == "application" {
 		if host := app.ServerOf(x.DB, x.Row); host != nil && !app.Functional(x.DB, host) {
 			badge := serverBadge(x.DB, host)
@@ -156,7 +203,7 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 		}
 		if rows := x.DB.Rows(`SELECT "commit",commit_message FROM application_deployment_queues WHERE application_id=? AND status='finished' AND pull_request_id=0 ORDER BY id DESC LIMIT 1`, x.Row.ID()); len(rows) > 0 {
 			if commit := text(rows[0][0]); commit != "" && commit != "HEAD" {
-				note = append(note, commitLink(x, commit), Text(strings.SplitN(text(rows[0][1]), "\n", 2)[0]))
+				note = append(note, []any{icon("git-commit-horizontal"), commitLink(x, commit)}, strings.SplitN(text(rows[0][1]), "\n", 2)[0])
 			}
 		}
 		if x.DB.Exists(deploymentTable, "application_id=? AND status IN ('queued','in_progress')", x.Row.ID()) {

@@ -8,8 +8,10 @@ import (
 func (s *Server) onboardingPage(c *api.Ctx) *Page {
 	q := c.R.URL.Query()
 	page := &Page{Title: "Welcome", Plain: true, Heading: "Welcome aboard"}
-	skip := Button{Label: "Skip setup", Action: "POST /ui/onboarding/skip", Then: "/"}
-	defer func() { page.Body = append(page.Body, Button{Label: "Restart setup", URL: "/onboarding"}, skip) }()
+	skip := Button{Label: "Skip setup", Kind: "plain", Action: "POST /ui/onboarding/skip", Then: "/"}
+	defer func() {
+		page.Body = append(page.Body, []any{Button{Label: "Restart setup", Kind: "plain", URL: "/onboarding"}, skip})
+	}()
 	if !c.Actor.Admin(c.Team) || !c.Actor.WholeTeam(c.Team) {
 		return page
 	}
@@ -38,18 +40,26 @@ func (s *Server) onboardingPage(c *api.Ctx) *Page {
 		if d := s.DB.One("standalone_dockers", "server_id=?", r.ID()); d != nil {
 			suffix = "&destination=" + d.UUID()
 		}
+		projects := Cards{}
 		for _, p := range s.visible(c, "projects", "team_id=? ORDER BY name", c.Team) {
-			page.Body = append(page.Body, Button{Label: p.Str("name"), URL: next + p.UUID() + suffix})
+			projects.Items = append(projects.Items, Card{Logo: icon("folder"), Title: p.Str("name"), Note: p.Str("description"), URL: next + p.UUID() + suffix})
+		}
+		if len(projects.Items) > 0 {
+			page.Body = append(page.Body, projects)
 		}
 		page.Body = append(page.Body, Form{Title: "Create a project", Action: "POST /projects", Fields: []any{Field{Name: "name", Label: "Project name", Required: true}}, Submit: "Create project", Then: next + "{uuid}" + suffix})
 		return page
 	}
 	if !q.Has("new") {
 		page.Note = Text("Select a server, then choose a project and create your first resource.")
+		choices := Cards{}
 		for _, r := range s.DB.All("servers", "team_id=? ORDER BY name", c.Team) {
-			page.Body = append(page.Body, Button{Label: r.Str("name"), URL: "/onboarding?server=" + r.UUID()})
+			choices.Items = append(choices.Items, Card{Logo: icon("server"), Title: r.Str("name"), Note: r.Str("description"), URL: "/onboarding?server=" + r.UUID()})
 		}
-		page.Body = append(page.Body, Button{Label: "Add a server", URL: "/onboarding?new=manual"}, Button{Label: "Cloud provider", URL: "/onboarding?new=cloud"})
+		choices.Items = append(choices.Items,
+			Card{Logo: icon("plus"), Title: "Add a server", Note: "Any machine that you reach by SSH", URL: "/onboarding?new=manual"},
+			Card{Logo: icon("cloud"), Title: "Cloud provider", Note: "Hetzner, DigitalOcean, Vultr, or Hostinger", URL: "/onboarding?new=cloud"})
+		page.Body = append(page.Body, choices)
 		return page
 	}
 	var keys []Option

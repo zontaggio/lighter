@@ -7,6 +7,17 @@ const el = (tag, props = {}, ...children) => {
   return node
 }
 
+// icon draws a symbol of icons.svg, like the templates do.
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg'), use = document.createElementNS(ns, 'use')
+  svg.setAttribute('class', 'icon')
+  svg.setAttribute('aria-hidden', 'true')
+  use.setAttribute('href', document.documentElement.dataset.icons + '#' + name)
+  svg.append(use)
+  return svg
+}
+
 // Import a theme saved by earlier versions once, before a preference cookie exists.
 function savedPalette(storage) {
   const colors = (storage.customTheme || '').split(/[\s,]+/).filter(Boolean)
@@ -530,6 +541,7 @@ document.addEventListener('input', e => {
     for (const link of $$('a', field.parentElement)) link.hidden = !link.textContent.toLowerCase().includes(query)
   }
   if ('filter' in e.target.dataset) filter(e.target)
+  if ('findTiles' in e.target.dataset) findTiles(e.target)
   if ('search' in e.target.dataset) search(e.target)
 })
 function splitImageName(name, tag) {
@@ -680,12 +692,36 @@ function filter(field) {
   const text = field.value.toLowerCase()
   const box = field.closest('.search').nextElementSibling
   let shown = 0
-  for (const row of $$('tbody tr', box)) {
+  for (const row of $$('tbody tr:not(.group)', box)) {
     row.hidden = !(row.textContent + ' ' + (row.dataset.find || '')).toLowerCase().includes(text)
     shown += !row.hidden
   }
   const empty = box?.nextElementSibling
   if (empty?.hasAttribute('data-filter-empty')) empty.hidden = shown > 0
+}
+
+// One field filters all tiles of the page. A section without tiles goes away.
+function findTiles(field) {
+  const words = field.value.toLowerCase().split(/\s+/).filter(Boolean)
+  let shown = 0
+  for (const list of $$('#main .tiles')) {
+    let some = 0
+    for (const tile of list.children) {
+      const text = (tile.textContent + ' ' + tile.dataset.find).toLowerCase()
+      tile.hidden = !words.every(word => text.includes(word))
+      some += !tile.hidden
+    }
+    list.closest('section').hidden = !some
+    shown += some
+  }
+  $('[data-no-tiles]').hidden = shown > 0
+}
+
+function since(date) {
+  const minutes = Math.round((Date.now() - date) / 60000)
+  if (minutes < 1) return 'just now'
+  const [n, unit] = minutes < 60 ? [minutes, 'minute'] : minutes < 1440 ? [Math.round(minutes / 60), 'hour'] : [Math.round(minutes / 1440), 'day']
+  return new Intl.RelativeTimeFormat('en', { style: 'narrow' }).format(-n, unit)
 }
 
 let searching
@@ -927,7 +963,7 @@ async function showConfirm(button, c, resume) {
   const needsPassword = c.Password && !status[c.Security ? 'security' : 'confirmed']
   const dialog = el('dialog')
   dialog.setAttribute('aria-labelledby', 'confirm-title')
-  const close = el('button', { type: 'button', className: 'plain', textContent: '×', onclick: () => dialog.close() })
+  const close = el('button', { type: 'button', className: 'plain', onclick: () => dialog.close() }, icon('x'))
   close.setAttribute('aria-label', 'Close')
   const ok = el('button', { className: 'danger', textContent: needsPassword ? 'Continue' : c.Button || 'Confirm' })
   const step = el('form', {}, el('p', { textContent: c.Text }))
@@ -1068,7 +1104,7 @@ function logViewer(log, tools) {
     }
     nodes.push(pad(max - to))
     log.replaceChildren(...nodes)
-    view.textContent = textView ? 'Grid view' : 'Text view'
+    view.replaceChildren(icon(textView ? 'list' : 'scroll-text'), textView ? 'Grid view' : 'Text view')
   }
   const schedule = () => { frame ||= requestAnimationFrame(paint) }
   log.onscroll = schedule
@@ -1079,13 +1115,13 @@ function logViewer(log, tools) {
   view.onclick = () => { textView = !textView; save('log-text', textView); reset() }
   $('[data-logfull]', tools).onclick = e => {
     const full = tools.parentElement.classList.toggle('full')
-    e.target.setAttribute('aria-pressed', full)
-    e.target.textContent = full ? 'Exit fullscreen' : 'Fullscreen'
+    e.currentTarget.setAttribute('aria-pressed', full)
+    e.currentTarget.lastChild.textContent = full ? 'Exit fullscreen' : 'Fullscreen'
     if (following) log.scrollTop = log.scrollHeight
   }
   $('[data-logstop]', tools).onclick = e => {
     following = !following
-    e.target.setAttribute('aria-pressed', following)
+    e.currentTarget.setAttribute('aria-pressed', following)
     if (following) log.scrollTop = log.scrollHeight
   }
   const contents = () => rows.map(r => r.text).join('\n')
@@ -1107,8 +1143,8 @@ function logViewer(log, tools) {
     const save = $('[data-logsave]', tools)
     const menu = el('div', { className: 'menu' })
     save.replaceWith(menu)
-    save.textContent = 'Download visible logs'
-    menu.append(el('button', { type: 'button', ariaExpanded: 'false', textContent: 'Download ▾' }),
+    save.lastChild.textContent = 'Download visible logs'
+    menu.append(el('button', { type: 'button', ariaExpanded: 'false' }, icon('download'), 'Download', icon('chevron-down')),
       el('div', { hidden: true }, save, el('a', { className: 'button', textContent: 'Download all logs', href: url.href, download: 'logs.txt' })))
   }
   const resize = new ResizeObserver(schedule)
@@ -1436,7 +1472,11 @@ function start(root = document) {
   $$('[data-abilities]', root).forEach(summary)
   $$('.listbox.many', root).forEach(chips)
   $$('form[data-action]', root).forEach(f => { initial.set(f, values(f)); conditions(f); repositoryPaths(f); fileMountPath(f) })
-  $$('time', root).forEach(t => { t.textContent = new Date(t.dateTime).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) })
+  $$('time', root).forEach(t => {
+    const date = new Date(t.dateTime), full = date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+    t.textContent = 'ago' in t.dataset ? since(date) : full
+    if ('ago' in t.dataset) t.title = full
+  })
   $$('[data-source]', root).forEach(follow)
   $$('[data-canvas]', root).forEach(graph)
 }
@@ -1452,7 +1492,7 @@ document.addEventListener('DOMContentLoaded', () => {
 // A job reports its steps while the dialog is open.
 async function progress(url) {
   const dialog = el('dialog')
-  const close = el('button', { type: 'button', className: 'plain', textContent: '×', onclick: () => dialog.close() })
+  const close = el('button', { type: 'button', className: 'plain', onclick: () => dialog.close() }, icon('x'))
   close.setAttribute('aria-label', 'Close')
   const title = el('h2', { id: 'progress-title' }), list = el('ol'), note = el('p')
   dialog.setAttribute('aria-labelledby', title.id)
@@ -1468,10 +1508,11 @@ async function progress(url) {
     list.setAttribute('aria-label', data.label)
     list.replaceChildren(...data.steps.map((step, i) => {
       const state = data.states[i]
-      const icon = el('span', { textContent: ({ Done: '✓', Failed: '✕', Waiting: '○' })[state] || '…' })
-      icon.setAttribute('role', 'img')
-      icon.setAttribute('aria-label', state)
-      return el('li', {}, icon, ' ' + step)
+      const [kind, name] = ({ Done: ['ok', 'circle-check'], Failed: ['bad', 'circle-x'], Waiting: ['', 'clock'] })[state] || ['busy', 'loader-circle']
+      const sign = el('span', { className: 'badge ' + kind }, icon(name))
+      sign.setAttribute('role', 'img')
+      sign.setAttribute('aria-label', state)
+      return el('li', {}, sign, ' ' + step)
     }))
     if (data.finished) break
     await new Promise(resolve => setTimeout(resolve, 700))
@@ -1571,6 +1612,7 @@ async function graph(root) {
     const name = row.name || row.id
     const href = row.link?.replace(/^\/project\/([^/]+)\/([^/]+)\//, '/project/$1/environment/$2/')
     box.append(href?.startsWith('/') ? el('a', { href, textContent: name }) : el('strong', { textContent: name }))
+    box.prepend(icon(group ? 'server' : /database|postgres|mysql|maria|mongo|redis|keydb|dragonfly|clickhouse/.test(row.type) ? 'database' : /service/.test(row.type) ? 'layers' : 'app-window'))
     if (!group) box.append(el('small', { textContent: [row.context, row.subtitle || row.type, row.status?.split(':')[0]].filter(Boolean).join(' · ') }))
     if (row.deployment) box.append(el('span', { className: 'badge', textContent: row.deployment.status }))
     if (row.security) box.append(el('span', { className: 'badge' + (row.security.status === 'update_now' ? ' bad' : ''), textContent: row.security.text, title: row.security.tooltip || '', ariaLabel: row.security.label }))

@@ -42,21 +42,37 @@ func storageEndpoint(r *store.Row) string {
 	u.User = nil
 	return u.String()
 }
+
+// storageKinds holds the icon and the note of each kind of storage.
+var storageKinds = map[string][2]string{
+	"s3":     {"archive", "Amazon S3, Cloudflare R2, MinIO, and others like them"},
+	"sftp":   {"key-round", "A directory on any server with SSH"},
+	"ftps":   {"lock", "A file server with TLS"},
+	"webdav": {"cloud", "Nextcloud, ownCloud, and others"},
+}
+
 func storageList(c *api.Ctx) *Page {
 	wholeTeam(c)
 	p := &Page{Title: "Storages", Live: true}
-	cards := Cards{Empty: "No backup storages yet."}
+	cards := Cards{}
 	for _, s := range c.DB.All("s3_storages", "team_id=? ORDER BY name", c.Team) {
 		if c.Actor.Allow("view", s) {
 			cards.Items = append(cards.Items, Card{Title: s.Str("name"), URL: "/storages/" + s.UUID(), Note: storageEndpoint(s), Badges: []any{storageState(s)}})
 		}
 	}
-	p.Body = []any{cards}
+	p.Note = Text("Where backups are kept away from the server.")
+	if len(cards.Items) > 0 {
+		p.Body = []any{cards}
+	} else {
+		p.Body = []any{Text("No backup storages yet.")}
+	}
 	if c.Actor.Admin(c.Team) {
+		var add Tiles
 		for _, k := range strings.Fields("s3 sftp ftps webdav") {
-			p.Actions = append(p.Actions, Button{Label: "New " + strings.ToUpper(k), Opens: "new-" + k})
+			add = append(add, Tile{Button: Button{Label: "New " + strings.ToUpper(k), Opens: "new-" + k, Logo: icon(storageKinds[k][0])}, Note: storageKinds[k][1]})
 			p.Body = append(p.Body, Dialog{ID: "new-" + k, Title: "New " + strings.ToUpper(k) + " Storage", Body: []any{storageForm(c, c.DB.New("s3_storages", body{"type": k, "region": "us-east-1"}), true)}})
 		}
+		p.Body = append(p.Body, Section{Title: "Add a storage", Body: []any{add}})
 	}
 	return p
 }

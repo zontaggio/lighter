@@ -7,6 +7,7 @@ function el(tag, props) {
   return Object.assign({
     tag, style: {}, children: [], classList: { toggle() {} },
     append(...parts) { this.children.push(...parts) },
+    prepend(...parts) { this.children.unshift(...parts) },
     replaceChildren(...parts) { this.children = parts },
     focus() {}, setPointerCapture() {}, closest() { return null }
   }, props)
@@ -25,7 +26,7 @@ async function run() {
   }
   let ok = true
   const ctx = {
-    el, document: { createElementNS: () => el('svg') }, toast: text => errors.push(text), explain: () => 'Failed',
+    el, icon: name => el('svg', { name }), document: { createElementNS: () => el('svg') }, toast: text => errors.push(text), explain: () => 'Failed',
     $: s => s === '.graph' ? view : s === '.graph-world' ? world : el('div'),
     async send(method, path, body) {
       if (method === 'GET') return { ok: true, data }

@@ -7,7 +7,7 @@ const context = {
   values: f => ({ ...f.fields }), initial: new WeakMap(), dirty: true,
   $$: (key, form) => key === 'input[type=file]' && form.files ? [form] : [],
   send: async (method, url, data) => { requests.push({ method, url, data }); return { ok, data: {}, status: ok ? 200 : 422 } },
-  toast: () => errors++, explain: () => 'validation failed', refresh: () => closed++,
+  icon: name => name, toast: () => errors++, explain: () => 'validation failed', refresh: () => closed++,
   document: { dispatchEvent() {}, createElement: () => ({ remove() {} }) },
   CustomEvent: class {}, FormData, crypto: { randomUUID: () => 'id' }
 }

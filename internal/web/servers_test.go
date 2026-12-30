@@ -266,7 +266,7 @@ func TestDestinationActions(t *testing.T) {
 	}
 	x.app.DB.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", user.ID())
 	member.must("POST", "/ui/team/switch", body{"team": 0})
-	member.sees(path, dest.Str("name"), "Back to Integrations")
+	member.sees(path, dest.Str("name"), `<li><a href="/destinations">Destinations</a>`)
 	d := b.must("POST", "/servers/"+id+"/destinations", body{"network": "testing", "name": "Example"})
 	url := "/destinations/" + d["uuid"].(string)
 	b.sees("/server/"+id+"/destinations", "testing", "Example")
@@ -999,9 +999,9 @@ func TestDefinedResources(t *testing.T) {
 	dest := db.One("standalone_dockers", "server_id=?", h.ID())
 	db.Create("additional_destinations", body{"application_id": r.ID(), "server_id": h.ID(), "standalone_docker_id": dest.ID()})
 	b := x.root()
-	b.sees("/servers", "Resources: 3", "Resources: 1")
+	b.sees("/servers", ">3 resources<", ">1 resource<")
 	db.Delete(r)
-	b.sees("/servers", "Resources: 2", "Resources: 0")
+	b.sees("/servers", ">2 resources<", ">0 resources<")
 }
 
 func TestDeleteHostResources(t *testing.T) {

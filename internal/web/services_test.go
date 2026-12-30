@@ -337,9 +337,9 @@ func TestResourceLogos(t *testing.T) {
 	b := x.root()
 	db := x.app.DB
 	for _, kind := range []string{"application", "database", "server"} {
-		b.sees(pages[kind], "Back to the main menu")
+		b.sees(pages[kind], `<a href="/projects"`, `<a href="/servers"`, `class="side"`, `class="tile big"`)
 	}
-	if _, page := b.open("/projects"); strings.Contains(page, "Back to the main menu") {
+	if _, page := b.open("/projects"); strings.Contains(page, `class="side"`) {
 		t.Fatal("ordinary page has a resource menu")
 	}
 	for _, table := range []string{"standalone_postgresqls", "standalone_keydbs", "standalone_redis"} {
@@ -348,7 +348,8 @@ func TestResourceLogos(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"n8n-demo", "livekit-demo", "custom-compose"} {
-		if (resourceLogo(db.New("services", body{"name": name})) != "") != (name != "custom-compose") {
+		logo := resourceLogo(db.New("services", body{"name": name}))
+		if strings.Contains(string(logo), "resource-logo") != (name != "custom-compose") || logo == "" {
 			t.Error(name)
 		}
 	}

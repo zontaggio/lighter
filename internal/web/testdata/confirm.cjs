@@ -5,6 +5,7 @@ const nodes = {}
 let submitted
 const open = require('node:vm').runInNewContext(js.slice(start, js.indexOf('\n}', js.indexOf('async function showConfirm(')) + 2) + '\nshowConfirm', {
   el: (tag, props) => nodes[tag] = { ...props, append() {}, setAttribute() {}, showModal() {}, close() {}, focus() {} },
+  icon: name => name,
   document: { body: { dataset: {}, append() {} } },
   send: async () => ({ data: { confirmed: true } }),
   act: (_, body) => { submitted = body.docker_cleanup }

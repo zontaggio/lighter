@@ -162,13 +162,15 @@ func TestVariableEditor(t *testing.T) {
 	b.sees(page+"?edit="+d.One("environment_variables", "key='NAME'").UUID(), "changed", "helpful")
 	variable := d.One("environment_variables", "key='NAME'")
 	d.Update(variable, body{"is_required": true, "value": nil})
-	b.sees(page, `class="badge bad">Required`)
+	sign, _ := render(Badge{"Required", "bad"})
+	requiredBadge := string(sign)
+	b.sees(page, requiredBadge)
 	b.refused(422, "Required environment", "PATCH", path+"/envs", body{"key": "NAME", "value": "", "comment": "not saved"})
 	if d.Find(variable.T.Name, variable.ID()).Str("comment") != "helpful" {
 		t.Fatal("partial update")
 	}
 	b.must("PATCH", path+"/envs", body{"key": "NAME", "value": "updated"})
-	if _, html := b.open(page); strings.Contains(html, `class="badge bad">Required`) {
+	if _, html := b.open(page); strings.Contains(html, requiredBadge) {
 		t.Fatal("stale required badge")
 	}
 	b.must("DELETE", path+"/envs/"+d.One("environment_variables", "key='NAME'").UUID(), body{})

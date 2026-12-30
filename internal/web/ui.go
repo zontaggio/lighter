@@ -23,6 +23,7 @@ import (
 type Page struct {
 	Title   string
 	Heading string // when it differs from the title
+	Logo    HTML   // beside the heading
 	Note    any    // under the heading
 	Crumbs  []Link
 	Tabs    []Link // pages of the same record
@@ -53,6 +54,7 @@ type Empty struct {
 // Section groups parts under a heading.
 type Section struct {
 	Title string
+	Tools any // beside the title
 	Note  any
 	Body  []any
 	Kind  string // "danger" for actions that delete
@@ -120,7 +122,7 @@ type Button struct {
 	Label   string
 	Name    string // for screen readers, when the label is not enough
 	Title   string
-	Kind    string // "", "primary", "danger", "plain", "link"
+	Kind    string // "", "primary", "danger", "plain", "link", "icon" (without words)
 	URL     string // a link
 	Opens   string // the id of a dialog
 	Copy    string // the address of a text for the clipboard
@@ -168,12 +170,14 @@ type Table struct {
 type Row struct {
 	Cells []any
 	Find  string // more text for the filter
+	Group string // a heading for the rows below, in place of cells
 }
 
-// Cards are links to records.
+// Cards are links to records: a list, or tiles with Grid.
 type Cards struct {
 	Items []Card
 	Empty string
+	Grid  bool
 }
 
 func (c Cards) withActions(scene string, actions ...any) []any {
@@ -200,8 +204,82 @@ type Card struct {
 	Image            string
 	Title, URL, Name string
 	Note             any
+	Marks            []Mark
 	Badges           []any
 }
+
+// Mark is the logo of something in a record, with its state.
+type Mark struct {
+	Logo        HTML
+	Kind, Title string
+}
+
+func (c Card) Sign() any {
+	if c.Image != "" {
+		return HTML(`<img class="picture" width="28" height="28" alt="" src="` + template.HTMLEscapeString(c.Image) + `">`)
+	}
+	return cmp.Or(c.Logo, iconAt(c.URL))
+}
+
+// Sign is the picture before the words of a button.
+func (b Button) Sign() HTML {
+	if b.Logo != "" || b.Image != "" {
+		return b.Logo
+	}
+	return iconOf(b.Label)
+}
+
+// Site is the address of something that runs.
+type Site struct{ URL string }
+
+func (s Site) Short() string {
+	_, short, ok := strings.Cut(s.URL, "://")
+	if !ok {
+		return s.URL
+	}
+	return strings.TrimSuffix(short, "/")
+}
+
+// Meta are the facts below the heading of a page, in one line.
+type Meta []any
+
+// Columns puts what people look at now and then beside the main part, when there is room.
+type Columns struct{ Main, Aside []any }
+
+// Pulse says in one sentence how everything is.
+type Pulse struct {
+	Kind, Icon, Title, Text string
+	Shares                  []Share
+}
+type Share struct {
+	Kind  string
+	Count int
+}
+
+// Feed is what happened, the newest first.
+type Feed []Happened
+type Happened struct {
+	State Badge
+	Title any
+	Note  string
+	Time  any
+}
+
+// Steps lead a new team to its first deployment.
+type Steps []Step
+type Step struct {
+	State, Icon, Title, Note string // the state is "done", "now", or "later"
+	Action                   any
+}
+
+// Tiles are things to choose from. A Finder above them filters all tiles of the page.
+type Tiles []Tile
+type Tile struct {
+	Button     Button
+	Note, Find string
+	More       any
+}
+type Finder struct{ Label, Placeholder string }
 
 type LiveStatus struct {
 	UUID    string
@@ -255,6 +333,8 @@ var functions = template.FuncMap{
 	"has":    func(list any, v string) bool { return contains(list, v) },
 	"hasPfx": strings.HasPrefix,
 	"asset":  asset,
+	"icon":   icon,
+	"iconOf": iconOf,
 	"id":     func() string { return fmt.Sprintf("f%d", ids.Add(1)) },
 }
 
@@ -351,6 +431,11 @@ func moment(t time.Time) template.HTML {
 	return template.HTML(`<time datetime="` + t.Format(time.RFC3339) + `">` + t.Format("2006-01-02 15:04") + `</time>`)
 }
 
+// ago shows how long something is past. The title has the time.
+func ago(t time.Time) template.HTML {
+	return template.HTML(strings.Replace(string(moment(t)), "<time ", "<time data-ago ", 1))
+}
+
 func (f Form) ready() Form {
 	f.Submit = cmp.Or(f.Submit, "Save")
 	f.Fields = slices.Clone(f.Fields)
@@ -388,7 +473,7 @@ func render(part any) (template.HTML, error) {
 		row := false // consecutive buttons and links share a row
 		for _, item := range p {
 			switch item.(type) {
-			case Button, Link, Menu, Badge, LiveStatus:
+			case Button, Link, Menu, Badge, LiveStatus, Site:
 				if !row {
 					all.WriteString(`<div class="row">`)
 				}

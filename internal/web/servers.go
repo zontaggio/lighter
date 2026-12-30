@@ -174,7 +174,7 @@ func (s *Server) serversPage(c *api.Ctx) *Page {
 	for _, h := range c.DB.All("servers", "team_id=? ORDER BY name COLLATE NOCASE", c.Team) {
 		if c.Actor.Allow("view", h) {
 			hosts = append(hosts, h)
-			badges := []any{serverBadge(c.DB, h), Badge{fmt.Sprintf("Resources: %d", counts[h.ID()]), ""}}
+			badges := []any{serverBadge(c.DB, h), Badge{plural(int64(counts[h.ID()]), "resource"), ""}}
 			if c.Actor.Allow("update", h) {
 				st := app.SettingsOf(c.DB, h)
 				if !st.Blank("patch_check_error") {
@@ -200,14 +200,14 @@ func (s *Server) serversPage(c *api.Ctx) *Page {
 			view = old.Value
 		}
 	}
-	if view != "table" {
-		view = "grid"
-		dashboardCharts(c, hosts, cards.Items)
+	if view != "grid" {
+		view = "table"
 	}
+	dashboardCharts(c, hosts, cards.Items)
 	page.cards(cards, "buoy", add)
 	if len(cards.Items) > 0 {
-		list := dashboardSection{view: view, controls: Query{Fields: []any{Field{Name: "view", Label: "View", Type: "select", Value: view, Options: []Option{{Value: "grid", Label: "Grid"}, {Value: "table", Label: "Table"}}}}}}
-		page.Body = list.render(cards, "buoy")
+		list := dashboardSection{view: view, controls: Query{Fields: []any{Field{Name: "view", Label: "View", Type: "select", Value: view, Options: []Option{{Value: "table", Label: "List"}, {Value: "grid", Label: "Grid"}}}}}}
+		page.Body = []any{list.section(plural(int64(len(cards.Items)), "server"), cards, "buoy")}
 	}
 	return page
 }
@@ -229,7 +229,11 @@ func (s *Server) connectPage(c *api.Ctx) *Page {
 	if provider == "" {
 		cards := Cards{}
 		for _, k := range strings.Fields("manual hetzner digitalocean vultr hostinger") {
-			cards.Items = append(cards.Items, Card{Title: providers[k], URL: "/servers/new/" + k})
+			card := Card{Logo: icon("cloud"), Title: providers[k], Note: "Rent a new machine with an API token", URL: "/servers/new/" + k}
+			if k == "manual" {
+				card.Logo, card.Note = icon("server"), "Any Linux machine that you reach by SSH"
+			}
+			cards.Items = append(cards.Items, card)
 		}
 		page.Body = []any{cards}
 		return page
@@ -344,23 +348,28 @@ func (s *Server) destinationsPage(c *api.Ctx) *Page {
 }
 func (s *Server) serverDestinations(c *api.Ctx, h *store.Row) []any {
 	var out []any
+	table := Table{Head: []string{"Name", "Docker network", "Kind", ""}, Empty: "No destinations."}
 	for _, kind := range []string{"standalone", "swarm"} {
 		for _, d := range c.DB.All(kind+"_dockers", "server_id=?", h.ID()) {
+			var actions []any
 			if kind == "standalone" {
-				out = append(out, Link{Label: "Resources on " + d.Str("network"), URL: "/destination/" + d.UUID() + "/resources"})
+				actions = append(actions, Button{Label: "Resources", Name: "Resources on " + d.Str("network"), URL: "/destination/" + d.UUID() + "/resources"})
 			}
-			if !c.Actor.Allow("update", h) {
-				out = append(out, Text(d.Str("name")))
-				continue
+			if c.Actor.Allow("update", h) {
+				path, id := "/destinations/"+d.UUID(), "rename-"+d.UUID()
+				out = append(out, Dialog{ID: id, Title: "Rename " + d.Str("name"), Body: []any{Form{Action: "PATCH " + path, Fields: []any{Field{Name: "name", Label: "Name", Value: d.Str("name"), Required: true}}, Submit: "Rename"}}})
+				actions = append(actions, Button{Label: "Rename", Name: "Rename " + d.Str("name"), Opens: id}, Button{Label: "Delete", Name: "Delete " + d.Str("name"), Kind: "danger", Action: "DELETE " + path, Confirm: &Confirm{Title: "Delete destination?"}})
 			}
-			path := "/destinations/" + d.UUID()
-			out = append(out, Form{Title: d.Str("network"), Action: "PATCH " + path, Fields: []any{Field{Name: "name", Label: "Name", Value: d.Str("name")}}, Submit: "Rename"}, Button{Label: "Delete", Action: "DELETE " + path, Confirm: &Confirm{Title: "Delete destination?"}})
+			table.Rows = append(table.Rows, Row{Cells: []any{d.Str("name"), d.Str("network"), headline(kind), actions}})
 		}
 	}
+	out = append(out, table)
 	if c.Actor.Allow("update", h) {
+		id := "destination-" + h.UUID()
+		tools := []any{Button{Label: "New destination", Opens: id}}
 		if app.Functional(c.DB, h) && !server.Transferred(h) {
 			path := "/server/" + h.UUID() + "/destinations"
-			out = append(out, Button{Label: "Scan networks", URL: path + "?scan=1"})
+			tools = append(tools, Button{Label: "Scan networks", URL: path + "?scan=1"})
 			if c.R.URL.Path == path && c.R.URL.Query().Get("scan") == "1" {
 				networks, err := remote.Run(c.R.Context(), c.Remote, h, "docker network ls --format '{{.Name}}'")
 				if err != nil {
@@ -374,7 +383,7 @@ func (s *Server) serverDestinations(c *api.Ctx, h *store.Row) []any {
 				}
 			}
 		}
-		out = append(out, Form{Title: "New destination", Action: "POST /servers/" + h.UUID() + "/destinations", Fields: []any{Field{Name: "network", Label: "Network"}, Field{Name: "name", Label: "Name"}}, Submit: "Create"})
+		out = append(out, tools, Dialog{ID: id, Title: "New destination", Body: []any{Form{Action: "POST /servers/" + h.UUID() + "/destinations", Fields: []any{Field{Name: "network", Label: "Network"}, Field{Name: "name", Label: "Name"}}, Submit: "Create"}}})
 	}
 	return out
 }

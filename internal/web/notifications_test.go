@@ -141,7 +141,7 @@ func TestReleaseNotes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "2025-03.json"), []byte(`{"entries":[{"tag_name":"v2","title":"Second","content":"Two"},{"tag_name":"v1","title":"First","content":"One"}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	b.sees("/profile", `aria-haspopup="dialog">Changelog`)
+	b.sees("/profile", `<a href="/changelog" aria-haspopup="dialog">`)
 	if _, page := b.open("/profile"); strings.Contains(page, "Second</") {
 		t.Error("eager changelog")
 	}

@@ -36,16 +36,20 @@ func (s *Server) visible(c *api.Ctx, table, where string, args ...any) []*store.
 
 func (s *Server) dashboard(c *api.Ctx) *Page {
 	p := &Page{Title: "Dashboard", Live: true}
+	all := s.resourcesOf(c)
+	var fleet []*store.Row
+	var body, aside []any
 	if c.Actor.WholeTeam(c.Team) {
 		p.Actions = append(p.Actions, Button{Label: "Canvas", URL: "/dashboard/canvas"})
 		if summary := traffic(c, nil, true); len(summary) > 0 {
 			p.Refresh = 60
-			p.Body = append(p.Body, Section{Title: "Traffic", Body: summary})
+			body = append(body, Section{Title: "Traffic", Body: summary})
 		}
 		servers := Cards{Empty: "No servers yet."}
 		list := dashboardList(c, "servers", "status")
 		hosts := s.DB.All("servers", "team_id = ? ORDER BY name COLLATE NOCASE", c.Team)
-		hosts = list.first(hosts, func(h *store.Row) string {
+		fleet = hosts
+		hosts = list.first(slices.Clone(hosts), func(h *store.Row) string {
 			set := app.SettingsOf(s.DB, h)
 			switch {
 			case set.Bool("force_disabled"):
@@ -73,16 +77,30 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 		} else if c.Actor.DenyCreate("servers", c.Team, nil) == "" {
 			actions = append(actions, Button{Label: "Add server", URL: "/servers/new/manual"})
 		}
-		p.Body = append(p.Body, Section{Title: "Servers", Body: list.render(servers, "buoy", actions...)})
+		body = append(body, list.section("Servers", servers, "buoy", actions...))
 	}
 	list := dashboardList(c, "projects", "resources")
-	cards := s.projectCards(c, &list)
-	projects := list.render(cards, "raft", s.newProject(c))
-	p.Body = append([]any{Section{Title: "Projects", Body: projects}}, p.Body...)
-	if stars := s.starred(c); len(stars.Items) > 0 {
-		p.Body = append([]any{Section{Title: "Starred", Body: []any{stars}}}, p.Body...)
+	cards := s.projectCards(c, &list, all)
+	add := s.newProject(c)
+	if len(cards.Items) > 0 && add != nil {
+		p.Actions = append(p.Actions, add)
+		add = nil
 	}
-	p.Body = append(append(updateNotice(c), s.dashboardDeployments(c)...), p.Body...)
+	body = append([]any{list.section("Projects", cards, "raft", add)}, body...)
+	if stars := s.starred(c); len(stars.Items) > 0 {
+		body = append([]any{Section{Title: "Starred", Body: []any{stars}}}, body...)
+	}
+	aside = s.dashboardDeployments(c)
+	state := s.overview(c, all, fleet)
+	if len(all) == 0 && c.Actor.WholeTeam(c.Team) && c.Actor.DenyCreate("projects", c.Team, nil) == "" {
+		state = append(state, s.guide(c, fleet, s.visible(c, "projects", "team_id=? ORDER BY id", c.Team)))
+	}
+	p.Body = append(updateNotice(c), state...)
+	if len(aside) > 0 {
+		p.Body = append(p.Body, Columns{body, aside})
+	} else {
+		p.Body = append(p.Body, body...)
+	}
 	if u := c.Actor.User; !account.NeedsLink(u) {
 		for _, inv := range s.DB.All("team_invitations", "email=? ORDER BY id", u.Str("email")) {
 			if team := s.DB.Find("teams", inv.Int("team_id")); team != nil && !c.Actor.Member(team.ID()) && !account.Expired(inv) {
@@ -122,7 +140,7 @@ func dashboardList(c *api.Ctx, name, extra string) dashboardSection {
 	for _, col := range []string{"name", "description", extra} {
 		sorts = append(sorts, Option{Value: col + "-asc", Label: headline(col) + " ↑"}, Option{Value: col + "-desc", Label: headline(col) + " ↓"})
 	}
-	views := []Option{{Value: "table", Label: "Table"}, {Value: "grid", Label: "Grid"}}
+	views := []Option{{Value: "table", Label: "List"}, {Value: "grid", Label: "Grid"}}
 	order, view := choice("sort", sorts), choice("view", views)
 	return dashboardSection{name: name, order: order, view: view, controls: Query{Fields: []any{
 		Field{Name: name + "_sort", Label: "Sort " + name, Type: "select", Options: sorts, Value: order},
@@ -152,22 +170,15 @@ func (l *dashboardSection) first(rows []*store.Row, extra func(*store.Row) strin
 	return rows[:min(8, len(rows))]
 }
 
-func (l dashboardSection) render(cards Cards, scene string, actions ...any) []any {
+func (l dashboardSection) section(title string, cards Cards, scene string, actions ...any) Section {
 	if len(cards.Items) == 0 {
-		return cards.withActions(scene, actions...)
+		return Section{Title: title, Body: cards.withActions(scene, actions...)}
 	}
-	var content any = cards
-	if l.view == "table" {
-		table := Table{Head: []string{"Name", "Description", ""}}
-		for _, item := range cards.Items {
-			table.Rows = append(table.Rows, Row{Cells: []any{Link{Label: item.Title, URL: item.URL}, item.Note, item.Badges}})
-		}
-		content = table
-	}
+	cards.Grid = l.view == "grid"
 	if l.more {
 		actions = append(actions, Button{Label: "All " + l.name, URL: "/" + l.name})
 	}
-	return append([]any{l.controls, content}, actions...)
+	return Section{Title: title, Tools: l.controls, Body: append([]any{cards}, actions...)}
 }
 
 func serverBadge(db *store.DB, r *store.Row) Badge {
@@ -220,8 +231,7 @@ func (s *Server) deploymentMenu(c *api.Ctx) any {
 	return menu
 }
 func (s *Server) dashboardDeployments(c *api.Ctx) []any {
-	head := []string{"Application", "Environment", "Server", "Status", "Started"}
-	running, recent := Table{Head: head}, Table{Head: head}
+	var running, recent Feed
 	for _, r := range s.deploymentRows(c, true) {
 		var name any = store.String(r[1])
 		if r[7] == nil {
@@ -242,13 +252,17 @@ func (s *Server) dashboardDeployments(c *api.Ctx) []any {
 		case "finished":
 			badge.Label = "Success"
 		}
-		target.Rows = append(target.Rows, Row{Cells: []any{name, r[8], r[2], badge, moment(store.ParseTime(store.String(r[9])))}})
+		note := badge.Label + " · " + store.String(r[8])
+		if server := store.String(r[2]); server != "" {
+			note += " · " + server
+		}
+		*target = append(*target, Happened{badge, name, note, ago(store.ParseTime(store.String(r[9])))})
 	}
 	var sections []any
-	if len(running.Rows) > 0 {
+	if len(running) > 0 {
 		sections = append(sections, Section{Title: "Running or queued right now", Body: []any{running}})
 	}
-	if len(recent.Rows) > 0 {
+	if len(recent) > 0 {
 		sections = append(sections, Section{Title: "Recent deployments", Body: []any{recent}})
 	}
 	return sections
@@ -256,13 +270,12 @@ func (s *Server) dashboardDeployments(c *api.Ctx) []any {
 
 // ---- projects
 
-func (s *Server) projectCards(c *api.Ctx, list *dashboardSection) Cards {
+func (s *Server) projectCards(c *api.Ctx, list *dashboardSection, all map[int64][]running) Cards {
 	cards := Cards{Empty: "No projects yet."}
-	counts := map[int64]int64{}
-	for _, t := range access.ResourceTables {
-		for _, r := range s.DB.Rows("SELECT e.project_id, count(*) FROM " + t + " x JOIN environments e ON e.id = x.environment_id WHERE x.deleted_at IS NULL GROUP BY 1") {
-			counts[store.ToInt(r[0])] += store.ToInt(r[1])
-		}
+	inside := map[int64][]running{}
+	for _, r := range s.DB.Rows("SELECT e.project_id,e.id FROM environments e JOIN projects p ON p.id=e.project_id WHERE p.team_id=? ORDER BY e.id", c.Team) {
+		id := store.ToInt(r[0])
+		inside[id] = append(inside[id], all[store.ToInt(r[1])]...)
 	}
 	projects := s.visible(c, "projects", "team_id = ? ORDER BY name COLLATE NOCASE", c.Team)
 	if list != nil {
@@ -270,7 +283,7 @@ func (s *Server) projectCards(c *api.Ctx, list *dashboardSection) Cards {
 			if !c.Actor.WholeTeam(c.Team) {
 				return ""
 			}
-			return fmt.Sprintf("%020d", counts[p.ID()])
+			return fmt.Sprintf("%020d", len(inside[p.ID()]))
 		})
 	}
 	for _, p := range projects {
@@ -281,16 +294,18 @@ func (s *Server) projectCards(c *api.Ctx, list *dashboardSection) Cards {
 			url += "/environment/" + envs[0].UUID()
 		}
 		note := p.Str("description")
-		if n := counts[p.ID()]; n > 0 && c.Actor.WholeTeam(c.Team) {
-			note = strings.TrimPrefix(note+" · "+plural(n, "resource"), " · ")
+		if n := len(inside[p.ID()]); n > 0 && c.Actor.WholeTeam(c.Team) {
+			note = strings.TrimPrefix(note+" · "+plural(int64(n), "resource"), " · ")
+		} else if n == 0 && note == "" && c.Actor.WholeTeam(c.Team) {
+			note = "Empty"
 		}
-		card := Card{Image: pictureURL(c, p), Title: p.Str("name"), Name: "Open " + p.Str("name"), URL: url, Note: note}
+		card := Card{Logo: icon("folder"), Marks: marks(inside[p.ID()]), Image: pictureURL(c, p), Title: p.Str("name"), Name: "Open " + p.Str("name"), URL: url, Note: note}
 		if len(envs) > 0 && c.Actor.DenyCreate("applications", c.Team, envs[0]) == "" {
 			target := url
 			if len(envs) == 1 {
 				target += "/new"
 			}
-			card.Badges = []any{Button{Label: "Add resource", Name: "Add resource to " + p.Str("name"), URL: target}}
+			card.Badges = []any{Button{Label: "Add resource", Kind: "plain", Name: "Add resource to " + p.Str("name"), URL: target}}
 		}
 		cards.Items = append(cards.Items, card)
 	}
@@ -314,7 +329,7 @@ func (s *Server) newProject(c *api.Ctx) any {
 }
 
 func (s *Server) projectsPage(c *api.Ctx) *Page {
-	cards := s.projectCards(c, nil)
+	cards := s.projectCards(c, nil, s.resourcesOf(c))
 	page := &Page{Title: "Projects", Live: true, Actions: []any{Button{Label: "Canvas", URL: "/projects/canvas"}}}
 	page.cards(cards, "raft", s.newProject(c))
 	return page
@@ -456,20 +471,26 @@ func (s *Server) environmentPage(c *api.Ctx) *Page {
 	p, e := s.environment(c)
 	c.Authorize("view", e)
 	page := &Page{Title: e.Str("name"), Heading: p.Str("name") + " / " + e.Str("name"), Note: Text(e.Str("description")), Crumbs: projectCrumbs(p, e), Live: true}
-	groups := map[string]*Table{}
+	groups := map[string][]Row{}
 	for _, t := range access.ResourceTables {
 		for _, r := range s.visible(c, t, "environment_id = ? ORDER BY name COLLATE NOCASE", e.ID()) {
-			g := kinds[t][1]
-			if groups[g] == nil {
-				groups[g] = &Table{Head: []string{"Name", "Status", "Address", "Server"}}
+			url := resourceURL(p, e, r)
+			var logs any
+			if c.Actor.Allow("viewSensitive", r) {
+				logs = Button{Label: "Logs", Kind: "plain", Name: "Logs of " + r.Str("name"), URL: url + "/logs"}
 			}
-			groups[g].Rows = append(groups[g].Rows, Row{Cells: []any{[]any{resourceLogo(r), Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}}, marked(c, r, s.resourceBadge(r), resourceURL(p, e, r)), addresses(s.DB, r), serverName(s.DB, r)}})
+			g := kinds[t][1]
+			groups[g] = append(groups[g], Row{Cells: []any{[]any{resourceLogo(r), Link{Label: r.Str("name"), URL: url}}, marked(c, r, s.resourceBadge(r), url), addresses(s.DB, r), serverName(s.DB, r), logs}})
 		}
 	}
+	list := Table{Head: []string{"Name", "Status", "Address", "Server", ""}}
 	for _, g := range []string{"Applications", "Databases", "Services"} {
-		if groups[g] != nil {
-			page.Body = append(page.Body, Section{Title: g, Body: []any{*groups[g]}})
+		if len(groups[g]) > 0 {
+			list.Rows = append(append(list.Rows, Row{Group: g}), groups[g]...)
 		}
+	}
+	if len(list.Rows) > 0 {
+		page.Body = append(page.Body, list)
 	}
 	var add any
 	if c.Actor.Allow("update", e) {
@@ -522,11 +543,8 @@ func addresses(db *store.DB, r *store.Row) any {
 		return "Port " + r.Str("public_port")
 	}
 	var out []any
-	for i, d := range list {
-		if i > 0 {
-			out = append(out, HTML("<br>"))
-		}
-		out = append(out, Link{Label: d, URL: d})
+	for _, d := range list {
+		out = append(out, Site{d})
 	}
 	return out
 }
@@ -696,7 +714,7 @@ func starButton(x *place) Button {
 	if x.DB.Exists("stars", starScope, x.Actor.User.ID(), app.Class(x.Row.T.Name), x.Row.ID()) {
 		label = "Unstar"
 	}
-	return Button{Label: label, Action: "POST /ui/star/" + x.Kind + "/" + x.Row.UUID()}
+	return Button{Label: label, Title: label, Kind: "icon", Action: "POST /ui/star/" + x.Kind + "/" + x.Row.UUID()}
 }
 
 func (s *Server) toggleStar(c *api.Ctx) (int, any) {

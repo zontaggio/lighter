@@ -13,6 +13,9 @@ docs/decisions.md explains why.
 
 internal/web/assets/xterm.js and xterm.css are xterm.js, with its MIT license in the files.
 
+internal/web/assets/icons.svg has icons of Lucide (https://lucide.dev), ISC License, some of them from Feather, MIT License:
+internal/web/LICENSE-icons.
+
 The simplified country outlines and label positions in world.json come from Natural Earth,
 1:110m Admin 0 Countries, public domain (https://www.naturalearthdata.com/about/terms-of-use/).
 

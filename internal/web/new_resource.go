@@ -2,13 +2,9 @@ package web
 
 import (
 	"cmp"
-	"maps"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/zontaggio/jangada/internal/api"
 	"github.com/zontaggio/jangada/internal/app"
@@ -69,81 +65,28 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 	}
 	kinds := resourceKinds(c, e)
 	if kind == "" {
-		apps, databases := []any{}, []any{}
-		servers := targets(c)
-		choice := databaseChoice(c, p, e, servers)
-		for _, o := range kinds {
-			b := Button{Label: o.Label, Name: "Configure " + o.Label, Then: "?type=" + o.Value}
-			if slices.Contains(databaseNames, o.Label) {
-				b.Logo = tile("svgs/resources/"+mapDatabaseIcon(o.Value)+".svg", "")
-				databases = append(databases, b)
-				if choice != nil {
-					databases = append(databases, Button{Label: "Create " + o.Label + " on " + servers[0].Str("name"), Action: "POST /databases/" + o.Value, Body: choice, Then: environmentURL(p, e) + "/database/{uuid}"})
-				}
-			} else {
-				apps = append(apps, b)
-			}
-		}
-		page.Body = append(page.Body, Section{Title: "Applications", Body: apps}, Section{Title: "Databases", Body: databases})
-		categories := map[string]bool{}
-		t := Table{Search: "Search services", Empty: "No services found."}
-		var latest time.Time
-		for _, key := range service.Templates() {
-			_, item, _ := service.Lookup(key)
-			stamp, _ := time.Parse(time.RFC3339, item.LastUpdated)
-			if stamp.After(latest) {
-				latest = stamp
-			}
-			if item.Category != "" {
-				categories[item.Category] = true
-			}
-			if v := q.Get("category"); v != "" && item.Category != v {
-				continue
-			}
-			var updated any
-			if !stamp.IsZero() {
-				updated = HTML(`<span class="day">Updated ` + stamp.Local().Format("2006-01-02 15:04") + "</span>")
-			}
-			logo := tile(item.Logo, "")
-			if logo == "" {
-				logo = tile("svgs/default.webp", "")
-			}
-			var links []any
-			if website := templateSite(item.Documentation); website != "" {
-				links = append(links, Link{Label: "Website", URL: website}, Link{Label: "Documentation", URL: item.Documentation})
-			}
-			icon := ""
-			if key == "zammad" || key == "livekit" {
-				icon = asset(key + ".svg")
-				logo = ""
-			}
-			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Logo: logo, Image: icon, Label: headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan, updated, links}})
-		}
-		options := []Option{{Label: "All categories"}}
-		for _, name := range slices.Sorted(maps.Keys(categories)) {
-			options = append(options, Option{Value: name, Label: name})
-		}
-		if c.TemplatesURL != "" {
-			if info, err := os.Stat(filepath.Join(c.DataDir, "service-templates.json")); err == nil {
-				latest = info.ModTime()
-			}
-		}
-		var note Text
-		if !latest.IsZero() {
-			note = Text("Templates updated " + latest.Local().Format("Jan 2, 2006 15:04"))
-		}
-		page.Body = append(page.Body, Section{Title: "One-click Services", Note: note, Body: []any{Query{Fields: []any{Field{Name: "category", Label: "Category", Type: "select", Options: options, Value: q.Get("category")}}}, t}})
-		return page
+		return s.catalog(c, page, p, e, kinds)
 	}
 	key, item, ok := service.Lookup(q.Get("template"))
 	if kind == "service" && !ok || kind != "service" && !slices.ContainsFunc(kinds, func(o Option) bool { return o.Value == kind }) {
 		c.Fail(404, "Unknown resource type.")
+	}
+	page.Crumbs = append(page.Crumbs, Link{Label: "New resource", URL: environmentURL(p, e) + "/new"})
+	page.Logo = cmp.Or(kindLogo(kind), tile(item.Logo, ""), icon("layers"))
+	for _, o := range kinds {
+		if o.Value == kind {
+			page.Title = o.Label
+		}
+	}
+	if ok {
+		page.Title = headline(key)
 	}
 	choose := func(title, field string, rows []*store.Row) *store.Row {
 		if len(rows) == 1 && q.Get(field) == "" {
 			return rows[0]
 		}
 		page.Heading = title
+		var list Tiles
 		if len(rows) == 0 {
 			page.Body = []any{Alert{"warn", "No usable " + field + " found."}}
 		}
@@ -155,7 +98,14 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 			}
 			next := c.R.URL.Query()
 			next.Set(field, r.UUID())
-			page.Body = append(page.Body, Button{Label: r.Str("name"), Then: "?" + next.Encode()})
+			note := ""
+			if field == "server" {
+				note = r.Str("description")
+			}
+			list = append(list, Tile{Button: Button{Logo: iconOf(app.Headline(field) + "s"), Label: r.Str("name"), Then: "?" + next.Encode()}, Note: note})
+		}
+		if len(rows) > 0 {
+			page.Body = []any{list}
 		}
 		if q.Get(field) != "" {
 			c.Fail(404, app.Headline(field)+" not found.")
@@ -182,7 +132,6 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 		f.Extra["submission"] = store.NewID()
 		f.Then = base + "/service/{uuid}"
 		if kind == "service" {
-			f.Title = headline(key)
 			f.Note += " · " + item.Slogan
 			f.Extra["type"] = key
 		} else {
@@ -192,7 +141,6 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 		f.Action = "POST /databases/" + kind
 		f.Extra["submission"] = store.NewID()
 		f.Then = base + "/database/{uuid}"
-		f.Title = headline(kind)
 		if image := q.Get("database_image"); image != "" {
 			f.Fields = append(f.Fields, Field{Name: "image", Label: "Database image", Value: image, Required: true})
 		}

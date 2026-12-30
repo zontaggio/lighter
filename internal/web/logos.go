@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	_ "embed"
 	"fmt"
 	"html"
@@ -35,8 +36,21 @@ func tile(key, icon string) HTML {
 	return HTML(fmt.Sprintf(`<span class="resource-logo" aria-hidden="true" style="background-image:url(%s);background-position:-%dpx -%dpx">%s</span>`, asset("logos.webp"), i%20*24, i/20*24, img))
 }
 
+// resourceLogo is the picture of a resource: the icon of its own site when that can be read, over the logo of its kind.
 func resourceLogo(r *store.Row) HTML {
-	var key, icon string
+	var site string
+	if r.T.Name == "applications" && !r.Bool("is_http_basic_auth_enabled") {
+		d, _, _ := strings.Cut(r.Str("fqdn"), ",")
+		d = strings.TrimSpace(d)
+		state, _ := r.Map("domain_dns_statuses")[d].(body)
+		site = favicon(d, state)
+	}
+	return kindOf(r, site)
+}
+
+// kindOf is the logo of the kind of a resource. Alone it asks no other site, so a long list stays fast.
+func kindOf(r *store.Row, picture string) HTML {
+	var key string
 	switch r.T.Name {
 	case "services":
 		name := r.Str("service_type")
@@ -46,7 +60,7 @@ func resourceLogo(r *store.Row) HTML {
 			}
 		}
 		_, item, _ := service.Lookup(name)
-		return tile(item.Logo, "")
+		return cmp.Or(tile(item.Logo, ""), icon("layers"))
 	case "applications":
 		key = map[string]string{"dockerimage": "docker-image", "dockercompose": "docker-compose", "dockerfile": "dockerfile"}[r.Str("build_pack")]
 		if key == "" {
@@ -59,14 +73,8 @@ func resourceLogo(r *store.Row) HTML {
 				key = "public-repo"
 			}
 		}
-		if !r.Bool("is_http_basic_auth_enabled") {
-			d, _, _ := strings.Cut(r.Str("fqdn"), ",")
-			d = strings.TrimSpace(d)
-			state, _ := r.Map("domain_dns_statuses")[d].(body)
-			icon = favicon(d, state)
-		}
 	default:
 		key = map[string]string{"standalone_postgresqls": "postgres", "standalone_mysqls": "mysql", "standalone_mariadbs": "mariadb", "standalone_mongodbs": "mongodb", "standalone_redis": "redis", "standalone_keydbs": "keydb", "standalone_dragonflies": "dragonfly", "standalone_clickhouses": "clickhouse", "standalone_sqlites": "sqlite"}[r.T.Name]
 	}
-	return tile("svgs/resources/"+key+".svg", icon)
+	return tile("svgs/resources/"+key+".svg", picture)
 }

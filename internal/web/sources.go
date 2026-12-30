@@ -16,6 +16,12 @@ import (
 )
 
 var gitProviders = []string{"github", "gitlab", "gitea"}
+var gitNotes = map[string]string{
+	"github": "Your repositories, with a deploy and a preview for each push",
+	"gitlab": "GitLab.com or your own GitLab",
+	"gitea":  "Your own Gitea or Forgejo",
+}
+
 var gitNames = map[string]string{"github": "GitHub", "gitlab": "GitLab", "gitea": "Gitea", "bitbucket": "Bitbucket"}
 
 func publicWebhook(a *app.App) bool {
@@ -102,7 +108,8 @@ func sourceFields(c *api.Ctx, provider string, r *store.Row, manual bool) []any 
 func (s *Server) sourcesPage(c *api.Ctx) *Page {
 	wholeTeam(c)
 	p := &Page{Title: "Sources", Note: Text("Connect a Git provider to deploy private repositories.")}
-	cards := Cards{Empty: "No Git sources found."}
+	cards := Cards{}
+	var add Tiles
 	for _, provider := range gitProviders {
 		table := provider + "_apps"
 		for _, r := range c.DB.All(table, "(team_id=? OR is_system_wide=1) AND is_public=0 ORDER BY name", c.Team) {
@@ -119,14 +126,20 @@ func (s *Server) sourcesPage(c *api.Ctx) *Page {
 			continue
 		}
 		name := "Add " + gitNames[provider] + " App"
-		p.Actions = append(p.Actions, Button{Label: name, Opens: provider})
+		add = append(add, Tile{Button: Button{Label: name, Opens: provider, Logo: kindLogo("private-" + provider + "-app")}, Note: gitNotes[provider]})
 		dialog := Dialog{ID: provider, Title: name, Body: []any{Form{Action: "POST /ui/sources/" + provider, Fields: sourceFields(c, provider, c.DB.New(table), false), Submit: "Continue"}}}
 		if provider == "github" {
 			dialog.Body = append(dialog.Body, Form{Title: "Manual setup", Action: "POST /github-apps", Fields: sourceFields(c, provider, c.DB.New(table), true), Submit: "Add GitHub App", Then: "/source/github/{uuid}"})
 		}
 		p.Body = append(p.Body, dialog)
 	}
-	p.Body = append(p.Body, cards, Section{Title: "Bitbucket and other Git hosts", Note: Text("Use a deploy key or HTTPS credentials when creating an application. Configure push events under Webhooks."), Body: []any{Button{Label: "Private keys", URL: "/security/private-key"}}})
+	if len(cards.Items) > 0 {
+		p.Body = append(p.Body, cards)
+	} else if len(add) == 0 {
+		p.Body = append(p.Body, Text("No Git sources found."))
+	}
+	add = append(add, Tile{Button: Button{Label: "Bitbucket and other Git hosts", URL: "/security/private-key", Logo: icon("key-round")}, Note: "Private keys: use a deploy key or HTTPS credentials when creating an application, and configure push events under Webhooks"})
+	p.Body = append(p.Body, Section{Title: "Connect", Body: []any{add}})
 	return p
 }
 

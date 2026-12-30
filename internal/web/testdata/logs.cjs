@@ -15,13 +15,13 @@ function el(tag, props, ...children) {
 const log = el('pre', { dataset: { source: '/logs' }, scrollTop: 0, clientHeight: 440, scrollHeight: 10000 })
 const tools = el('div')
 let menu
-const save = el('button', { replaceWith(node) { menu = node } })
+const save = el('button', { lastChild: {}, replaceWith(node) { menu = node } })
 selectors.set('[data-logsave]', save)
 const search = el('input')
 selectors.set('input', search)
 selectors.set('[data-logfilter]', search)
 const context = {
-  URL, TextEncoder, el, location: { href: 'https://example.test/' },
+  URL, TextEncoder, el, icon: name => el('svg', { name }), location: { href: 'https://example.test/' },
   $: s => selectors.get(s) || el('button'),
   ResizeObserver: class { observe() {} }, requestAnimationFrame(fn) { frame = fn; return 1 },
   localStorage: { getItem: k => prefs.get(k), setItem: (k, v) => prefs.set(k, v) },
@@ -34,6 +34,7 @@ const [toggle, choices] = menu.children
 assert.equal(toggle.ariaExpanded, 'false')
 assert.ok(choices.hidden)
 assert.equal(choices.children[0], save)
+assert.equal(save.lastChild.textContent, 'Download visible logs')
 assert.equal(typeof save.onclick, 'function')
 assert.equal(choices.children[1].href, 'https://example.test/logs?download=1')
 add({ text: '<span> & &lt;literal&gt;' })
@@ -44,7 +45,7 @@ frame()
 const [level, view, count] = tools.children
 assert.equal(count.textContent, '50000 lines')
 assert.equal(level.value, '')
-assert.equal(view.textContent, 'Grid view')
+assert.equal(view.children.at(-1), 'Grid view')
 assert.ok(log.children.length < 50)
 assert.equal(log.children[0].style.height, '0px')
 assert.equal(log.children[1].children[0], 'info entry 0\n')
@@ -61,7 +62,7 @@ assert.ok(search.focused)
 view.onclick()
 frame()
 assert.equal(prefs.get('log-text'), false)
-assert.equal(view.textContent, 'Text view')
+assert.equal(view.children.at(-1), 'Text view')
 add({ text: 'error new line' })
 search.value = ''
 search.oninput()

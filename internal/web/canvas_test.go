@@ -135,11 +135,11 @@ func TestCanvasPreference(t *testing.T) {
 	pages := x.resources()
 	server := pages["server"]
 	env, _, _ := strings.Cut(pages["application"], "/application/")
-	root.sees("/servers?view=table", "<th scope=\"col\">Description")
-	root.sees("/servers", "<th scope=\"col\">Description")
+	root.sees("/servers?view=table", `<ul class="cards">`)
+	root.sees("/servers", `<ul class="cards">`)
 	root.sees("/servers?view=grid", "Grid")
-	if _, page := root.open("/servers"); strings.Contains(page, "<th scope=\"col\">Description") {
-		t.Fatal("table after grid")
+	if _, page := root.open("/servers"); !strings.Contains(page, `<ul class="cards grid">`) {
+		t.Fatal("list after grid")
 	}
 	for _, pair := range [][2]string{{env, env + "/canvas"}, {server + "/resources", server + "/canvas"}, {"/projects", "/projects/canvas"}, {"/servers", "/servers/canvas"}, {"/", "/dashboard/canvas"}, {"/tags", "/canvas/tags"}, {"/shared-variables/team", "/shared-variables/team/canvas"}} {
 		root.sees(pair[1], "List view", pair[0]+"?view=list")
