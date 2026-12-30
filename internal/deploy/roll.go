@@ -197,6 +197,11 @@ func (d *deployment) roll() {
 		if proxyLabelsChanged(d.call(d.server, cmd, true)) {
 			d.log("The proxy labels changed, so the old containers stop without waiting.", "stdout", "")
 		} else {
+			if d.drainHealth() {
+				for _, old := range names {
+					d.call(d.server, drainCommand(old), true)
+				}
+			}
 			d.log(fmt.Sprintf("Waiting %d seconds for the proxy to send traffic to the new container.", seconds), "stdout", "")
 			d.a.Remote.Sleep(time.Duration(seconds) * time.Second)
 		}
@@ -205,6 +210,30 @@ func (d *deployment) roll() {
 		d.stop(name)
 	}
 }
+
+// Traefik continues balancing between healthy replicas until Docker reports
+// the old one unhealthy. Let it finish serving while that event propagates.
+// /dev/shm is private to the container and is cleared on restart.
+const drainMarker = "/dev/shm/.jangada-draining"
+
+func (d *deployment) drainHealth() bool {
+	proxy := d.server.Map("proxy")
+	return d.pr == 0 && !d.swarm && d.r.Bool("health_check_enabled") && d.r.Blank("ports_mappings") && d.s.Int("rolling_update_drain_seconds") > 0 && proxy["type"] == "TRAEFIK" && proxy["status"] == "running"
+}
+
+func drainCommand(name string) string {
+	n := remote.Quote(name)
+	// Older containers may lack the drain check. A detached timer clears the
+	// marker if the worker is interrupted before stopping the container.
+	return `docker inspect --format '{{json .Config.Healthcheck.Test}}' ` + n + ` | grep -Fq '` + drainMarker + `' || exit 0
+docker exec -d ` + n + ` sh -c 'mkdir ` + drainMarker + ` || exit 1; sleep 420; rmdir ` + drainMarker + `' || exit 0
+i=0
+while [ "$i" -lt 90 ] && [ "$(docker inspect --format '{{.State.Health.Status}}' ` + n + `)" = healthy ]; do
+ sleep 1
+ i=$((i+1))
+done`
+}
+
 func (d *deployment) health() {
 	name := remote.Quote(d.container)
 	if waitHealthy(d.r, time.Now, d.a.Remote.Sleep, func() string {

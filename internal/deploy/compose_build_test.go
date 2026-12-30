@@ -9,6 +9,7 @@ import (
 	"jangada/internal/env"
 	"jangada/internal/remote"
 	"jangada/internal/store"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -384,5 +385,39 @@ func TestRailpackConfig(t *testing.T) {
 				t.Error(tc, calls)
 			}
 		}()
+	}
+}
+
+func TestTraefikDrain(t *testing.T) {
+	a, r := setup(t)
+	e := a.DB.Find("environments", r.Int("environment_id"))
+	d := deployment{a: a, project: a.DB.Find("projects", e.Int("project_id")), environment: e, container: "web", network: "coolify", uuid: r.UUID(), port: "80", server: a.DB.Find("servers", 0), r: r, s: a.DB.One("application_settings", "application_id=?", r.ID())}
+	d.server.Set("proxy", map[string]any{"type": "TRAEFIK", "status": "running"})
+	d.s.Set("rolling_update_drain_seconds", 5)
+	r.Set("health_check_enabled", true)
+	if !strings.Contains(d.generate(), drainMarker) {
+		t.Fatal("healthy old replica would still receive requests after stop")
+	}
+	// Docker inspect returns a JSON array for the health check and plain
+	// text for the status. Verify the marker is requested before polling.
+	for _, tc := range []struct{ test, want string }{
+		{`["CMD-SHELL","if [ -d /dev/shm/.jangada-draining ]; then exit 1; fi; wget -qO- http://127.0.0.1/"]`, "mark\ninspect\n"},
+		{`["CMD-SHELL","wget -qO- http://127.0.0.1/"]`, ""},
+	} {
+		script := `docker() {
+  case "$*" in
+    *Config.Healthcheck.Test*) echo '` + tc.test + `' ;;
+    exec*) echo mark ;;
+    *State.Health.Status*) echo inspect >&2; echo unhealthy ;;
+  esac
+}
+` + drainCommand("web")
+		if out, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil || string(out) != tc.want {
+			t.Fatal(string(out), err)
+		}
+	}
+	r.Set("ports_mappings", "8080:80")
+	if d.drainHealth() {
+		t.Fatal("port mappings prevent a rolling update")
 	}
 }

@@ -156,6 +156,9 @@ func (d *deployment) generate() string {
 		if r.Str("health_check_type") == "cmd" {
 			cmd = r.Str("health_check_command")
 		}
+		if d.drainHealth() {
+			cmd = "if [ -d " + drainMarker + " ]; then exit 1; fi; " + cmd
+		}
 		svc.Set("healthcheck", doc.New("test", []string{"CMD-SHELL", cmd}, "interval", r.Str("health_check_interval")+"s", "timeout", r.Str("health_check_timeout")+"s", "retries", r.Int("health_check_retries"), "start_period", r.Str("health_check_start_period")+"s"))
 	}
 	if !d.s.Null("stop_grace_period") {
