@@ -28,6 +28,9 @@ func (s *Server) canvasPages() {
 			if source != "projects" && !whole(c) {
 				c.Fail(403, "Team-wide access required.")
 			}
+			if source == "shared-variables/team" {
+				return variableScope(c, "team").canvas(source)
+			}
 			return canvasPage(c, settingLabel(source), source)
 		})
 	}

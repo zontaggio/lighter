@@ -302,7 +302,8 @@ func sources(c *Ctx, scope string, owner *store.Row) []*store.Row {
 	if scope == "tag" {
 		return c.DB.All("tags", "team_id = ? ORDER BY name", c.Team)
 	}
-	return c.DB.All("shared_environment_variables", "team_id = ? AND type = ? AND "+scope+"_id = ? ORDER BY key", c.Team, scope, owner.ID())
+	rows := c.DB.All("shared_environment_variables", "team_id = ? AND type = ? AND "+scope+"_id = ? ORDER BY key", c.Team, scope, owner.ID())
+	return slices.DeleteFunc(rows, func(v *store.Row) bool { return ServerBuiltin(scope, v.Str("key")) })
 }
 func sourceKey(s *store.Row) (string, string) {
 	if s.T.Name == "tags" {
@@ -334,7 +335,7 @@ func connectCanvas(c *Ctx, scope string, owner *store.Row, index map[string]*sto
 	}
 	target := index[dst]
 	tag := scope == "tag"
-	if remove && (target == nil || key == "") {
+	if remove && (target == nil || key == "" || ServerBuiltin(scope, key)) {
 		c.Fail(404, "Link not found.")
 	}
 	errs := valid.Errors{}
@@ -581,7 +582,7 @@ func canvasPayload(c *Ctx, section, scope string, edit bool, project, environmen
 				byKey := map[string]card{}
 				for _, v := range c.DB.All("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND is_preview = 0", app.Class(r.T.Name), r.ID()) {
 					for _, ref := range env.Refs(v.Str("value")) {
-						if ref.Type != scope {
+						if ref.Type != scope || ServerBuiltin(scope, ref.Key) {
 							continue
 						}
 						id := ids[ref.Key]

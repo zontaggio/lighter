@@ -1466,3 +1466,50 @@ func TestOnboardingKeyAccess(t *testing.T) {
 	host := owner.must("POST", "/servers", data)
 	owner.sees("/onboarding?server="+host["uuid"].(string), "Validate server")
 }
+
+func TestCloudFormTeam(t *testing.T) {
+	x := start(t)
+	x.root()
+	d := x.app.DB
+	u := x.user("operator@example.test")
+	own := d.One("team_user", "user_id=?", u.ID()).Int("team_id")
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'admin')", u.ID())
+	b := x.login(u.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": own})
+	script := d.Create("cloud_init_scripts", body{"team_id": 0, "name": "private", "script": "#!/bin/sh\necho private-marker"})
+	calls := 0
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		calls++
+		if r.Header.Get("Authorization") != "Bearer admin-secret" {
+			t.Error("wrong provider credential")
+		}
+		return 200, "[]"
+	})
+	request := func(path string) int {
+		req, _ := http.NewRequest("GET", b.url+path, nil)
+		req.Header.Set("X-Page-Team", "0")
+		req.Header.Set("X-Requested-With", "Jangada")
+		res, err := b.http.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	for provider := range providerFields {
+		d.Exec("UPDATE team_user SET role='admin' WHERE team_id=0 AND user_id=?", u.ID())
+		token := d.Create("cloud_provider_tokens", body{"name": "sensitive", "provider": provider, "token": "admin-secret", "team_id": 0})
+		path := "/servers/new/" + provider + "?token=" + token.UUID() + "&load=1"
+		before := calls
+		if request(path) != 200 || calls == before || d.Find("users", u.ID()).Int("current_team_id") != own {
+			t.Error(provider, "team context")
+		}
+		d.Exec("UPDATE team_user SET role='member' WHERE team_id=0 AND user_id=?", u.ID())
+		before = calls
+		for _, p := range []string{path, "/api/v1/cloud-tokens", "/api/v1/cloud-init-scripts", "/api/v1/cloud-init-scripts/" + script.UUID()} {
+			if status := request(p); status != 403 && status != 404 || calls != before {
+				t.Error(provider, p, status)
+			}
+		}
+	}
+}

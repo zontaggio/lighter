@@ -1306,3 +1306,23 @@ func TestPrivateWatchPaths(t *testing.T) {
 		t.Error("watch paths shown for inline Dockerfile")
 	}
 }
+
+func TestTemplateHints(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://github.com/louislam/uptime-kuma?tab=readme":         "https://github.com/louislam/uptime-kuma",
+		"https://www.github.com/Smaug6739/Alexandrie/tree/main/docs": "https://www.github.com/Smaug6739/Alexandrie",
+		"https://hub.docker.com/r/linuxserver/radarr?utm_source=old": "https://hub.docker.com/r/linuxserver/radarr",
+		"https://n8n.io/docs": "https://n8n.io", "not a url": "", "javascript:alert(1)": ""} {
+		if got := templateSite(raw); got != want {
+			t.Error(raw, got)
+		}
+	}
+	x := start(t)
+	page := strings.Split(x.resources()["service"], "/service/")[0] + "/new"
+	x.root().sees(page, "Templates updated", "Documentation", "Website", string(tile("svgs/default.webp", "")), "template=deno-kv")
+	for _, k := range databaseNames {
+		if tile("svgs/resources/"+mapDatabaseIcon(strings.ToLower(k))+".svg", "") == "" {
+			t.Fatal(k)
+		}
+	}
+}

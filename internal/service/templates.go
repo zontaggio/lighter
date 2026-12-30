@@ -59,7 +59,7 @@ func Templates() []string {
 	return names
 }
 func Lookup(name string) (string, Template, bool) {
-	if name == "denoKV" {
+	if _, exists := catalog()[name]; !exists && name == "denoKV" {
 		name = "deno-kv"
 	}
 	t, ok := catalog()[name]

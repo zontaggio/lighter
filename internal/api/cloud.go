@@ -103,6 +103,7 @@ func cloudTokens(c *Ctx) (int, any) {
 	case "PATCH":
 		c.Authorize("update", t)
 		c.DB.Update(t, values)
+		c.Audit("api.cloud_token.updated", map[string]any{"team_id": c.Team, "cloud_token_uuid": t.UUID(), "provider": t.Str("provider")})
 		return 200, map[string]any{"uuid": t.UUID()}
 	case "DELETE":
 		c.Authorize("delete", t)
@@ -110,6 +111,7 @@ func cloudTokens(c *Ctx) (int, any) {
 			c.Fail(400, "Cannot delete token that is used by servers, or by a server delete that is still running. Try again when the delete is done.")
 		}
 		c.DB.Delete(t)
+		c.Audit("api.cloud_token.deleted", map[string]any{"team_id": c.Team, "cloud_token_uuid": t.UUID(), "provider": t.Str("provider")})
 		return 200, msg("Cloud provider token deleted.")
 	case "POST":
 		c.Authorize("view", t)

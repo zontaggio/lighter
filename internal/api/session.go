@@ -2,6 +2,8 @@ package api
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"jangada/internal/app"
@@ -32,6 +34,14 @@ func (s *Server) SignIn(c *Ctx) {
 		s.Sessions.Save(x)
 	}
 	c.setTeam(x.Team)
+	// A refresh belongs to the open tab. Recheck membership without changing the session.
+	if raw := c.R.Header.Get("X-Page-Team"); raw != "" && c.R.Method == "GET" && (strings.HasPrefix(c.R.URL.Path, "/shared-variables/") || strings.HasPrefix(c.R.URL.Path, "/servers/new/") || strings.HasPrefix(c.R.URL.Path, "/security/") || strings.HasSuffix(c.R.URL.Path, "/analytics") || strings.HasSuffix(c.R.URL.Path, "/connections") || strings.HasPrefix(c.R.URL.Path, "/api/v1/cloud-init-scripts") || strings.HasPrefix(c.R.URL.Path, "/api/v1/cloud-tokens")) {
+		team, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || !c.Actor.Member(team) {
+			c.Fail(403, "You no longer have access to this team.")
+		}
+		c.setTeam(team)
+	}
 }
 
 func (c *Ctx) setTeam(team int64) {

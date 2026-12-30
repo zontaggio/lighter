@@ -67,7 +67,7 @@ func (s *Server) variablePages() {
 		if kind != "team" {
 			s.page(path+"/canvas", func(c *api.Ctx) *Page {
 				v := variableScope(c, kind)
-				return canvasPage(c, v.owner.Str("name")+" shared variables", "shared-variables/"+kind+"/"+v.owner.UUID())
+				return v.canvas("shared-variables/" + kind + "/" + v.owner.UUID())
 			})
 		}
 		s.page(path, func(c *api.Ctx) *Page {
@@ -93,6 +93,14 @@ func (s *Server) variablePages() {
 	s.api.UI("POST /variables/{kind}/{uuid}/compose-default", api.Ready, applyComposeDefault)
 	s.api.UI("POST /variables/{kind}/{uuid}/compose-value", api.Ready, copyAssignment)
 	s.api.UI("POST /variables/{kind}/{uuid}", api.Ready, saveDeveloperView)
+}
+
+func (v variableSet) canvas(source string) *Page {
+	p := canvasPage(v.Ctx, v.owner.Str("name")+" shared variables", source)
+	if v.write {
+		p.Actions = append(p.Actions, Button{Label: "Add variable", Opens: "add-shared"}, Dialog{ID: "add-shared", Title: "New Variable", Body: []any{Form{Action: "POST " + v.endpoint, Fields: []any{Field{Name: "key", Label: "Key", Required: true}, Field{Name: "value", Label: "Value", Type: "password"}}}}})
+	}
+	return p
 }
 
 func sharedTabs(c *api.Ctx) []Link {
@@ -363,7 +371,7 @@ func (v variableSet) panel(preview bool, rows []*store.Row) Section {
 	developer := shared || q.Get("developer") == "1"
 	if developer && v.read && v.write {
 		for _, r := range v.rows(v.DB, preview) {
-			if !shared && protectedKey(r.Str("key")) {
+			if api.ServerBuiltin(v.kind, r.Str("key")) || !shared && protectedKey(r.Str("key")) {
 				continue
 			}
 			if fallback := defaults[r.Str("key")]; fallback != "" && !r.Bool("is_shown_once") && r.Str("value") == "" {
@@ -376,7 +384,7 @@ func (v variableSet) panel(preview bool, rows []*store.Row) Section {
 		editing := shared || v.R.URL.Query().Get("edit") == r.UUID() || r.Bool("is_shown_once")
 		key := r.Str("key")
 		cells := []any{key}
-		managed := !shared && protectedKey(key)
+		managed := api.ServerBuiltin(v.kind, key) || !shared && protectedKey(key)
 		if managed {
 			cells = append(cells, Badge{"Managed", ""})
 		}
@@ -388,6 +396,8 @@ func (v variableSet) panel(preview bool, rows []*store.Row) Section {
 			val = "Locked"
 		} else if !editing && v.read && r.Bool("is_required") && r.Blank("value") {
 			cells = append(cells, Badge{"Required", "bad"})
+		} else if api.ServerBuiltin(v.kind, key) {
+			val = r.Str("value")
 		} else if v.read && editing {
 			val = Field{Label: key, Type: "password", Value: r.Get("value"), ReadOnly: true}
 			if !shared {
@@ -616,7 +626,7 @@ func saveDeveloperView(c *api.Ctx) (int, any) {
 			key := text(data["key"])
 			copies := existing[key]
 			delete(existing, key)
-			if !shared && protectedKey(key) || data["value"] == locked || data["value"] == multi || data["value"] == cannotShow {
+			if api.ServerBuiltin(v.kind, key) || !shared && protectedKey(key) || data["value"] == locked || data["value"] == multi || data["value"] == cannotShow {
 				continue
 			}
 			if !shared {
@@ -637,7 +647,7 @@ func saveDeveloperView(c *api.Ctx) (int, any) {
 		if c.Bool("delete_missing", false) {
 			_, used := composeVariables(v.owner)
 			for key, copies := range existing {
-				if !shared && protectedKey(key) {
+				if api.ServerBuiltin(v.kind, key) || !shared && protectedKey(key) {
 					continue
 				}
 				for _, r := range copies {
@@ -849,6 +859,7 @@ func variableFilter(name, label, value, options string) Field {
 
 func (s *Server) sharedUsage(c *api.Ctx) Table {
 	out := Table{Head: []string{"Variable", "Scope", "Used by"}, Search: "Search variables"}
+	counts := map[string]int{}
 	used := map[int64]int{}
 	missing := 0
 	for _, table := range access.ResourceTables {
@@ -876,12 +887,21 @@ func (s *Server) sharedUsage(c *api.Ctx) Table {
 		if owner == nil || !c.Actor.Allow("viewSharedVariables", owner) {
 			continue
 		}
+		if api.ServerBuiltin(kind, v.Str("key")) {
+			continue
+		}
+		counts[kind]++
 		n := used[v.ID()]
 		label := fmt.Sprintf("%d resources", n)
 		if n == 1 {
 			label = "1 resource"
 		}
 		out.Rows = append(out.Rows, Row{Cells: []any{kind + "." + v.Str("key"), owner.Str("name"), label}})
+	}
+	for _, kind := range []string{"team", "project", "environment", "server"} {
+		if counts[kind] > 0 {
+			out.Rows = append(out.Rows, Row{Cells: []any{headline(kind), "Variables", counts[kind]}})
+		}
 	}
 	if missing > 0 {
 		out.Rows = append(out.Rows, Row{Cells: []any{fmt.Sprintf("%d missing references", missing), "", ""}})

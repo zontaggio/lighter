@@ -264,7 +264,7 @@ func (a *App) serverHooks() {
 	})
 	on(db, "servers", store.Updated, func(d *store.DB, r *store.Row) {
 		if r.Dirty("ip") || r.Dirty("port") {
-			d.Exec("UPDATE server_settings SET ssh_host_key = NULL WHERE server_id = ?", r.ID())
+			d.Exec("UPDATE server_settings SET ssh_host_key = NULL,ssh_host_key_pending=NULL,ssh_host_key_source=NULL,ssh_host_key_trusted_at=NULL WHERE server_id = ?", r.ID())
 		}
 		if r.Dirty("ip") || r.Dirty("port") || r.Dirty("user") || r.Dirty("private_key_id") {
 			d.AfterCommit(func() { a.DropConnection(r.ID()) })
@@ -290,7 +290,7 @@ func (a *App) serverHooks() {
 	})
 	on(db, "server_settings", store.Updated, func(d *store.DB, r *store.Row) {
 		if r.Dirty("is_cloudflare_tunnel") && !r.Dirty("ssh_host_key") {
-			d.Exec("UPDATE server_settings SET ssh_host_key = NULL WHERE id = ?", r.ID())
+			d.Exec("UPDATE server_settings SET ssh_host_key = NULL,ssh_host_key_pending=NULL,ssh_host_key_source=NULL,ssh_host_key_trusted_at=NULL WHERE id = ?", r.ID())
 			d.AfterCommit(func() { a.DropConnection(r.Int("server_id")) })
 		}
 	})
@@ -548,6 +548,15 @@ func (a *App) applicationHooks() {
 		if r.Dirty("fqdn") {
 			had := store.String(r.Original("fqdn")) != ""
 			normalizeDomains(r)
+			if statuses := r.Map("domain_dns_statuses"); len(statuses) > 0 {
+				keep := map[string]any{}
+				for _, key := range valid.DomainList(r.Str("fqdn")) {
+					if state, ok := statuses[key]; ok {
+						keep[key] = state
+					}
+				}
+				r.Set("domain_dns_statuses", keep)
+			}
 			if !r.Blank("fqdn") {
 				r.Set("is_domain_removed", false)
 			} else if had {

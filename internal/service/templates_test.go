@@ -329,3 +329,15 @@ func TestSupabaseTemplate(t *testing.T) {
 		}
 	}
 }
+
+func TestTemplateSpelling(t *testing.T) {
+	m, err := decodeBundle([]byte(`{"denoKV":{"slogan":"test","template_last_updated_at":"2026-05-31T12:34:00Z"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer downloaded.Store(nil)
+	downloaded.Store(&m)
+	if name, item, ok := Lookup("denoKV"); !ok || name != "denoKV" || item.LastUpdated != "2026-05-31T12:34:00Z" {
+		t.Fatal(name, item)
+	}
+}

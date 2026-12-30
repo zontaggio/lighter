@@ -1,16 +1,17 @@
 package web
 
 import (
-	"jangada/internal/dns"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/compose"
 	"jangada/internal/database"
+	"jangada/internal/dns"
 	"jangada/internal/doc"
 	"jangada/internal/resource"
 	"jangada/internal/service"
@@ -22,12 +23,21 @@ func (s *Server) servicePages() {
 	s.page("/project/{project}/environment/{environment}/service/{uuid}/{legacy...}", func(c *api.Ctx) *Page {
 		x := s.placeOf(c, "service")
 		id, sub, _ := strings.Cut(x.Param("legacy"), "/")
+		if id == "import-backup" && sub == "" {
+			goTo(x.URL + "/volume-backups")
+		}
 		if id == "import-backup" {
 			id, sub = sub, "backups"
 		}
 		for _, part := range service.Parts(x.DB, x.Row) {
 			if part.UUID() != id {
 				continue
+			}
+			if tail, ok := strings.CutPrefix(sub, "backups/"); ok && part.T.Name == "service_databases" {
+				schedule, view, _ := strings.Cut(tail, "/")
+				if slices.Contains([]string{"", "executions", "danger"}, view) && x.DB.Exists("scheduled_database_backups", "team_id=? AND database_type=? AND database_id=? AND uuid=?", x.Team, app.Class(part.T.Name), part.ID(), schedule) {
+					goTo(x.URL + "/database-backups")
+				}
 			}
 			switch sub {
 			case "", "advanced":
@@ -140,7 +150,20 @@ func (s *Server) serviceDomains(x *place) []any {
 	m, _ := doc.ParseMap(x.Row.Str("docker_compose_raw"))
 	for _, p := range s.DB.All("service_applications", "service_id=?", x.Row.ID()) {
 		auth := service.HasProxyBasicAuth(x.Row, p)
-		for _, d := range valid.DomainList(p.Str("fqdn")) {
+		port := compose.ServicePort(m.Map("services").Map(p.Str("name")), x.Row.Str("service_type"))
+		id := "domains-" + p.UUID()
+		list := valid.DomainList(p.Str("fqdn"))
+		status := func(d string) body { state, _ := p.Map("domain_dns_statuses")[d].(body); return state }
+		slices.SortStableFunc(list, func(a, b string) int {
+			bad := func(d string) int {
+				if status(d)["status"] == "failed" || status(d)["status"] == "mismatch" {
+					return -1
+				}
+				return 0
+			}
+			return bad(a) - bad(b)
+		})
+		for _, d := range list {
 			link := ServiceDomain{URL: d}
 			if !auth {
 				state, _ := p.Map("domain_dns_statuses")[d].(body)
@@ -148,13 +171,33 @@ func (s *Server) serviceDomains(x *place) []any {
 					link.Icon = favicon(d, state)
 				}
 			}
-			out = append(out, link)
+			state := status(d)
+			label := text(state["status"])
+			if label == "" {
+				label = "Unchecked"
+			}
+			if label == "checking" {
+				out = append(out, HTML(`<span data-poll="3"></span>`))
+			}
+			if label != "ok" && state["message"] != nil {
+				label += " " + text(state["message"])
+			}
+			internal := port
+			if v := p.Map("domain_port_overrides")[d]; v != nil {
+				internal = text(v)
+			}
+			if internal != "" {
+				label += " · Internal port " + internal
+			}
+			out = append(out, link, Text(label))
+			if x.can("update") {
+				out = append(out, Button{Label: "Settings", Opens: id}, Button{Label: "Check DNS", Action: "POST /ui/dns/service/" + x.Row.UUID() + "/check", Body: body{"hostname": valid.SplitURL(d).Host}})
+			}
 		}
 		if !x.can("update") {
 			out = append(out, Section{Title: p.Str("name"), Note: Text(p.Str("fqdn"))})
 			continue
 		}
-		port := compose.ServicePort(m.Map("services").Map(p.Str("name")), x.Row.Str("service_type"))
 		help := "Separate URLs with commas."
 		if port != "" {
 			help += " Required port: " + port
@@ -166,18 +209,27 @@ func (s *Server) serviceDomains(x *place) []any {
 		for _, d := range valid.DomainList(p.Str("fqdn")) {
 			domains = append(domains, Option{Label: d, Value: d})
 		}
-		out = append(out, Form{Title: p.Str("name"), Action: "PATCH " + partPath(x, p), Submit: "Save domains", Fields: []any{
+		form := Form{Title: p.Str("name"), Action: "PATCH " + partPath(x, p), Submit: "Save domains", Fields: []any{
 			Field{Name: "url", Label: "Domains", Help: help, Value: service.URL(p)},
 			Field{Name: "force_domain_override", Label: "Allow conflicting domains", Type: "check"}, Field{Name: "override_port", Label: "Allow a different port", Type: "check"}, Field{Name: "redirect", Label: "Redirect", Type: "select", Value: p.Str("redirect"), Options: []Option{{Label: "Both", Value: "both"}, {Label: "www", Value: "www"}, {Label: "Non-www", Value: "non-www"}}},
 			Field{Name: "noindex_domains", Label: "Prevent indexing", Type: "many", Options: domains, Value: p.List("noindex_domains")},
-		}})
+		}}
+		if strings.Contains(p.Str("fqdn"), "https://") {
+			for _, key := range []string{"is_force_https_enabled", "is_permanent_redirect_enabled"} {
+				form.Fields = append(form.Fields, Field{Name: key, Type: "check", Value: p.Bool(key)})
+			}
+		}
+		out = append(out, Button{Label: "Edit domains for " + p.Str("name"), Opens: id}, Dialog{ID: id, Title: p.Str("name"), Body: []any{form}})
 		if domain := generated(x, ""); domain != "" {
 			u := valid.SplitURL(domain)
 			if port != "" {
 				u.Port = port
 			}
 			value := strings.TrimLeft(text(service.URL(p))+","+u.String(), ",")
-			out = append(out, Button{Label: "Generate Domain for " + p.Str("name"), Action: "PATCH " + partPath(x, p), Body: body{"url": value}})
+			form.All = true
+			form.Fields = slices.Clone(form.Fields)
+			form.Fields[0] = Field{Name: "url", Label: "Domains", Value: value, Help: help}
+			out = append(out, Button{Label: "Generate Domain for " + p.Str("name"), Opens: id + "-new"}, Dialog{ID: id + "-new", Title: "Generate domain", Body: []any{form}})
 		}
 	}
 	if len(out) == 0 {

@@ -159,6 +159,17 @@ func (p *parser) declarations() {
 	optional := map[string]bool{}
 	seen := map[string]bool{}
 	ports := map[string]bool{}
+	owners := map[string]string{}
+	if p.service && !p.legacy {
+		for _, n := range p.services.Keys() {
+			entries := assignments(p.services.Map(n))
+			for _, k := range entries.Keys() {
+				if m := domainKey.FindStringSubmatch(k); m != nil && keyName(n) == m[2] {
+					owners[m[2]+":"+m[3]+":"+entries.Str(k)] = n
+				}
+			}
+		}
+	}
 	for _, n := range p.services.Keys() {
 		entries := assignments(p.services.Map(n))
 		for _, k := range entries.Keys() {
@@ -170,7 +181,7 @@ func (p *parser) declarations() {
 				key, port := m[2], m[3]
 				ports[k] = true
 				id := key + ":" + port + ":" + value
-				if seen[id] || p.pr != 0 {
+				if seen[id] || p.pr != 0 || owners[id] != "" && owners[id] != n {
 					continue
 				}
 				seen[id] = true

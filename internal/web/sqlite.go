@@ -1,6 +1,8 @@
 package web
 
 import (
+	"strings"
+
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/database"
@@ -18,6 +20,9 @@ func (s *Server) sqliteConnections(x *place) []any {
 	linked := Table{Head: []string{"Application", "Mount path", ""}, Empty: "No linked applications."}
 	for _, a := range s.visible(x.Ctx, "applications", "1=1 ORDER BY name") {
 		server := app.ServerOf(x.DB, a)
+		if team, ok := x.TeamOf(x.DB, a); !ok || team != x.Team {
+			continue
+		}
 		if server == nil || server.ID() != app.ServerOf(x.DB, x.Row).ID() || !x.Actor.Allow("update", a) {
 			continue
 		}
@@ -35,6 +40,9 @@ func (s *Server) sqliteConnections(x *place) []any {
 			options = append(options, Option{Value: a.UUID(), Label: label})
 		}
 	}
+	for _, v := range x.DB.All(resource.Volumes, "standalone_sqlite_id=? AND resource_type=? AND NOT EXISTS (SELECT 1 FROM applications WHERE applications.id=local_persistent_volumes.resource_id AND applications.deleted_at IS NULL)", x.Row.ID(), app.Class("applications")) {
+		linked.Rows = append(linked.Rows, Row{Cells: []any{"Deleted application", v.Str("mount_path"), Button{Label: "Unlink", Action: "DELETE /ui" + x.API + "/connections/orphan-" + v.Str("id")}}})
+	}
 	return []any{linked, Form{Title: "Connect Application", Action: "POST /ui" + x.API + "/connections", Fields: []any{Field{Name: "application_uuid", Label: "Application", Type: "select", Options: options, Required: true}, Field{Name: "mount_path", Label: "Mount path", Value: "/var/lib/sqlite", Required: true}}, Submit: "Connect"}}
 }
 func sqliteConnection(c *api.Ctx) (int, any) {
@@ -49,6 +57,15 @@ func sqliteConnection(c *api.Ctx) (int, any) {
 			c.Fail(422, "The volume is chosen by the database.")
 		}
 		id = c.Str("application_uuid")
+	}
+	if orphan, ok := strings.CutPrefix(id, "orphan-"); ok && c.R.Method == "DELETE" {
+		v := c.DB.One(resource.Volumes, "id=? AND standalone_sqlite_id=? AND resource_type=?", orphan, db.ID(), app.Class("applications"))
+		if v == nil || c.DB.Find("applications", v.Int("resource_id")) != nil {
+			c.Fail(404, "Connection not found.")
+		}
+		c.DB.Delete(v)
+		c.Audit("ui.application.storage_deleted", body{"storage_id": v.ID(), "standalone_sqlite_uuid": db.UUID()})
+		return 200, body{"toast": "Connection removed."}
 	}
 	a := c.Application(id)
 	c.Authorize("update", a)

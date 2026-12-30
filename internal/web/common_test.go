@@ -672,3 +672,105 @@ func TestDeletedServiceTask(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedScopeAccess(t *testing.T) {
+	x := start(t)
+	x.resources()
+	b, d := x.root(), x.app.DB
+	p := d.One("projects", "name='sea'")
+	e := d.One("environments", "project_id=?", p.ID())
+	host := d.Find("servers", 0)
+	a := d.One("applications", "name='web'")
+	other := d.Create("projects", body{"team_id": 0, "name": "Different project"})
+	foreign := d.Create("applications", body{"environment_id": d.One("environments", "project_id=?", other.ID()).ID(), "name": "foreign-app", "build_pack": "dockerimage", "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "git_repository": "a/b", "git_branch": "main", "ports_exposes": "3000"})
+	d.Create("shared_environment_variables", body{"type": "project", "team_id": 0, "project_id": other.ID(), "key": "COLOR", "value": "secret-marker"})
+	d.Create("environment_variables", body{"resourceable_id": a.ID(), "resourceable_type": app.Class(a.T.Name), "key": "HOST", "value": "{{server.COOLIFY_SERVER_UUID}}"})
+	u := x.user("canvas-reader@example.org")
+	personal := d.One("team_user", "user_id=?", u.ID()).Int("team_id")
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	member := x.login(u.Str("email"), rootPassword)
+	member.must("POST", "/ui/team/switch", body{"team": 0})
+	for _, tc := range []struct{ scope, id, page, endpoint string }{
+		{"team", "current", "team", "/team/envs"},
+		{"project", p.UUID(), "project/" + p.UUID(), "/projects/" + p.UUID() + "/envs"},
+		{"environment", e.UUID(), "environments/project/" + p.UUID() + "/environment/" + e.UUID(), "/projects/" + p.UUID() + "/environments/" + e.UUID() + "/envs"},
+		{"server", host.UUID(), "server/" + host.UUID(), "/servers/" + host.UUID() + "/envs"},
+	} {
+		page := "/shared-variables/" + tc.page
+		graph := "/ui/canvas/shared-variables/" + tc.scope
+		if tc.scope != "team" {
+			graph += "/" + tc.id
+		}
+		graph += "/canvas"
+		b.sees(page+"/canvas", "Add variable", "New Variable")
+		b.redirects(page, page+"/canvas")
+		b.sees(page+"?view=list", "Developer View")
+		edit := "/ui/variables/" + tc.scope + "/" + tc.id
+		key := "COLOR_" + strings.ToUpper(tc.scope)
+		if tc.scope == "project" {
+			key = "COLOR"
+		}
+		for _, value := range []string{"first", "secret-marker"} {
+			b.must("POST", edit, body{"variables": key + "=" + value + " # updated comment\nCOOLIFY_SERVER_NAME=changed", "delete_missing": true})
+			if !d.Exists("shared_environment_variables", "type=? AND key=? AND comment=? AND value IS NOT NULL", tc.scope, key, "updated comment") {
+				t.Fatal(tc.scope)
+			}
+		}
+		row := d.One("shared_environment_variables", "type=? AND key=? AND comment=?", tc.scope, key, "updated comment")
+		if row.Str("value") != "secret-marker" {
+			t.Fatal(tc.scope)
+		}
+		if tc.scope == "server" {
+			b.sees(page, "COOLIFY_SERVER_UUID", "COOLIFY_SERVER_NAME", "Managed")
+			member.sees(page, "COOLIFY_SERVER_UUID", "COOLIFY_SERVER_NAME")
+			b.refused(422, "read-only", "POST", tc.endpoint, body{"key": "COOLIFY_SERVER_NAME", "value": "x"})
+			if d.One("shared_environment_variables", "type='server' AND key='COOLIFY_SERVER_NAME'").Str("value") != host.Str("name") {
+				t.Fatal("changed builtin")
+			}
+		}
+		input := body{"source": "variable:" + row.Str("id"), "target": a.UUID()}
+		if tc.scope == "project" {
+			b.refused(422, "target", "POST", graph+"/links", body{"source": input["source"], "target": foreign.UUID()})
+		}
+		member.refused(403, "", "POST", graph+"/links", input)
+		id := b.must("POST", graph+"/links", input)["id"].(string)
+		member.refused(403, "", "DELETE", graph+"/links/"+id, nil)
+		member.refused(403, "", "POST", edit, body{"variables": "OTHER=42"})
+		if _, html := member.open(page); strings.Contains(html, "secret-marker") {
+			t.Fatal("member secret")
+		}
+		payload := member.must("GET", graph, nil)
+		if len(payload["links"].([]any)) != 1 {
+			t.Fatal(tc.scope, payload["links"])
+		}
+		for _, item := range payload["nodes"].([]any) {
+			n := item.(body)
+			if n["value"] != nil || tc.scope == "server" && strings.HasPrefix(text(n["name"]), "COOLIFY_SERVER_") || tc.scope == "project" && n["id"] == foreign.UUID() {
+				t.Fatal(tc.scope, n)
+			}
+		}
+		member.must("POST", "/ui/team/switch", body{"team": personal})
+		req, _ := http.NewRequest("POST", member.url+"/api"+tc.endpoint, strings.NewReader(`{"key":"ADDED","value":"new"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Page-Team", "0")
+		req.Header.Set("X-Requested-With", "Jangada")
+		res, err := member.http.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 403 {
+			t.Fatal(tc.scope, res.StatusCode)
+		}
+		if tc.scope != "team" {
+			member.sees(page+"/canvas", "data-team=\"0\"")
+		} else {
+			member.must("POST", "/ui/team/switch", body{"team": 0})
+		}
+	}
+	d.Create("shared_environment_variables", body{"type": "team", "team_id": personal, "key": "OTHER_TEAM", "value": "secret-marker"})
+	_, html := b.open("/shared-variables")
+	if strings.Contains(html, "OTHER_TEAM") || strings.Contains(html, "secret-marker") || strings.Count(html, "project.COLOR<") != 2 || strings.Count(html, "1 resource<") != 4 || !strings.Contains(html, "0 resources") {
+		t.Fatal("overview", strings.Count(html, "project.COLOR<"), strings.Count(html, "1 resource<"))
+	}
+}

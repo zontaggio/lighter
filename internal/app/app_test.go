@@ -531,7 +531,7 @@ func TestHostKeyReset(t *testing.T) {
 	for _, field := range []string{"name", "user", "ip", "port", "is_cloudflare_tunnel"} {
 		dropped = false
 		st := SettingsOf(a.DB, s)
-		a.DB.Update(st, map[string]any{"ssh_host_key": "known"})
+		a.DB.Update(st, map[string]any{"ssh_host_key": "known", "ssh_host_key_pending": "pending", "ssh_host_key_source": "tofu", "ssh_host_key_trusted_at": store.Now()})
 		switch field {
 		case "name":
 			a.DB.Update(s, map[string]any{field: "renamed"})
@@ -544,7 +544,13 @@ func TestHostKeyReset(t *testing.T) {
 		default:
 			a.DB.Update(st, map[string]any{field: true})
 		}
-		if (SettingsOf(a.DB, s).Str("ssh_host_key") == "known") != (field == "name" || field == "user") || dropped != (field != "name") {
+		saved := SettingsOf(a.DB, s)
+		for _, column := range []string{"ssh_host_key", "ssh_host_key_pending", "ssh_host_key_source", "ssh_host_key_trusted_at"} {
+			if saved.Null(column) != (field != "name" && field != "user") {
+				t.Error(field, column)
+			}
+		}
+		if dropped != (field != "name") {
 			t.Error(field)
 		}
 	}

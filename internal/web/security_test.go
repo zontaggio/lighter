@@ -431,3 +431,81 @@ func TestUnusedKeyCleanup(t *testing.T) {
 		t.Fatal("wrong keys removed")
 	}
 }
+
+func TestCredentialTabTeam(t *testing.T) {
+	x := start(t)
+	x.root()
+	db := x.app.DB
+	u := x.user("tabs@example.org")
+	other := db.One("team_user", "user_id=?", u.ID()).Int("team_id")
+	db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'admin')", u.ID())
+	b := x.login(u.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	x.app.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 200, "{}" })
+	token := b.must("POST", "/v1"+integrationPath, body{"provider": "vault", "name": "example", "token": "sensitive-marker", "metadata": body{"base_url": "https://example.org"}})["uuid"].(string)
+	cloud := db.Create("cloud_provider_tokens", body{"team_id": 0, "provider": "hetzner", "name": "challenge", "token": "sensitive-marker"})
+	script := b.must("POST", "/v1/cloud-init-scripts", body{"name": "test", "script": "#!/bin/sh\necho sensitive-marker"})["uuid"].(string)
+	b.must("POST", "/ui/team/switch", body{"team": other})
+	for _, tc := range []struct{ path, kind, patch string }{
+		{integrationPath + "/" + token, "integration_token", `{"name":"edited","token":"sensitive-marker","metadata":{"base_url":"https://example.net:8200"}}`},
+		{"/cloud-tokens/" + cloud.UUID(), "cloud_token", `{"name":"edited"}`},
+		{"/cloud-init-scripts/" + script, "cloud_init_script", `{"script":"#!/bin/sh\necho sensitive-marker-new"}`},
+	} {
+		for _, method := range []string{"PATCH", "DELETE"} {
+			raw, action := tc.patch, "updated"
+			if method == "DELETE" {
+				raw, action = "{}", "deleted"
+			}
+			req, _ := http.NewRequest(method, b.url+"/api/v1"+tc.path, strings.NewReader(raw))
+			req.Header.Set("X-Requested-With", "Jangada")
+			req.Header.Set("X-Page-Team", "0")
+			req.Header.Set("Content-Type", "application/json")
+			res, err := b.http.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			event := "ui." + tc.kind + "." + action
+			if res.StatusCode != 200 || db.Count("audit_events", "event=? AND team_id=0", event) != 1 || db.Exists("audit_events", "event=? AND team_id=?", event, other) {
+				t.Error(event, res.StatusCode)
+			}
+		}
+	}
+	if !db.Exists("audit_events", "team_id=0 AND event='ui.integration_token.base_url_changed'") || db.Exists("audit_events", "metadata LIKE '%sensitive-marker%'") || db.Find("users", u.ID()).Int("current_team_id") != other {
+		t.Error("wrong team or leaked credentials")
+	}
+}
+
+func TestCredentialEditors(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	const scripts = "/security/cloud-init-scripts"
+	id := b.must("POST", "/v1/cloud-init-scripts", body{"name": "prepare", "script": "#!/bin/sh\necho private-marker"})["uuid"].(string)
+	if _, html := b.open(scripts); !strings.Contains(html, `data-opens="cloud-script-`+id+`"`) || strings.Contains(html, "private-marker") {
+		t.Fatal("script editor selection")
+	}
+	at := "/v1/cloud-init-scripts/" + id
+	if out := b.must("GET", at, nil); !strings.Contains(text(out["script"]), "private-marker") {
+		t.Fatal("empty selected script")
+	}
+	if out := b.must("DELETE", at, nil); out["redirect"] != nil {
+		t.Fatal("redirected from modal")
+	}
+	if _, html := b.open(scripts); strings.Contains(html, id) {
+		t.Fatal("removed script remains")
+	}
+	var keys []string
+	for _, name := range []string{"remove-one", "remove-two", "survivor"} {
+		keys = append(keys, b.must("POST", "/ui/security/generate-key", body{"name": name, "type": "ed25519"})["uuid"].(string))
+	}
+	for _, key := range keys[:2] {
+		if out := b.must("DELETE", "/v1/security/keys/"+key, nil); out["redirect"] != nil {
+			t.Fatal("redirected after delete")
+		}
+	}
+	_, html := b.open("/security/private-key")
+	if strings.Contains(html, keys[0]) || strings.Contains(html, keys[1]) || !strings.Contains(html, `data-opens="key-`+keys[2]+`"`) || !strings.Contains(html, `value="survivor"`) {
+		t.Fatal("remaining editor")
+	}
+}

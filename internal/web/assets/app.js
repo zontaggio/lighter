@@ -807,6 +807,17 @@ document.addEventListener('click', e => {
     // The page keeps a dialog in a template, so its fields are fresh each time.
     const dialog = document.getElementById(d.opens).content.firstElementChild.cloneNode(true)
     dialog.onclose = () => { document.body.append($('#toasts')); dialog.remove() }
+    if (d.opens.startsWith('cloud-script-')) {
+      const form = $('form[data-action]', dialog)
+      send('GET', form.dataset.action).then(res => {
+        if (!res.ok) return toast(explain(res.data), true)
+        form.elements.script.value = res.data.script
+        document.body.append(dialog)
+        start(dialog)
+        dialog.showModal()
+      })
+      return
+    }
     document.body.append(dialog)
     start(dialog)
     dialog.showModal()

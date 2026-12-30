@@ -9,6 +9,7 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/compose"
+	"jangada/internal/dns"
 	"jangada/internal/doc"
 	"jangada/internal/env"
 	"jangada/internal/remote"
@@ -202,10 +203,24 @@ func updatePart(c *Ctx, kind string) (int, any) {
 		rules["public_port"] = []any{"nullable", "integer", "min:1", "max:65535"}
 		rules["public_port_timeout"] = []any{"nullable", "integer", "min:1"}
 	}
+	var previous []string
 	force := false
 	if kind == "applications" && c.Session != nil {
+		previous = valid.DomainList(part.Str("fqdn"))
 		if c.Has("image") && !part.Blank("image") && !c.Filled("image") {
 			panic(app.Invalid("image", "The image field is required."))
+		}
+		if c.Str("redirect") == "www" || c.Str("redirect") == "non-www" {
+			raw := store.String(service.URL(part))
+			if c.Has("url") {
+				raw = c.Str("url")
+			}
+			if paired := redirectPair(raw); paired != raw {
+				if !c.Has("url") {
+					c.In["override_port"] = true
+				}
+				c.In["url"] = paired
+			}
 		}
 		if c.Has("url") && !c.Bool("override_port", false) {
 			m, _ := doc.ParseMap(r.Str("docker_compose_raw"))
@@ -313,13 +328,26 @@ func updatePart(c *Ctx, kind string) (int, any) {
 				db.Update(r, map[string]any{"docker_compose_raw": doc.Dump(raw, 10, 2)})
 			}
 		}
-		if c.Has("image") || c.Has("url") {
-			if _, err := compose.Parse(db, r, 0); err != nil {
+		if c.Has("image") || c.Has("url") || c.Has("redirect") || c.Has("noindex_domains") || c.Has("is_force_https_enabled") || c.Has("is_permanent_redirect_enabled") {
+			if result, err := compose.Parse(db, r, 0); err != nil {
 				panic(app.Invalid("docker_compose_raw", err.Error()))
+			} else if result.Map("services") == nil && !r.Blank("docker_compose_raw") {
+				panic(app.Invalid("docker_compose_raw", "Invalid Compose services."))
 			}
 		}
 		return nil
 	})
+	if c.Session != nil && c.Has("url") {
+		for _, key := range valid.DomainList(part.Str("fqdn")) {
+			if !slices.Contains(previous, key) {
+				expected := ""
+				if ips := dns.Addresses(c.R.Context(), c.App, server); len(ips) > 0 {
+					expected = ips[0]
+				}
+				dns.QueueCheck(c.App, c.DB, part, server, key, key, expected, false)
+			}
+		}
+	}
 	if proxy != "" {
 		c.Jobs.Push(proxy, map[string]any{"table": part.T.Name, "id": part.ID()})
 	}

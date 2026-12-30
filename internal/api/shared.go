@@ -76,6 +76,10 @@ func (s *Server) commonRoutes() {
 	}
 }
 
+func ServerBuiltin(scope, key string) bool {
+	return scope == "server" && (key == "COOLIFY_SERVER_UUID" || key == "COOLIFY_SERVER_NAME")
+}
+
 func (c *Ctx) sharedVariables(kind string) (int, any) {
 	var parent *store.Row
 	switch kind {
@@ -112,10 +116,16 @@ func (c *Ctx) sharedVariables(kind string) (int, any) {
 	audit := func(action string) {
 		c.Audit("api.shared_env."+action, map[string]any{"team_id": c.Team, "type": kind, "env_id": v.ID(), "env_key": v.Str("key")})
 	}
+	if ServerBuiltin(kind, c.Str("key")) {
+		panic(app.Invalid("key", "This server variable is read-only."))
+	}
 	rules := maps.Clone(variableRules)
 	if method != "POST" {
 		c.Authorize("view", parent)
 		v = c.need(c.DB.One(table, where+" AND id = ?", append(args, c.Param("id"))...), variableMissing)
+		if ServerBuiltin(kind, v.Str("key")) {
+			panic(app.Invalid("key", "This server variable is read-only."))
+		}
 		if method == "DELETE" {
 			c.Authorize("delete", v)
 			c.DB.Delete(v)

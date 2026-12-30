@@ -1165,3 +1165,102 @@ func TestServiceBackupDefaults(t *testing.T) {
 		b.sees(page, "postgresql", id)
 	}
 }
+
+func TestServiceBackupRoutes(t *testing.T) {
+	x := start(t)
+	page := x.resources()["service"]
+	d, b := x.app.DB, x.root()
+	s := d.One("services", "name='blog'")
+	b.redirects(page+"/import-backup", page+"/volume-backups")
+	outsider := x.user("outside@example.org")
+	guest := x.login(outsider.Str("email"), rootPassword)
+	for _, name := range []string{"primary", "analytics", "unsupported"} {
+		image := "postgres:16"
+		if name == "unsupported" {
+			image = "redis:7"
+		}
+		p := d.Create("service_databases", body{"name": name, "image": image, "service_id": s.ID(), "status": "running:healthy"})
+		if name == "unsupported" {
+			continue
+		}
+		path := "/ui/services/" + s.UUID() + "/databases/" + p.UUID() + "/backups"
+		id := b.must("POST", path, body{"frequency": "daily"})["uuid"].(string)
+		legacy := page + "/" + p.UUID() + "/backups"
+		for _, suffix := range []string{"", "/" + id, "/" + id + "/danger", "/" + id + "/executions"} {
+			b.redirects(legacy+suffix, page+"/database-backups")
+			if code, _ := guest.open(legacy + suffix); code == 200 {
+				t.Fatal("foreign route")
+			}
+		}
+		guest.refused(404, "", "PATCH", path+"/"+id, body{"backup_now": true})
+		b.sees(page+"/database-backups?schedule="+id, "daily", id)
+	}
+	b.sees(page+"/database-backups", "primary", "analytics", "Restore from S3")
+	if _, html := b.open(page + "/database-backups"); strings.Contains(html, "unsupported</") {
+		t.Fatal("unsupported database")
+	}
+}
+
+func TestSQLiteResourceTeam(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	d, b := x.app.DB, x.root()
+	a := d.One("applications", "name='web'")
+	e := d.Find("environments", a.Int("environment_id"))
+	p := d.Find("projects", e.Int("project_id"))
+	id := b.must("POST", "/v1/databases/sqlite", body{"project_uuid": p.UUID(), "environment_name": e.Str("name"), "server_uuid": d.Find("servers", 0).UUID(), "name": "local"})["uuid"].(string)
+	db := d.ByUUID("standalone_sqlites", id)
+	path := "/api/ui/databases/" + id + "/connections"
+	page := strings.Split(pages["application"], "/application/")[0] + "/database/" + id + "/connections"
+	user := x.user("connections@example.org")
+	other := d.One("team_user", "user_id=?", user.ID()).Int("team_id")
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'admin')", user.ID())
+	q := d.Create("projects", body{"name": "foreign", "team_id": other})
+	foreign := d.Create("applications", body{"name": "outside-app", "environment_id": d.One("environments", "project_id=?", q.ID()).ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "build_pack": "dockerimage", "git_repository": "", "git_branch": ""})
+	member := x.login(user.Str("email"), rootPassword)
+	member.must("POST", "/ui/team/switch", body{"team": other})
+	tab := func(method, path, uuid string, status int) string {
+		t.Helper()
+		req, _ := http.NewRequest(method, member.url+path, strings.NewReader(`{"application_uuid":"`+uuid+`","mount_path":"/data"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Requested-With", "Jangada")
+		req.Header.Set("X-Page-Team", "0")
+		res, err := member.http.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, _ := io.ReadAll(res.Body)
+		if res.StatusCode != status {
+			t.Fatalf("%s %d %.160s", path, res.StatusCode, raw)
+		}
+		return string(raw)
+	}
+	if html := tab("GET", page, "", 200); !strings.Contains(html, a.UUID()) || strings.Contains(html, foreign.UUID()) {
+		t.Fatal("team options", strings.Contains(html, a.UUID()), strings.Contains(html, foreign.UUID()), strings.Contains(html, "Connect Application"))
+	}
+	tab("POST", path, foreign.UUID(), 404)
+	v := d.One("local_persistent_volumes", "resource_type=? AND resource_id=?", app.Class(db.T.Name), db.ID())
+	name := v.Str("name")
+	d.Exec("UPDATE local_persistent_volumes SET name='/tmp/data' WHERE id=?", v.ID())
+	tab("POST", path, a.UUID(), 422)
+	d.Update(d.Find(v.T.Name, v.ID()), body{"name": name})
+	tab("POST", path, a.UUID(), 200)
+	mount := d.One(v.T.Name, "standalone_sqlite_id=?", db.ID())
+	orphan := path + "/orphan-" + mount.Str("id")
+	tab("DELETE", orphan, "", 404)
+	clone := b.must("POST", "/applications/"+a.UUID()+"/clone", body{"environment_uuid": e.UUID(), "destination_uuid": d.Find("standalone_dockers", 0).UUID()})
+	copy := d.ByUUID("applications", text(clone["uuid"]))
+	if d.Exists(v.T.Name, "resource_type=? AND resource_id=? AND (name=? OR standalone_sqlite_id IS NOT NULL)", app.Class(a.T.Name), copy.ID(), name) {
+		t.Fatal("clone kept link")
+	}
+	d.Exec("UPDATE team_user SET role='member' WHERE user_id=? AND team_id=0", user.ID())
+	tab("DELETE", path+"/"+a.UUID(), "", 403)
+	tab("POST", path, a.UUID(), 403)
+	d.Exec("UPDATE applications SET deleted_at=CURRENT_TIMESTAMP WHERE id=?", a.ID())
+	b.sees(page, "Deleted application", mount.Str("id"))
+	b.must("DELETE", strings.TrimPrefix(orphan, "/api"), nil)
+	if d.Find(v.T.Name, mount.ID()) != nil || d.Find(v.T.Name, v.ID()) == nil {
+		t.Fatal("unlink changed data")
+	}
+}

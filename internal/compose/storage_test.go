@@ -957,3 +957,33 @@ volumes:
 		}
 	}
 }
+
+func TestNamedDomainOwner(t *testing.T) {
+	for _, copy := range []string{"SERVICE_URL_TWENTY_3000", "SERVICE_FQDN_TWENTY_3000"} {
+		d := apptest.New(t).DB
+		p := d.Create("projects", map[string]any{"team_id": 0, "name": "owner"})
+		e := d.One("environments", "project_id=?", p.ID())
+		raw := "services:\n  worker: {image: nginx, environment: [" + copy + "]}\n  twenty: {image: nginx, environment: [SERVICE_URL_TWENTY_3000]}\n  web: {build: {context: ., args: [SERVICE_URL_APPWRITE_3000=/admin]}}\n  appwrite: {image: nginx, environment: [SERVICE_URL_APPWRITE=/v1]}\n  console: {image: nginx, environment: [SERVICE_URL_APPWRITE_3000=/]}\n  realtime: {image: nginx, environment: [SERVICE_URL_APPWRITE=/v1/realtime]}\n"
+		r := d.Create("services", map[string]any{"name": "stack", "environment_id": e.ID(), "server_id": 0, "docker_compose_raw": raw, "compose_parsing_version": 3})
+		parse := func() {
+			if _, err := Parse(d, r, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		parse()
+		domain := func(n string) string { return d.One("service_applications", "name=?", n).Str("fqdn") }
+		if domain("worker") != "" || domain("twenty") == "" || domain("appwrite") != domain("console")+"/v1" || domain("realtime") != domain("console")+"/v1/realtime" || !strings.HasSuffix(domain("web"), "/admin") {
+			t.Fatal(domain("worker"), domain("twenty"), domain("appwrite"), domain("console"), domain("realtime"), domain("web"))
+		}
+		for name, host := range map[string]string{"worker": "https://stale.example.org", "twenty": "https://crm.example.org"} {
+			d.Update(d.One("service_applications", "name=?", name), map[string]any{"fqdn": host})
+		}
+		d.Update(d.One("environment_variables", "key='SERVICE_URL_TWENTY'"), map[string]any{"value": "https://stale.example.org"})
+		parse()
+		for k, want := range map[string]string{"SERVICE_URL_TWENTY": "https://crm.example.org", "SERVICE_FQDN_TWENTY": "crm.example.org", "SERVICE_URL_TWENTY_3000": "https://crm.example.org:3000", "SERVICE_FQDN_TWENTY_3000": "crm.example.org:3000"} {
+			if got := d.One("environment_variables", "key=?", k).Str("value"); got != want || domain("worker") != "https://stale.example.org" {
+				t.Error(k, got)
+			}
+		}
+	}
+}

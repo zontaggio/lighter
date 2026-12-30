@@ -170,6 +170,16 @@ func (s *Server) followTeam(c *api.Ctx) {
 	id := c.Param("uuid")
 	var row *store.Row
 	switch parts[0] {
+	case "shared-variables":
+		if id == "" || len(parts) < 3 {
+			return
+		}
+		switch parts[1] {
+		case "server", "project":
+			row = c.DB.ByUUID(parts[1]+"s", id)
+		case "environments":
+			row = c.DB.ByUUID("projects", c.Param("project"))
+		}
 	case "project":
 		row = c.DB.ByUUID("projects", c.Param("project"))
 	case "server":

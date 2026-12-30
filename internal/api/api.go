@@ -420,7 +420,24 @@ func (s *Server) answerPage(c *Ctx, path string) (int, any) {
 		}
 	} else if rt.when == Ready {
 		if team := c.R.Header.Get("X-Page-Team"); team != "" && team != strconv.FormatInt(c.Team, 10) && c.R.Method != "GET" {
-			return 409, msg("You switched to another team after this page was opened. Nothing was created. Reload the page and try again.")
+			id, err := strconv.ParseInt(team, 10, 64)
+			if err == nil && c.Actor.Member(id) && strings.HasPrefix(path, "/ui/databases/") && strings.Contains(path, "/connections") {
+				c.setTeam(id)
+			}
+			if err == nil && c.Actor.Member(id) && c.R.Method == "POST" {
+				if path == "/team/envs" || strings.HasSuffix(path, "/envs") && (strings.HasPrefix(path, "/projects/") || strings.HasPrefix(path, "/servers/")) || strings.HasPrefix(path, "/ui/variables/") && slices.Contains([]string{"team", "server", "project", "environment"}, params["kind"]) {
+					c.setTeam(id)
+				}
+			}
+			switch strings.TrimSuffix(path, "/"+params["uuid"]) {
+			case "/security/integration-tokens", "/cloud-tokens", "/cloud-init-scripts":
+				if params["uuid"] != "" && (c.R.Method == "PATCH" || c.R.Method == "DELETE") && err == nil && c.Actor.Member(id) {
+					c.setTeam(id)
+				}
+			}
+			if c.Team != id || err != nil {
+				return 409, msg("You switched to another team after this page was opened. Nothing was created. Reload the page and try again.")
+			}
 		}
 		if why := c.Blocked(); why != "" {
 			return 403, msg(why)

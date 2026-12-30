@@ -294,17 +294,32 @@ func (s *SSH) checkHostKey(config *ssh.ClientConfig, settings *store.Row) {
 	}
 	config.HostKeyCallback = func(_ string, _ net.Addr, key ssh.PublicKey) error {
 		line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
-		if known == "" {
-			s.DB.Exec("UPDATE server_settings SET ssh_host_key = ?, ssh_host_key_source = 'tofu', ssh_host_key_trusted_at = ? WHERE id = ? AND ssh_host_key IS NULL", line, store.Now(), settings.ID())
+		current := s.DB.Find("server_settings", settings.ID())
+		if current == nil {
+			return ErrHostKey
+		}
+		mode := s.mode(current)
+		if mode == "off" {
 			return nil
+		}
+		known := current.Str("ssh_host_key")
+		if known == "" {
+			if s.DB.Exec("UPDATE server_settings SET ssh_host_key = ?, ssh_host_key_source = 'tofu', ssh_host_key_trusted_at = ? WHERE id = ? AND ssh_host_key IS NULL", line, store.Now(), settings.ID()) == 1 {
+				return nil
+			}
+			known = store.String(s.DB.Value("SELECT ssh_host_key FROM server_settings WHERE id=?", settings.ID()))
+			if known == "" {
+				return ErrHostKey
+			}
 		}
 		for _, k := range strings.Split(known, "\n") {
 			if k == line {
 				return nil
 			}
 		}
-		slog.Warn("the SSH host key of a server changed", "server_id", settings.Int("server_id"), "mode", mode)
-		s.DB.Exec("UPDATE server_settings SET ssh_host_key_pending = ? WHERE id = ?", line, settings.ID())
+		if s.DB.Exec("UPDATE server_settings SET ssh_host_key_pending = ? WHERE id = ? AND ssh_host_key=? AND ssh_host_key_pending IS NOT ?", line, settings.ID(), known, line) > 0 {
+			slog.Warn("the SSH host key of a server changed", "server_id", settings.Int("server_id"), "mode", mode)
+		}
 		if mode == "enforce" {
 			return ErrHostKey
 		}

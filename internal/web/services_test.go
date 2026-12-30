@@ -474,3 +474,81 @@ func TestComposeValidationOffline(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceDomainEdits(t *testing.T) {
+	x := start(t)
+	x.app.Remote = &apptest.Remote{}
+	page := x.resources()["service"] + "/domains"
+	b := x.root()
+	d := x.app.DB
+	r := d.One("services", "name='blog'")
+	path := "/v1/services/" + r.UUID()
+	raw := "services:\n  site: {image: nginx, environment: {}, expose: [8080]}\n  other: {image: nginx}\n"
+	b.must("PATCH", path, body{"docker_compose_raw": base64.StdEncoding.EncodeToString([]byte(raw))})
+	p := d.One("service_applications", "service_id=? AND name='site'", r.ID())
+	edit := path + "/applications/" + p.UUID()
+	const host = "https://site.example.org"
+	const www = "https://www.site.example.org"
+	saved := func() any { return service.URL(d.Find(p.T.Name, p.ID())) }
+	jobs := func() int64 { return d.Value("SELECT count(*) FROM jobs WHERE kind='check_domain_dns'").(int64) }
+	b.refused(422, "fully qualified", "PATCH", edit, body{"url": "https://site:8080"})
+	b.refused(422, "Required port", "PATCH", edit, body{"url": host + ":8888"})
+	b.must("PATCH", edit, body{"url": host + ":8888", "override_port": true, "redirect": "both"})
+	if saved() != host+":8888" || jobs() != 1 {
+		t.Fatal(saved(), jobs())
+	}
+	b.sees(page, "checking", "Internal port 8888", "Check DNS", "is_force_https_enabled", "is_permanent_redirect_enabled", host+":8888")
+	b.must("PATCH", edit, body{"redirect": "www"})
+	if saved() != host+":8888,"+www+":8888" || jobs() != 2 {
+		t.Fatal(saved(), jobs())
+	}
+	if !d.One(p.T.Name, "service_id=? AND name='other'", r.ID()).Blank("fqdn") {
+		t.Fatal("sibling updated")
+	}
+	b.must("PATCH", edit, body{"redirect": "non-www", "is_force_https_enabled": true, "is_permanent_redirect_enabled": true, "noindex_domains": []string{host + ":8888"}})
+	row := d.Find(p.T.Name, p.ID())
+	if jobs() != 2 || row.Str("redirect") != "non-www" || !row.Bool("is_force_https_enabled") || !row.Bool("is_permanent_redirect_enabled") || len(row.List("noindex_domains")) != 1 || row.List("noindex_domains")[0] != host {
+		t.Fatal(row.List("noindex_domains"))
+	}
+	service.ConfigurationChanged(x.app, r, true)
+	b.must("PATCH", edit, body{"url": host + ":8080," + www + ":8080"})
+	if !service.ConfigurationChanged(x.app, d.Find("services", r.ID()), false) {
+		t.Fatal("port change")
+	}
+	d.Update(d.Find(p.T.Name, p.ID()), body{"domain_dns_statuses": body{host: body{"status": "ok", "message": "hidden success"}, www: body{"status": "failed", "message": "wrong address"}}})
+	_, html := b.open(page)
+	_, html, _ = strings.Cut(html, "<main")
+	if strings.Contains(html, "hidden success") || !strings.Contains(html, "wrong address") || strings.LastIndex(html, "href=\""+www+"\"") > strings.LastIndex(html, "href=\""+host+"\"") {
+		t.Fatal("DNS status order", strings.Contains(html, "hidden success"), strings.Contains(html, "wrong address"))
+	}
+	b.must("PATCH", edit, body{"url": host, "override_port": true, "redirect": "both"})
+	if saved() != host || len(d.Find(p.T.Name, p.ID()).Map("domain_dns_statuses")) != 1 {
+		t.Fatal(saved())
+	}
+	b.must("PATCH", edit, body{"url": www + ":8080"})
+	if states := d.Find(p.T.Name, p.ID()).Map("domain_dns_statuses"); states[host] != nil || states[www].(body)["status"] != "checking" {
+		t.Fatal(states)
+	}
+	b.refused(409, "conflicts", "PATCH", edit, body{"url": "http://web.example.com:8888", "override_port": true})
+	b.must("PATCH", edit, body{"url": "http://web.example.com:8888", "override_port": true, "force_domain_override": true})
+	if _, html = b.open(page); strings.Contains(html, "is_force_https_enabled") {
+		t.Fatal("HTTP-only")
+	}
+	user := x.user("dns-member@example.org")
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", user.ID())
+	member := x.login(user.Str("email"), rootPassword)
+	member.must("POST", "/ui/team/switch", body{"team": 0})
+	check := "/ui/dns/service/" + r.UUID() + "/check"
+	member.refused(403, "", "POST", check, body{"hostname": "web.example.com"})
+	if _, html = member.open(page); strings.Contains(html, "Check DNS") {
+		t.Fatal("member controls")
+	}
+	b.must("POST", check, body{"hostname": "web.example.com"})
+	d.Update(r, body{"docker_compose_raw": "services: ["})
+	for _, change := range []body{{"redirect": "non-www", "force_domain_override": true}, {"url": host}} {
+		b.refused(422, "docker_compose_raw", "PATCH", edit, change)
+		if saved() != "http://web.example.com:8888" || d.Find(p.T.Name, p.ID()).Str("redirect") != "both" {
+			t.Fatal("rollback")
+		}
+	}
+}

@@ -369,3 +369,43 @@ func TestSudoScripts(t *testing.T) {
 		}
 	}
 }
+
+func TestHostKeyRace(t *testing.T) {
+	d, err := store.Open(filepath.Join(t.TempDir(), "race.db"), "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	team := d.Create("teams", map[string]any{"name": "team"})
+	key, _, _ := sshkey.Generate(0)
+	k := d.Create("private_keys", map[string]any{"name": "key", "team_id": team.ID(), "private_key": key})
+	server := d.Create("servers", map[string]any{"team_id": team.ID(), "name": "s", "ip": "192.0.2.1", "port": 22, "user": "root", "private_key_id": k.ID()})
+	st := d.Create("server_settings", map[string]any{"server_id": server.ID()})
+	s := SSH{DB: d, HostKeys: "warn"}
+	var cfg ssh.ClientConfig
+	s.checkHostKey(&cfg, st)
+	makeKey := func() ssh.PublicKey {
+		pub, _, _ := ed25519.GenerateKey(rand.Reader)
+		key, _ := ssh.NewPublicKey(pub)
+		return key
+	}
+	first, second := makeKey(), makeKey()
+	check := func(k ssh.PublicKey) error { return cfg.HostKeyCallback("alias with spaces", nil, k) }
+	if err := check(first); err != nil {
+		t.Fatal(err)
+	}
+	d.Update(st, map[string]any{"is_ssh_host_key_check_enforced": true})
+	if err := check(second); !errors.Is(err, ErrHostKey) {
+		t.Fatal("stale policy", err)
+	}
+	d.Update(st, map[string]any{"is_ssh_host_key_check_enforced": false})
+	for _, key := range []ssh.PublicKey{second, first, second, first} {
+		if err := check(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := d.Find(st.T.Name, st.ID())
+	if got.Str("ssh_host_key") != strings.TrimSpace(string(ssh.MarshalAuthorizedKey(first))) || got.Str("ssh_host_key_pending") != strings.TrimSpace(string(ssh.MarshalAuthorizedKey(second))) {
+		t.Fatal("pin replaced")
+	}
+}

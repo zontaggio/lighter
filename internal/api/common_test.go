@@ -1845,3 +1845,116 @@ func TestPreviewRequiresNumber(t *testing.T) {
 		t.Error("invalid preview queued")
 	}
 }
+
+func TestServicePartAPI(t *testing.T) {
+	f := commonFixture(t, "services")
+	d, r := f.DB, f.row
+	root := f.token
+	read, _ := CreateToken(d, 0, 0, "reader", []string{"read"}, nil)
+	write, _ := CreateToken(d, 0, 0, "writer", []string{"write"}, nil)
+	for _, group := range []string{"/applications", "/databases"} {
+		if len(f.call("GET", group, "", 200).([]any)) != 0 {
+			t.Fatal("nonempty service")
+		}
+	}
+	raw := "services:\n  api.test:\n    image: nginx:1.25\n    environment: {KEEP: original}\n  api:\n    image: redis:7\n"
+	d.Update(r, map[string]any{"docker_compose_raw": raw})
+	if _, err := compose.Parse(d, r, 0); err != nil {
+		t.Fatal(err)
+	}
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	for _, kind := range []string{"application", "database"} {
+		group := "/" + kind + "s"
+		table := "service_" + kind + "s"
+		row := d.One(table, "service_id=?", r.ID())
+		at := group + "/" + row.UUID()
+		list := f.call("GET", group, "", 200).([]any)
+		if len(list) != 1 || list[0].(map[string]any)["uuid"] != row.UUID() || f.call("GET", at, "", 200).(map[string]any)["name"] != row.Str("name") {
+			t.Fatal(kind, list)
+		}
+		if f.call("GET", group+"/missing", "", 404).(map[string]any)["message"] != "Service "+kind+" not found." {
+			t.Error(kind)
+		}
+		f.token = "invalid"
+		f.call("PATCH", at, `{"human_name":"changed"}`, 401)
+		f.call("POST", at+"/restart", "{}", 401)
+		f.token = read
+		f.call("PATCH", at, `{"human_name":"changed"}`, 403)
+		f.token = write
+		f.call("POST", at+"/start", "{}", 403)
+		f.token = root
+		f.call("PATCH", at, `{"unsupported":true}`, 422)
+		for action, job := range map[string]string{"start": "deploy", "restart": "restart", "stop": "stop"} {
+			out := f.call("POST", at+"/"+action, "{}", 200).(map[string]any)
+			if out["message"] != "Service "+kind+" "+job+" request queued." || d.Value("SELECT 1 FROM jobs WHERE kind=? AND json_extract(args,'$.table')=? AND json_extract(args,'$.id')=?", job+"_service_application", table, row.ID()) == nil {
+				t.Error(kind, action, out)
+			}
+		}
+		d.Exec("UPDATE server_settings SET is_reachable=0")
+		if f.call("GET", at+"/logs", "", 400).(map[string]any)["message"] != "Server is not functional." {
+			t.Error(kind)
+		}
+		d.Exec("UPDATE server_settings SET is_reachable=1")
+		if kind == "database" {
+			f.call("PATCH", at, `{"human_name":"Primary database","description":"sample","public_port_timeout":1800,"exclude_from_status":true}`, 200)
+			if got := d.Find(table, row.ID()); got.Str("human_name") != "Primary database" || got.Int("public_port_timeout") != 1800 || !got.Bool("exclude_from_status") {
+				t.Fatal(kind)
+			}
+			continue
+		}
+		d.Update(row, map[string]any{"restart_count": 8, "restart_limit_reached": true})
+		f.call("PATCH", at, `{"image":"nginx:1.27","human_name":"Web UI","max_restart_count":0,"is_force_https_enabled":false,"traefik_certificate_resolver":"cloudflare"}`, 200)
+		saved := d.Find(table, row.ID())
+		parsed := d.Find("services", r.ID()).Str("docker_compose_raw")
+		if saved.Str("human_name") != "Web UI" || saved.Bool("is_force_https_enabled") || saved.Int("max_restart_count") != 0 || saved.Bool("restart_limit_reached") || saved.Int("restart_count") != 0 || saved.Str("traefik_certificate_resolver") != "cloudflare" || !strings.Contains(parsed, "nginx:1.27") || !strings.Contains(parsed, "original") || !strings.Contains(parsed, "redis:7") || d.One("service_databases", "service_id=?", r.ID()).Str("image") != "redis:7" {
+			t.Fatal(parsed)
+		}
+		for _, bad := range []string{`{"max_restart_count":-1}`, `{"traefik_certificate_resolver":"bad resolver"}`, `{"url":"ftp://example.org"}`, `{"url":"https://example.org:65536"}`, `{"is_log_drain_enabled":true}`} {
+			f.call("PATCH", at, bad, 422)
+		}
+		for _, host := range []string{"old", "new"} {
+			u := "https://" + host + ".example.org"
+			f.call("PATCH", at, `{"url":"`+u+`:8080"}`, 200)
+			got := f.call("GET", at, "", 200).(map[string]any)
+			if _, leak := got["domain_port_overrides"]; leak || got["url"] != u+":8080" || d.Find(table, row.ID()).Str("fqdn") != u {
+				t.Fatal(got)
+			}
+		}
+		for _, url := range []string{"https://*.example.org", "https://example.org/" + strings.Repeat("a", 2048)} {
+			f.call("PATCH", at, `{"url":"`+url+`"}`, 422)
+			f.call("PATCH", "", `{"urls":[{"name":"api.test","url":"`+url+`"}]}`, 422)
+			if d.Find(table, row.ID()).Str("fqdn") != "https://new.example.org" {
+				t.Fatal("invalid domain saved")
+			}
+		}
+	}
+}
+
+func TestSQLiteVolumeRemoval(t *testing.T) {
+	for _, tc := range []string{"free", "shared", "application", "compose", "internal"} {
+		f := commonFixture(t, "applications")
+		d, a := f.DB, f.row
+		d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+		r := d.Create("standalone_sqlites", card{"name": "test", "image": "sqlite", "sqlite_databases": "data.db", "environment_id": a.Int("environment_id"), "destination_id": 0, "destination_type": app.Class("standalone_dockers")})
+		v := d.One("local_persistent_volumes", "resource_type=? AND resource_id=?", app.Class(r.T.Name), r.ID())
+		name := v.Str("name")
+		target := r
+		switch tc {
+		case "application", "shared":
+			d.Create(v.T.Name, card{"name": name, "resource_id": a.ID(), "resource_type": app.Class(a.T.Name), "mount_path": "/data", "standalone_sqlite_id": r.ID()})
+			if tc == "application" {
+				target = a
+			}
+		case "compose", "internal":
+			d.Update(a, card{"build_pack": "dockercompose", "docker_compose_raw": "services: {web: {image: nginx, volumes: [data:/db]}}\nvolumes: {data: {name: " + name + ", external: " + map[bool]string{true: "true", false: "false"}[tc == "compose"] + "}}"})
+		}
+		d.Delete(target)
+		if err := f.removeRemote(app.Job{Context: t.Context()}, target); err != nil {
+			t.Fatal(tc, err)
+		}
+		commands := strings.Join(f.Remote.(*apptest.Remote).Calls(), "\n")
+		if strings.Contains(commands, "docker volume rm -f '"+name+"'") != (tc == "free" || tc == "internal") {
+			t.Fatal(tc, commands)
+		}
+	}
+}

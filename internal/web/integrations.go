@@ -19,7 +19,7 @@ func (s *Server) scriptPage(c *api.Ctx) *Page {
 		c.Authorize("update", r)
 		form = Form{Title: r.Str("name"), Action: "PATCH /cloud-init-scripts/" + id, Submit: "Save", Done: "Cloud-init script saved."}
 	} else {
-		cards := Cards{Empty: "No cloud-init scripts."}
+		cards := Table{Empty: "No cloud-init scripts.", Head: []string{"Name", ""}}
 		for _, row := range c.DB.All("cloud_init_scripts", "team_id=? ORDER BY name", c.Team) {
 			if row.Blank("uuid") {
 				c.DB.Exec("UPDATE cloud_init_scripts SET uuid=? WHERE id=? AND team_id=? AND (uuid IS NULL OR uuid='')", store.NewID(), row.ID(), c.Team)
@@ -28,7 +28,13 @@ func (s *Server) scriptPage(c *api.Ctx) *Page {
 					continue
 				}
 			}
-			cards.Items = append(cards.Items, Card{Title: row.Str("name"), URL: base + "/" + row.UUID()})
+			dialog := "cloud-script-" + row.UUID()
+			at := "/cloud-init-scripts/" + row.UUID()
+			cards.Rows = append(cards.Rows, Row{Cells: []any{Link{Label: row.Str("name"), URL: base + "/" + row.UUID()}, Button{Label: "Edit", Opens: dialog}}})
+			p.Body = append(p.Body, Dialog{ID: dialog, Title: "Edit cloud-init script", Wide: true, Body: []any{
+				Form{Action: "PATCH " + at, Submit: "Save", Fields: []any{Field{Name: "name", Label: "Name", Value: row.Str("name"), Required: true}, Field{Name: "script", Label: "Script", Type: "code", Required: true}}},
+				Button{Label: "Delete", Kind: "danger", Action: "DELETE " + at, Confirm: &Confirm{Title: "Delete script?", Text: row.Str("name"), Password: true}},
+			}})
 		}
 		p.Body = append(p.Body, cards)
 	}

@@ -4,8 +4,11 @@ import (
 	"cmp"
 	"maps"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"jangada/internal/api"
 	"jangada/internal/app"
@@ -72,6 +75,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 		for _, o := range kinds {
 			b := Button{Label: o.Label, Name: "Configure " + o.Label, Then: "?type=" + o.Value}
 			if slices.Contains(databaseNames, o.Label) {
+				b.Logo = tile("svgs/resources/"+mapDatabaseIcon(o.Value)+".svg", "")
 				databases = append(databases, b)
 				if choice != nil {
 					databases = append(databases, Button{Label: "Create " + o.Label + " on " + servers[0].Str("name"), Action: "POST /databases/" + o.Value, Body: choice, Then: environmentURL(p, e) + "/database/{uuid}"})
@@ -83,8 +87,13 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 		page.Body = append(page.Body, Section{Title: "Applications", Body: apps}, Section{Title: "Databases", Body: databases})
 		categories := map[string]bool{}
 		t := Table{Search: "Search services", Empty: "No services found."}
+		var latest time.Time
 		for _, key := range service.Templates() {
 			_, item, _ := service.Lookup(key)
+			stamp, _ := time.Parse(time.RFC3339, item.LastUpdated)
+			if stamp.After(latest) {
+				latest = stamp
+			}
 			if item.Category != "" {
 				categories[item.Category] = true
 			}
@@ -92,23 +101,38 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 				continue
 			}
 			var updated any
-			if item.LastUpdated != "" {
-				day, _, _ := strings.Cut(item.LastUpdated, "T")
-				updated = HTML(`<span class="day">Updated ` + day + "</span>")
+			if !stamp.IsZero() {
+				updated = HTML(`<span class="day">Updated ` + stamp.Local().Format("2006-01-02 15:04") + "</span>")
 			}
 			logo := tile(item.Logo, "")
+			if logo == "" {
+				logo = tile("svgs/default.webp", "")
+			}
+			var links []any
+			if website := templateSite(item.Documentation); website != "" {
+				links = append(links, Link{Label: "Website", URL: website}, Link{Label: "Documentation", URL: item.Documentation})
+			}
 			icon := ""
 			if key == "zammad" || key == "livekit" {
 				icon = asset(key + ".svg")
 				logo = ""
 			}
-			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Logo: logo, Image: icon, Label: headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan, updated}})
+			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Logo: logo, Image: icon, Label: headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan, updated, links}})
 		}
 		options := []Option{{Label: "All categories"}}
 		for _, name := range slices.Sorted(maps.Keys(categories)) {
 			options = append(options, Option{Value: name, Label: name})
 		}
-		page.Body = append(page.Body, Section{Title: "One-click Services", Body: []any{Query{Fields: []any{Field{Name: "category", Label: "Category", Type: "select", Options: options, Value: q.Get("category")}}}, t}})
+		if c.TemplatesURL != "" {
+			if info, err := os.Stat(filepath.Join(c.DataDir, "service-templates.json")); err == nil {
+				latest = info.ModTime()
+			}
+		}
+		var note Text
+		if !latest.IsZero() {
+			note = Text("Templates updated " + latest.Local().Format("Jan 2, 2006 15:04"))
+		}
+		page.Body = append(page.Body, Section{Title: "One-click Services", Note: note, Body: []any{Query{Fields: []any{Field{Name: "category", Label: "Category", Type: "select", Options: options, Value: q.Get("category")}}}, t}})
 		return page
 	}
 	key, item, ok := service.Lookup(q.Get("template"))
@@ -273,4 +297,32 @@ func repositoryList(c *api.Ctx, provider, uuid string, repo, branch *Field) []an
 		t.Rows = append(t.Rows, Row{Cells: []any{Link{Label: name, URL: "?" + next.Encode()}}})
 	}
 	return []any{t, pager(c, page, more)}
+}
+
+func mapDatabaseIcon(kind string) string {
+	if kind == "postgresql" {
+		return "postgres"
+	}
+	return kind
+}
+
+func templateSite(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	segments := strings.Split(strings.Trim(u.Path, "/"), "/")
+	n := 0
+	switch strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") {
+	case "github.com":
+		n = 2
+	case "hub.docker.com":
+		n = 3
+	}
+	u.RawPath, u.RawQuery, u.Fragment, u.Path = "", "", "", ""
+	u.ForceQuery = false
+	if n > 0 && len(segments) >= n {
+		u.Path = "/" + strings.Join(segments[:n], "/")
+	}
+	return u.String()
 }
