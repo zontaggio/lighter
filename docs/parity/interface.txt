@@ -12,6 +12,7 @@ Jobs/SendVerificationEmailJob.php = TestHelpAndVerification TestTransactional
 Jobs/UpdateStripeCustomerEmailJob.php = not here: Coolify Cloud billing
 Livewire/Admin/Index.php = not here: administration of Coolify Cloud
 Livewire/Boarding/Index.php = TestBoarding TestRegistration
+Livewire/Concerns/AuditsStorageChanges.php = TestStorageTab
 Livewire/Concerns/BuildsMetricsChartPayload.php = TestFleetCharts TestResourceMetrics
 Livewire/Concerns/BuildsTrafficChartPayload.php = TestTrafficData TestTrafficAnalytics
 Livewire/Concerns/CreatesEnvironments.php = TestProjectActions
