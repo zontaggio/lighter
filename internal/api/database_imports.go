@@ -458,6 +458,21 @@ func reserveUpload(c *Ctx, dir string, total int64) {
 	}
 }
 
+func CheckImportFile(c *Ctx) (int, any) {
+	r := c.Database(c.Param("uuid"))
+	c.Authorize("update", r)
+	c.Authorize("deploy", r)
+	c.Check([]string{"path"}, valid.Rules{"path": {"required", "string", "max:4096"}})
+	_, container := database.Target(c.DB, r)
+	server := app.ServerOf(c.DB, r)
+	if server == nil || !valid.ContainerPattern.MatchString(container) {
+		c.Fail(400, "The database server or container is invalid.")
+	}
+	c.In["source"] = "server"
+	checkImportSource(c, r, server, container)
+	return 200, map[string]any{"toast": "Backup file found."}
+}
+
 func uploadFits(free, disk, incoming int64) bool {
 	return free-incoming >= max(2<<30, disk/10)
 }

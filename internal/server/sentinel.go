@@ -9,6 +9,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/remote"
 	"jangada/internal/store"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -146,6 +147,26 @@ func lockSentinel(a *app.App, h *store.Row) func() {
 	return lock.Unlock
 }
 
+// SentinelEndpoint uses the configured external origin when the instance has
+// no domain or public address. A request Host header cannot redirect reports.
+func SentinelEndpoint(a *app.App) string {
+	if v := app.SentinelURL(a.Settings()); v != nil {
+		return store.String(v)
+	}
+	u, err := url.Parse(a.URL)
+	if err != nil || u.User != nil || u.Scheme != "https" && u.Scheme != "http" {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasPrefix(host, "127.") {
+		return ""
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && (ip.Unmap().IsLoopback() || ip.Unmap().IsUnspecified()) {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 func StopSentinel(ctx context.Context, a *app.App, s *store.Row) {
 	defer lockSentinel(a, s)()
 	remote.Try(ctx, a.Remote, s, "docker rm -f coolify-sentinel")
@@ -169,7 +190,7 @@ func StartSentinel(ctx context.Context, a *app.App, s *store.Row, version string
 		endpoint = "http://coolify:8080"
 	}
 	if endpoint == "" {
-		endpoint = store.String(app.SentinelURL(a.Settings()))
+		endpoint = SentinelEndpoint(a)
 	}
 	if endpoint == "" {
 		return errors.New("Set an instance FQDN, public IP, or reachable Jangada URL before enabling Sentinel.")

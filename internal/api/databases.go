@@ -303,18 +303,22 @@ func createDatabase(c *Ctx, k, table string) (int, any) {
 			v[key] = app.Secret(64)
 		}
 	}
-	r := c.DB.Create(table, v)
-	if k == "redis" {
-		password := c.Str("redis_password")
-		if password == "" {
-			password = app.Secret(64)
+	var r *store.Row
+	if err := c.DB.Tx(func(db *store.DB) error {
+		r = db.Create(table, v)
+		if k == "redis" {
+			password := c.Str("redis_password")
+			if password == "" {
+				password = app.Secret(64)
+			}
+			for _, pair := range [][2]string{{"REDIS_PASSWORD", password}, {"REDIS_USERNAME", "default"}} {
+				db.Create("environment_variables", map[string]any{"key": pair[0], "value": pair[1], "resourceable_type": app.Class(table), "resourceable_id": r.ID()})
+			}
 		}
-		for _, pair := range [][2]string{{"REDIS_PASSWORD", password}, {"REDIS_USERNAME", "default"}} {
-			c.DB.Create("environment_variables", map[string]any{"key": pair[0], "value": pair[1], "resourceable_type": app.Class(table), "resourceable_id": r.ID()})
-		}
-	}
-	if tags, ok := c.In["tags"].([]any); ok {
-		c.AttachTags(r, tags, "tags")
+		c.creationTags(db, r)
+		return nil
+	}); err != nil {
+		panic(err)
 	}
 	if c.Bool("instant_deploy", false) {
 		c.queueDatabase(r, "start")

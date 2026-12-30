@@ -132,10 +132,11 @@ func (s *Shell) enter(ctx context.Context, mode string) string {
 		// Ctrl-P Ctrl-Q leaves the console, and no signal of the client gets to the process.
 		return fmt.Sprintf("%sdocker logs --tail %d %s 2>&1; exec %sdocker attach --detach-keys=ctrl-p,ctrl-q --sig-proxy=false %s", sudo, history, name, sudo, name)
 	}
-	if try(fmt.Sprintf("for s in bash sh; do %sdocker exec %s $s -c 'exit 0' >/dev/null 2>&1 && echo $s && break; done", sudo, name)) == "" {
+	shell := strings.TrimSpace(try(fmt.Sprintf("for s in bash sh; do %sdocker exec %s $s -c 'exit 0' >/dev/null 2>&1 && echo $s && break; done", sudo, name)))
+	if shell != "bash" && shell != "sh" {
 		panic(app.Fail(422, "No shell is available in this container."))
 	}
-	return sudo + "docker exec -it " + name + " sh -c " + remote.Quote(login)
+	return sudo + "docker exec -it " + name + " " + shell + " -c " + remote.Quote(login)
 }
 
 const login = `PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin && if [ -f ~/.profile ]; then . ~/.profile; fi && ` +

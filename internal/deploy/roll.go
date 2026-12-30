@@ -381,7 +381,7 @@ func CleanupCancelled(ctx context.Context, a *app.App, q *store.Row) {
 			}
 			stopped = true
 			if r.Str("build_pack") == "railpack" {
-				remote.Try(ctx, a.Remote, server, "docker run --rm -v $HOME/.docker/buildx:/root/.docker/buildx -v /var/run/docker.sock:/var/run/docker.sock "+a.HelperImage+":"+a.HelperVersion+` bash -c 'exec 9>/root/.docker/buildx/coolify-railpack.lock; if flock -s 9; then :; else exit $?; fi; true; status=$?; if flock -n -x 9; then DOCKER_CONFIG=/root/.docker docker buildx stop coolify-railpack >/dev/null 2>&1; fi; exit $status' 2>/dev/null || true`)
+				remote.Try(ctx, a.Remote, server, remote.RailpackHelper(a.HelperImage+":"+a.HelperVersion, "true"))
 			}
 		}
 	}

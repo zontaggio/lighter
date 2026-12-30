@@ -186,16 +186,22 @@ func (s *Server) membersPage(c *api.Ctx) *Page {
 	}
 	pending := Table{Head: []string{"Email", "Role", "Via", "Link", ""}, Empty: "No pending invitations."}
 	order := "id"
-	var sorts []any
-	for _, field := range []string{"email", "role", "via"} {
+	selected := c.R.URL.Query().Get("sort")
+	choices := []Option{{Label: "Invitation order"}}
+	for _, column := range []string{"email", "role", "via"} {
 		for _, direction := range []string{"asc", "desc"} {
-			key := field + "-" + direction
-			if c.R.URL.Query().Get("sort") == key {
-				order = field + " " + direction + ", id"
+			key := column + "-" + direction
+			choices = append(choices, Option{Value: key, Label: headline(column) + " " + direction})
+			if selected == key {
+				order = column + " COLLATE NOCASE"
+				if column == "role" {
+					order = "CASE role WHEN 'owner' THEN 3 WHEN 'admin' THEN 2 WHEN 'member' THEN 1 ELSE 0 END"
+				}
+				order += " " + direction + ", email COLLATE NOCASE"
 			}
-			sorts = append(sorts, Link{Label: app.Headline(field) + " " + direction, URL: "/team/members?sort=" + key})
 		}
 	}
+	sortInvites := Query{Fields: []any{Field{Name: "sort", Label: "Sort invitations by", Type: "select", Value: selected, Options: choices}}}
 	for _, i := range s.DB.All("team_invitations", "team_id = ? ORDER BY "+order, c.Team) {
 		state := any(HTML(`<input readonly aria-label="Invitation link" value="` + template.HTMLEscapeString(i.Str("link")) + `"><button type="button" data-copy>Copy</button>`))
 		if account.Expired(i) {
@@ -213,7 +219,7 @@ func (s *Server) membersPage(c *api.Ctx) *Page {
 		via = append(via, Option{Value: "email", Label: "Send an email"})
 	}
 	p.Actions = []any{Button{Label: "Invite member", Kind: "primary", Opens: "invite"}}
-	p.Body = append(p.Body, Section{Title: "Pending invitations", Body: append(sorts, pending)},
+	p.Body = append(p.Body, Section{Title: "Pending invitations", Body: []any{sortInvites, pending}},
 		Dialog{ID: "invite", Title: "Invite member", Body: []any{Form{Action: "POST /ui/team/invitations", Submit: "Invite", Fields: append([]any{
 			Field{Name: "email", Label: "Email", Type: "email", Required: true},
 			Field{Name: "role", Label: "Role", Type: "select", Value: "member", Options: allowed},

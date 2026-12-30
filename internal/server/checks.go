@@ -277,8 +277,9 @@ func probe(ctx context.Context, a *app.App, s *store.Row) error {
 			if n >= 2 {
 				d.Update(st, payload{"is_reachable": false, "is_usable": false})
 				markOffline(d, s)
-				if a.Jobs.Has("notify") && d.Exec("INSERT OR IGNORE INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at) VALUES(?,?,?,?)", app.Class("servers"), s.ID(), unreachableNotice, store.Now()) > 0 {
-					a.Jobs.Enqueue(d, time.Now(), "", "notify", payload{"team": s.Int("team_id"), "server": s.ID(), "event": "unreachable"})
+				// Delivery owns the notification claim and releases it if sending fails.
+				if a.Jobs.Has("notify") && !UnreachableSent(d, s) {
+					a.Jobs.Enqueue(d, time.Now(), "notify-unreachable:"+s.UUID(), "notify", payload{"team": s.Int("team_id"), "server": s.ID(), "event": "unreachable", "from_probe": true})
 				}
 			}
 			return nil

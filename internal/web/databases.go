@@ -19,6 +19,7 @@ var initFilename = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
 func (s *Server) databasePages() {
 	s.api.UI("POST /backups/volume/{schedule}/{execution}/recover", api.Ready, retryVolumeRecovery)
 	s.page("/settings/backup", s.instanceBackupPage)
+	s.api.UI("POST /databases/{uuid}/check-file", api.Ready, api.CheckImportFile)
 	s.page("/settings/backup/{execution}", downloadInstanceBackup)
 	s.api.UI("PATCH /settings/downloads", api.Ready, saveDownloads)
 	s.api.UI("PATCH /settings/backup", api.Ready, saveInstanceBackup)
@@ -309,6 +310,9 @@ func dbOperation(c *api.Ctx) (int, any) {
 func importTab(x *place) []any {
 	kind, _ := database.Target(x.DB, x.Row)
 	var parts []any
+	if x.Kind == "database" {
+		parts = append(parts, Form{Action: "POST /ui/databases/" + x.Row.UUID() + "/check-file", Title: "Check a file on the server", Fields: []any{Field{Name: "path", Label: "Server path", Required: true}}, Submit: "Check file", Done: "Backup file found.", Then: "-"})
+	}
 	for _, source := range []string{"upload", "server", "s3"} {
 		f := Form{Action: "POST " + x.API + "/imports", Extra: body{"source": source}, Title: map[string]string{"upload": "Upload a backup", "server": "Server file", "s3": "Restore from S3"}[source], Submit: "Import", All: true}
 		switch source {

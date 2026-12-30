@@ -263,6 +263,20 @@ function values(form) {
   return out
 }
 
+function buildPackDefaults(fields, changed) {
+  const { build_pack, is_static, ports_exposes, publish_directory } = fields
+  if (changed === is_static) {
+    ports_exposes.value = is_static.checked ? '80' : '3000'
+    publish_directory.value = is_static.checked ? '/dist' : ''
+  } else if (changed === build_pack) {
+    const optional = ['railpack', 'nixpacks'].includes(build_pack.value)
+    is_static.closest('.field').hidden = !optional
+    if (!optional) is_static.checked = false
+    if (build_pack.value === 'static') ports_exposes.value = '80'
+    if (optional && !is_static.checked) ports_exposes.value = '3000'
+  }
+}
+
 function clonePrompt(action) {
   return action.startsWith('/api/ui/project/')
     ? { Title: 'Clone with volume data?', Text: 'Running source resources are stopped while their volume data is copied.', Button: 'Clone' }
@@ -271,6 +285,7 @@ function clonePrompt(action) {
 
 function smartScan(button) {
   const form = button.form, results = button.nextElementSibling
+  form.addEventListener('change', e => buildPackDefaults(form.elements, e.target))
   const source = () => Object.fromEntries(Object.entries(values(form)).filter(([k]) => k.startsWith('git_') || k.endsWith('_uuid') || k === 'base_directory'))
   const clear = () => { results.replaceChildren(); delete form.scan }
   for (const event of ['input', 'change']) form.addEventListener(event, e => {

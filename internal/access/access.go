@@ -358,7 +358,14 @@ func (a *Actor) OnServer(level Level, server *store.Row) bool {
 		return true
 	}
 	for _, table := range ResourceTables {
-		for _, r := range a.DB.All(table, "destination_id IN (SELECT id FROM standalone_dockers WHERE server_id = ?) AND environment_id IN (SELECT e.id FROM environments e JOIN projects p ON p.id = e.project_id WHERE p.team_id = ?)", server.ID(), team) {
+		where := `(destination_type='App\Models\StandaloneDocker' AND destination_id IN (SELECT id FROM standalone_dockers WHERE server_id=?))
+ OR (destination_type='App\Models\SwarmDocker' AND destination_id IN (SELECT id FROM swarm_dockers WHERE server_id=?))`
+		args := []any{server.ID(), server.ID()}
+		if table == "applications" {
+			where += " OR id IN (SELECT application_id FROM additional_destinations WHERE server_id=?)"
+			args = append(args, server.ID())
+		}
+		for _, r := range a.DB.All(table, "("+where+") AND environment_id IN (SELECT e.id FROM environments e JOIN projects p ON p.id=e.project_id WHERE p.team_id=?)", append(args, team)...) {
 			if a.Can(level, r) {
 				return true
 			}

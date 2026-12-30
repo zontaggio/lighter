@@ -157,7 +157,7 @@ func TestCleanup(t *testing.T) {
 	a.Jobs.Push("docker_cleanup", map[string]any{"server": 0, "manual": true, "delete_unused_networks": true})
 	a.Jobs.Drain()
 	commands := strings.Join(f.Calls(), "\n")
-	if strings.Contains(commands, "docker volume prune") || !strings.Contains(commands, "docker network prune") || !a.DB.Exists("docker_cleanup_executions", "status='success' AND finished_at IS NOT NULL") {
+	if !strings.Contains(commands, "buildx prune --builder coolify-railpack") || strings.Contains(commands, "docker volume prune") || !strings.Contains(commands, "docker network prune") || !a.DB.Exists("docker_cleanup_executions", "status='success' AND finished_at IS NOT NULL") {
 		t.Fatal(commands)
 	}
 }

@@ -356,7 +356,7 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 			proxies[id] = l["coolify.databaseProxyConfigVersion"]
 			continue
 		}
-		if strings.TrimPrefix(c.Name, "/") == "coolify-log-drain" && c.State.Status == "running" && l["coolify.logDrainConfigVersion"] != "4" {
+		if strings.TrimPrefix(c.Name, "/") == "coolify-log-drain" && c.State.Status == "running" && l["coolify.logDrainConfigVersion"] != drainVersion {
 			if drain := DrainType(app.SettingsOf(db, s)); drain != "" && drain != "cloudwatch" && a.Limits.Once("refresh-log-drain:"+s.UUID(), 10*time.Minute) {
 				queueCheck(a, s, "start_log_drain")
 			}

@@ -39,6 +39,15 @@ func TestServicePages(t *testing.T) {
 	b.refused(422, "public_port_timeout", "PATCH", path+"/databases/"+data.UUID(), body{"public_port_timeout": 0})
 	b.must("PATCH", path+"/databases/"+data.UUID(), body{"public_port": 23456, "public_port_timeout": 1})
 	b.sees(url+"/container/"+data.UUID(), "23456")
+	db.Update(data, body{"is_public": true, "public_port": 23456})
+	host := db.Find("servers", r.Int("server_id"))
+	old := host.Str("ip")
+	for ip, want := range map[string]string{"203.0.113.10": "203.0.113.10", "2a01:4f8::1": "[2a01:4f8::1]", "[2a01:4f8::1]": "[2a01:4f8::1]"} {
+		db.Update(host, body{"ip": ip})
+		b.sees(url+"/container/"+data.UUID(), want+":23456")
+	}
+	db.Update(host, body{"ip": old})
+	db.Update(data, body{"is_public": false})
 	edit := path + "/applications/" + site.UUID()
 	db.Update(site, body{"restart_limit_reached": true, "restart_count": 10})
 	for _, bad := range []any{-1, 1.5, "unlimited"} {

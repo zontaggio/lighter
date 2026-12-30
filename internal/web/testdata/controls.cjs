@@ -8,7 +8,7 @@ const $ = sel => sel === '#toasts' ? box : sel === '.chips' ? { replaceChildren(
   sel === ':scope > button' || sel === '[data-list="ids"] > button' ? trigger : null
 const $$ = sel => sel === '[aria-selected=true]' ? options : []
 const ctx = { $, $$, el, CSS: { escape: s => s }, Event, document: { body: { append() {} } }, setTimeout: fn => timers.push(fn) }
-for (const name of ['query', 'positionList', 'checkedActions', 'composePaths', 'clonePrompt', 'savedPalette', 'codeEditor', 'chips', 'explain', 'toast', 'shut']) {
+for (const name of ['buildPackDefaults', 'query', 'positionList', 'checkedActions', 'composePaths', 'clonePrompt', 'savedPalette', 'codeEditor', 'chips', 'explain', 'toast', 'shut']) {
   const start = source.indexOf('function ' + name + '(')
   assert(start >= 0)
   require('node:vm').runInNewContext(source.slice(start, source.indexOf('\n}', start) + 2), ctx)
@@ -71,6 +71,24 @@ page.submit(form).then(async () => {
   assert.equal(sent[1][0], '/dns/replace')
   assert.equal(finished.length, 1)
 }).catch(e => { console.error(e); process.exit(1) })
+
+const row = {}
+const fields = { build_pack: {}, is_static: { closest: () => row }, ports_exposes: {}, publish_directory: {} }
+for (const [key, value, port, hidden, checked] of [
+  ['build_pack', 'railpack', '3000', false, false],
+  ['is_static', true, '80', false, true],
+  ['build_pack', 'railpack', '80', false, true],
+  ['is_static', false, '3000', false, false],
+  ['build_pack', 'static', '80', true, false],
+  ['build_pack', 'nixpacks', '3000', false, false],
+]) {
+  fields[key][key === 'is_static' ? 'checked' : 'value'] = value
+  ctx.buildPackDefaults(fields, fields[key])
+  assert.equal(fields.ports_exposes.value, port)
+  assert.equal(row.hidden, hidden)
+  assert.equal(!!fields.is_static.checked, checked)
+  if (key === 'is_static') assert.equal(fields.publish_directory.value, checked ? '/dist' : '')
+}
 
 assert.equal(ctx.savedPalette({themeColor:'#16a34a',customMode:'light'}).join(','), '#e7efeb,#daf0e2,#16a34a,#f3f7f5')
 assert.equal(ctx.savedPalette({customTheme:'#123,#456'}).length, 0)

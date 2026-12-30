@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -450,4 +451,44 @@ func TestTagOverview(t *testing.T) {
 	}
 	b.must("DELETE", "/applications/"+r.UUID()+"/tags/"+id, body{})
 	b.sees(path, "No resources.")
+}
+
+func TestCreationTags(t *testing.T) {
+	x := start(t)
+	x.resources()
+	x.app.Remote = &apptest.Remote{}
+	d := x.app.DB
+	p := d.One("projects", "name='sea'")
+	e := d.One("environments", "project_id=?", p.ID())
+	h := d.Create("servers", body{"name": "remote", "team_id": 0, "private_key_id": 0, "ip": "192.0.2.35"})
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	d.Update(d.One("applications", "name='web'"), body{"destination_id": d.One("standalone_dockers", "server_id=?", h.ID()).ID()})
+	user := x.user("project-writer@example.test")
+	d.Create("team_user", body{"team_id": 0, "user_id": user.ID(), "role": "member", "access": []any{body{"scope": "project", "uuid": p.UUID(), "levels": []any{"read", "write"}}}})
+	b := x.login(user.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	tag := d.Create("tags", body{"name": "production", "team_id": 0})
+	for _, tc := range []struct {
+		table, endpoint string
+		input           body
+	}{
+		{"standalone_postgresqls", "/v1/databases/postgresql", body{}},
+		{"applications", "/v1/applications/public", body{"git_repository": "https://example.org/org/project", "git_branch": "main", "build_pack": "static", "ports_exposes": "80"}},
+		{"services", "/v1/services", body{"docker_compose_raw": base64.StdEncoding.EncodeToString([]byte("services:\n  web:\n    image: nginx\n"))}},
+	} {
+		v := tc.input
+		v["server_uuid"], v["project_uuid"], v["environment_uuid"] = h.UUID(), p.UUID(), e.UUID()
+		count := d.Count(tc.table, "1")
+		v["tags"] = []any{"production", "unknown"}
+		b.refused(403, "", "POST", tc.endpoint, v)
+		if d.Count(tc.table, "1") != count || d.Exists("tags", "name='unknown'") {
+			t.Fatal(tc.table, "unauthorized creation was not rolled back")
+		}
+		v["tags"] = []any{"<i>PRODUCTION</i>", "production"}
+		result := b.must("POST", tc.endpoint, v)
+		r := d.ByUUID(tc.table, result["uuid"])
+		if r == nil || d.Count("taggables", "taggable_type=? AND taggable_id=? AND tag_id=?", app.Class(tc.table), r.ID(), tag.ID()) != 1 {
+			t.Fatal(tc.table, "missing existing tag")
+		}
+	}
 }

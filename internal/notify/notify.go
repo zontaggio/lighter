@@ -412,6 +412,9 @@ func (n notice) claim(d *store.DB, j app.Job, now time.Time) bool {
 	}
 	switch key {
 	case "unreachable":
+		if j.Bool("from_probe") && subject.Int("unreachable_count") < 2 {
+			return false
+		}
 		return d.Exec("INSERT OR IGNORE INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at) VALUES(?,?,?,?)", app.Class("servers"), subject.ID(), serverNotice(j), now) > 0
 	case "high_disk_usage":
 		key = serverNotice(j)

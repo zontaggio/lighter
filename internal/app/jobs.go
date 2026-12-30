@@ -115,7 +115,10 @@ func (q *Jobs) poke() {
 
 func (q *Jobs) Start() {
 	q.started = true
-	Go("jobs", q.loop)
+	// Keep the dispatcher in the wait group until it can no longer add
+	// workers or read from the database during shutdown.
+	q.running.Add(1)
+	Go("jobs", func() { defer q.running.Done(); q.loop() })
 }
 
 func (q *Jobs) loop() {

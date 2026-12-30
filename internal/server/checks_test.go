@@ -5,9 +5,11 @@ import (
 	"encoding/base64"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/notify"
 	"jangada/internal/remote"
 	"jangada/internal/sshkey"
 	"jangada/internal/store"
+	"net/http"
 	"os"
 	"regexp"
 	"strings"
@@ -96,6 +98,9 @@ func TestServerJobs(t *testing.T) {
 	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error {
 		mu.Lock()
 		defer mu.Unlock()
+		if j.Str("event") == "unreachable" {
+			db.Exec("INSERT OR IGNORE INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at) VALUES(?,?,?,?)", app.Class("servers"), j.Int("server"), unreachableNotice, store.Now())
+		}
 		notices[j.Str("event")]++
 		return nil
 	}})
@@ -121,6 +126,7 @@ func TestServerJobs(t *testing.T) {
 		if probe(t.Context(), a, h) == nil {
 			t.Fatal("connection should have failed")
 		}
+		a.Jobs.Drain()
 		if UnreachableSent(db, h) != (attempt >= 1) {
 			t.Fatal("notification threshold", attempt)
 		}
@@ -184,9 +190,7 @@ func TestUnreachableCleanup(t *testing.T) {
 	}
 	for _, id := range []int64{0, h.ID()} {
 		db.Exec("UPDATE servers SET unreachable_count=4,updated_at=? WHERE id=?", store.Now().AddDate(0, 0, -8), id)
-		if id == 0 {
-			db.Create("notification_throttles", payload{"notifiable_type": app.Class("servers"), "notifiable_id": id, "notification": unreachableNotice, "sent_at": store.Now()})
-		}
+		db.Create("notification_throttles", payload{"notifiable_type": app.Class("servers"), "notifiable_id": id, "notification": unreachableNotice, "sent_at": store.Now()})
 	}
 	for i, tc := range []struct {
 		count, days int
@@ -444,6 +448,32 @@ func TestOfflineDestinations(t *testing.T) {
 	}
 }
 
+func TestReachabilityDelivery(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	notify.Register(a)
+	d := a.DB
+	h := d.Find("servers", 0)
+	d.Update(d.One("webhook_notification_settings", "team_id=0"), payload{"webhook_enabled": true, "webhook_url": "https://hook.example.com", "server_unreachable_webhook_notifications": true, "server_reachable_webhook_notifications": true})
+	offline := true
+	a.Remote = &apptest.Remote{Reply: func(string) remote.Result {
+		if offline {
+			return remote.Result{Code: 1, Stderr: "offline"}
+		}
+		return remote.Result{}
+	}}
+	calls := 0
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { calls++; return 200, "{}" })
+	for i, want := range []int{0, 1, 1, 2, 2} {
+		offline = i < 3
+		_ = probe(t.Context(), a, h)
+		a.Jobs.Drain()
+		if calls != want || UnreachableSent(d, h) != (i == 1 || i == 2) {
+			t.Fatal(i, calls)
+		}
+	}
+}
+
 func TestHostRoles(t *testing.T) {
 	a := apptest.New(t)
 	st := app.SettingsOf(a.DB, a.DB.Find("servers", 0))
@@ -509,5 +539,28 @@ func TestSentinelSchedule(t *testing.T) {
 	scheduleServer(a, s, time.Date(2026, 12, 30, 1, 15, 0, 0, time.UTC))
 	if a.DB.Value("SELECT 1 FROM jobs WHERE kind='check_and_start_sentinel'") != nil {
 		t.Fatal("build server")
+	}
+}
+
+func TestSentinelEndpoint(t *testing.T) {
+	a := apptest.New(t)
+	a.UpdateSettings(map[string]any{"fqdn": nil, "public_ipv4": nil, "public_ipv6": nil})
+	for raw, want := range map[string]string{
+		"http://[::1]:8000/": "", "http://[0:0:0:0:0:0:0:1]:8000/": "", "http://[::]:8000/": "", "http://127.0.0.1:8000/": "", "http://dev.localhost/": "", "http://[2a01:4f8::1]:8000/": "http://[2a01:4f8::1]:8000", "https://203.0.113.10/": "https://203.0.113.10",
+	} {
+		a.URL = raw
+		if v := SentinelEndpoint(a); v != want {
+			t.Error(raw, v)
+		}
+	}
+	for _, ip := range []string{"2a01:4f8::1", "[2a01:4f8::1]"} {
+		a.UpdateSettings(map[string]any{"public_ipv6": ip})
+		if got := SentinelEndpoint(a); got != "http://[2a01:4f8::1]:8000" {
+			t.Error(ip, got)
+		}
+	}
+	a.UpdateSettings(map[string]any{"public_ipv4": "203.0.113.10"})
+	if got := SentinelEndpoint(a); got != "http://203.0.113.10:8000" {
+		t.Error(got)
 	}
 }

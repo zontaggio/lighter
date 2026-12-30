@@ -605,6 +605,37 @@ func TestServiceDomainOwner(t *testing.T) {
 	}
 }
 
+func TestServiceRouting(t *testing.T) {
+	db := apptest.New(t).DB
+	project := db.Create("projects", map[string]any{"name": "p", "team_id": 0})
+	e := db.One("environments", "project_id=?", project.ID())
+	raw := "services:\n  app:\n    image: nginx\n"
+	r := db.Create("services", map[string]any{"name": "stack", "server_id": 0, "environment_id": e.ID(), "docker_compose_raw": raw})
+	if _, err := Parse(db, r, 0); err != nil {
+		t.Fatal(err)
+	}
+	part := db.One("service_applications", "service_id=?", r.ID())
+	db.Update(part, map[string]any{"fqdn": "https://[2001:db8::1]:8080"})
+	for _, network := range []string{"", "traefik.docker.network=custom", "traefik.docker.network"} {
+		raw := "services:\n  app:\n    image: postgres:17\n"
+		if network != "" {
+			raw += "    labels: ['" + network + "']\n"
+		}
+		db.Update(r, map[string]any{"docker_compose_raw": raw})
+		m, err := Parse(db, r, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		labels := fmt.Sprint(m.Map("services").Map("app").List("labels"))
+		if network == "" {
+			network = "traefik.docker.network=" + r.UUID()
+		}
+		if strings.Count(labels, "traefik.docker.network") != 1 || !strings.Contains(labels, network) || !strings.Contains(labels, "coolify.service.subType=application") || !strings.Contains(labels, "Host(\x602001:db8::1\x60)") || !strings.Contains(labels, "https://[2001:db8::1]") {
+			t.Fatal(labels)
+		}
+	}
+}
+
 func TestCaddyTraffic(t *testing.T) {
 	db := apptest.New(t).DB
 	server := db.Find("servers", 0)

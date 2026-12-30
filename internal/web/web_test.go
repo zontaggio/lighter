@@ -574,6 +574,10 @@ func TestDeleteAccounts(t *testing.T) {
 	e.must("POST", "/ui/team/switch", body{"team": team})
 	e.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	e.refused(400, "Delete all projects", "DELETE", "/ui/profile", nil)
+	e.must("POST", "/v1/projects", body{"name": "second"})
+	e.sees("/team/danger", "2 projects")
+	x.app.DB.Delete(x.app.DB.One("projects", "name='second'"))
+	e.sees("/team/danger", "1 project")
 	x.app.DB.Delete(x.app.DB.One("projects", "name = 'kept'"))
 	e.sees("/team/danger", "Delete team")
 	e.must("DELETE", "/ui/team", nil)
@@ -1460,14 +1464,34 @@ func TestLiveAccess(t *testing.T) {
 func TestInvitationOrder(t *testing.T) {
 	x := start(t)
 	b := x.root()
-	for _, name := range []string{"carol", "alice", "bob"} {
-		b.must("POST", "/ui/team/invitations", body{"email": name + "@example.org", "role": "member", "via": "link"})
+	d := x.app.DB
+	for _, v := range []struct{ email, role, via string }{{"carol", "member", "email"}, {"alice", "owner", "link"}, {"bob", "admin", "email"}} {
+		d.Create("team_invitations", body{"email": v.email + "@example.test", "role": v.role, "via": v.via, "team_id": 0, "link": "https://example.test/" + v.email})
 	}
-	for order, first := range map[string]string{"email-asc": "alice", "email-desc": "carol", "unknown": "carol", "role-asc": "carol", "via-desc": "carol"} {
-		code, html := b.open("/team/members?sort=" + order)
-		if code != 200 || strings.Index(html, first+"@example.org") < 0 || strings.Index(html, first+"@example.org") > strings.Index(html, "bob@example.org") {
-			t.Error(order, code)
+	for key, order := range map[string]string{"": "cab", "email-asc": "abc", "role-desc": "abc", "role-asc": "cba", "via-desc": "abc", "link-asc": "cab"} {
+		_, page := b.open("/team/members?sort=" + key)
+		for _, c := range order {
+			email := map[rune]string{'a': "alice", 'b': "bob", 'c': "carol"}[c] + "@example.test"
+			var found bool
+			_, page, found = strings.Cut(page, email)
+			if !found {
+				t.Fatal(key, email)
+			}
 		}
+	}
+}
+
+func TestTeamNames(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	for name, want := range map[string]string{"Andras": "Andras Team", "O'Brien": "OBrien Team", "<b>Bob</b>": "Bob Team", "🚀": "Personal Team", strings.Repeat("a", 255): strings.Repeat("a", 250) + " Team"} {
+		if got := app.PersonalTeamName(name); got != want {
+			t.Errorf("%q: %q", name, got)
+		}
+		b.must("PATCH", "/ui/team", body{"name": want, "description": "Updated description"})
+	}
+	for _, bad := range []string{"O'Brien", "<b>Bob</b>"} {
+		b.refused(422, "", "POST", "/ui/team", body{"name": bad})
 	}
 }
 
@@ -1487,6 +1511,26 @@ func TestSettingsNavigation(t *testing.T) {
 			if !strings.Contains(string(data), part) {
 				t.Error(part)
 			}
+		}
+	}
+}
+
+func TestAddressRanges(t *testing.T) {
+	for raw, want := range map[string]string{
+		"10.0.0.5,10.0.0.0/16,10.0.0.0/8, 192.0.2.1":  "10.0.0.0/8,192.0.2.1",
+		"2001:db8::1,2001:db8::/48,2001:db8::/32,::1": "2001:db8::/32,::1",
+		"2001:db8::1,10.0.0.1,0.0.0.0":                "0.0.0.0",
+		"192.0.2.42/24,192.0.2.0/24,::1,::1/128":      "192.0.2.42/24,::1",
+		"192.0.2.2,192.0.2.2":                         "192.0.2.2", "": "",
+	} {
+		list, bad := entries(raw, isRange)
+		if got := strings.Join(withoutCovered(list), ","); len(bad) > 0 || got != want {
+			t.Error(raw, got, bad)
+		}
+	}
+	for _, invalid := range []string{"192.0.2.0/33", "192.0.2.0/-1", "::1/129", "0.0.0.0/invalid", "invalid.ip"} {
+		if isRange(invalid) {
+			t.Error(invalid)
 		}
 	}
 }

@@ -103,6 +103,16 @@ func resourceTags(c *Ctx, r *store.Row) (int, any) {
 	return status, pick(c.DB.All("tags", "team_id = ? AND id IN (SELECT tag_id FROM taggables WHERE "+relation+")", c.Team, class, r.ID()), tagColumns...)
 }
 
+// Attach creation tags in the same transaction as their resource. A denied
+// team tag must leave neither a new resource nor a partial set of tags.
+func (c *Ctx) creationTags(db *store.DB, r *store.Row) {
+	if names, ok := c.In["tags"].([]any); ok {
+		tx := *c
+		tx.DB = db
+		tx.AttachTags(r, names, "tags")
+	}
+}
+
 func (c *Ctx) AttachTags(r *store.Row, names []any, field string) {
 	denial := c.Actor.DenyCreate("tags", c.Team, nil)
 	// Auditing a denial needs the SQLite writer. Roll back the batch before reporting it.

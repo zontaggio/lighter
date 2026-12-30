@@ -345,6 +345,18 @@ func TestServiceEvents(t *testing.T) {
 	if svc.Str("restart") != "always" || svc.Map("logging").Str("driver") != "fluentd" {
 		t.Fatal("logging or restart")
 	}
+	for _, network := range []bool{false, true} {
+		db.Update(r, map[string]any{"connect_to_docker_network": network})
+		db.Update(app.SettingsOf(db, db.Find("servers", 0)), map[string]any{"is_logdrain_custom_enabled": !network})
+		empty := &apptest.Remote{}
+		a.Remote = empty
+		if err := start(t.Context(), a, r, nil, true, false, false); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.Join(empty.Calls(), "\n"), "coolify-log-drain") {
+			t.Fatal("unexpected drain connection")
+		}
+	}
 }
 
 func TestProxyBasicAuth(t *testing.T) {

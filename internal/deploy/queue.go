@@ -14,6 +14,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/env"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 const queues = "application_deployment_queues"
@@ -96,6 +97,7 @@ func Queue(a *app.App, db *store.DB, application *store.Row, o Options) (result 
 	if o.ScanGateBypassedBy != nil {
 		bypass = *o.ScanGateBypassedBy
 	}
+	var dispatchError string
 	db.Tx(func(d *store.DB) error {
 		if d.Count(queues, "server_id = ? AND status = 'queued'", server.ID()) >= app.SettingsOf(d, server).Int("deployment_queue_limit") {
 			result = Queued{Status: "queue_full", Message: "Deployment queue is full. Please wait for existing deployments to complete."}
@@ -118,12 +120,28 @@ func Queue(a *app.App, db *store.DB, application *store.Row, o Options) (result 
 			result = Queued{Status: "skipped", Message: unapproved, DeploymentUUID: o.DeploymentUUID}
 			return nil
 		}
+		switch {
+		case !application.Blank("docker_registry_image_name") && !valid.ImageNamePattern.MatchString(application.Str("docker_registry_image_name")):
+			dispatchError = "Docker registry image name contains invalid characters."
+		case !application.Blank("docker_registry_image_tag") && !valid.ImageTagPattern.MatchString(application.Str("docker_registry_image_tag")):
+			dispatchError = "Docker registry image tag contains invalid characters."
+		case o.DockerRegistryImageTag != "" && !valid.ImageTagPattern.MatchString(o.DockerRegistryImageTag):
+			dispatchError = "Docker registry preview image tag contains invalid characters."
+		}
+		if dispatchError != "" {
+			d.Update(q, map[string]any{"status": "failed", "finished_at": store.Now()})
+			appendLog(d, q, "Deployment could not be started: "+dispatchError, "stderr", nil, false, 1)
+			return nil
+		}
 		if !supersede(a, d, q, o, team) {
 			start(a, d, q, o.NoQuestionsAsked)
 		}
 		result = Queued{Status: "queued", Message: "Deployment queued.", DeploymentUUID: o.DeploymentUUID}
 		return nil
 	})
+	if dispatchError != "" {
+		panic(app.Fail(400, dispatchError))
+	}
 	return
 }
 

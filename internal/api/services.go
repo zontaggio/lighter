@@ -250,6 +250,7 @@ func saveService(c *Ctx) (int, any) {
 		}
 		if create {
 			applyServiceURLs(c, db, r)
+			c.creationTags(db, r)
 		}
 		return nil
 	}
@@ -276,9 +277,6 @@ func saveService(c *Ctx) (int, any) {
 	}
 	if !create {
 		applyServiceURLs(c, c.DB, r)
-	}
-	if tags, ok := c.In["tags"].([]any); ok {
-		c.AttachTags(r, tags, "tags")
 	}
 	if deploy {
 		c.Jobs.Push("start_service", map[string]any{"id": r.ID()})

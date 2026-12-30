@@ -88,6 +88,7 @@ func (s *Server) serverSettingsRoutes() {
 						panic(app.Invalid("docker_cleanup_frequency", "Invalid Cron / Human expression for Docker Cleanup Frequency."))
 					}
 				}
+				previous := server.DrainType(st)
 				if name == "image-scanning" && server.Transferred(host) && (len(c.In) > 1 || !c.Has("is_image_scan_enabled") || c.Bool("is_image_scan_enabled", false)) {
 					c.Fail(409, "This server is managed by another Jangada instance.")
 				}
@@ -117,7 +118,13 @@ func (s *Server) serverSettingsRoutes() {
 					}
 					c.Jobs.Push(kind, map[string]any{"server": host.ID()})
 				}
-				if len(changed) > 0 {
+				if name == "log-drains" && c.Session != nil && previous != server.DrainType(st) {
+					for event, provider := range map[string]string{"enabled": server.DrainType(st), "disabled": previous} {
+						if provider != "" {
+							c.Audit("ui.server.log_drain."+event, map[string]any{"server_uuid": host.UUID(), "team_id": c.Team, "provider": provider})
+						}
+					}
+				} else if len(changed) > 0 {
 					events := []string{strings.ReplaceAll(name, "-", "_") + ".updated"}
 					if name == "image-scanning" {
 						events = scannerEvents(c, st)

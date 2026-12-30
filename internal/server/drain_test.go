@@ -43,23 +43,47 @@ func TestFluentBit(t *testing.T) {
 func TestDrainRefresh(t *testing.T) {
 	a := apptest.New(t)
 	Register(a)
-	db := a.DB
-	h := db.Find("servers", 0)
-	db.Update(app.SettingsOf(db, h), map[string]any{"is_logdrain_axiom_enabled": true, "logdrain_axiom_dataset_name": "test", "logdrain_axiom_api_key": "sample"})
-	db.Update(h, map[string]any{"name": "test\n[OUTPUT]"})
-	f := &apptest.Remote{}
-	a.Remote = f
-	c := Container{Name: "/coolify-log-drain"}
-	c.State.Status = "running"
-	for i, version := range []string{"4", "0", ""} {
+	d := a.DB
+	h := d.Find("servers", 0)
+	st := app.SettingsOf(d, h)
+	d.Update(st, payload{"is_reachable": true, "is_usable": true, "is_logdrain_axiom_enabled": true, "logdrain_axiom_dataset_name": "logs", "logdrain_axiom_api_key": "sample"})
+	check := func(version string, want int64) {
+		c := Container{Name: "/coolify-log-drain"}
+		c.State.Status = "running"
 		c.Config.Labels = map[string]string{"coolify.logDrainConfigVersion": version}
-		if err := applyContainers(t.Context(), a, h, []Container{c}, false); err != nil {
+		if err := applyContainers(t.Context(), a, h, []Container{c}, true); err != nil {
 			t.Fatal(err)
 		}
-		a.Jobs.Drain()
-		calls := strings.Join(f.Calls(), " ")
-		if strings.Contains(calls, "pull --quiet") != (i == 1) || strings.Contains(calls, "test\n[OUTPUT]") {
-			t.Error(version)
+		if d.Value("SELECT count(*) FROM jobs WHERE kind='start_log_drain'") != want {
+			t.Fatal(version)
+		}
+	}
+	check(drainVersion, 0)
+	check("", 1)
+	check("0", 1)
+	if !strings.Contains(drainCompose, "coolify.logDrainConfigVersion="+drainVersion) || !strings.Contains(drainCompose, "./files:/files:ro") {
+		t.Fatal("missing drain metadata")
+	}
+	p := d.Create("projects", payload{"team_id": 0, "name": "project"})
+	for _, name := range []string{"one", "two", "off"} {
+		network := d.Create("standalone_dockers", payload{"name": name, "network": name, "server_id": 0})
+		d.Create("services", payload{"name": name, "docker_compose_raw": "services: {}", "server_id": 0, "destination_id": network.ID(), "destination_type": app.Class("standalone_dockers"), "environment_id": d.One("environments", "project_id=?", p.ID()).ID(), "connect_to_docker_network": name != "off"})
+	}
+	for _, tc := range []struct{ name, safe string }{{"Test Server #1", "Test-Server-#1"}, {"prod\n[OUTPUT]\n Name stdout\n Match *", "prod-[OUTPUT]-Name-stdout-Match-*"}} {
+		h.Set("name", tc.name)
+		fake := &apptest.Remote{}
+		a.Remote = fake
+		if err := syncDrain(t.Context(), a, h); err != nil {
+			t.Fatal(err)
+		}
+		calls := strings.Join(fake.Calls(), "\n")
+		for _, want := range []string{"coolify.server_name " + tc.safe + "\n", "COOLIFY_PROJECT_NAME coolify.project_name", "coolify.projectName coolify.project_name", "coolify.serviceName coolify.service_name", "network connect 'one'", "network connect 'two'"} {
+			if !strings.Contains(calls, want) {
+				t.Error(want)
+			}
+		}
+		if strings.Contains(calls, "network connect 'off'") || strings.Count(calls, "\n[OUTPUT]") != 1 {
+			t.Fatal("unexpected network or output section")
 		}
 	}
 }

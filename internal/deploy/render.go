@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -292,7 +293,7 @@ func (d *deployment) proxyLabels(db *store.DB) []string {
 		if err != nil {
 			fail("Could not configure HTTP basic authentication.")
 		}
-		hash = strings.ReplaceAll(string(encoded), "$", "$$")
+		hash = string(encoded)
 		caddyHash = hash
 		if version >= 211 && d.r.Str("http_basic_auth_hash_algorithm") == "argon2id" {
 			caddyHash = argonPassword(d.r)
@@ -333,7 +334,7 @@ func (d *deployment) proxyLabels(db *store.DB) []string {
 			if redirect == "non-www" {
 				regex = `^(http|https)://www\.(.+)`
 			}
-			t = append(t, m+"permanent="+strconv.FormatBool(permanent), m+"regex="+regex, m+"replacement=$${1}://"+www+"$${2}")
+			t = append(t, m+"permanent="+strconv.FormatBool(permanent), m+"regex="+regex, m+"replacement=${1}://"+www+"${2}")
 		}
 		for _, scheme := range []string{"http", "https"} {
 			if scheme == "https" && p.Scheme != "https" {
@@ -367,7 +368,7 @@ func (d *deployment) proxyLabels(db *store.DB) []string {
 			}
 			t = append(t, router+"entryPoints="+scheme, router+"rule=Host(\x60"+strings.Trim(p.Host, "[]")+"\x60) && PathPrefix(\x60"+prefix+"\x60)", router+"service="+service, "traefik.http.services."+service+".loadbalancer.server.port="+port)
 			if scheme == "https" {
-				if resolver != "" {
+				if resolver != "" && resolver != "none" {
 					t = append(t, router+"tls.certresolver="+resolver)
 				}
 				t = append(t, router+"tls=true")
@@ -422,6 +423,21 @@ func (d *deployment) proxyLabels(db *store.DB) []string {
 	}
 	return append(t, c...)
 }
+
+// Saved labels may predate the IPv6 fix. Traefik matches the bare
+// address, while Caddy needs brackets in URLs.
+var bracketedHost = regexp.MustCompile("Host\\(`\\[[0-9A-Fa-f:.]+\\]`\\)")
+
+func normalizeHostRules(labels string) string {
+	return bracketedHost.ReplaceAllStringFunc(labels, func(host string) string {
+		raw := host[len("Host(`[") : len(host)-len("]`)")]
+		if ip, err := netip.ParseAddr(raw); err == nil && ip.Is6() {
+			return "Host(`" + raw + "`)"
+		}
+		return host
+	})
+}
+
 func (d *deployment) labels() []string {
 	labels := d.proxyLabels(d.a.DB)
 	if custom := d.r.Str("custom_labels"); custom != "" {
@@ -437,7 +453,7 @@ func (d *deployment) labels() []string {
 				}
 			}
 		} else {
-			labels = strings.Split(strings.TrimSpace(custom), "\n")
+			labels = strings.Split(normalizeHostRules(strings.TrimSpace(custom)), "\n")
 			if d.additional {
 				primary := d.a.DB.Find("standalone_dockers", d.r.Get("destination_id"))
 				for i, label := range labels {
@@ -446,6 +462,11 @@ func (d *deployment) labels() []string {
 					}
 				}
 			}
+		}
+	}
+	if d.s.Bool("is_container_label_escape_enabled") {
+		for i, label := range labels {
+			labels[i] = strings.ReplaceAll(label, "$", "$$")
 		}
 	}
 	slug := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), "-")) }
@@ -500,7 +521,7 @@ func argonPassword(r *store.Row) string {
 	rand.Read(salt)
 	key := argon2.IDKey([]byte(r.Str("http_basic_auth_password")), salt, uint32(iterations), uint32(memory), 1, 32)
 	encode := base64.RawStdEncoding.EncodeToString
-	return fmt.Sprintf("$$argon2id$$v=19$$m=%d,t=%d,p=1$$%s$$%s", memory, iterations, encode(salt), encode(key))
+	return fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=1$%s$%s", memory, iterations, encode(salt), encode(key))
 }
 
 func logDrain(st *store.Row) *doc.Map {

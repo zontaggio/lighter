@@ -35,7 +35,7 @@ func cleanup(a *app.App, j app.Job, s *store.Row) error {
 	}
 	commands := []string{`docker ps -a --filter status=created --filter status=exited --filter status=dead --filter label=coolify.managed=true --format '{{.ID}} coolify.proxy={{.Label "coolify.proxy"}} coolify.type={{.Label "coolify.type"}}' | grep -v -E 'coolify\.proxy=true |coolify\.type=(database|application|service)$' | awk '{print $1}' | xargs -r docker rm`, "docker image prune -f"}
 	if !db.Exists("application_deployment_queues", "server_id=? AND status='in_progress'", s.ID()) {
-		commands = append(commands, "docker builder prune -af")
+		commands = append(commands, "docker builder prune -af", remote.RailpackHelper(a.HelperImage+":"+a.HelperVersion, remote.RailpackPrune))
 	}
 	if j.Bool("delete_unused_volumes") {
 		commands = append(commands, "docker volume prune -af")

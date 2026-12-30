@@ -258,15 +258,20 @@ type container struct {
 }
 
 // containers asks the servers of a resource for its running containers.
-func (s *Server) containers(x *place) ([]container, []any) { return s.resourceContainers(x, false) }
-func (s *Server) resourceContainers(x *place, logs bool) (out []container, problems []any) {
+func (s *Server) containers(x *place) ([]container, []any) { return s.resourceContainers(x, "files") }
+func (s *Server) resourceContainers(x *place, purpose string) (out []container, problems []any) {
+	logs := purpose == "logs"
 	servers := []*store.Row{app.ServerOf(s.DB, x.Row)}
 	if x.Kind == "application" {
 		servers = append(servers, s.DB.All("servers", "id IN (SELECT server_id FROM additional_destinations WHERE application_id = ?)", x.Row.ID())...)
 	}
 	for _, server := range servers {
-		if server == nil || !app.Functional(s.DB, server) {
+		if server == nil || server.Int("team_id") != x.Team || !app.Functional(s.DB, server) {
 			problems = append(problems, Alert{"warn", "The server is not reachable, so its containers are not in the list."})
+			continue
+		}
+		if purpose == "terminal" && (!terminal.Allowed(s.DB, x.Actor, server) || !terminal.Enabled(s.DB, server)) {
+			problems = append(problems, Alert{"warn", "Terminal access is disabled on this server."})
 			continue
 		}
 		ps := "docker ps"
@@ -326,12 +331,10 @@ func (s *Server) terminalTab(x *place) []any {
 		}
 		return []any{terminalOf(x.Row.UUID(), []Option{{Value: x.Row.UUID(), Label: x.Row.Str("name")}}, false)}
 	}
-	list, body := s.containers(x)
+	list, body := s.resourceContainers(x, "terminal")
 	var options []Option
 	for _, c := range list {
-		if terminal.Enabled(s.DB, c.Server) {
-			options = append(options, Option{Value: c.Server.UUID() + ":" + c.Name, Label: c.Name + " · " + c.Server.Str("name")})
-		}
+		options = append(options, Option{Value: c.Server.UUID() + ":" + c.Name, Label: c.Name + " · " + c.Server.Str("name")})
 	}
 	if options == nil {
 		return append(body, Text("No container is running."))

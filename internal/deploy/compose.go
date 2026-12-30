@@ -119,6 +119,18 @@ func (d *deployment) composePack() {
 			}
 		}
 	}
+	if d.s.Bool("is_raw_compose_deployment_enabled") {
+		dirs, err := compose.PrepareRaw(parsed, d.uuid, d.dir)
+		if err != nil {
+			fail(err.Error())
+		}
+		raw = doc.Dump(parsed, 10, 2)
+		if !d.fork() {
+			for _, dir := range dirs {
+				d.call(d.server, "mkdir -p -- "+remote.Quote(dir)+" > /dev/null 2>&1 || true", true)
+			}
+		}
+	}
 	// Keep the preview checkout off the row saved by the completion hook.
 	source := d.r
 	if d.pr == 0 {

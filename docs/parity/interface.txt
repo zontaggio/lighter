@@ -31,7 +31,6 @@ Livewire/Forms/ApiTokenForm.php = TestTokenLimits
 Livewire/GlobalSearch.php = TestStarAndSearch
 Livewire/Help.php = TestHelpAndVerification
 Livewire/LayoutPopups.php = TestReminders
-Livewire/MonacoEditor.php = TestEditorControls TestComposeEditor
 Livewire/NavbarDeleteTeam.php = TestTeamMenu TestDeleteAccounts
 Livewire/Profile/Appearance.php = TestAppearance
 Livewire/Profile/Index.php = TestEmailChange TestDeleteAccounts TestPictures TestTeamNeedsTwoFactor

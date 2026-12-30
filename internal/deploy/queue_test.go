@@ -257,3 +257,29 @@ func TestForceStartOnce(t *testing.T) {
 		t.Fatal("force start must happen exactly once")
 	}
 }
+
+func TestDispatchFailure(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	for _, tc := range []struct{ name, tag, preview, field string }{{"invalid name", "", "", "image name"}, {"web", "invalid tag", "", "image tag"}, {"web", "", "invalid tag", "preview image tag"}} {
+		db.Update(r, map[string]any{"docker_registry_image_name": tc.name, "docker_registry_image_tag": tc.tag})
+		func() {
+			defer func() {
+				p, ok := recover().(*app.Problem)
+				if !ok || p.Error() != "Docker registry "+tc.field+" contains invalid characters." {
+					t.Fatal(tc, p)
+				}
+			}()
+			Queue(a, db, r, Options{DeploymentUUID: tc.field, DockerRegistryImageTag: tc.preview})
+		}()
+		q := db.One(queues, "deployment_uuid=?", tc.field)
+		if q.Str("status") != "failed" || !strings.Contains(q.Str("logs"), "Deployment could not be started") {
+			t.Fatal(tc)
+		}
+	}
+	db.Update(r, map[string]any{"docker_registry_image_name": "ghcr.io/demo/app", "docker_registry_image_tag": "latest"})
+	Queue(a, db, r, Options{DeploymentUUID: "next"})
+	if !db.Exists(queues, "deployment_uuid='next' AND status='in_progress'") || db.Value("SELECT count(*) FROM jobs WHERE kind='application_deployment'") != int64(1) {
+		t.Fatal("next deployment blocked")
+	}
+}

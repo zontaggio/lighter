@@ -149,3 +149,44 @@ func TestAccountBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestTeamRemovalRollback(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	u := d.Create("users", map[string]any{"name": "owner", "email": "owner@example.test", "password": "x"})
+	team := d.Find("teams", d.One("team_user", "user_id=?", u.ID()).Int("team_id"))
+	d.Exec("CREATE TRIGGER refuse_team BEFORE DELETE ON teams BEGIN SELECT RAISE(ABORT,'failed'); END")
+	for _, role := range []string{"owner", "admin", "member"} {
+		d.Exec("UPDATE team_user SET role=? WHERE team_id=?", role, team.ID())
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatal(role)
+				}
+			}()
+			DeleteTeam(a, d, team, u.ID())
+		}()
+		if d.Find("teams", team.ID()) == nil || Role(d, team.ID(), u.ID()) != role {
+			t.Fatal("partial removal", role)
+		}
+		d.Exec("DROP TRIGGER IF EXISTS refuse_team")
+	}
+}
+
+func TestTeamSources(t *testing.T) {
+	d := apptest.New(t).DB
+	team := d.Create("teams", map[string]any{"name": "old"})
+	key := d.Create("private_keys", map[string]any{"team_id": team.ID(), "private_key": d.Find("private_keys", 0).Str("private_key"), "name": "unused"})
+	if len(TeamBlockers(d, team.ID())) != 0 {
+		t.Fatal("unused key blocks deletion")
+	}
+	for _, table := range []string{"github_apps", "gitlab_apps"} {
+		d.Create(table, map[string]any{"id": 459, "team_id": team.ID(), "name": "source", "api_url": "https://example.test", "html_url": "https://example.test"})
+	}
+	if err := DeleteTeamData(d, team); err != nil {
+		t.Fatal(err)
+	}
+	if d.Find("private_keys", key.ID()) != nil || d.Find("github_apps", 459) != nil || d.Find("gitlab_apps", 459) != nil {
+		t.Fatal("team records remain")
+	}
+}

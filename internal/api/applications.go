@@ -476,10 +476,8 @@ func applicationForm(c *Ctx, kind string, scan bool) (int, any) {
 				tx.saveVariable(r, map[string]any{"key": key, "value": value}, true)
 			}
 		}
-		if names, ok := c.In["tags"].([]any); create && ok {
-			tx := *c
-			tx.DB = d
-			tx.AttachTags(r, names, "tags")
+		if create {
+			c.creationTags(d, r)
 		}
 		s := d.One("application_settings", "application_id = ?", r.ID())
 		if len(settings) > 0 {

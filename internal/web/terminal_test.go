@@ -156,7 +156,7 @@ func TestTerminal(t *testing.T) {
 		t.Fatal("contacted transferred server")
 	}
 	rows := x.app.DB.All("audit_events", "event LIKE 'terminal.%' ORDER BY id")
-	if len(rows) != 4 || rows[1].Str("event") != "terminal.session.ended" || rows[1].Map("metadata")["reason"] != "exited" || rows[1].Str("actor_email") != "root@example.com" {
+	if len(rows) != 4 || rows[0].Blank("ip_address") || rows[1].Str("event") != "terminal.session.ended" || rows[1].Map("metadata")["reason"] != "exited" || rows[1].Str("actor_email") != "root@example.com" {
 		t.Error("the audit log has", len(rows), "rows")
 	}
 }
@@ -283,5 +283,52 @@ func runScript(t *testing.T, name string) {
 	}
 	if out, err := exec.Command(node, "testdata/"+name+".cjs").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestContainerShell(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	server, last := x.shells("running false")
+	req := body{"server": server, "container": "web-1", "columns": 80, "rows": 24}
+	for _, shell := range []string{"", "unexpected", "bash"} {
+		x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if strings.Contains(cmd, "docker inspect") {
+				return remote.Result{Stdout: "running false"}
+			}
+			return remote.Result{Stdout: shell}
+		}}
+		if shell != "bash" {
+			b.refused(422, "No shell", "POST", "/ui/terminal", req)
+			continue
+		}
+		out := b.must("POST", "/ui/terminal", req)
+		if !strings.Contains(last().command, "'web-1' bash -c ") {
+			t.Fatal(last().command)
+		}
+		b.must("DELETE", "/ui/terminal/"+out["id"].(string), nil)
+	}
+	d := x.app.DB
+	d.Update(d.Find("servers", 0), body{"server_metadata": body{"transfer": body{"status": "transferred"}}})
+	b.refused(403, "disabled", "POST", "/ui/terminal", req)
+}
+
+func TestServiceTerminalTargets(t *testing.T) {
+	x := start(t)
+	page := x.resources()["service"] + "/terminal"
+	id, _ := x.shells("running true")
+	d := x.app.DB
+	for name, status := range map[string]string{"web": "running:healthy", "worker": "exited"} {
+		d.Create("service_applications", body{"name": name, "service_id": d.One("services", "1").ID(), "image": "nginx", "status": status})
+	}
+	b := x.root()
+	fake := &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: "web-1 0\n"} }}
+	x.app.Remote = fake
+	b.sees(page, "data-terminal", `value="`+id+":web-1\"")
+	fake.Calls()
+	d.Exec("UPDATE server_settings SET is_terminal_enabled=0")
+	b.sees(page, "Terminal access is disabled")
+	if calls := fake.Calls(); len(calls) > 0 {
+		t.Fatal("disabled terminal listed containers", calls)
 	}
 }

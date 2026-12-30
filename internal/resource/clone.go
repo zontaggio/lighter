@@ -41,6 +41,10 @@ func Clone(a *app.App, db *store.DB, r, dest *store.Row, name string, volumes bo
 }
 
 func CloneInto(a *app.App, db *store.DB, r, dest *store.Row, environment int64, name string, volumes bool) *store.Row {
+	team, ok := a.TeamOf(db, r)
+	if !ok || dest == nil || dest.T.Name != "standalone_dockers" && dest.T.Name != "swarm_dockers" {
+		panic(app.Fail(404, "Destination not found."))
+	}
 	data := copyFields(r)
 	data["environment_id"] = environment
 	id := store.NewID()
@@ -61,13 +65,16 @@ func CloneInto(a *app.App, db *store.DB, r, dest *store.Row, environment int64, 
 	if r.T.Name == "applications" {
 		server := db.Find("servers", dest.Int("server_id"))
 		settings := db.One("application_settings", "application_id = ?", r.ID())
+		if server == nil || server.Int("team_id") != team {
+			panic(app.Fail(404, "Destination not found."))
+		}
 		if server.Map("proxy")["type"] != "NONE" && settings.Bool("is_container_label_readonly_enabled") {
 			automaticLabels = true
 			data["custom_labels"] = ""
 			if r.Str("build_pack") != "dockercompose" {
 				wildcard := app.SettingsOf(db, server).Str("wildcard_domain")
 				if wildcard == "" {
-					wildcard = app.SSLip(server.Str("ip"), a.Settings().Str("public_ipv4"))
+					wildcard = app.SSLip(server.Str("ip"), db.Find("instance_settings", 0).Str("public_ipv4"))
 				}
 				u := valid.SplitURL(wildcard)
 				u.Host = id + "." + u.Host
@@ -78,6 +85,14 @@ func CloneInto(a *app.App, db *store.DB, r, dest *store.Row, environment int64, 
 	var result *store.Row
 	var copies []map[string]any
 	db.Tx(func(d *store.DB) error {
+		for _, ref := range []*store.Row{d.Find(r.T.Name, r.ID()), d.Find("environments", environment), d.Find(dest.T.Name, dest.ID())} {
+			if owner, found := a.TeamOf(d, ref); !found || owner != team {
+				panic(app.Fail(404, "Resource, destination or target environment not found."))
+			}
+		}
+		if !d.Exists(dest.T.Name, "id=? AND server_id=?", dest.ID(), dest.Int("server_id")) {
+			panic(app.Fail(404, "Destination not found."))
+		}
 		result = d.Create(r.T.Name, data)
 		class := app.Class(r.T.Name)
 		d.Exec("INSERT INTO taggables (tag_id,taggable_type,taggable_id) SELECT tag_id,taggable_type,? FROM taggables WHERE taggable_type = ? AND taggable_id = ?", result.ID(), class, r.ID())
@@ -200,10 +215,10 @@ func CloneInto(a *app.App, db *store.DB, r, dest *store.Row, environment int64, 
 				}
 			}
 		}
+		if len(copies) > 0 {
+			a.Jobs.Enqueue(d, time.Now(), "", "clone_volume_data_with_source_stopped", map[string]any{"table": r.T.Name, "id": r.ID(), "was_running": running(d, r), "copies": copies})
+		}
 		return nil
 	})
-	if len(copies) > 0 {
-		a.Jobs.Enqueue(db, time.Now(), "", "clone_volume_data_with_source_stopped", map[string]any{"table": r.T.Name, "id": r.ID(), "was_running": running(db, r), "copies": copies})
-	}
 	return result
 }

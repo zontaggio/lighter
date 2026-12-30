@@ -720,6 +720,34 @@ func TestPressure(t *testing.T) {
 	}
 }
 
+func TestDrainRollback(t *testing.T) {
+	x := start(t)
+	id, _ := x.shells("running false")
+	b := x.root()
+	d := x.app.DB
+	h := d.One("servers", "uuid=?", id)
+	st := app.SettingsOf(d, h)
+	d.Update(st, body{"is_usable": true, "is_reachable": true})
+	path := "/servers/" + id + "/log-drains"
+	v := body{"is_logdrain_axiom_enabled": true, "logdrain_axiom_dataset_name": "logs", "logdrain_axiom_api_key": "sample"}
+	x.app.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Code: 1, Stderr: "failed"} }}
+	b.refused(422, "log drain", "PATCH", path, v)
+	b.sees("/server/"+id+"/log-drains", "Axiom")
+	if app.SettingsOf(d, h).Bool("is_logdrain_axiom_enabled") {
+		t.Fatal("persisted failed change")
+	}
+	x.app.Remote = &apptest.Remote{}
+	b.must("PATCH", path, v)
+	if !app.SettingsOf(d, h).Bool("is_logdrain_axiom_enabled") {
+		t.Fatal("lost working change")
+	}
+	b.must("PATCH", path, body{"is_logdrain_axiom_enabled": false})
+	events := d.All("audit_events", "event LIKE 'ui.server.log_drain.%' ORDER BY id")
+	if len(events) != 2 || events[0].Str("event") != "ui.server.log_drain.enabled" || events[1].Str("event") != "ui.server.log_drain.disabled" || events[0].Map("metadata")["provider"] != "axiom" || events[1].Map("metadata")["provider"] != "axiom" {
+		t.Fatal("unexpected drain audit")
+	}
+}
+
 func TestCloudLink(t *testing.T) {
 	x := start(t)
 	b := x.root()

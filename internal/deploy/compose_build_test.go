@@ -330,6 +330,19 @@ func TestInlineRestart(t *testing.T) {
 		}
 		return remote.Result{}
 	}}
+	d.values = env.New(db, r)
+	v := db.New("environment_variables", map[string]any{"key": "TOKEN", "value": "{{vault.TOKEN}}"})
+	d.vars = []*store.Row{v}
+	for _, pack := range []string{"railpack", "nixpacks", "static"} {
+		d.pack = pack
+		for _, build := range []bool{true, false} {
+			v.Set("is_buildtime", build)
+			if d.cached() == build || !strings.Contains(db.Find(queues, q.ID()).Str("logs"), "Remote build-time secrets are configured.") {
+				t.Error(pack, build)
+			}
+		}
+	}
+	d.pack = "dockerfile"
 	for _, tc := range []struct{ restart, changed, cached bool }{{false, false, false}, {true, false, true}, {true, true, false}} {
 		q.Set("restart_only", tc.restart)
 		if tc.changed {

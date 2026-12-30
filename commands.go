@@ -61,6 +61,7 @@ Without a command it runs the server. The other commands:
   admin:delete-user EMAIL [--dry-run | --auto-confirm]
                             deletes a user and the teams that only this user has
   services:delete           asks which resources to delete
+  running-deployments [--all] show active counts, with optional deployment details
   check:deployment-queue [--seconds=3600] [--force]
                             finds old deployments that never ended, and fails them
   cleanup:deployment-queue --team-id=N
@@ -68,6 +69,7 @@ Without a command it runs the server. The other commands:
 `
 
 var commands = map[string]func(args []string) error{
+	"running-deployments":          runningDeployments,
 	"cleanup:names":                maintenance("cleanup:names"),
 	"cleanup:database":             scheduled("cleanup:database"),
 	"cleanup:unreachable-servers":  maintenance("cleanup:unreachable-servers"),
@@ -546,5 +548,65 @@ func maintenance(name string) func([]string) error {
 			a.Jobs.Push(map[string]string{"traefik:check-version": "check_traefik_version", "cleanup:unreachable-servers": "cleanup_unreachable_servers"}[name], nil)
 		}
 		return nil
+	}
+}
+
+func runningDeployments(args []string) error {
+	flags := flag.NewFlagSet("running-deployments", flag.ContinueOnError)
+	all := flags.Bool("all", false, "include server names, deployment links and team emails")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("unexpected argument")
+	}
+	a, err := app.New(app.ConfigFromEnv())
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	showRunning(a, os.Stdout, *all, store.Now())
+	return nil
+}
+
+func showRunning(a *app.App, out io.Writer, all bool, now time.Time) {
+	db := a.DB
+	host, _ := os.Hostname()
+	active := db.All("application_deployment_queues", "status='in_progress' AND (horizon_job_worker IS NULL OR horizon_job_worker=?) ORDER BY id", host)
+	var scheduled int
+	for _, run := range []struct {
+		name             string
+		fallback, margin int
+	}{{"scheduled_task", 300, 120}, {"scheduled_database_backup", 3600, 120}, {"scheduled_volume_backup", 36000, 0}} {
+		for _, r := range db.Rows("SELECT e.created_at,coalesce(s.timeout,?) FROM "+run.name+"_executions e LEFT JOIN "+run.name+"s s ON s.id=e."+run.name+"_id WHERE e.status='running' AND (e.worker_host IS NULL OR e.worker_host=?)", run.fallback, host) {
+			if store.ParseTime(store.String(r[0])).After(now.Add(-time.Duration(store.ToInt(r[1])+int64(run.margin)) * time.Second)) {
+				scheduled++
+			}
+		}
+	}
+	fmt.Fprintf(out, "\n=== Running Deployments ===\nTotal active deployments: %d\nTotal running scheduled jobs: %d\n", len(active), scheduled)
+	if !all {
+		return
+	}
+	fmt.Fprintln(out)
+	for i, q := range active {
+		fmt.Fprintf(out, "Deployment #%d:\n  Application: %s\n  Server: %s\n  Started: %s\n", i+1, q.Str("application_name"), q.Str("server_name"), q.Time("created_at").UTC().Format(time.DateTime))
+		if !q.Blank("deployment_url") {
+			fmt.Fprintln(out, "  URL:", q.Str("deployment_url"))
+		}
+		var members []string
+		if team, ok := a.TeamOf(db, db.Find("applications", q.Int("application_id"))); ok {
+			for _, u := range db.Rows("SELECT email FROM users JOIN team_user ON users.id=team_user.user_id WHERE team_id=? ORDER BY users.id", team) {
+				members = append(members, store.String(u[0]))
+			}
+		}
+		if len(members) == 0 {
+			members = append(members, "No team members found")
+		}
+		fmt.Fprintln(out, "  Team members:", strings.Join(members, ", "))
+		if !q.Blank("horizon_job_id") {
+			fmt.Fprintln(out, "  Horizon Job ID:", q.Str("horizon_job_id"))
+		}
+		fmt.Fprintln(out)
 	}
 }

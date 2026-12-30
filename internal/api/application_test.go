@@ -456,3 +456,42 @@ func TestDeploymentActions(t *testing.T) {
 		}
 	}
 }
+
+func TestRailpackSwitch(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.call("PATCH", "", `{"build_pack":"unsupported"}`, 422)
+	for _, pack := range []string{"dockercompose", "dockerfile"} {
+		fields := card{"build_pack": pack, "git_repository": "https://example.org/project", "git_branch": "main"}
+		if pack == "dockercompose" {
+			fields["docker_compose_raw"] = "services: {}"
+			for _, key := range []string{"SERVICE_FQDN_APP", "SERVICE_URL_APP"} {
+				f.call("POST", "/envs", `{"key":"`+key+`","value":"example.org"}`, 201)
+			}
+		} else {
+			fields["dockerfile"] = "FROM scratch"
+			fields["dockerfile_location"] = "/docker/Dockerfile"
+			fields["dockerfile_target_build"] = "worker"
+		}
+		f.DB.Update(f.DB.Find("applications", f.row.ID()), fields)
+		f.call("PATCH", "", `{"build_pack":"railpack","install_command":"npm ci","build_command":"npm run build","start_command":"npm start"}`, 200)
+		r := f.DB.Find("applications", f.row.ID())
+		for _, k := range []string{"docker_compose_raw", "docker_compose", "docker_compose_domains", "dockerfile", "dockerfile_location", "dockerfile_target_build"} {
+			if !r.Blank(k) {
+				t.Error(pack, k, r.Get(k))
+			}
+		}
+		if r.Str("build_pack") != "railpack" || r.Str("install_command") != "npm ci" || r.Str("build_command") != "npm run build" || r.Str("start_command") != "npm start" || f.DB.Exists("environment_variables", "key IN ('SERVICE_URL_APP','SERVICE_FQDN_APP')") {
+			t.Fatal(pack)
+		}
+	}
+	for _, key := range []string{"RAILPACK_NODE_VERSION", "COOLIFY_FQDN", "LITERAL"} {
+		f.call("POST", "/envs", `{"key":"`+key+`","value":"explicit","is_buildtime":true,"is_runtime":false,"is_literal":true}`, 201)
+	}
+	f.call("PATCH", "/envs", `{"key":"LITERAL","value":"explicit","is_buildtime":false,"is_runtime":true}`, 201)
+	for _, k := range []string{"RAILPACK_NODE_VERSION", "COOLIFY_FQDN", "LITERAL"} {
+		v := f.DB.One("environment_variables", "key=? AND is_preview=0", k)
+		if v == nil || v.Str("value") != "explicit" || v.Bool("is_buildtime") != (k != "LITERAL") || v.Bool("is_runtime") != (k == "LITERAL") || !v.Bool("is_literal") || f.DB.Count("environment_variables", "key=? AND is_preview=1", k) != 1 {
+			t.Error(k)
+		}
+	}
+}

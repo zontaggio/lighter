@@ -245,6 +245,7 @@ func (p *parser) labels(name string, s *doc.Map, cn, domain string, opt *store.R
 			if port != "" {
 				port = " " + port
 			}
+			host = app.URLHost(host)
 			site := u.Scheme + "://" + host
 			if !force && u.Scheme == "https" {
 				site = "http://" + host + ", " + site

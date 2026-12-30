@@ -98,7 +98,11 @@ func (d *deployment) cached() bool {
 		return true
 	}
 	last := d.a.DB.One(queues, "application_id = ? AND status = 'finished' AND pull_request_id = 0 ORDER BY id DESC", d.r.ID())
-	return !d.remoteBuildSecret() && last != nil && last.Map("configuration_snapshot") != nil && Diff(last.Map("configuration_snapshot"), Snapshot(d.a, d.a.DB, d.r))["requires_build"] == false
+	if d.remoteBuildSecret() {
+		d.log("Remote build-time secrets are configured. Running the build to check for updated values.", "stdout", "")
+		return false
+	}
+	return last != nil && last.Map("configuration_snapshot") != nil && Diff(last.Map("configuration_snapshot"), Snapshot(d.a, d.a.DB, d.r))["requires_build"] == false
 }
 
 // A pull request must never change the production health check.

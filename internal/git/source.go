@@ -370,6 +370,13 @@ func Allows(s *store.Row, owner string) bool {
 	return anyOwner
 }
 
+func PickerPages(s *store.Row) int {
+	if s.T.Name == "github_apps" {
+		return 100
+	}
+	return 50
+}
+
 func Repositories(ctx context.Context, a *app.App, s *store.Row, page int) ([]any, int64, bool, error) {
 	path, size := "/installation/repositories?per_page=100", 100
 	switch s.T.Name {
@@ -385,7 +392,7 @@ func Repositories(ctx context.Context, a *app.App, s *store.Row, page int) ([]an
 	if s.T.Name == "github_apps" {
 		items, _ := r.Get("repositories").([]any)
 		total := store.ToInt(r.Get("total_count"))
-		return items, total, int64(page*size) < total, nil
+		return items, total, len(items) > 0 && page < PickerPages(s) && int64(page*size) < total, nil
 	}
 	items, _ := r.Data.([]any)
 	out := []any{}
@@ -408,20 +415,30 @@ func Repositories(ctx context.Context, a *app.App, s *store.Row, page int) ([]an
 			out = append(out, entry)
 		}
 	}
-	return out, int64(len(out)), len(items) == size, nil
+	return out, int64(len(out)), page < PickerPages(s) && len(items) == size, nil
 }
 
-func Branches(ctx context.Context, a *app.App, s *store.Row, repo string, page int) ([]any, error) {
+func Branches(ctx context.Context, a *app.App, s *store.Row, repo string) ([]any, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/branches?"
-	limit := "per_page=100"
+	limit, size := "per_page=100", 100
 	switch s.T.Name {
 	case "gitlab_apps":
 		path = "/projects/" + url.PathEscape(repo) + "/repository/branches?"
 	case "gitea_apps":
-		limit = "limit=50"
+		limit, size = "limit=50", 50
 	}
-	r, err := API(ctx, a, s, "GET", path+limit+"&page="+strconv.Itoa(page), nil)
-	items, _ := r.Data.([]any)
-	return items, err
+	var out []any
+	for page := 1; page <= PickerPages(s); page++ {
+		r, err := API(ctx, a, s, "GET", path+limit+"&page="+strconv.Itoa(page), nil)
+		if err != nil {
+			return nil, err
+		}
+		items, _ := r.Data.([]any)
+		out = append(out, items...)
+		if len(items) < size {
+			break
+		}
+	}
+	return out, nil
 }

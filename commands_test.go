@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"jangada/internal/account"
 	"jangada/internal/api"
@@ -219,6 +221,61 @@ func TestImportPreservesExistingTarget(t *testing.T) {
 		}
 		if b, err := os.ReadFile(path); err != nil || string(b) != data {
 			t.Fatal("existing target changed")
+		}
+	}
+}
+
+func TestRunningDeployments(t *testing.T) {
+	a := apptest.New(t)
+	db := a.DB
+	p := db.Create("projects", map[string]any{"name": "test", "team_id": 0})
+	e := db.One("environments", "project_id=?", p.ID())
+	r := db.Create("applications", map[string]any{"name": "example", "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "git_repository": "demo", "git_branch": "main", "build_pack": "dockerfile"})
+	db.Create("application_deployment_queues", map[string]any{"application_id": r.ID(), "application_name": "example", "server_name": "server", "status": "in_progress", "deployment_url": "https://example.org/deployment", "deployment_uuid": "abc", "horizon_job_id": "job"})
+	host, _ := os.Hostname()
+	for _, tc := range []struct {
+		name    string
+		timeout int
+	}{{"scheduled_task", 300}, {"scheduled_database_backup", 3600}, {"scheduled_volume_backup", 7200}} {
+		data := map[string]any{"timeout": tc.timeout, "frequency": "daily", "team_id": 0}
+		switch tc.name {
+		case "scheduled_task":
+			data["name"], data["command"] = "demo", "true"
+		case "scheduled_database_backup":
+			data["database_id"], data["database_type"] = 1, app.Class("standalone_postgresqls")
+		default:
+			data["backupable_id"], data["backupable_type"] = 1, app.Class("local_persistent_volumes")
+		}
+		job := db.Create(tc.name+"s", data)
+		for _, state := range []string{"running", "success", "other"} {
+			fields := map[string]any{tc.name + "_id": job.ID(), "status": state}
+			if state == "other" {
+				fields["worker_host"], fields["status"] = "other-host", "running"
+			}
+			run := db.Create(tc.name+"_executions", fields)
+			if state == "running" {
+				if run.Str("worker_host") != host {
+					t.Fatal(tc.name)
+				}
+				if tc.name == "scheduled_volume_backup" {
+					db.Update(run, map[string]any{"worker_host": nil})
+				}
+			}
+		}
+	}
+	var out strings.Builder
+	for i, mins := range []int{0, 30, 70, 130} {
+		out.Reset()
+		showRunning(a, &out, false, time.Now().Add(time.Duration(mins)*time.Minute))
+		if out.String() != fmt.Sprintf("\n=== Running Deployments ===\nTotal active deployments: 1\nTotal running scheduled jobs: %d\n", 3-i) {
+			t.Fatal(out.String())
+		}
+	}
+	out.Reset()
+	showRunning(a, &out, true, time.Now())
+	for _, want := range []string{"Deployment #1:", "Application: example", "Server: server", "Started: ", "URL: https://example.org/deployment", "Team members: " + db.Find("users", 0).Str("email"), "Horizon Job ID: job"} {
+		if !strings.Contains(out.String(), want) {
+			t.Error(want, out.String())
 		}
 	}
 }

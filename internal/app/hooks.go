@@ -53,6 +53,14 @@ func on(db *store.DB, table string, e store.Event, f func(*store.DB, *store.Row)
 // hooks keep the rows that belong together in step, as the model events of Coolify do.
 func (a *App) hooks() {
 	db := a.DB
+	for _, t := range []string{"scheduled_task_executions", "scheduled_database_backup_executions", "scheduled_volume_backup_executions"} {
+		on(db, t, store.Saving, func(_ *store.DB, r *store.Row) {
+			if !r.Stored && r.Null("worker_host") {
+				host, _ := os.Hostname()
+				r.Set("worker_host", host)
+			}
+		})
+	}
 	for _, t := range strings.Fields(`standalone_mysqls teams standalone_sqlites servers standalone_redis tags applications standalone_dragonflies standalone_mongodbs
 		scheduled_tasks standalone_postgresqls s3_storages standalone_keydbs services standalone_dockers standalone_mariadbs projects standalone_clickhouses environments private_keys`) {
 		on(db, t, store.Saving, func(_ *store.DB, r *store.Row) {

@@ -1368,6 +1368,62 @@ func TestPreviewQueue(t *testing.T) {
 	}
 }
 
+func TestFileContentFlags(t *testing.T) {
+	f := commonFixture(t, "applications")
+	for i, content := range []string{resource.Large, resource.Binary, "normal", ""} {
+		v := f.DB.Create(resource.Files, map[string]any{"fs_path": "file" + store.String(i), "mount_path": "/file" + store.String(i), "resource_type": app.Class("applications"), "resource_id": f.row.ID(), "content": content})
+		items := f.call("GET", "/storages", "", 200).(map[string]any)["file_storages"].([]any)
+		got := items[i].(map[string]any)
+		if got["uuid"] != v.UUID() || got["is_binary"] != (content == resource.Binary) || got["is_too_large"] != (content == resource.Large) {
+			t.Fatal(i)
+		}
+	}
+}
+
+func TestRelocationTeams(t *testing.T) {
+	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
+		f := commonFixture(t, table)
+		d := f.DB
+		team := d.Create("teams", card{"name": "outside"})
+		server := d.Create("servers", card{"team_id": team.ID(), "name": "outside", "ip": "192.0.2.47", "private_key_id": 0})
+		foreign := d.Create("standalone_dockers", card{"name": "outside", "server_id": server.ID(), "network": "outside"})
+		own := d.Find("standalone_dockers", 0)
+		actor := access.Actor{DB: d, User: d.Find("users", 0)}
+		if actor.Allow("update", foreign) || !actor.Allow("update", own) {
+			t.Fatal("destination policy")
+		}
+		env := func(team int64) *store.Row {
+			p := d.Create("projects", card{"name": "target", "team_id": team})
+			return d.One("environments", "project_id=?", p.ID())
+		}
+		inside, outside := env(0), env(team.ID())
+		f.call("POST", "/clone", `{"destination_uuid":"`+foreign.UUID()+`"}`, 404)
+		f.call("POST", "/move", `{"environment_uuid":"`+outside.UUID()+`"}`, 404)
+		for _, pair := range [][2]*store.Row{{foreign, inside}, {own, outside}} {
+			func() {
+				defer func() {
+					e, ok := recover().(*app.Problem)
+					if !ok || e.Status != 404 {
+						t.Fatal("accepted unowned target", table)
+					}
+				}()
+				resource.CloneInto(f.App, d, f.row, pair[0], pair[1].ID(), "denied", false)
+			}()
+		}
+		if d.Count(table, "1") != 1 {
+			t.Fatal("partial copy")
+		}
+		copy := resource.CloneInto(f.App, d, f.row, own, inside.ID(), "allowed", false)
+		if copy.Int("environment_id") != inside.ID() {
+			t.Fatal("wrong copy environment")
+		}
+		f.call("POST", "/move", `{"environment_uuid":"`+inside.UUID()+`"}`, 200)
+		if d.Find(table, f.row.ID()).Int("environment_id") != inside.ID() {
+			t.Fatal("wrong move environment")
+		}
+	}
+}
+
 func TestApplicationStopFailure(t *testing.T) {
 	f := commonFixture(t, "applications")
 	f.DB.Update(f.row, card{"status": "running:healthy"})

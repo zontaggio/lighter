@@ -43,6 +43,16 @@ func TestRef(t *testing.T) {
 			t.Error(raw, hub)
 		}
 	}
+	for _, tag := range []string{"_x", strings.Repeat("v", 128)} {
+		if _, err := ParseRef("nginx:" + tag); err != nil {
+			t.Error(tag, err)
+		}
+	}
+	for _, tag := range []string{"-x", ".hidden", "1\n", strings.Repeat("v", 129)} {
+		if _, err := ParseRef("nginx:" + tag); err == nil {
+			t.Error(tag)
+		}
+	}
 	pinned, _ := ParseRef("postgres@" + sha)
 	if pinned.WithTag("15").String() != "postgres:15" || imageName("Reg.local:5000/App:1@x") != "reg.local:5000/app" {
 		t.Error("tag or name")
@@ -67,6 +77,12 @@ func TestNewerTags(t *testing.T) {
 		{"2024.10.1", "2024.10.1 2024.10.4 sha256-abc.sig sha256-0123456789abcdef.att 2024.11.0.sbom 2025.1.0", newer{line: "2024.10.4", major: "2025.1.0"}},
 		{"1.0", "1.1 -1.3 1.4$(id) ..1.5", newer{line: "1.1"}},
 		{"1", "2.1 3.0", newer{major: "3.0"}},
+		{"8.0.40", "8.0.40 8.0.41 8.0.45 8.4.13 9.7.4", newer{line: "8.4.13", patch: "8.0.45", major: "9.7.4"}},
+		{"v1.2.3-alpine", "v1.2.9-alpine v1.2.10 v1.5.0-alpine", newer{line: "v1.5.0-alpine", patch: "v1.2.9-alpine"}},
+		{"1.27.1", "1.27.1 1.27.4", newer{line: "1.27.4"}},
+		{"8.0.45", "8.0.45 8.4.13", newer{line: "8.4.13"}},
+		{"15.4", "15.4 15.13", newer{line: "15.13"}},
+		{"1.27", "1.27 1.27.3 1.28 1.28.0", newer{line: "1.28", floating: true}},
 	} {
 		if got := newerTags(tc.current, strings.Fields(tc.tags)); got != tc.want {
 			t.Error(tc.current, got)
@@ -131,5 +147,27 @@ func TestComposeVariable(t *testing.T) {
 	}
 	if !slices.Equal(variableKeys("${A:-x}:${B}$A$$C"), []string{"A", "B"}) {
 		t.Error("keys")
+	}
+}
+
+func TestComposeServiceNames(t *testing.T) {
+	k := newKit(t)
+	r := k.application("dockercompose", nil)
+	for _, tc := range []struct {
+		file string
+		want map[string]string
+	}{
+		{"services: {web: {image: 'nginx:1.27'}, db: {image: 'postgres:16'}}", map[string]string{"nginx": "web", "postgres": "db"}},
+		{"services: {web: {image: 'caddy:2'}, cache: {image: '${CACHE_IMAGE:-redis:7}'}}", map[string]string{"caddy": "web", "redis": "cache"}},
+		{"services:\n web: [", map[string]string{}},
+	} {
+		r.Set("docker_compose", tc.file)
+		for range 2 {
+			got := map[string]string{}
+			for service, ref := range composeImages(k.DB, r, composeServices(r), false) {
+				got[imageName(ref)] = service
+			}
+			k.same("service names after edits", got, tc.want)
+		}
 	}
 }

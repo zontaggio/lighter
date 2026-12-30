@@ -10,6 +10,7 @@ import (
 	"jangada/internal/sshkey"
 	"jangada/internal/store"
 	"net/http"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -511,4 +512,118 @@ func TestPartialScan(t *testing.T) {
 			t.Error(failed, d, err)
 		}
 	}
+}
+
+func TestPickerLimits(t *testing.T) {
+	a := apptest.New(t)
+	for _, tc := range []struct {
+		table string
+		pages int
+	}{{"github_apps", 100}, {"gitlab_apps", 50}} {
+		s := a.DB.New(tc.table, map[string]any{"api_url": "https://example.org"})
+		if tc.table == "github_apps" {
+			s.Set("is_public", true)
+		} else {
+			s.Set("refresh_token", "fixture")
+			s.Set("expires_at", time.Now().Add(time.Hour).Unix())
+		}
+		for _, end := range []int{3, tc.pages} {
+			requests := 0
+			a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+				requests++
+				if r.URL.Query().Get("page") != fmt.Sprint(requests) {
+					t.Error(r.URL)
+				}
+				if requests == end && end == 3 {
+					return 200, `[{"name":"last"}]`
+				}
+				return 200, "[" + strings.Repeat(`{"name":"main"},`, 99) + `{"name":"main"}]`
+			})
+			rows, err := Branches(t.Context(), a, s, "owner/repo")
+			want := end * 100
+			if end == 3 {
+				want = 201
+			}
+			if err != nil || requests != end || len(rows) != want {
+				t.Fatal(tc, requests, len(rows), err)
+			}
+		}
+		if tc.table == "github_apps" {
+			for _, tc := range []struct {
+				items string
+				page  int
+				more  bool
+			}{{"[]", 1, false}, {"[{}]", 1, true}, {"[{}]", 100, false}} {
+				a.HTTP = apptest.HTTP(func(*http.Request) (int, string) {
+					return 200, `{"total_count":1000000,"repositories":` + tc.items + "}"
+				})
+				if _, _, more, err := Repositories(t.Context(), a, s, tc.page); err != nil || more != tc.more {
+					t.Fatal(tc, err)
+				}
+			}
+		}
+	}
+}
+
+func TestDetectionResults(t *testing.T) {
+	for raw, pack := range map[string]string{"bad": "", "{}": "", "{\"dockerfiles\":\"Dockerfile\"}": "", `{"dockerfiles":["api/Dockerfile"]}`: "", `{"dockerfiles":["Dockerfile"]}`: "dockerfile", `{"dockerfiles":["Dockerfile"],"dockerComposeFiles":["deep/compose.yml","compose.yml"]}`: "dockercompose"} {
+		if got := ParseDetection(raw).BuildPack(); got != pack {
+			t.Error(raw, got)
+		}
+	}
+	d := ParseDetection(`{"envFiles":{".env.example":"A=1",".env.template":null},"dockerfilePorts":{"Dockerfile":"3000","alt":null}}`)
+	if len(d.EnvFiles) != 2 || *d.EnvFiles[".env.example"] != "A=1" || d.EnvFiles[".env.template"] != nil || *d.DockerfilePorts["Dockerfile"] != 3000 || d.DockerfilePorts["alt"] != nil {
+		t.Fatal(d)
+	}
+	for _, bad := range []string{"0", "-1", "65536", `"3.5"`, `"3e3"`, "true"} {
+		if ParseDetection(`{"dockerfilePorts":{"Dockerfile":` + bad + "}}").DockerfilePorts["Dockerfile"] != nil {
+			t.Error(bad)
+		}
+	}
+	a := apptest.New(t)
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	for _, base := range []string{"..", "./app", "ops/../api", "api;exit"} {
+		if _, err := Detect(t.Context(), a, nil, nil, base); err == nil || len(fake.Calls()) > 0 {
+			t.Error(base)
+		}
+	}
+}
+
+func TestScanBuildDirectory(t *testing.T) {
+	for _, cmd := range []string{"git", "jq", "sh"} {
+		if _, err := exec.LookPath(cmd); err != nil {
+			t.Skip(cmd)
+		}
+	}
+	dir := t.TempDir()
+	run := func(script string, ok bool) string {
+		cmd := exec.Command("sh", "-ec", script)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != ok {
+			t.Fatal(string(out), err)
+		}
+		return string(out)
+	}
+	run(`mkdir -p checkout/app/services
+cd checkout
+git init -q
+echo 'EXPOSE 9000' >Dockerfile
+printf 'FROM scratch\r\n  expose 8080/tcp\r\n' >app/Dockerfile
+echo 'EXPOSE ${PORT}' >app/services/Dockerfile.worker
+echo 'services: {}' >app/compose.yaml
+echo 'SAFE=value' >app/.env.sample
+echo 'NESTED=ignored' >app/services/.env.example
+ln -s ../Dockerfile app/.env.example
+git add .
+git -c user.name=Test -c user.email=test@example.test -c commit.gpgsign=false commit -qm fixture`, true)
+	scan := func(tree string) string {
+		return "cd checkout; " + strings.NewReplacer("@GIT@", "git", "@TREE@", tree).Replace(scanFiles)
+	}
+	d := ParseDetection(run(scan("HEAD:app"), true))
+	if strings.Join(d.Dockerfiles, ",") != "Dockerfile,services/Dockerfile.worker" || strings.Join(d.DockerComposeFiles, ",") != "compose.yaml" || len(d.EnvFiles) != 1 || *d.EnvFiles[".env.sample"] != "SAFE=value\n" || *d.DockerfilePorts["Dockerfile"] != 8080 || d.DockerfilePorts["services/Dockerfile.worker"] != nil {
+		t.Fatal(d)
+	}
+	run(scan("HEAD:missing"), false)
 }

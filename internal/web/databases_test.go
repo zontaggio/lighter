@@ -25,6 +25,15 @@ func TestDatabasePages(t *testing.T) {
 	r := x.app.DB.One("standalone_postgresqls", "name='pg'")
 	api := "/v1/databases/" + r.UUID()
 	b.sees(p, "secret-word", "Internal URL")
+	host := app.ServerOf(x.app.DB, r)
+	old := host.Str("ip")
+	x.app.DB.Update(r, body{"is_public": true, "public_port": 15432})
+	for ip, want := range map[string]string{"203.0.113.10": "203.0.113.10", "2a01:4f8::1": "[2a01:4f8::1]", "[2a01:4f8::1]": "[2a01:4f8::1]"} {
+		x.app.DB.Update(host, body{"ip": ip})
+		b.sees(p, want+":15432")
+	}
+	x.app.DB.Update(host, body{"ip": old})
+	x.app.DB.Update(r, body{"is_public": false, "public_port": nil})
 	b.must("PATCH", api, body{"description": "updated"})
 	for _, name := range []string{"../other.sql", "a\\b.sql", "a..b.sql", "a b.sql", "a*.sql", "a;id.sql", "a|id.sql", "a&b.sql", "a>b.sql", "$(id).sql", "`id`.sql", "a\x00.sql"} {
 		data, _ := json.Marshal([]body{{"filename": name, "content": "SELECT 1;"}})
@@ -688,5 +697,34 @@ func TestStorageSchedules(t *testing.T) {
 		if !got.Null("s3_storage_id") || got.Bool("save_s3") || got.Bool("disable_local_backup") {
 			t.Fatal("last storage removed without local fallback")
 		}
+	}
+}
+
+func TestImportFileCheck(t *testing.T) {
+	x := start(t)
+	page := x.resources()["database"]
+	b := x.root()
+	d := x.app.DB
+	r := d.One("standalone_postgresqls", "1")
+	d.Update(r, body{"status": "running:healthy"})
+	b.sees(page+"/import", "Check file", "Upload a backup")
+	action := "/ui/databases/" + r.UUID() + "/check-file"
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.HasPrefix(cmd, "stat -c %s -- '/backups/database.sql'") {
+			return remote.Result{Stdout: "1024"}
+		}
+		return remote.Result{}
+	}}
+	x.app.Remote = fake
+	for _, p := range []string{"../tmp", "/tmp/../etc/test.sql", "/bad;echo", "relative.sql", "/etc/$VAR", "/bad|command"} {
+		b.refused(422, "path", "POST", action, body{"path": p})
+	}
+	if len(fake.Calls()) != 0 {
+		t.Fatal("invalid path reached server")
+	}
+	b.refused(422, "empty", "POST", action, body{"path": "/missing.sql"})
+	b.must("POST", action, body{"path": "/backups/database.sql"})
+	if d.Exists("activity_log", "description='Database import'") {
+		t.Fatal("file check started an import")
 	}
 }

@@ -75,8 +75,8 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 				updated = HTML("<time>Updated " + day + "</time>")
 			}
 			icon := ""
-			if key == "zammad" {
-				icon = asset("zammad.svg")
+			if key == "zammad" || key == "livekit" {
+				icon = asset(key + ".svg")
 			}
 			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Image: icon, Label: headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan, updated}})
 		}
@@ -178,7 +178,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 				f.Action = "POST /ui/applications/" + kind
 			}
 		}
-		f.Fields = append(f.Fields, repo, branch, Field{Type: "scan", Value: kind}, Field{Name: "build_pack", Label: "Build Pack", Type: "select", Options: buildPacks, Value: "railpack"}, Field{Name: "base_directory", Label: "Base Directory", Value: "/"}, Field{Name: "docker_compose_location", Label: "Compose file", When: "build_pack=dockercompose", Value: "/docker-compose.yaml", Placeholder: "/docker-compose.yaml"}, Field{Name: "publish_directory", Label: "Publish Directory", Placeholder: "/dist"}, Field{Name: "ports_exposes", Label: "Port", Value: "3000"})
+		f.Fields = append(f.Fields, repo, branch, Field{Type: "scan", Value: kind}, Field{Name: "build_pack", Label: "Build Pack", Type: "select", Options: buildPacks, Value: "railpack"}, Field{Name: "is_static", Label: "Is it a static site?", Type: "check"}, Field{Name: "base_directory", Label: "Base Directory", Value: "/"}, Field{Name: "docker_compose_location", Label: "Compose file", When: "build_pack=dockercompose", Value: "/docker-compose.yaml", Placeholder: "/docker-compose.yaml"}, Field{Name: "publish_directory", Label: "Publish Directory", Placeholder: "/dist"}, Field{Name: "ports_exposes", Label: "Port", Value: "3000"})
 		if kind == "public" {
 			f.Fields = append(f.Fields, Fold{Label: "HTTPS credentials", Fields: []any{Field{Name: "git_https_username", Label: "Username"}, Field{Name: "git_https_password", Label: "Password", Type: "password"}}})
 		}
@@ -213,7 +213,7 @@ func repositoryList(c *api.Ctx, provider, uuid string, repo, branch *Field) []an
 		c.Fail(404, "Source not found.")
 	}
 	q := c.R.URL.Query()
-	page := within(q.Get("page"), 1, 1000, 1)
+	page := within(q.Get("page"), 1, git.PickerPages(src), 1)
 	rows, _, more, err := git.Repositories(c.R.Context(), c.App, src, page)
 	if err != nil {
 		return []any{Alert{"warn", "Unable to load repositories. Enter the repository path below."}}
@@ -228,7 +228,7 @@ func repositoryList(c *api.Ctx, provider, uuid string, repo, branch *Field) []an
 		if name == q.Get("repository") {
 			repo.Value = name
 			branch.Value = cmp.Or(text(m["default_branch"]), "main")
-			branches, err := git.Branches(c.R.Context(), c.App, src, name, 1)
+			branches, err := git.Branches(c.R.Context(), c.App, src, name)
 			if err == nil && len(branches) > 0 {
 				branch.Type = "select"
 				for _, raw := range branches {

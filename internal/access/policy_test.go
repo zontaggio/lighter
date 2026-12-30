@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"jangada/internal/access"
+	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/store"
 )
@@ -80,5 +81,43 @@ func TestAccessAfterTeamSwitch(t *testing.T) {
 	}
 	if !a.Allow("view", db.New("standalone_postgresqls", map[string]any{"id": 0})) {
 		t.Error("instance database")
+	}
+}
+
+func TestServerPlacement(t *testing.T) {
+	type fields = map[string]any
+	d := apptest.New(t).DB
+	p := d.Create("projects", fields{"team_id": 0, "name": "allowed"})
+	e := d.One("environments", "project_id=?", p.ID())
+	host := func(name string) *store.Row {
+		return d.Create("servers", fields{"team_id": 0, "name": name, "ip": name + ".example", "private_key_id": 0})
+	}
+	first, second, third := host("first"), host("second"), host("third")
+	local := d.Find("servers", 0)
+	dest := d.One("standalone_dockers", "server_id=?", first.ID())
+	if dest == nil {
+		dest = d.Create("standalone_dockers", fields{"name": "one", "server_id": first.ID(), "network": "one"})
+	}
+	swarm := d.Create("swarm_dockers", fields{"id": dest.ID(), "name": "second", "server_id": second.ID(), "network": "swarm"})
+	r := d.Create("applications", fields{"name": "web", "environment_id": e.ID(), "destination_type": app.Class("swarm_dockers"), "destination_id": swarm.ID(), "build_pack": "dockerimage", "git_branch": "", "git_repository": ""})
+	scopes := []any{fields{"scope": "project", "uuid": p.UUID(), "levels": []any{"write"}}}
+	member := d.Create("users", fields{"email": "scoped@example.test", "name": "member", "password": "sample"})
+	grant := d.Create("team_user", fields{"team_id": 0, "user_id": member.ID(), "role": "member", "access": scopes})
+	scoped := &access.Actor{DB: d, User: member}
+	token := &access.Actor{DB: d, User: d.Find("users", 0), Token: d.New("personal_access_tokens", fields{"team_id": 0, "abilities": []any{"write"}, "scopes": scopes})}
+	for _, a := range []*access.Actor{scoped, token} {
+		if !a.Allow("placeResource", second) || a.Allow("placeResource", first) || a.Allow("placeResource", local) || a.Allow("placeResource", third) || a.DenyCreate("credentials", 0, nil) == "" || a.DenyCreate("projects", 0, nil) == "" {
+			t.Fatal("project placement")
+		}
+	}
+	d.Create("additional_destinations", fields{"application_id": r.ID(), "server_id": first.ID(), "standalone_docker_id": dest.ID()})
+	if !scoped.Allow("placeResource", first) || !token.Allow("placeResource", first) {
+		t.Fatal("additional server")
+	}
+	d.Update(grant, fields{"access": []any{fields{"scope": "team", "levels": []any{"write"}}}})
+	wide := &access.Actor{DB: d, User: member}
+	root := &access.Actor{DB: d, User: d.Find("users", 0)}
+	if !wide.Allow("placeResource", third) || wide.Allow("placeResource", local) || !root.Allow("placeResource", local) || wide.DenyCreate("credentials", 0, nil) != "" || wide.DenyCreate("projects", 0, nil) != "" {
+		t.Fatal("team placement")
 	}
 }

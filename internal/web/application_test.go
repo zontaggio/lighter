@@ -28,7 +28,7 @@ func TestNewResource(t *testing.T) {
 	if svg, err := files.ReadFile("assets/zammad.svg"); err != nil || !strings.Contains(string(svg), `viewBox="0 0 42 38"`) {
 		t.Fatal("missing Zammad icon")
 	}
-	b.sees(path, "Configure Docker Image", "Search services", "/assets/zammad.svg", "Updated 2026-11-16", "template=wordpress-with-mysql", "Configure PostgreSQL", "Configure SQLite")
+	b.sees(path, "Configure Docker Image", "Search services", "/assets/zammad.svg", "/assets/livekit.svg", "Updated 2026-11-16", "template=wordpress-with-mysql", "Configure PostgreSQL", "Configure SQLite")
 	for kind, label := range map[string]string{"dockerimage": "Image name", "dockerfile": "Dockerfile", "public": "Repository", "compose": "Docker Compose", "service&template=wordpress-with-mysql": "Wordpress", "private-gitlab-app": "No credentials"} {
 		b.sees(path+"?type="+kind, label)
 	}
@@ -791,4 +791,71 @@ func TestSmartScan(t *testing.T) {
 	if r.Str("dockerfile_location") != "/Dockerfile" || d.One("environment_variables", "resourceable_id=? AND key='COLOR' AND is_preview=0", r.ID()).Str("value") != "blue" {
 		t.Fatal("import failed")
 	}
+}
+
+func TestScanPlacement(t *testing.T) {
+	x := start(t)
+	x.resources()
+	d := x.app.DB
+	project := d.One("projects", "name='sea'")
+	e := d.One("environments", "project_id=?", project.ID())
+	user := x.user("scans@example.test")
+	team := d.One("team_user", "user_id=?", user.ID()).Int("team_id")
+	outside := d.Create("servers", body{"name": "foreign", "ip": "192.0.2.54", "private_key_id": 0, "team_id": team})
+	h := d.Create("servers", body{"name": "remote", "ip": "192.0.2.55", "private_key_id": 0, "team_id": 0})
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	d.Update(d.One("applications", "name='web'"), body{"destination_id": d.One("standalone_dockers", "server_id=?", h.ID()).ID()})
+	grant := d.Create("team_user", body{"team_id": 0, "user_id": user.ID(), "role": "member", "access": []any{body{"scope": "project", "uuid": project.UUID(), "levels": []any{"read", "write"}}}})
+	b := x.login(user.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	root := x.root()
+	fake := &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: `{"dockerfiles":["Dockerfile"]}`} }}
+	x.app.Remote = fake
+	const url = "/ui/smart-scan/public"
+	v := body{"project_uuid": project.UUID(), "environment_uuid": e.UUID(), "server_uuid": h.UUID(), "git_branch": "main", "git_repository": "https://example.org/repo", "ports_exposes": "3000", "build_pack": "railpack"}
+	for key, bad := range (body{"server_uuid": outside.UUID(), "base_directory": "../outside"}) {
+		original := v[key]
+		v[key] = bad
+		status := 422
+		if key == "server_uuid" {
+			status = 404
+		}
+		root.refused(status, "", "POST", url, v)
+		delete(v, key)
+		if original != nil {
+			v[key] = original
+		}
+	}
+	if len(fake.Calls()) != 0 {
+		t.Fatal("ran a rejected scan")
+	}
+	b.must("POST", url, v)
+	serviceCount := d.Count("services", "1")
+	v["build_pack"] = "dockercompose"
+	v["env_example"] = "GOOD=first\nBAD KEY=ignored\nGOOD=second\n"
+	res := root.must("POST", "/v1/applications/public", v)
+	r := d.ByUUID("applications", res["uuid"])
+	if r == nil || r.Str("build_pack") != "dockercompose" || d.Count("services", "1") != serviceCount {
+		t.Fatal("public compose was not created as an application")
+	}
+	if d.Count("environment_variables", "resourceable_id=? AND key='GOOD' AND is_preview=0", r.ID()) != 1 || d.Exists("environment_variables", "key='BAD KEY'") {
+		t.Fatal("malformed or duplicate import")
+	}
+	delete(v, "env_example")
+	v["build_pack"] = "railpack"
+	v["private_key_uuid"] = d.Find("private_keys", 0).UUID()
+	v["git_repository"] = "git@example.org:org/repo.git"
+	const deploy = "/ui/smart-scan/private-deploy-key"
+	b.refused(403, "", "POST", deploy, v)
+	d.Update(grant, body{"access": []any{body{"scope": "team", "levels": []any{"read", "write"}}}})
+	b.refused(403, "", "POST", deploy, v)
+	pem, _, err := sshkey.Generate(2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := d.Create("private_keys", body{"name": "deploy", "private_key": pem, "team_id": 0})
+	v["private_key_uuid"] = key.UUID()
+	b.must("POST", deploy, v)
+	v["server_uuid"] = d.Find("servers", 0).UUID()
+	b.refused(403, "", "POST", deploy, v)
 }

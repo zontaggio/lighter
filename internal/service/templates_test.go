@@ -15,6 +15,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/compose"
+	"jangada/internal/doc"
 )
 
 func TestTemplates(t *testing.T) {
@@ -146,5 +147,25 @@ func BenchmarkParse(b *testing.B) {
 		if err != nil || parsed.Map("services").Len() < 5 {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestLiveKit(t *testing.T) {
+	_, item, ok := Lookup("livekit")
+	if !ok || item.Port != "7880" || item.Logo != "svgs/livekit.svg" {
+		t.Fatal(ok, item.Port, item.Logo)
+	}
+	root, err := doc.ParseMap(item.Compose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := root.Map("services")
+	live, redis := svc.Map("livekit"), svc.Map("redis")
+	env := live.Map("environment")
+	if !env.Has("SERVICE_URL_LIVEKIT_7880") || env.Str("SERVICE_URL_LIVEKIT_7880") != "" || env.Str("LIVEKIT_KEYS") != "${SERVICE_USER_LIVEKIT}: ${SERVICE_PASSWORD_64_LIVEKIT}" || env.Str("NODE_IP") != "${LIVEKIT_NODE_IP:-}" || fmt.Sprint(live.List("ports")) != "[7881:7881/tcp 7882-7889:7882-7889/udp]" || redis.Has("ports") || !strings.Contains(fmt.Sprint(redis.List("command")), "${SERVICE_PASSWORD_64_REDIS}") || live.Map("depends_on").Map("redis").Str("condition") != "service_healthy" {
+		t.Fatal("LiveKit ports or credentials changed")
+	}
+	if strings.TrimSpace(env.Str("LIVEKIT_CONFIG")) != "port: 7880\nrtc:\n  tcp_port: 7881\n  udp_port: 7882-7889\n  use_external_ip: ${LIVEKIT_USE_EXTERNAL_IP:-true}" {
+		t.Fatal(env.Str("LIVEKIT_CONFIG"))
 	}
 }

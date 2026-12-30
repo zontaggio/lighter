@@ -87,13 +87,14 @@ func DrainType(st *store.Row) string {
 	return ""
 }
 func syncDrain(ctx context.Context, a *app.App, h *store.Row) error {
-	if !app.Functional(a.DB, h) || Transferred(h) {
-		return nil
-	}
 	return ApplyDrain(ctx, a, h, app.SettingsOf(a.DB, h))
 }
 
+// ApplyDrain accepts proposed settings so a failed start never commits an enabled toggle.
 func ApplyDrain(ctx context.Context, a *app.App, h, st *store.Row) error {
+	if !app.Functional(a.DB, h) || Transferred(h) {
+		return nil
+	}
 	config, parsers, env := "", drainParsers, ""
 	switch DrainType(st) {
 	case "cloudwatch", "":
@@ -124,7 +125,7 @@ func ApplyDrain(ctx context.Context, a *app.App, h, st *store.Row) error {
 	if _, e := remote.Run(ctx, a.Remote, h, "mkdir -p "+path+"/files", "chmod 700 "+path+" "+path+"/files"); e != nil {
 		return e
 	}
-	for _, file := range [][2]string{{"parsers.conf", parsers}, {"fluent-bit.conf", config}, {"docker-compose.yml", drainCompose}, {".env", env}} {
+	for _, file := range [][2]string{{"README.md", "Place files used by a custom log drain in ./files. Fluent Bit reads them under /files (read-only).\n"}, {"parsers.conf", parsers}, {"fluent-bit.conf", config}, {"docker-compose.yml", drainCompose}, {".env", env}} {
 		if e := remote.Write(ctx, a.Remote, h, dir+"/"+file[0], file[1]); e != nil {
 			return e
 		}
@@ -233,6 +234,7 @@ const drainParsers = `
     Format      regex
     Regex       /^(?!\s*$).+/
 `
+const drainVersion = "4"
 const drainCompose = `
 services:
   coolify-log-drain:
@@ -249,6 +251,6 @@ services:
       - 127.0.0.1:24224:24224
     labels:
       - coolify.managed=true
-      - coolify.logDrainConfigVersion=4
+      - coolify.logDrainConfigVersion=` + drainVersion + `
     restart: unless-stopped
 `

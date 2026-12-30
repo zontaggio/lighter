@@ -202,25 +202,36 @@ func entries(text string, ok func(string) bool) (good, bad []string) {
 
 // withoutCovered removes ranges that are inside another one.
 func withoutCovered(list []string) []string {
-	prefix := func(s string) netip.Prefix {
-		if s == "0.0.0.0" {
-			s = "0.0.0.0/0"
+	if slices.Contains(list, "0.0.0.0") {
+		return []string{"0.0.0.0"}
+	}
+	first := map[netip.Prefix]int{}
+	ranges := make([]netip.Prefix, len(list))
+	for i, entry := range list {
+		p, err := netip.ParsePrefix(entry)
+		if err != nil {
+			a := netip.MustParseAddr(entry)
+			p = netip.PrefixFrom(a, a.BitLen())
 		}
-		if p, err := netip.ParsePrefix(s); err == nil {
-			return p.Masked()
+		p = p.Masked()
+		ranges[i] = p
+		if _, seen := first[p]; !seen {
+			first[p] = i
 		}
-		a, _ := netip.ParseAddr(s)
-		return netip.PrefixFrom(a, a.BitLen())
 	}
 	var out []string
-	for i, e := range list {
-		covered := slices.ContainsFunc(list, func(o string) bool {
-			a, b := prefix(e), prefix(o)
-			j := slices.Index(list, o)
-			return i != j && b.Overlaps(a) && (b.Bits() < a.Bits() || b.Bits() == a.Bits() && j < i)
-		})
+	for i, p := range ranges {
+		if first[p] != i {
+			continue
+		}
+		covered := false
+		for n := p.Bits() - 1; n >= 0; n-- {
+			if _, covered = first[netip.PrefixFrom(p.Addr(), n).Masked()]; covered {
+				break
+			}
+		}
 		if !covered {
-			out = append(out, e)
+			out = append(out, list[i])
 		}
 	}
 	return out

@@ -209,6 +209,11 @@ func (s *Server) serviceContainer(x *place) []any {
 			f.Fields = append(f.Fields, v)
 		}
 		out := []any{statusBadge(p.Str("status")), f}
+		if p.T.Name == "service_databases" && p.Bool("is_public") && p.Int("public_port") > 0 && x.can("viewSensitive") {
+			if host := app.ServerOf(s.DB, x.Row); host != nil {
+				out = append(out, Facts{{"Public address", app.URLHost(host.Str("ip")) + ":" + p.Str("public_port")}})
+			}
+		}
 		if x.can("deploy") {
 			out = append(out, Button{Label: "Restart " + p.Str("name"), Action: "POST " + path + "/restart"}, Button{Label: "Pull latest and restart", Action: "POST " + path + "/restart", Body: body{"latest": true}})
 		}

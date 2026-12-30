@@ -132,7 +132,7 @@ func logSelection(list []container, q url.Values) ([]container, []any) {
 }
 
 func (s *Server) logsTab(x *place) []any {
-	list, body := s.resourceContainers(x, true)
+	list, body := s.resourceContainers(x, "logs")
 	if len(list) == 0 {
 		if len(body) > 0 {
 			return body

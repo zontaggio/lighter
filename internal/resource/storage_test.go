@@ -2,6 +2,7 @@ package resource
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -98,6 +99,23 @@ func TestFileJobs(t *testing.T) {
 	}
 	if got := a.DB.Find(Files, file.ID()).Str("content"); got != "remote" {
 		t.Fatal(got)
+	}
+	for _, tc := range []struct{ raw, want string }{{"plain content", "plain content"}, {"\x00", Binary}, {strings.Repeat("a", limit+1), Large}} {
+		fake.Reply = func(cmd string) remote.Result {
+			switch {
+			case strings.Contains(cmd, "base=$(resolve"):
+				return remote.Result{Stdout: "OK"}
+			case strings.Contains(cmd, "state=missing"):
+				return remote.Result{Stdout: "1:file"}
+			case strings.Contains(cmd, "head -c 5242881 "):
+				return remote.Result{Stdout: base64.StdEncoding.EncodeToString([]byte(tc.raw))}
+			}
+			t.Fatal("unexpected operation")
+			return remote.Result{}
+		}
+		if err := FileOperation(t.Context(), a, file, nil, "load"); err != nil || file.Str("content") != tc.want {
+			t.Fatal(err, len(file.Str("content")))
+		}
 	}
 }
 

@@ -11,6 +11,11 @@ import (
 )
 
 func TestTraefikNetworkLabels(t *testing.T) {
+	for name, want := range map[string]string{"web_api.v2": "web-api-v2-39c2", "api.test": "api-test-9df9", "api-test": "api-test-f734"} {
+		if got := serviceKey(name); got != want {
+			t.Error(name, got)
+		}
+	}
 	d := apptest.New(t).DB
 	host := d.Find("servers", 0)
 	r := d.New("services", map[string]any{"name": "demo"})

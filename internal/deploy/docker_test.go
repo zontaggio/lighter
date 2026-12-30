@@ -270,3 +270,81 @@ func TestStaticImage(t *testing.T) {
 		}()
 	}
 }
+
+func TestApplicationRouters(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	server := db.Find("servers", 0)
+	settings := app.SettingsOf(db, server)
+	s := db.One("application_settings", "application_id=?", r.ID())
+	d := deployment{r: r, s: s, server: server, uuid: r.UUID(), name: r.UUID(), domains: "https://app.example.test,http://plain.example.test", port: "3000"}
+	for _, tc := range []struct{ server, application, want string }{{settings.Str("traefik_certificate_resolver"), "", "letsencrypt"}, {"", "", ""}, {"custom", "", "custom"}, {"custom", "none", ""}, {"custom", "app", "app"}} {
+		db.Update(settings, map[string]any{"traefik_certificate_resolver": tc.server})
+		s.Set("traefik_certificate_resolver", tc.application)
+		for _, force := range []bool{false, true} {
+			s.Set("is_force_https_enabled", force)
+			labels := d.proxyLabels(db)
+			for _, key := range []string{"http-0-", "https-0-", "http-1-"} {
+				name := key + r.UUID()
+				if !slices.Contains(labels, "traefik.http.routers."+name+".service="+name) || !slices.Contains(labels, "traefik.http.services."+name+".loadbalancer.server.port=3000") {
+					t.Fatal(name, labels)
+				}
+			}
+			got := ""
+			for _, line := range labels {
+				if _, v, ok := strings.Cut(line, "tls.certresolver="); ok {
+					got = v
+				}
+			}
+			if got != tc.want {
+				t.Error(tc, got)
+			}
+		}
+	}
+}
+
+func TestSavedHostRules(t *testing.T) {
+	for _, host := range []string{"[2a01:4f8::1]", "[::ffff:192.0.2.1]", "example.test", "192.0.2.1", "[not-an-ip]", "[12:34]"} {
+		rule := "traefik.http.routers.web.rule=Host(\x60" + host + "\x60) && PathPrefix(\x60/\x60)"
+		want := rule
+		if strings.Contains(host, "::") {
+			want = strings.ReplaceAll(rule, host, strings.Trim(host, "[]"))
+		}
+		input := rule + "\ncaddy_0=http://" + host
+		if got := normalizeHostRules(input); got != want+"\ncaddy_0=http://"+host {
+			t.Error(got)
+		}
+	}
+}
+
+func TestRouterLabels(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	settings := db.One("application_settings", "application_id=?", r.ID())
+	r.Set("redirect", "www").Set("fqdn", "https://example.org,https://example.net,https://example.com:6789").Set("ports_exposes", "1234").Set("domain_port_overrides", map[string]any{"https://example.org": 4321})
+	saved := ApplicationLabels(db, r, db.Find("standalone_dockers", r.Int("destination_id")))
+	raw, err := base64.StdEncoding.DecodeString(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"replacement=${1}://www.${2}", "server.port=4321", "server.port=1234", "server.port=6789"} {
+		if !strings.Contains(string(raw), v) {
+			t.Error(v, string(raw))
+		}
+	}
+	e := db.Find("environments", r.Int("environment_id"))
+	d := deployment{a: a, r: r, s: settings, server: db.Find("servers", 0), environment: e, project: db.Find("projects", e.Int("project_id")), name: r.UUID(), uuid: r.UUID(), domains: r.Str("fqdn")}
+	for _, custom := range []string{"", saved} {
+		r.Set("custom_labels", custom)
+		for _, escape := range []bool{false, true} {
+			settings.Set("is_container_label_escape_enabled", escape)
+			prefix := "$"
+			if escape {
+				prefix = "$$"
+			}
+			if !strings.Contains(strings.Join(d.labels(), "\n"), "replacement="+prefix+"{1}://www."+prefix+"{2}") {
+				t.Error(custom != "", escape)
+			}
+		}
+	}
+}

@@ -190,11 +190,20 @@ func TeamBlockers(db *store.DB, team int64) []string {
 	if db.Exists("applications", "status LIKE 'running%' AND environment_id IN (SELECT e.id FROM environments e JOIN projects p ON p.id = e.project_id WHERE p.team_id = ?)", team) {
 		out = append(out, "Stop all running applications before deleting this team.")
 	}
-	if db.Exists("servers", "team_id = ?", team) {
-		out = append(out, "Delete all team servers before deleting this team.")
-	}
-	if db.Exists("projects", "team_id = ?", team) || hasSources(db, team) {
-		out = append(out, "Delete all team resources before deleting this team.")
+	for _, item := range []struct{ table, label string }{
+		{"servers", "server"}, {"projects", "project"}, {"github_apps", "GitHub source"}, {"gitlab_apps", "GitLab source"}, {"gitea_apps", "Gitea source"},
+	} {
+		where := "team_id = ?"
+		if strings.HasSuffix(item.table, "_apps") {
+			where += " AND is_system_wide = 0"
+		}
+		if n := db.Count(item.table, where, team); n > 0 {
+			label := item.label
+			if n != 1 {
+				label += "s"
+			}
+			out = append(out, fmt.Sprintf("Delete %d %s before deleting this team.", n, label))
+		}
 	}
 	return out
 }

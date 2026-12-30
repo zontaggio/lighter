@@ -23,7 +23,7 @@ type Detection struct {
 
 func (d Detection) BuildPack() string {
 	for i, files := range [][]string{d.DockerComposeFiles, d.Dockerfiles} {
-		if len(files) > 0 && !strings.Contains(files[0], "/") {
+		if slices.ContainsFunc(files, func(file string) bool { return !strings.Contains(file, "/") }) {
 			return []string{"dockercompose", "dockerfile"}[i]
 		}
 	}
@@ -77,6 +77,9 @@ func ParseDetection(raw string) Detection {
 	ports, _ := data["dockerfilePorts"].(map[string]any)
 	for k, v := range ports {
 		d.DockerfilePorts[k] = nil
+		if _, ok := v.(bool); ok {
+			continue
+		}
 		if s := store.String(v); strings.Trim(s, "0123456789") == "" {
 			if p := int(store.ToInt(v)); p > 0 && p <= 65535 {
 				d.DockerfilePorts[k] = &p
