@@ -31,21 +31,25 @@ A *jangada* is the light sailing raft of Brazil's northeast.
 </picture>
 </details>
 
+Seven themes come with it, each for day and night, and *Profile > Appearance* also takes your own colors:
+
+![The dashboard in six themes: Farol, Areia, Mangue, Buganvília, Crepúsculo, and Abissal](docs/themes.webp)
+
 ## Numbers
 
 Both versions on the same machine, one after the other, with 20 projects and 100 applications:
 
 | | Coolify 4.7.13 | Jangada |
 |---|---:|---:|
-| Memory, idle | 422 MiB | 16 MiB |
-| Memory, after the load below | 596 MiB | 136 MiB |
-| CPU while nobody uses it | 2.5% of a core | 0.07% |
+| Memory, idle | 422 MiB | 17 MiB |
+| Memory, after the load below | 596 MiB | 132 MiB |
+| CPU while nobody uses it | 2.5% of a core | 0.06% |
 | Docker images, unpacked | 1,325 MB | 40 MB |
-| Write through the API | 26 ms | 1.5 ms |
-| `GET /projects`, median | 8.0 ms | 0.11 ms |
-| `GET /applications` with 100 of them, median | 74 ms | 4.8 ms |
-| Dashboard page, median | 45 ms | 2.6 ms |
-| `GET /projects` with 20 clients | 640 per second | 25,200 per second |
+| Write through the API | 26 ms | 1.4 ms |
+| `GET /projects`, median | 8.0 ms | 0.14 ms |
+| `GET /applications` with 100 of them, median | 74 ms | 5.1 ms |
+| Dashboard page, median | 45 ms | 3.1 ms |
+| `GET /projects` with 20 clients | 640 per second | 24,000 per second |
 | Deployment of a small image | 9.5 s | 7.8 s |
 
 A deployment is mostly Docker's work and varies by seconds between runs, so expect no gain there. The pages are not the same HTML. All
