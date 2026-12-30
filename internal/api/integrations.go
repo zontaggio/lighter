@@ -7,6 +7,7 @@ import (
 	"jangada/internal/store"
 	"jangada/internal/valid"
 	"maps"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -217,6 +218,19 @@ func integrationTokens(c *Ctx) (int, any) {
 			meta["changed_fields"] = names
 		}
 		c.Audit("api.integration_token."+action, meta)
+		if !create && (provider == "vault" || provider == "infisical") && old["base_url"] != t.Map("metadata")["base_url"] {
+			clean := func(raw any) any {
+				if store.String(raw) == "" {
+					return nil
+				}
+				u, err := url.Parse(store.String(raw))
+				if err != nil || u.Host == "" || u.Scheme == "" {
+					return "[invalid-url]"
+				}
+				return u.Scheme + "://" + u.Host + u.EscapedPath()
+			}
+			c.Audit("api.integration_token.base_url_changed", map[string]any{"team_id": t.Int("team_id"), "integration_token_uuid": t.UUID(), "integration_token_name": t.Str("name"), "provider": provider, "previous_base_url": clean(old["base_url"]), "base_url": clean(t.Map("metadata")["base_url"])}, "warning")
+		}
 	}
 	if create {
 		return 201, map[string]any{"uuid": t.UUID()}

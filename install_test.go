@@ -67,3 +67,56 @@ func TestInstallArch(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallHost(t *testing.T) {
+	raw, err := os.ReadFile("install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := strings.NewReplacer("ssh-keygen", "fake_keygen", "/root/.ssh", dir+"/ssh", "/data/coolify", dir+"/resources").Replace(string(raw))
+	script = strings.Replace(script, "set -eu", `set -eu
+id() { echo 0; }
+docker() { [ "$2" != build ] || [ "$FAIL" = 0 ]; }
+fake_keygen() { touch "$key"; echo 'ssh-ed25519 fresh jangada' > "$key.pub"; }`, 1)
+	file := filepath.Join(dir, "install.sh")
+	if err = os.WriteFile(file, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(dir, "data")
+	keys := filepath.Join(dir, "ssh", "authorized_keys")
+	if err = os.Mkdir(filepath.Dir(keys), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const keep = "ssh-ed25519 admin jangada-ops\nssh-ed25519 host coolify\nno-pty ssh-ed25519 admin jangada\n"
+	if err = os.WriteFile(keys, []byte(keep+"ssh-ed25519 old jangada\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(fail string) {
+		cmd := exec.Command("sh", file)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "DATA=" + data, "FAIL=" + fail}
+		if out, err := cmd.CombinedOutput(); (err != nil) != (fail == "1") {
+			t.Fatal(err, string(out))
+		}
+	}
+	run("1")
+	if _, err = os.Stat(data); !os.IsNotExist(err) {
+		t.Fatal("data changed before build")
+	}
+	run("0")
+	for _, path := range []string{data, data + "/ssh/keys", dir + "/resources"} {
+		if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0700 {
+			t.Fatal(path, st, err)
+		}
+	}
+	if err = os.Chmod(dir+"/resources", 0750); err != nil {
+		t.Fatal(err)
+	}
+	run("0")
+	if st, err := os.Stat(dir + "/resources"); err != nil || st.Mode().Perm() != 0750 {
+		t.Fatal(st, err)
+	}
+	if got, err := os.ReadFile(keys); err != nil || string(got) != keep+"ssh-ed25519 fresh jangada\n" {
+		t.Fatal(string(got), err)
+	}
+}

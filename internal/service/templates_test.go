@@ -211,3 +211,112 @@ func TestTemplateRefresh(t *testing.T) {
 		t.Fatal("no local fallback")
 	}
 }
+
+func TestSupabaseTemplate(t *testing.T) {
+	stack, err := doc.ParseMap(catalog()["supabase"].Compose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	services := stack.Map("services")
+	files := map[string]string{}
+	for _, name := range services.Keys() {
+		for _, volume := range services.Map(name).List("volumes") {
+			if m, ok := volume.(*doc.Map); ok {
+				files[m.Str("source")] = m.Str("content")
+			}
+		}
+	}
+	env := func(name string) string { return fmt.Sprint(services.Map(name).List("environment")) }
+	first := env(services.Keys()[0])
+	jwt := strings.Index(first, "${SERVICE_PASSWORD_JWT}")
+	if jwt < 0 || jwt >= strings.Index(first, "${SERVICE_SUPABASEANON_KEY}") || jwt >= strings.Index(first, "${SERVICE_SUPABASESERVICE_KEY}") {
+		t.Error("JWT order")
+	}
+	check := func(raw string, fields ...string) {
+		t.Helper()
+		for _, field := range fields {
+			if !strings.Contains(raw, field) {
+				t.Error("missing", field)
+			}
+		}
+	}
+	listeners := files["./volumes/api/envoy/lds.template.yaml"]
+	check(listeners, "prefix: /realtime/v1/api/tenants", "prefix: /realtime/v1/api/openapi", "local_reply_config:", `value: 'Basic realm="Supabase Studio"'`, "append_action: OVERWRITE_IF_EXISTS", `["access-control-allow-origin"] = "*",`)
+	_, route, _ := strings.Cut(listeners, "prefix: /functions/v1/")
+	check(route[:min(2000, len(route))], "envoy.filters.http.cors:\n")
+	if sql, ok := files["./volumes/db/jwt.sql"]; !ok || strings.Contains(sql, "jwt_secret") || strings.Contains(env("supabase-rest"), "PGRST_APP_SETTINGS_JWT_SECRET") {
+		t.Error("JWT setting")
+	}
+	for _, service := range []string{"supabase-rest", "supabase-studio"} {
+		check(env(service), "PGRST_DB_SCHEMAS=${PGRST_DB_SCHEMAS:-public,graphql_public}")
+	}
+	check(files["./volumes/db/webhooks.sql"], "GRANT USAGE ON SCHEMA extensions TO supabase_functions_admin;")
+	check(files["./volumes/functions/main/index.ts"], "/home/deno/functions/deno.jsonc", "import { startMemoryPressureLoop } from './memory-pressure.ts'", "...ERROR_CORS_HEADERS,")
+	check(files["./volumes/functions/deno.jsonc"], "@supabase/server")
+	check(files["./volumes/functions/main/memory-pressure.ts"], "EdgeRuntime.userWorkers.tryCleanupIdleWorkers")
+	if services.Map("supabase-edge-functions").Str("mem_limit") != "${FUNCTIONS_MEMORY_LIMIT:-2g}" {
+		t.Error("memory limit")
+	}
+	clusters := files["./volumes/api/envoy/cds.yaml"]
+	if n := strings.Count(clusters, "health_checks:"); n == 0 || n != strings.Count(clusters, "ignore_health_on_host_removal: true") {
+		t.Error("cluster removal")
+	}
+	check(files["./volumes/logs/vector.yml"], "include_labels:", "com.docker.compose.project=${COOLIFY_RESOURCE_UUID?COOLIFY_RESOURCE_UUID is required}", "${LOGFLARE_PUBLIC_ACCESS_TOKEN")
+	check(env("supabase-vector"), "VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION=true")
+	check(env("supabase-auth"), "GOTRUE_JWT_KEYS=${JWT_KEYS:-[]}")
+	check(env("supabase-rest"), "PGRST_JWT_SECRET=${PGRST_JWT_SECRET:-${SERVICE_PASSWORD_JWT}}")
+	check(env("realtime-dev"), `API_JWT_JWKS=${JWT_JWKS:-{"keys":[]}}`)
+	check(env("supabase-storage"), `JWT_JWKS=${JWT_JWKS:-{"keys":[]}}`)
+	check(env("supabase-edge-functions"), "FUNCTIONS_MEMORY_LIMIT=${FUNCTIONS_MEMORY_LIMIT:-2g}", `SUPABASE_JWKS=${JWT_JWKS:-{"keys":[]}}`)
+	for service, image := range map[string]string{"supabase-analytics": "supabase/logflare:1.50.15", "realtime-dev": "supabase/realtime:v2.158.3", "supabase-db": "supabase/postgres:17.11.0.019"} {
+		if services.Map(service).Str("image") != image {
+			t.Error(service)
+		}
+	}
+	if services.Map("supabase-vector").Map("depends_on").Map("supabase-analytics").Str("condition") != "service_healthy" {
+		t.Error("Vector dependency")
+	}
+
+	visiting := map[string]bool{}
+	var visit func(string)
+	visit = func(name string) {
+		if visiting[name] {
+			t.Fatal("dependency cycle", name)
+		}
+		visiting[name] = true
+		for _, dep := range services.Map(name).Map("depends_on").Keys() {
+			visit(dep)
+		}
+		delete(visiting, name)
+	}
+	defaults := map[string]string{}
+	for _, name := range services.Keys() {
+		visit(name)
+		for _, v := range services.Map(name).List("environment") {
+			entry := doc.Text(v)
+			for i := range entry {
+				if !strings.HasPrefix(entry[i:], "${") {
+					continue
+				}
+				depth := 1
+				for j := i + 2; j < len(entry); j++ {
+					if entry[j] == '{' {
+						depth++
+					}
+					if entry[j] == '}' {
+						depth--
+					}
+					if depth == 0 {
+						key, _, _ := strings.Cut(entry[i+2:j], ":-")
+						value := entry[i+2 : j]
+						if prior, ok := defaults[key]; ok && prior != value {
+							t.Error(prior, value)
+						}
+						defaults[key] = value
+						break
+					}
+				}
+			}
+		}
+	}
+}

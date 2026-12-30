@@ -26,7 +26,8 @@ func TestOpenAPI(t *testing.T) {
 		Properties map[string]any
 	}
 	type content struct {
-		Content map[string]struct{ Schema schema }
+		Required bool
+		Content  map[string]struct{ Schema schema }
 	}
 	var api struct {
 		Paths map[string]map[string]struct {
@@ -70,5 +71,75 @@ func TestOpenAPI(t *testing.T) {
 	const database = "#/components/schemas/Database"
 	if a := answer("/databases"); a.Type != "array" || a.Items.Ref != database || answer("/databases/{uuid}").Ref != database || answer("/resources").Type != "array" {
 		t.Error("untyped answers")
+	}
+
+	const service = "/services/{uuid}"
+	const application = service + "/applications/{app_uuid}"
+	const databases = service + "/databases"
+	const databasePath = databases + "/{database_uuid}"
+	for _, path := range []string{databases, databasePath, databasePath + "/logs"} {
+		if _, ok := api.Paths[path]["get"]; !ok {
+			t.Error("missing GET", path)
+		}
+	}
+	if _, ok := api.Paths[databasePath]["patch"]; !ok {
+		t.Error("missing database patch")
+	}
+	for _, action := range []string{"/start", "/restart", "/stop"} {
+		if _, ok := api.Paths[databasePath+action]["post"]; !ok {
+			t.Error("missing database action", action)
+		}
+		ops := api.Paths[application+action]
+		if _, ok := ops["get"]; ok {
+			t.Error("unsafe GET", action)
+		}
+		responses := ops["post"].Responses
+		for _, code := range []string{"200", "400", "401", "404", "501"} {
+			if _, ok := responses[code]; !ok {
+				t.Error(action, code)
+			}
+		}
+		if responses["200"].Content["application/json"].Schema.Properties["message"] == nil {
+			t.Error("missing message", action)
+		}
+	}
+	limit, _ := api.Paths[application]["patch"].RequestBody.Content["application/json"].Schema.Properties["max_restart_count"].(map[string]any)
+	if limit["minimum"] != 0 || limit["description"] != "Maximum Docker restart count before Jangada stops the container. Set to 0 to disable the limit." {
+		t.Error(limit)
+	}
+	fields := func(s schema, keys string) {
+		t.Helper()
+		want := strings.Fields(keys)
+		if len(s.Properties) != len(want) {
+			t.Error(s.Properties)
+		}
+		for _, key := range want {
+			if s.Properties[key] == nil {
+				t.Error("missing", key)
+			}
+		}
+	}
+	fields(api.Paths[service]["patch"].RequestBody.Content["application/json"].Schema, "name description instant_deploy connect_to_docker_network docker_compose_raw urls force_domain_override is_container_label_escape_enabled redact_all_env_values_in_logs include_coolify_default_variables")
+	for method, op := range map[string]string{"post": "Create", "patch": "Update"} {
+		name := "SharedEnvironmentVariable" + op + "Request"
+		s := api.Components.Schemas[name]
+		fields(s, "key value is_literal is_multiline is_shown_once comment")
+		var required []string
+		if method == "post" {
+			required = []string{"key"}
+		}
+		if !slices.Equal(s.Required, required) {
+			t.Error(name, s.Required)
+		}
+		for _, scope := range []string{"/team", "/projects/{uuid}", "/projects/{uuid}/environments/{environment_name_or_uuid}", "/servers/{uuid}"} {
+			path := scope + "/envs"
+			if method == "patch" {
+				path += "/{env_id}"
+			}
+			body := api.Paths[path][method].RequestBody
+			if !body.Required || body.Content["application/json"].Schema.Ref != "#/components/schemas/"+name {
+				t.Error(method, path)
+			}
+		}
 	}
 }

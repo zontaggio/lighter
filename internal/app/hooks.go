@@ -366,7 +366,16 @@ func (a *App) StoreKey(r *store.Row) error {
 	if r.UUID() == "" || strings.ContainsAny(r.UUID(), "/\\") {
 		return fmt.Errorf("invalid key identifier")
 	}
-	return writeKey(a.KeyPath(r.UUID()), r.Str("private_key"))
+	path, key := a.KeyPath(r.UUID()), r.Str("private_key")
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(key)) {
+		if data, err := os.ReadFile(path); err == nil && string(data) == key {
+			if info.Mode().Perm() != 0600 {
+				return os.Chmod(path, 0600)
+			}
+			return nil
+		}
+	}
+	return writeKey(path, key)
 }
 
 func writeKey(path, key string) error {

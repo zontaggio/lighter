@@ -28,7 +28,7 @@ func TestTrafficAnalytics(t *testing.T) {
 	x.app.Remote = fake
 	b.sees("/?range=7d", `data-refresh="60"`, "30 B", "3.00%", "View analytics")
 	for _, path := range []string{"", pages["server"], pages["application"], pages["service"]} {
-		b.sees(path+"/analytics?range=30d", `data-refresh="60"`, "0.2 ms", "/docs", "Traffic over time", "🇧🇷", "Brazil", "Germany", `data-map="country"`, `data-map="city"`, "Cities", "Berlin", "52.52, 13.405", "Other", "Show 2 container tooling agents", "Firefox")
+		b.sees(path+"/analytics?range=30d", `data-refresh="60"`, "0.2 ms", "/docs", "Traffic over time", "🇧🇷", "Brazil", "Germany", `data-map="country"`, `data-map="city"`, "Cities", "Berlin", "52.52, 13.405", "Other", "Show 2 container tooling agents", "data-tool hidden", "Firefox")
 	}
 	for _, resource := range []string{pages["application"], pages["service"], pages["server"]} {
 		_, html := b.open(resource + "/analytics")

@@ -56,11 +56,14 @@ func sqliteConnection(c *api.Ctx) (int, any) {
 	if server == nil || app.ServerOf(c.DB, db) == nil || server.ID() != app.ServerOf(c.DB, db).ID() {
 		c.Fail(422, "Choose an application on the same server.")
 	}
+	var volumeID int64
+	action := "created"
 	if c.R.Method == "DELETE" {
 		v := c.DB.One("local_persistent_volumes", "resource_type=? AND resource_id=? AND standalone_sqlite_id=?", app.Class(a.T.Name), a.ID(), db.ID())
 		if v == nil {
 			c.Fail(404, "Connection not found.")
 		}
+		volumeID, action = v.ID(), "deleted"
 		c.DB.Delete(v)
 	} else {
 		mount, err := resource.Mount(c.Str("mount_path"), "mount path", false)
@@ -81,8 +84,14 @@ func sqliteConnection(c *api.Ctx) (int, any) {
 		if c.DB.Exists("local_persistent_volumes", "resource_type=? AND resource_id=? AND (standalone_sqlite_id=? OR name=? OR mount_path=?)", app.Class(a.T.Name), a.ID(), db.ID(), name, mount) {
 			c.Fail(422, "This volume or mount path is already in use.")
 		}
-		c.DB.Create("local_persistent_volumes", body{"resource_id": a.ID(), "resource_type": app.Class(a.T.Name), "name": name, "mount_path": mount, "standalone_sqlite_id": db.ID()})
+		volumeID = c.DB.Create("local_persistent_volumes", body{"resource_id": a.ID(), "resource_type": app.Class(a.T.Name), "name": name, "mount_path": mount, "standalone_sqlite_id": db.ID()}).ID()
 	}
+	c.Audit("ui.application.storage_"+action, body{"team_id": c.Team, "application_uuid": a.UUID(), "standalone_sqlite_uuid": db.UUID(), "storage_id": volumeID, "mount_path": c.Str("mount_path")})
 	c.Audit("ui.sqlite.connection", body{"application_uuid": a.UUID(), "database_uuid": db.UUID(), "method": c.R.Method})
-	return 200, body{"toast": "Redeploy the application to apply the change."}
+	out := body{"toast": "Redeploy the application to apply the change."}
+	if c.R.Method == "POST" {
+		e := c.DB.Find("environments", a.Int("environment_id"))
+		out["redirect"] = resourceURL(c.DB.Find("projects", e.Int("project_id")), e, a) + "/persistent-storage"
+	}
+	return 200, out
 }

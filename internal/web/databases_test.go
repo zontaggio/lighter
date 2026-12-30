@@ -247,11 +247,21 @@ func TestEnginePages(t *testing.T) {
 			path := "/ui/databases/" + id + "/connections"
 			b.sees(p+"/connections", "Connect Application")
 			b.refused(422, "volume", "POST", path, body{"application_uuid": a.UUID(), "mount_path": "/data", "volume_name": "other"})
-			b.must("POST", path, body{"application_uuid": a.UUID(), "mount_path": "/data"})
+			result := b.must("POST", path, body{"application_uuid": a.UUID(), "mount_path": "/data"})
+			if result["redirect"] != resourceURL(project, env, a)+"/persistent-storage" {
+				t.Fatal(result)
+			}
 			b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 			b.refused(422, "mounted by web", "DELETE", "/v1/databases/"+id, nil)
 			b.sees(p+"/connections", "Unlink")
+			volume := db.One("local_persistent_volumes", "standalone_sqlite_id=?", db.ByUUID("standalone_sqlites", id).ID())
 			b.must("DELETE", path+"/"+a.UUID(), nil)
+			for _, action := range []string{"created", "deleted"} {
+				event := db.One("audit_events", "event=? AND resource_uuid=?", "ui.application.storage_"+action, a.UUID())
+				if event == nil || event.Map("metadata")["standalone_sqlite_uuid"] != id || store.ToInt(event.Map("metadata")["storage_id"]) != volume.ID() || action == "created" && event.Map("metadata")["mount_path"] != "/data" {
+					t.Fatal("missing SQLite volume audit", action)
+				}
+			}
 			db.Update(a, body{"build_pack": "dockercompose"})
 			in := body{"application_uuid": a.UUID(), "mount_path": "/data"}
 			snippet := b.must("POST", path, in)["show"].(body)["value"].(string)
@@ -1085,5 +1095,44 @@ func TestOneOffVolumeBackup(t *testing.T) {
 	b.must("DELETE", path, body{"delete_local": false, "delete_s3": false})
 	if d.Find(cfg.T.Name, cfg.ID()) != nil || len(fake.Calls()) != 0 {
 		t.Error("archive deletion selection ignored")
+	}
+}
+
+func TestSFTPHostKey(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	d := x.app.DB
+	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILhw/KsYTF9TQOwQX1EAM3gI5oxDS9Daz5nNuCixSRXT"
+	const fingerprint = "SHA256:eWi1PeTgK0w2iDxELFYDaIMDP8CTLk3iJ/RR3e5u52U"
+	r := d.Create("s3_storages", body{"team_id": 0, "type": "sftp", "name": "Remote", "endpoint": "sftp://1.1.1.1:2222/backups", "key": "user", "secret": "pass", "sftp_host_key": key, "is_usable": true})
+	page := "/storages/" + r.UUID()
+	reset := "/ui" + page + "/reset-host-key"
+	path := "/v1/s3-storages/" + r.UUID()
+	u := x.user("sftp@example.org")
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	member := x.login(u.Str("email"), rootPassword)
+	member.must("POST", "/ui/team/switch", body{"team": 0})
+	member.sees(page, fingerprint)
+	member.refused(403, "", "POST", reset, nil)
+	b.must("PATCH", path, body{"endpoint": "sftp://1.1.1.1:2222/other"})
+	b.sees(page, fingerprint, "Reset host key", "Usable")
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "ssh-keyscan") {
+			return remote.Result{Stdout: "example " + key}
+		}
+		return remote.Result{}
+	}}
+	for _, endpoint := range []string{"", "sftp://1.1.1.1:22/other", "sftp://8.8.8.8:22/other"} {
+		if endpoint == "" {
+			b.must("POST", reset, nil)
+		} else {
+			b.must("PATCH", path, body{"endpoint": endpoint})
+		}
+		row := d.Find("s3_storages", r.ID())
+		if row.Bool("is_usable") || !row.Blank("sftp_host_key") {
+			t.Fatal(endpoint)
+		}
+		b.must("POST", path+"/validate", nil)
+		b.sees(page, fingerprint, "Usable")
 	}
 }

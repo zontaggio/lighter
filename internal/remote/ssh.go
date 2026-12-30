@@ -188,7 +188,14 @@ func (s *SSH) dial(ctx context.Context, server *store.Row) (*ssh.Client, error) 
 		return nil, fmt.Errorf("SSH connection failed: %w", err)
 	}
 	c.SetDeadline(time.Now().Add(timeout))
-	config := &ssh.ClientConfig{User: server.Str("user"), Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, Timeout: timeout}
+	// A second factor may complete out of band, without a password or code prompt.
+	push := ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+		if len(questions) != 0 {
+			return nil, errors.New("SSH login requires interactive input")
+		}
+		return nil, nil
+	})
+	config := &ssh.ClientConfig{User: server.Str("user"), Auth: []ssh.AuthMethod{ssh.PublicKeys(signer), push}, Timeout: timeout}
 	s.checkHostKey(config, settings)
 	client, chans, reqs, err := ssh.NewClientConn(c, address, config)
 	if err != nil {

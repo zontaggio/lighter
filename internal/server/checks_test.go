@@ -716,3 +716,87 @@ func TestStoppedResource(t *testing.T) {
 		}
 	}
 }
+
+func TestSentinelURLChange(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	a.UpdateSettings(payload{"fqdn": "https://old.example.com"})
+	for _, name := range []string{"default", "custom"} {
+		h := a.DB.Create("servers", payload{"name": name, "team_id": 0, "private_key_id": 0, "ip": name + ".example.com", "user": "deploy", "port": 22})
+		st := app.SettingsOf(a.DB, h)
+		if name == "custom" {
+			a.DB.Update(st, payload{"sentinel_custom_url": "https://custom.example.com"})
+		}
+	}
+	a.UpdateSettings(payload{"fqdn": "https://new.example.com"})
+	for _, name := range []string{"default", "custom"} {
+		h := a.DB.One("servers", "name=?", name)
+		want := "https://new.example.com"
+		if name == "custom" {
+			want = "https://custom.example.com"
+		}
+		if got := app.SettingsOf(a.DB, h).Str("sentinel_custom_url"); got != want {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	if a.DB.Value("SELECT count(*) FROM jobs WHERE kind='start_sentinel'") != int64(1) {
+		t.Error("expected one restart")
+	}
+}
+
+func TestSentinelVersionSchedule(t *testing.T) {
+	for _, v := range []string{"", "next", "v1.1.5", "1.1.5", "1.2.0"} {
+		a := apptest.New(t)
+		Register(a)
+		h := a.DB.Find("servers", 0)
+		a.DB.Update(app.SettingsOf(a.DB, h), payload{"server_timezone": "UTC"})
+		now := store.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+		ReportSentinelVersion(a, h, v)
+		scheduleServer(a, h, now)
+		if (a.DB.Value("SELECT 1 FROM jobs WHERE kind='check_and_start_sentinel'") != nil) != (v != "1.1.5" && v != "1.2.0") {
+			t.Errorf("hourly check for %q", v)
+		}
+		a.DB.Exec("DELETE FROM jobs")
+		scheduleServer(a, h, now.Add(2*time.Hour))
+		if !(a.DB.Value("SELECT 1 FROM jobs WHERE kind='check_and_start_sentinel'") != nil) {
+			t.Errorf("missing fallback for %q", v)
+		}
+	}
+}
+
+func TestSentinelStartLock(t *testing.T) {
+	a := apptest.New(t)
+	s := a.DB.Find("servers", 0)
+	st := app.SettingsOf(a.DB, s)
+	a.DB.Update(st, payload{"sentinel_push_interval_seconds": 33})
+	var held bool
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "docker run") {
+			if v, ok := a.ServerProgress.Load("sentinel-lock:" + s.UUID()); ok {
+				lock := v.(*sync.Mutex)
+				held = !lock.TryLock()
+				if !held {
+					lock.Unlock()
+				}
+			}
+		}
+		return remote.Result{}
+	}}
+	a.Remote = fake
+	if err := StartSentinel(t.Context(), a, s, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !held {
+		t.Fatal("replacement without lock")
+	}
+	v, _ := a.ServerProgress.Load("sentinel-lock:" + s.UUID())
+	lock := v.(*sync.Mutex)
+	if !lock.TryLock() {
+		t.Fatal("lock not released")
+	}
+	lock.Unlock()
+	raw, err := base64.StdEncoding.DecodeString(regexp.MustCompile("[a-zA-Z0-9+/]{100,}={0,2}").FindString(strings.Join(fake.Calls(), "\n")))
+	if err != nil || !strings.Contains(string(raw), "PUSH_INTERVAL_SECONDS=33") {
+		t.Fatal("stale interval")
+	}
+}

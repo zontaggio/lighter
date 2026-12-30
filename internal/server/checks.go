@@ -239,7 +239,9 @@ func scheduleServer(a *app.App, s *store.Row, now time.Time) {
 		queueCheck(a, s, "image_rescan")
 	}
 	slot := int(s.ID() % 1200)
-	if SentinelEnabled(s, st) && app.Functional(a.DB, s) && due("sentinel", fmt.Sprintf("%d * * * *", slot%60)) {
+	reported, _ := a.ServerProgress.Load("sentinel-reported:" + s.UUID())
+	until, _ := reported.(time.Time)
+	if !now.Before(until) && SentinelEnabled(s, st) && app.Functional(a.DB, s) && due("sentinel", fmt.Sprintf("%d * * * *", slot%60)) {
 		queueCheck(a, s, "check_and_start_sentinel")
 	}
 	freq := st.Str("patch_check_frequency")

@@ -58,6 +58,17 @@ func TestStopFailure(t *testing.T) {
 	if Stop(t.Context(), a, r) == nil || r.Str("status") != "running" {
 		t.Fatal("marked stopped after failure")
 	}
+	f.Reply = func(cmd string) remote.Result {
+		if strings.Contains(cmd, "docker rm ") {
+			return remote.Result{Code: 1, Stderr: "denied"}
+		}
+		return remote.Result{}
+	}
+	if Stop(t.Context(), a, r) == nil || r.Str("status") != "exited" {
+		t.Fatal("failed removal after stop")
+	}
+	a.DB.Update(r, map[string]any{"status": "running"})
+	f.Reply = func(string) remote.Result { return remote.Result{Code: 1, Stderr: "denied"} }
 	if Flush(t.Context(), a, r) == nil {
 		t.Fatal("flush ignored error")
 	}

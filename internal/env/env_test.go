@@ -14,6 +14,21 @@ import (
 
 func TestRedactText(t *testing.T) {
 	const R = Redacted
+	for _, prefix := range strings.Fields("ghp_ gho_ ghu_ ghs_ ghr_ glpat- glcbt- glrt-") {
+		if got := RedactText("Token: "+prefix+strings.Repeat("a", 36), nil, nil); got != "Token: "+R {
+			t.Error(prefix, got)
+		}
+	}
+	for _, scheme := range strings.Fields("ftp sftp ssh amqp ldap s3") {
+		if got := RedactText(scheme+"://user:private@host/path", nil, nil); got != scheme+"://user:"+R+"@host/path" {
+			t.Error(scheme, got)
+		}
+	}
+	large := "before password=abc\n-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("secret-key-line\n", 70000) + "tail"
+	if got := RedactText(large, nil, nil); got != "before password="+R+"\n"+R {
+		t.Error("unterminated private key", len(got))
+	}
+
 	for _, user := range []string{"oauth2", "x-access-token"} {
 		token := strings.Repeat("x", 40)
 		v := RedactText("git clone https://"+user+":"+token+"@example.com/repo", nil, nil)
@@ -52,6 +67,10 @@ func TestRedactText(t *testing.T) {
 		{`p%40s p\"s\"q long-locked-value long-locked-value-2 inside-long-locked-valueX`, R + " " + R + " " + R + " " + R + " inside-" + R + "X", nil, []string{"p@s", `p"s"q`, "long-locked-value", "long-locked-value-2"}},
 		{"docker build --build-arg 'COOLIFY_BUILD_SECRETS_HASH=abc123def' --build-arg 'COOLIFY_URL'", "docker build --build-arg 'COOLIFY_BUILD_SECRETS_HASH=" + R + "' --build-arg 'COOLIFY_URL'", nil, nil},
 		{`export "DB_PASSWORD=first second" && next`, `export "DB_PASSWORD=` + R + `" && next`, nil, nil},
+		{"AKIAIOSFODNN7EXAMPLE", R, nil, nil},
+		{"aws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "aws_secret_access_key=" + R, nil, nil},
+		{`{"dsn":"postgres://app:pass:wo/rd@db:5432/app"}` + "\n" + `{"email":"user@example.com"}`, `{"dsn":"postgres://app:` + R + `@db:5432/app"}` + "\n" + `{"email":"` + R + `"}`, nil, nil},
+		{"https://example.org/test/\nuser@example.com", "https://example.org/test/\n" + R, nil, nil},
 		{"mail admin@example.com", "mail " + R, nil, nil},
 		{"git clone https://x-access-token:abc@github.com/a/b", "git clone https://x-access-token:" + R + "@github.com/a/b", nil, nil},
 		{"a\n-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("key\n", 9) + "-----END PRIVATE KEY-----\nb", "a\n" + R + "\nb", nil, nil},
@@ -272,6 +291,9 @@ func TestComposerAuth(t *testing.T) {
 	for _, raw := range []string{`{"github-oauth":{"github.com":"fixture"}}`, `["one","two"]`} {
 		for _, literal := range []bool{false, true} {
 			v.Set("value", raw).Set("is_literal", literal)
+			if out, err := exec.Command("bash", "-ec", "printf %s "+Bash(store.String(e.Real(v, true, nil)))).Output(); err != nil || string(out) != raw {
+				t.Fatal("JSON shell round trip", err)
+			}
 			if got := e.Real(v, true, nil); got != raw {
 				t.Error(got)
 			}

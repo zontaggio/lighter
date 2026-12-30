@@ -330,6 +330,23 @@ func TestServiceEvents(t *testing.T) {
 	if err := Stop(t.Context(), a, r); err != nil {
 		t.Fatal(err)
 	}
+	for _, stage := range []string{"stop", "rm", "missing"} {
+		web = db.Find(web.T.Name, web.ID())
+		db.Update(web, map[string]any{"status": "running:healthy"})
+		fake.Reply = func(cmd string) remote.Result {
+			if stage == "missing" {
+				return remote.Result{Code: 1, Stderr: "No such container: web"}
+			}
+			if strings.Contains(cmd, "docker "+stage+" ") {
+				return remote.Result{Code: 1, Stderr: "denied"}
+			}
+			return remote.Result{}
+		}
+		err := Stop(t.Context(), a, r)
+		if (err == nil) != (stage == "missing") || (db.Find(web.T.Name, web.ID()).Str("status") == "exited") != (stage != "stop") {
+			t.Fatal(stage, err)
+		}
+	}
 	if db.Value("SELECT 1 FROM jobs WHERE kind='confirm_service_stop'") != nil {
 		t.Fatal("expected stop notified")
 	}
@@ -463,6 +480,42 @@ func TestSecretRestart(t *testing.T) {
 		db.Update(v, map[string]any{"is_literal": literal})
 		if out, err := Dotenv(db, r); err != nil || !strings.Contains(out, "PASSWORD='a $OTHER # test'") {
 			t.Fatal("remote interpolation", err)
+		}
+	}
+}
+
+func TestLargeComposeWrite(t *testing.T) {
+	a := apptest.New(t)
+	f := &apptest.Remote{}
+	a.Remote = f
+	db := a.DB
+	project := db.Create("projects", map[string]any{"team_id": 0, "name": "test"})
+	e := db.One("environments", "project_id=?", project.ID())
+	raw := "services:\n  web:\n    image: nginx\n    labels:\n      test: " + strings.Repeat("x", 210000) + "\n"
+	r := db.Create("services", map[string]any{"name": "test", "environment_id": e.ID(), "server_id": 0, "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "docker_compose_raw": raw})
+	for _, user := range []string{"root", "deploy"} {
+		db.Update(db.Find("servers", 0), map[string]any{"user": user})
+		if err := start(t.Context(), a, r, nil, false, false, false); err != nil {
+			t.Fatal(err)
+		}
+		var wrote, env, moved bool
+		for _, call := range f.Calls() {
+			cmd, input, _ := strings.Cut(call, "\n<<< ")
+			if len(cmd) > 8192 {
+				t.Fatal("compose in command")
+			}
+			if strings.Contains(cmd, "tee ") && strings.Contains(cmd, "docker-compose.yml") {
+				wrote = len(input) > 204800 && input == r.Str("docker_compose") && strings.HasPrefix(cmd, "sudo ") == (user != "root")
+			}
+			if strings.Contains(cmd, "tee ") && strings.Contains(cmd, ".env.tmp") {
+				env = strings.HasPrefix(input, "SERVICE_NAME_WEB=web\n")
+			}
+			if strings.Contains(cmd, "mv ") && strings.Contains(cmd, ".env.tmp") {
+				moved = env && strings.HasSuffix(cmd, "/.env'")
+			}
+		}
+		if !wrote || !moved {
+			t.Fatal(user, wrote, env, moved)
 		}
 	}
 }

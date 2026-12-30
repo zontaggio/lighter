@@ -195,3 +195,26 @@ func TestLegacyVariableAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestTeamVariableRace(t *testing.T) {
+	f := commonFixture(t, "applications")
+	results := make(chan int, 2)
+	for range 2 {
+		go func() {
+			req := httptest.NewRequest("POST", "/api/v1/team/envs", strings.NewReader(`{"key":"TEAM_RACE","value":"one"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+f.token)
+			w := httptest.NewRecorder()
+			f.ServeHTTP(w, req)
+			results <- w.Code
+		}()
+	}
+	x, y := <-results, <-results
+	if min(x, y) != 201 || max(x, y) != 409 {
+		t.Fatal(x, y)
+	}
+	f.DB.Exec("INSERT OR IGNORE INTO shared_environment_variables(team_id,type,key,value) SELECT team_id,type,key,value FROM shared_environment_variables WHERE key='TEAM_RACE'")
+	if f.DB.Count("shared_environment_variables", "key='TEAM_RACE'") != 1 {
+		t.Fatal("duplicate team key")
+	}
+}

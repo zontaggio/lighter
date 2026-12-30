@@ -161,6 +161,7 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 .plain-page main { width: min(26rem, 94vw); padding: 2rem 0 }
 .plain-page h1 { margin: 1rem 0 }
 .plain-page form { margin-bottom: 1rem }
+.plain-page input[autocomplete="one-time-code"] { font: 1.5rem var(--mono); text-align: center; letter-spacing: .6em; text-indent: .6em }
 
 @media (max-width: 800px) {
   body { grid-template-columns: 1fr }

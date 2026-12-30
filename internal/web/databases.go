@@ -58,6 +58,16 @@ func (s *Server) databasePages() {
 	s.api.UI("POST /databases/{uuid}/operation/{operation}", api.Ready, dbOperation)
 	s.page("/storages", storageList)
 	s.page("/storages/{uuid}", storagePage)
+	s.api.UI("POST /storages/{uuid}/reset-host-key", api.Ready, func(c *api.Ctx) (int, any) {
+		wholeTeam(c)
+		r := c.DB.One("s3_storages", "team_id=? AND uuid=? AND type='sftp'", c.Team, c.Param("uuid"))
+		if r == nil {
+			c.Fail(404, "Storage not found.")
+		}
+		c.Authorize("update", r)
+		c.DB.Update(r, body{"sftp_host_key": nil, "is_usable": false})
+		return 200, body{"toast": "Host key reset. Validate the connection to trust the new key."}
+	})
 	s.api.UI("PATCH /storages/{uuid}/backups", api.Ready, replaceBackupStorage)
 }
 func dbFields(r *store.Row, names string) []any {

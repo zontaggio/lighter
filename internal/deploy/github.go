@@ -2,8 +2,10 @@ package deploy
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -108,7 +110,9 @@ type github struct {
 }
 
 func (g github) call(method, path string, data any) (git.Response, error) {
-	return git.API(g.j.Context, g.a, g.s, method, g.repo+path, data)
+	ctx, cancel := context.WithTimeout(g.j.Context, 10*time.Second)
+	defer cancel()
+	return git.API(ctx, g.a, g.s, method, g.repo+path, data)
 }
 
 func (g github) preview(q *store.Row) *store.Row {
@@ -170,7 +174,11 @@ func (g github) sync() error {
 		if q.Int("pull_request_id") != 0 {
 			target = g.preview(q)
 		}
-		if address, _ := links(target, g.r.Str("build_pack")); strings.HasPrefix(address, "http://") || strings.HasPrefix(address, "https://") {
+		address, _ := links(target, g.r.Str("build_pack"))
+		if target == g.r && g.r.Str("build_pack") != "dockercompose" && !g.r.Blank("custom_labels") && !g.a.DB.One("application_settings", "application_id=?", g.r.ID()).Bool("is_container_label_readonly_enabled") {
+			address = cmp.Or(labelURL(g.r.Str("custom_labels")), address)
+		}
+		if strings.HasPrefix(address, "http://") || strings.HasPrefix(address, "https://") {
 			data["environment_url"] = address
 		}
 	}
@@ -179,6 +187,58 @@ func (g github) sync() error {
 	}
 	g.a.DB.Update(q, map[string]any{"github_deployment_state": state})
 	return nil
+}
+
+var labelHost = regexp.MustCompile("(?i)(?:^|[^a-z])host\\(\\s*[`\"']([a-z0-9*][a-z0-9.*-]*)[`\"']")
+var labelHostname = regexp.MustCompile(`^[a-z0-9*][a-z0-9.*-]*$`)
+
+func labelURL(raw string) string {
+	if decoded, ok := app.DecodeLabels(raw); ok {
+		raw = decoded
+	}
+	tags, routers := parseLabels(raw)
+	first, scheme := "", "http"
+	add := func(host string, tls bool) {
+		host = strings.ToLower(host)
+		if !labelHostname.MatchString(host) {
+			return
+		}
+		if first == "" {
+			first = host
+		}
+		if first == host && tls {
+			scheme = "https"
+		}
+	}
+	for line := range strings.SplitSeq(raw, "\n") {
+		k, _, _ := strings.Cut(strings.TrimSpace(line), "=")
+		match := routerKey.FindStringSubmatch(k)
+		if match == nil || !strings.EqualFold(match[2], "rule") || strings.EqualFold(tags["traefik.enable"], "false") {
+			continue
+		}
+		attrs := routers[match[1]]
+		for _, host := range labelHost.FindAllStringSubmatch(attrs["rule"], -1) {
+			add(host[1], attrs["tls"] == "true" || attrs["tls.certresolver"] != "")
+		}
+	}
+	for line := range strings.SplitSeq(raw, "\n") {
+		k, _, _ := strings.Cut(strings.TrimSpace(line), "=")
+		if !caddyKey.MatchString(k) {
+			continue
+		}
+		for _, address := range strings.Fields(strings.ReplaceAll(tags[k], ",", " ")) {
+			if !strings.Contains(address, "://") {
+				address = "https://" + address
+			}
+			if u, err := url.Parse(address); err == nil {
+				add(u.Hostname(), u.Scheme == "https" && u.Port() != "80")
+			}
+		}
+	}
+	if first == "" {
+		return ""
+	}
+	return scheme + "://" + first
 }
 
 func previewRef(commit, slug string, pr git.Response) string {

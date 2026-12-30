@@ -246,10 +246,10 @@ func (d *deployment) build() {
 func (d *deployment) buildEnv() (*doc.Map, *doc.Map) {
 	vars, control := doc.New(), doc.New()
 	for _, v := range d.vars {
-		if !v.Bool("is_buildtime") {
+		k := v.Str("key")
+		if !v.Bool("is_buildtime") && !(d.pack == "railpack" && strings.HasPrefix(k, "RAILPACK_")) {
 			continue
 		}
-		k := v.Str("key")
 		if !variableKey.MatchString(k) {
 			fail("Invalid build argument name.")
 		}

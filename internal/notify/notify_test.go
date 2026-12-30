@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/textproto"
@@ -729,6 +730,20 @@ func TestMailRetries(t *testing.T) {
 }
 
 func TestWebhookDNS(t *testing.T) {
+	a := apptest.New(t)
+	for _, trusted := range []bool{false, true} {
+		if trusted {
+			a.UpdateSettings(data{"webhook_allowed_internal_hosts": []string{"minio"}})
+		}
+		for _, address := range []string{"1.1.1.1", "10.0.0.5", "::ffff:10.0.0.5", "169.254.169.254"} {
+			_, reason := resolveHost(t.Context(), a, "minio", false, func(context.Context, string, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr(address)}, nil
+			})
+			if (reason == "") != (address == "1.1.1.1" || trusted && address != "169.254.169.254") {
+				t.Error(trusted, address, reason)
+			}
+		}
+	}
 	for _, custom := range []bool{true, false} {
 		var calls []string
 		ips := webhookIPs(t.Context(), "host.example", "[2001:db8::1], 1.1.1.1", func(ctx context.Context, network, host, ns string) []netip.Addr {
@@ -743,6 +758,53 @@ func TestWebhookDNS(t *testing.T) {
 		})
 		if calls[0] != "2001:db8::1" || calls[1] != "1.1.1.1" || (len(calls) == 2) != custom || ips[0].IsPrivate() == custom {
 			t.Fatal(calls, ips)
+		}
+	}
+}
+
+func TestSMTPGreeting(t *testing.T) {
+	a := apptest.New(t)
+	a.UpdateSettings(data{"smtp_ehlo_domain": "instance.example.org", "webhook_allow_localhost": true, "webhook_allowed_internal_hosts": []string{"127.0.0.1"}})
+	for _, domain := range []string{"team.example.org", ""} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		s := a.DB.One("email_notification_settings", "team_id=0")
+		s.Set("smtp_enabled", true).Set("smtp_from_address", "from@example.org").Set("smtp_host", "127.0.0.1").Set("smtp_port", ln.Addr().(*net.TCPAddr).Port).Set("smtp_encryption", "none").Set("smtp_ehlo_domain", domain).Set("smtp_timeout", 1)
+		done := make(chan error, 1)
+		go func() {
+			done <- sendOnce(t.Context(), a, s, []string{"recipient@example.org"}, email("Hello", "body"), false)
+		}()
+		ln.(*net.TCPListener).SetDeadline(time.Now().Add(3 * time.Second))
+		conn, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(3 * time.Second))
+		c := textproto.NewConn(conn)
+		c.PrintfLine("220 Ready")
+		if domain == "" {
+			domain = "instance.example.org"
+		}
+		if line, err := c.ReadLine(); err != nil || line != "EHLO "+domain {
+			t.Fatal(line, err)
+		}
+		c.PrintfLine("250-localhost")
+		c.PrintfLine("250 STARTTLS")
+		if line, err := c.ReadLine(); err != nil || !strings.HasPrefix(line, "MAIL FROM:") {
+			t.Fatal(line, err)
+		}
+		select {
+		case err := <-done:
+			var e net.Error
+			if !errors.As(err, &e) || !e.Timeout() {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("SMTP timeout ignored")
 		}
 	}
 }

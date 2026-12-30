@@ -1680,3 +1680,20 @@ func TestDashboardRedirectControl(t *testing.T) {
 		t.Fatal("redirect remains enabled")
 	}
 }
+
+func TestFormControls(t *testing.T) {
+	for asset, parts := range map[string][]string{
+		"app.js":  {"e.target.value.length >= e.target.dataset.submits", "dialog.showModal()", "onclick: () => dialog.close()", "dialog.remove()"},
+		"app.css": {"min-height: 100vh", ".plain-page main", `input[autocomplete="one-time-code"]`, "letter-spacing: .6em"},
+	} {
+		raw, err := files.ReadFile("assets/" + asset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range parts {
+			if !strings.Contains(string(raw), part) {
+				t.Error(part)
+			}
+		}
+	}
+}

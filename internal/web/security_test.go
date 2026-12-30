@@ -372,6 +372,12 @@ func TestCredentialRoles(t *testing.T) {
 	if !d.Exists("audit_events", "team_id=0 AND event='ui.integration_token.updated'") {
 		t.Fatal("missing team audit")
 	}
+	d.Update(d.ByUUID("integration_tokens", id), body{"metadata": body{"base_url": "https://operator:invisible@example.com"}})
+	b.must("PATCH", path+"/"+id, body{"token": "replacement", "metadata": body{"base_url": "https://example.net:8200"}})
+	event := d.One("audit_events", "event='ui.integration_token.base_url_changed' AND team_id=0 AND level='warning'")
+	if event == nil || event.Map("metadata")["previous_base_url"] != "https://example.com" || event.Map("metadata")["base_url"] != "https://example.net:8200" || d.Exists("audit_events", "metadata LIKE '%invisible%'") {
+		t.Fatal("missing or unsafe URL change audit")
+	}
 	token := d.Create("cloud_provider_tokens", body{"team_id": 0, "provider": "hetzner", "name": "Mock cloud", "token": "demo"})
 	source := d.Create("github_apps", body{"team_id": 0, "name": "Git", "api_url": "https://api.github.com", "html_url": "https://github.com"})
 	d.Exec("UPDATE team_user SET role='member' WHERE team_id=0 AND user_id=?", u.ID())

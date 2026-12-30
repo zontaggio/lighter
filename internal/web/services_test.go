@@ -137,8 +137,9 @@ func TestServiceCreation(t *testing.T) {
 	}
 	url := env + "/service/" + id
 	b.sees(url, "Admin Password")
-	b.must("PATCH", "/ui/services/"+id+"/fields", body{"group": "Grafana", "SERVICE_PASSWORD_GRAFANA": "savedsecret", "OTHER_KEY": "forged"})
-	if !db.Exists("environment_variables", "key='SERVICE_PASSWORD_GRAFANA'") || db.Exists("environment_variables", "key='OTHER_KEY'") {
+	b.must("PATCH", "/ui/services/"+id+"/fields", body{"group": "Grafana", "SERVICE_PASSWORD_GRAFANA": "savedsecret", "OTHER_KEY": "forged", "rules": "declined", "isLocked": true})
+	b.refused(422, "SERVICE_PASSWORD_GRAFANA", "PATCH", "/ui/services/"+id+"/fields", body{"group": "Grafana", "SERVICE_PASSWORD_GRAFANA": "", "isLocked": true, "rules": "nullable"})
+	if db.One("environment_variables", "key='SERVICE_PASSWORD_GRAFANA'").Str("value") != "savedsecret" || db.Exists("environment_variables", "key='OTHER_KEY'") {
 		t.Fatal("extra fields")
 	}
 	delete(fields, "type")
@@ -260,6 +261,16 @@ func TestServiceChanges(t *testing.T) {
 	if saved.Bool("is_removed_from_compose") || saved.Str("fqdn") != api.Str("fqdn") {
 		t.Error("lost settings")
 	}
+	b.must("PATCH", path, compose(first+"  api: {image: postgres:16}\n"))
+	if d.Exists("service_databases", "service_id=? AND name='api'", s.ID()) {
+		t.Fatal("old application duplicated")
+	}
+	duplicate := d.Create("service_databases", body{"service_id": s.ID(), "name": "api", "image": "postgres:16"})
+	b.must("PATCH", path, compose(first+"  api: {image: postgres:16}\n"))
+	if !d.Find(api.T.Name, api.ID()).Bool("is_removed_from_compose") || d.Find(duplicate.T.Name, duplicate.ID()).Bool("is_removed_from_compose") {
+		t.Fatal("duplicate part selection")
+	}
+	d.Delete(duplicate)
 	b.must("PATCH", path, compose("  web: {build: .}\n  api: {image: nginx, environment: [SERVICE_URL_API_80]}\n"))
 	built := d.One("service_applications", "service_id=? AND name='web'", s.ID())
 	b.must("PATCH", path+"/applications/"+built.UUID(), body{"url": "https://built.example.org"})

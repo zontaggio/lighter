@@ -17,6 +17,8 @@ import (
 	"jangada/internal/database"
 	"jangada/internal/env"
 	"jangada/internal/store"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func storageOptions(c *api.Ctx) []Option {
@@ -99,6 +101,11 @@ func storagePage(c *api.Ctx) *Page {
 	c.Authorize("view", r)
 	p := &Page{Title: r.Str("name"), Crumbs: []Link{{Label: "Storages", URL: "/storages"}}, Note: storageState(r), Live: true}
 	path := "/s3-storages/" + r.UUID()
+	if r.Str("type") == "sftp" && !r.Blank("sftp_host_key") {
+		if key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(r.Str("sftp_host_key"))); err == nil {
+			p.Body = append(p.Body, Text("Host key fingerprint: "+ssh.FingerprintSHA256(key)))
+		}
+	}
 	if c.Actor.Allow("update", r) && c.Actor.Admin(c.Team) {
 		f := storageForm(c, r, false)
 		validate := Button{Label: "Validate", Action: "POST " + path + "/validate"}
@@ -106,6 +113,9 @@ func storagePage(c *api.Ctx) *Page {
 			f.Fields = append(f.Fields, validate)
 		} else {
 			p.Actions = []any{validate}
+			if r.Str("type") == "sftp" && !r.Blank("sftp_host_key") {
+				p.Actions = append(p.Actions, Button{Label: "Reset host key", Action: "POST /ui/storages/" + r.UUID() + "/reset-host-key", Confirm: &Confirm{Title: "Reset the trusted SFTP host key?"}})
+			}
 		}
 		p.Body = append(p.Body, f)
 	}

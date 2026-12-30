@@ -115,7 +115,14 @@ func TestTerminal(t *testing.T) {
 		more["server"], more["columns"], more["rows"] = server, 80, 24
 		return more
 	}
-	id := b.must("POST", "/ui/terminal", size(body{}))["id"].(string)
+	for _, field := range []string{"identity", "ssh_args"} {
+		b.refused(422, field, "POST", "/ui/terminal", size(body{field: "forged"}))
+	}
+	result := b.must("POST", "/ui/terminal", size(body{}))
+	id := result["id"].(string)
+	if len(id) != 48 || len(result) != 3 || result["mode"] != "host" || result["can_attach"] != false {
+		t.Error("unexpected terminal session fields")
+	}
 	events := b.watch(id)
 	b.must("POST", "/ui/terminal/"+id+"/input", body{"value": " ls\r"})
 	x.next(events, " ls\r")

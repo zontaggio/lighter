@@ -628,3 +628,22 @@ func TestDatabaseImageChoice(t *testing.T) {
 }
 
 func TestFormSubmission(t *testing.T) { runScript(t, "forms") }
+
+func TestDeletedServiceTask(t *testing.T) {
+	x := start(t)
+	page := x.resources()["service"] + "/scheduled-tasks"
+	d := x.app.DB
+	base := "/services/" + d.One("services", "1").UUID() + "/scheduled-tasks"
+	b := x.root()
+	b.must("POST", base, body{"name": "Archive", "command": "pwd", "frequency": "daily"})
+	task := d.One("scheduled_tasks", "name='Archive'")
+	d.Create("scheduled_task_executions", body{"scheduled_task_id": task.ID(), "message": "archived-output", "status": "success"})
+	active := page + "?task_uuid=" + task.UUID()
+	b.sees(active, "Delete Task", "archived-output", `data-opens="task-`+task.UUID())
+	b.must("DELETE", base+"/"+task.UUID(), body{})
+	for _, url := range []string{page, active} {
+		if status, html := b.open(url); status != 200 || strings.Contains(html, task.UUID()) || strings.Contains(html, "archived-output") {
+			t.Error(status, url)
+		}
+	}
+}

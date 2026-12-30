@@ -65,16 +65,24 @@ root_credentials > "$tmp"
 mv "$tmp" .env
 data=$(sed -n 's/^DATA=//p' .env)
 
+BUILD=$(git rev-parse --short HEAD 2>/dev/null || echo dev) docker compose build
+
 # The program manages this machine over SSH, like every other server.
 key="$data/ssh/keys/id.root@host.docker.internal"
 mkdir -p "$data/ssh/keys" /data/coolify /root/.ssh
 chmod 700 "$data" # it holds the database and private keys
 if [ ! -f "$key" ] && [ ! -f "$data/jangada.db" ]; then
   ssh-keygen -q -t ed25519 -N '' -C jangada -f "$key"
-  cat "$key.pub" >> /root/.ssh/authorized_keys
+  authorized=/root/.ssh/authorized_keys
+  tmp=$(mktemp "$authorized.XXXXXX")
+  if [ -f "$authorized" ]; then
+    awk '!($1 == "ssh-ed25519" && NF == 3 && $3 == "jangada")' "$authorized" > "$tmp"
+  fi
+  cat "$key.pub" >> "$tmp"
+  mv "$tmp" "$authorized"
   rm "$key.pub"
 fi
 
 docker network inspect coolify >/dev/null 2>&1 || docker network create --attachable coolify >/dev/null
-BUILD=$(git rev-parse --short HEAD 2>/dev/null || echo dev) docker compose up -d --build --wait
+docker compose up -d --no-build --wait
 echo "Jangada runs on port $(sed -n 's/^APP_PORT=//p' .env). Keep a copy of $PWD/.env: without its APP_KEY, stored secrets are lost."

@@ -441,7 +441,7 @@ async function submit(form, approved = false, automatic = false) {
   }
   form.setAttribute('aria-busy', 'true')
   const res = await send(form.dataset.method, form.dataset.action, body)
-  form.removeAttribute('aria-busy')
+  if (!res.ok || form.dataset.action !== '/api/ui/two-factor') form.removeAttribute('aria-busy')
   if (res.status === 423) return showConfirm(form, { Title: 'Confirm changes', Password: true, Text: res.data.message }, () => submit(form, approved))
   const old = res.data.conflict
   if (old) return showConfirm(form, { Title: 'Replace the DNS record?', Password: true, Text: res.data.message, Points: [`${old.current} becomes ${old.proposed}.`], Button: 'Replace' }, async () => {

@@ -1,10 +1,12 @@
 package deploy
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
@@ -24,6 +26,11 @@ func TestPreviewRef(t *testing.T) {
 }
 
 func TestGithubSync(t *testing.T) {
+	for raw, want := range map[string]string{"caddy_0=demo.example.com:80": "http://demo.example.com", "traefik.http.routers.app.rule=Host(`${DOMAIN}`)": "", "traefik.http.routers.app.rule=Host(`a.example.org`)\ntraefik.http.routers.ssl.rule=Host(`a.example.org`)\ntraefik.http.routers.ssl.tls=true": "https://a.example.org"} {
+		if got := labelURL(raw); got != want {
+			t.Fatal(got, want)
+		}
+	}
 	a, r := setup(t)
 	db := a.DB
 	Register(a)
@@ -43,6 +50,9 @@ func TestGithubSync(t *testing.T) {
 	created := 0
 	var states []string
 	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+		if deadline, ok := req.Context().Deadline(); !ok || time.Until(deadline) > 10*time.Second {
+			t.Error("missing GitHub deadline")
+		}
 		if strings.HasSuffix(req.URL.Path, "/access_tokens") {
 			return 201, `{"token":"test"}`
 		}
@@ -59,7 +69,7 @@ func TestGithubSync(t *testing.T) {
 			return 201, `{"id":17}`
 		case "/repos/org/repo/deployments/17/statuses":
 			state := body["state"].(string)
-			if state == "success" && body["environment_url"] != "https://app.example.org" {
+			if state == "success" && body["environment_url"] != "https://new.shop.example.com" {
 				t.Error(body)
 			}
 			states = append(states, state)
@@ -82,6 +92,8 @@ func TestGithubSync(t *testing.T) {
 	}
 	sync()
 	sync()
+	db.Update(r, map[string]any{"custom_labels": base64.StdEncoding.EncodeToString([]byte("traefik.http.routers.app.rule=Host(`new.shop.example.com`)\ntraefik.http.routers.app.tls=true"))})
+	db.Update(db.One("application_settings", "application_id=?", r.ID()), map[string]any{"is_container_label_readonly_enabled": false})
 	db.Update(q, map[string]any{"status": "finished"})
 	sync()
 	g.j.Args["deactivate"] = true

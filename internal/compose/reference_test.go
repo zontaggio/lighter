@@ -316,6 +316,9 @@ func TestNetworks(t *testing.T) {
 
 func TestRequiredPort(t *testing.T) {
 	for _, tc := range []struct{ raw, want string }{
+		{"environment: {SERVICE_URL_MULTI_3000: '', SERVICE_URL_MULTI_8080: ''}", "3000"},
+		{"environment: {SERVICE_FQDN_WEB_8181: localhost}", "8181"},
+		{"environment: {SERVICE_URL_DB: 'http://localhost', SERVICE_FQDN_DB: localhost}", ""},
 		{"environment: [SERVICE_URL_WEB_8080]\nports: [3000]", "8080"},
 		{"environment: [URL=$SERVICE_URL_OTHER_1234]\nports: ['127.0.0.1:8080:80']", "80"},
 		{"ports: [3000]\nexpose: [53/udp, 8000/tcp]", "8000"},

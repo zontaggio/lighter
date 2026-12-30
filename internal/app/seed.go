@@ -47,8 +47,8 @@ func (a *App) seed() {
 		panic(err)
 	}
 	for _, k := range a.DB.All("private_keys", "1") {
-		if _, err := os.Stat(a.KeyPath(k.UUID())); err != nil {
-			a.StoreKey(k)
+		if err := a.StoreKey(k); err != nil {
+			slog.Error("restore SSH key", "error", err)
 		}
 	}
 }

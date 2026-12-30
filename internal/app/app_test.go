@@ -445,6 +445,27 @@ func TestKeyStorage(t *testing.T) {
 	}
 	wg.Wait()
 	check()
+	for _, state := range []string{"missing", "stale", "mode", "unchanged"} {
+		var err error
+		switch state {
+		case "missing":
+			err = os.Remove(path)
+		case "stale":
+			err = os.WriteFile(path, []byte("stale"), 0600)
+		case "mode":
+			err = os.Chmod(path, 0644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, _ := os.Stat(path)
+		a.seed()
+		check()
+		after, _ := os.Stat(path)
+		if (state == "mode" || state == "unchanged") && !os.SameFile(before, after) {
+			t.Fatal("matching key replaced", state)
+		}
+	}
 	db.Delete(k)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal(err)

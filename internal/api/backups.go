@@ -194,11 +194,20 @@ func saveBackupStorage(c *Ctx) (int, any) {
 		} else if c.Has("private_key_uuid") && r != nil && r.Blank("secret") {
 			panic(app.Invalid("secret", "Send a password (secret) to log in without a private key."))
 		}
-		if r != nil && c.Filled("endpoint") && r.Str("endpoint") != c.Str("endpoint") {
-			if !r.Blank("sftp_host_key") {
-				v["is_usable"] = false
+		if r != nil && c.Filled("endpoint") {
+			old, err := url.Parse(r.Str("endpoint"))
+			port := func(u *url.URL) string {
+				if u.Port() == "" {
+					return "22"
+				}
+				return u.Port()
 			}
-			v["sftp_host_key"] = nil
+			if err != nil || !strings.EqualFold(old.Hostname(), endpoint.Hostname()) || port(old) != port(endpoint) {
+				if !r.Blank("sftp_host_key") {
+					v["is_usable"] = false
+				}
+				v["sftp_host_key"] = nil
+			}
 		}
 	}
 	if create {

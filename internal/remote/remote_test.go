@@ -22,10 +22,21 @@ import (
 )
 
 // serve is an SSH server that runs the commands on this machine.
-func serve(t *testing.T) int {
+func serve(t *testing.T, prompt bool) int {
 	_, private, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(private)
-	config := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, nil }}
+	config := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+		return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{
+			KeyboardInteractiveCallback: func(_ ssh.ConnMetadata, challenge ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+				if prompt {
+					_, err := challenge("", "", []string{"Code:"}, []bool{false})
+					return nil, err
+				}
+				_, err := challenge("", "Push confirmed", nil, nil)
+				return nil, err
+			},
+		}}
+	}}
 	config.AddHostKey(signer)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -54,6 +65,9 @@ func serve(t *testing.T) int {
 							}
 							var p struct{ Command string }
 							ssh.Unmarshal(r.Payload, &p)
+							if strings.Contains(p.Command, "stdin-only-marker") {
+								t.Error("batch in command line")
+							}
 							cmd := exec.Command("sh", "-c", p.Command)
 							cmd.Stdin, cmd.Stdout, cmd.Stderr = ch, ch, ch.Stderr()
 							cmd.Run()
@@ -77,7 +91,7 @@ func TestSSH(t *testing.T) {
 	key, _, _ := sshkey.Generate(0)
 	team := db.Create("teams", map[string]any{"name": "t"})
 	k := db.Create("private_keys", map[string]any{"name": "k", "team_id": team.ID(), "private_key": key})
-	server := db.Create("servers", map[string]any{"name": "s", "ip": "127.0.0.1", "port": serve(t), "user": "root", "team_id": team.ID(), "private_key_id": k.ID()})
+	server := db.Create("servers", map[string]any{"name": "s", "ip": "127.0.0.1", "port": serve(t, false), "user": "root", "team_id": team.ID(), "private_key_id": k.ID()})
 	db.Create("server_settings", map[string]any{"server_id": server.ID()})
 	r := &SSH{DB: db, HostKeys: "enforce"}
 	settings := db.One("server_settings", "1")
@@ -104,6 +118,13 @@ func TestSSH(t *testing.T) {
 	stderr, err := r.Do(ctx, Call{Server: server, Script: "echo diagnostic >&2; echo '" + warning + "' >&2"})
 	if err != nil || stderr.Stderr != "diagnostic\n"+warning+"\n" {
 		t.Fatal("remote stderr", stderr, err)
+	}
+	large := "stdin-only-marker" + strings.Repeat("x", 150000)
+	if out, err := Run(ctx, r, server, "printf %s "+Quote(large)); err != nil || out != large {
+		t.Fatal("large batch", len(out), err)
+	}
+	if db.One("server_settings", "1").Blank("ssh_host_key") {
+		t.Fatal("missing learned host key")
 	}
 	var chunks strings.Builder
 	raw, err := r.Do(ctx, Call{Server: server, Script: `printf 'FROM alpine\nARG FIRST\n'; printf 'ARG SECOND\nRUN true\n'`, Output: func(stderr bool, data string) {
@@ -158,13 +179,18 @@ func TestSSH(t *testing.T) {
 		}
 	}
 	// Another host key on the same address is refused, and an admin can see the new key.
-	db.Update(server, map[string]any{"port": serve(t)})
+	db.Update(server, map[string]any{"port": serve(t, false)})
 	r.Drop(server.ID())
 	if _, err := Run(ctx, r, server, "true"); !errors.Is(err, ErrHostKey) {
 		t.Error(err)
 	}
 	if db.One("server_settings", "1").Null("ssh_host_key_pending") {
 		t.Error("the new key is not stored")
+	}
+	db.Update(server, map[string]any{"port": serve(t, true)})
+	db.Exec("UPDATE server_settings SET ssh_host_key=NULL")
+	if _, err := r.dial(ctx, server); err == nil || !strings.Contains(err.Error(), "interactive input") {
+		t.Error("unexpected interactive login", err)
 	}
 }
 
@@ -292,6 +318,21 @@ exit "$CODE"`} {
 		out, _ := cmd.CombinedOutput()
 		if cmd.ProcessState.ExitCode() != tc.want || !strings.Contains(string(out), tc.part) {
 			t.Errorf("%+v: %s %q", tc, cmd.ProcessState, out)
+		}
+	}
+}
+
+func TestLoginShell(t *testing.T) {
+	for _, name := range []string{"sh", "bash", "dash", "zsh", "fish", "tcsh", "csh"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		cmd := exec.Command(path, "-c", shell)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+		cmd.Stdin = strings.NewReader("echo remote-ok\n")
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != "remote-ok\n" {
+			t.Error(name, string(out), err)
 		}
 	}
 }

@@ -655,3 +655,42 @@ func TestComposeFileSync(t *testing.T) {
 		t.Fatal("wrong sync owner")
 	}
 }
+
+func TestRailpackEnvironment(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{})
+	runner := &importRunner{}
+	a.Remote = runner
+	d := deployment{ctx: t.Context(), a: a, r: r, builder: a.DB.Find("servers", 0), id: "deploy", uuid: r.UUID(), work: "/artifacts/deploy", q: a.DB.One(queues, ""), s: a.DB.One("application_settings", "application_id=?", r.ID()), values: env.New(a.DB, r), pack: "railpack", commit: "abc123", branch: "main", domains: "https://app.example.com"}
+	r.Set("install_command", "npm ci && npm run postinstall")
+	d.s.Set("include_source_commit_in_build", true)
+	d.builtins = d.coolify()
+	for key, val := range map[string]any{"RAILPACK_NODE_VERSION": "22", "RAILPACK_CUSTOM_FLAG": "hello world's", "RAILPACK_JSON": `{"token":"abc"}`, "RAILPACK_NULL": nil, "RAILPACK_DEPLOY_APT_PACKAGES": "ffmpeg curl", "RAILPACK_PREVIEW_ONLY": "preview-value", "USER_VAR": "hello", "RUNTIME_ONLY": "hidden"} {
+		a.DB.Create("environment_variables", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "is_buildtime": key == "USER_VAR", "is_literal": key == "RAILPACK_CUSTOM_FLAG", "is_preview": key == "RAILPACK_PREVIEW_ONLY", "key": key, "value": val})
+	}
+	for _, preview := range []bool{false, true} {
+		d.vars = env.Ordered(a.DB, r, preview)
+		if preview {
+			d.s.Set("is_pr_deployments_public_enabled", true)
+			d.vars = d.forkVariables()
+		}
+		vars, ctrl := d.buildEnv()
+		runner.calls = nil
+		d.railpack(vars, ctrl)
+		calls := strings.Join(runner.calls, "\n")
+		want := []string{"COOLIFY_URL=https://app.example.com", "COOLIFY_FQDN=app.example.com", "COOLIFY_RESOURCE_UUID=" + d.uuid, "COOLIFY_BRANCH=main", "SOURCE_COMMIT=abc123", "RAILPACK_INSTALL_CMD=npm ci && npm run postinstall"}
+		if preview {
+			want = append(want, "RAILPACK_PREVIEW_ONLY=preview-value", "RAILPACK_DEPLOY_APT_PACKAGES=... curl wget")
+		} else {
+			want = append(want, "RAILPACK_NODE_VERSION=22", "RAILPACK_CUSTOM_FLAG=hello world's", `RAILPACK_JSON={"token":"abc"}`, "RAILPACK_DEPLOY_APT_PACKAGES=... ffmpeg curl wget", "USER_VAR=hello")
+		}
+		for _, arg := range want {
+			if !strings.Contains(calls, strings.Trim(remote.Quote(" --env "+remote.Quote(arg)), "'")) {
+				t.Error(preview, arg)
+			}
+		}
+		if strings.Contains(calls, "RAILPACK_NULL=") || strings.Contains(calls, "RUNTIME_ONLY=") || strings.Contains(calls, "RAILPACK_PREVIEW_ONLY=") != preview || strings.Contains(calls, "RAILPACK_NODE_VERSION=") == preview {
+			t.Error("wrong environment", preview)
+		}
+	}
+}

@@ -94,6 +94,24 @@ func TestBackupReplicas(t *testing.T) {
 				t.Fatal(ok, err, size, buf.String())
 			}
 		}
+		sftp := a.DB.Create("s3_storages", map[string]any{"name": "SFTP", "team_id": 0, "type": "sftp", "endpoint": "sftp://1.1.1.1/backup", "key": "user", "secret": "fixture", "sftp_host_key": "ssh-ed25519 fixture"})
+		extra := a.DB.Create(replicaTable(b), map[string]any{"execution_id": x.ID(), "s3_storage_id": sftp.ID(), "s3_uploaded": true})
+		defer a.DB.Delete(extra)
+		f.Reply = func(cmd string) remote.Result {
+			if !strings.Contains(cmd, "host_keys = ssh-ed25519 fixture") {
+				return remote.Result{Code: 1}
+			}
+			if strings.Contains(cmd, "lsjson") {
+				return remote.Result{Stdout: `{"Size":4}`}
+			}
+			return remote.Result{Stdout: "data-excess"}
+		}
+		var buf strings.Builder
+		var size int64
+		ok, err := StreamReplica(t.Context(), a, app.ServerOf(a.DB, r), b, x, func(n int64) { size = n }, &buf)
+		if !ok || err != nil || size != 4 || buf.String() != "data" {
+			t.Fatal("SFTP replica", ok, err, size)
+		}
 	})
 	if x.Bool("s3_uploaded") || x.Bool("local_storage_deleted") || x.Str("status") != "success" || x.Int("size") != 123 || !strings.Contains(x.Str("message"), "replica") || a.DB.Count(replicaTable(b), "s3_uploaded = 1") != 1 {
 		t.Fatal(x.Str("message"), f.Calls())

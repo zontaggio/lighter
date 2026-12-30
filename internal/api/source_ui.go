@@ -14,6 +14,21 @@ func (s *Server) sourceActions() {
 	s.UI("PATCH /sources/{provider}/{uuid}", Ready, saveUISource)
 	s.UI("DELETE /sources/{provider}/{uuid}", Ready, saveUISource)
 	s.UI("POST /sources/github/{uuid}/test", Ready, githubConnection)
+	for _, provider := range []string{"gitlab", "gitea"} {
+		s.UI("POST /sources/"+provider+"/{uuid}/test", Ready, func(c *Ctx) (int, any) {
+			r := c.need(c.DB.One(provider+"_apps", "team_id=? AND uuid=? AND is_public=0", c.Team, c.Param("uuid")), "Source not found.")
+			c.Authorize("update", r)
+			user, err := git.API(c.R.Context(), c.App, r, "GET", "user", nil)
+			if err != nil {
+				c.Fail(422, "Connection failed. Check the source credentials.")
+			}
+			field := "login"
+			if provider == "gitlab" {
+				field = "username"
+			}
+			return 200, map[string]any{"toast": "Connection successful! Authenticated as: " + store.String(user.Get(field))}
+		})
+	}
 	s.UI("POST /sources/github/{uuid}/sync-name", Ready, githubConnection)
 	s.UI("POST /sources/github/{uuid}/refresh-permissions", Ready, func(c *Ctx) (int, any) {
 		r := c.need(c.DB.One("github_apps", "team_id=? AND uuid=?", c.Team, c.Param("uuid")), "Source not found.")

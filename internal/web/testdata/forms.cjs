@@ -63,5 +63,38 @@ async function test() {
   form.fields = Object.fromEntries(boxes.map(box => [box.name, box.checked]))
   await context.submit(form)
   for (const box of boxes) assert.equal(box.checked, saved[box.name])
+
+  context.$$ = () => []
+  const challenge = {
+    dataset: {method: 'POST', action: '/api/ui/two-factor'}, fields: {code: '123456'},
+    getAttribute(key) { return this[key] }, setAttribute(key, value) { this[key] = value },
+    removeAttribute(key) { delete this[key] }
+  }
+  const before = requests.length
+  await context.submit(challenge)
+  ok = true
+  await Promise.all([context.submit(challenge), context.submit(challenge)])
+  await context.submit(challenge)
+  assert.equal(requests.length, before + 2)
+
+  let change
+  context.document.addEventListener = (_, handler) => { change = handler }
+  context.conditions = () => {}
+  context.URL = URL
+  const from = js.indexOf("document.addEventListener('change', e => {")
+  vm.runInNewContext(js.slice(from, js.indexOf('\n})', from) + 3), context)
+  const style = {dataset: {}, checked: true}
+  const storage = {dataset: {}, elements: {use_path_style_endpoint: style}}
+  style.closest = selector => selector === 'form' ? storage : null
+  const endpoint = {name: 'endpoint', value: 's3.oss-ap-southeast-1.aliyuncs.com', closest: style.closest}
+  change({target: endpoint})
+  assert.equal(style.checked, false)
+  endpoint.value = 'https://minio.example.com'
+  change({target: endpoint})
+  assert.equal(style.checked, true)
+  change({target: style})
+  endpoint.value = 'https://bucket.myqcloud.com'
+  change({target: endpoint})
+  assert.equal(style.checked, true)
 }
 test().catch(e => { console.error(e); process.exitCode = 1 })

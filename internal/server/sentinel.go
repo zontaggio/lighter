@@ -65,9 +65,10 @@ func sentinelVersion(a *app.App) string {
 }
 
 func ReportSentinelVersion(a *app.App, s *store.Row, v string) {
-	if !sentinelRelease.MatchString(v) {
+	if strings.HasPrefix(v, "v") || !sentinelRelease.MatchString(v) {
 		return
 	}
+	a.ServerProgress.Store("sentinel-reported:"+s.UUID(), store.Now().Add(2*time.Hour))
 	if newerVersion(sentinelVersion(a), v) && a.Limits.Once("sentinel-update:"+s.UUID(), time.Hour) {
 		queueCheck(a, s, "check_and_start_sentinel")
 	}

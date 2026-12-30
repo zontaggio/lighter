@@ -100,6 +100,27 @@ func TestGitSources(t *testing.T) {
 			}
 		}
 		d.Update(src, body{"is_system_wide": true})
+		if provider != "github" {
+			calls := 0
+			x.app.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+				calls++
+				if strings.HasSuffix(req.URL.Path, "/user") {
+					return 200, `{"login":"provider-owner","username":"provider-owner"}`
+				}
+				return 200, `{"access_token":"fresh","refresh_token":"new"}`
+			})
+			other.refused(404, "", "POST", url+"/test", nil)
+			d.Update(src, body{"is_system_wide": false})
+			member.refused(403, "", "POST", url+"/test", nil)
+			if calls != 0 || d.Find(src.T.Name, src.ID()).Str("access_token") != "stored" {
+				t.Fatal("unauthorized token refresh")
+			}
+			root.sees(path, "Test connection")
+			if result := root.must("POST", url+"/test", nil); result["toast"] != "Connection successful! Authenticated as: provider-owner" || calls != 2 || d.Find(src.T.Name, src.ID()).Str("access_token") != "fresh" {
+				t.Fatal(result, calls)
+			}
+			d.Update(src, body{"is_system_wide": true})
+		}
 		foreignApp := d.Create("applications", body{"name": "other-app", "source_id": src.ID(), "source_type": app.Class(src.T.Name), "environment_id": otherEnv.ID(), "destination_id": 0, "destination_type": a.Get("destination_type"), "build_pack": "dockerimage", "git_repository": "", "git_branch": ""})
 		other.sees(path+"/resources", "other-app")
 		if _, html := other.open(path + "/resources"); strings.Contains(html, a.UUID()) || strings.Contains(html, "fixture-hidden") {

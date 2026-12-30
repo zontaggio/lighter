@@ -200,6 +200,9 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 				p.Actions = append(p.Actions, Button{Label: "GitHub permissions", URL: permissions})
 				p.Actions = append(p.Actions, Button{Label: "Install GitHub App", Action: "POST " + action + "/install"})
 			} else {
+				if git.Connected(r) {
+					p.Actions = append(p.Actions, Button{Label: "Test connection", Action: "POST " + action + "/test"})
+				}
 				p.Actions = append(p.Actions, Button{Label: "Connect " + gitNames[provider], Action: "POST " + action + "/oauth"})
 			}
 		}

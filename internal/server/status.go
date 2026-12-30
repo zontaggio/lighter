@@ -34,6 +34,20 @@ func Register(a *app.App) {
 		}
 		return nil
 	}})
+	a.DB.On("instance_settings", func(db *store.DB, event store.Event, r *store.Row) {
+		if event != store.Updated || !r.Dirty("fqdn", "public_ipv4", "public_ipv6") {
+			return
+		}
+		old := db.New("instance_settings", payload{"fqdn": r.Original("fqdn"), "public_ipv4": r.Original("public_ipv4"), "public_ipv6": r.Original("public_ipv6")})
+		from, to := app.SentinelURL(old), app.SentinelURL(r)
+		if from == nil || to == nil || from == to {
+			return
+		}
+		for _, st := range db.All("server_settings", "server_id<>0 AND sentinel_custom_url=?", from) {
+			db.Update(st, payload{"sentinel_custom_url": to})
+			db.AfterCommit(func() { a.Jobs.Push("start_sentinel", payload{"server": st.Int("server_id")}) })
+		}
+	})
 	a.DB.On("servers", func(db *store.DB, event store.Event, h *store.Row) {
 		if event == store.Purging || event == store.Deleting {
 			db.Exec("DELETE FROM key_rotations WHERE server_id=?", h.ID())

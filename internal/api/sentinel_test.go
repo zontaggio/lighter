@@ -35,7 +35,7 @@ func TestSentinelPush(t *testing.T) {
 	a.DB.Update(st, map[string]any{"is_reachable": false})
 	push(token, `{"containers":[]}`, 401, 0)
 	key := "sentinel-problem:" + s.UUID()
-	if _, ok := a.ServerProgress.Load(key); !ok {
+	if !strings.Contains(server.SentinelProblem(a, s), "marked unreachable") {
 		t.Error("missing failure")
 	}
 	a.DB.Update(st, map[string]any{"is_reachable": true})
@@ -53,7 +53,7 @@ func TestSentinelPush(t *testing.T) {
 	}
 	a.DB.Update(st, map[string]any{"sentinel_token": "rotated"})
 	push(token, `{"containers":[]}`, 401, 0)
-	if _, ok := a.ServerProgress.Load(key); !ok {
+	if !strings.Contains(server.SentinelProblem(a, s), "token does not match") {
 		t.Error("missing token failure")
 	}
 }

@@ -294,7 +294,7 @@ func (s *Server) challengePage(c *api.Ctx) *Page {
 	}
 	return &Page{Title: "Two-factor authentication", Note: Text("Enter the code of your authenticator app."), Body: []any{
 		Form{Action: "POST /ui/two-factor", Then: "/", Fields: []any{
-			Field{Name: "code", Label: "Two-factor authentication code", Complete: "one-time-code", Mode: "numeric", Submits: 6},
+			Field{Name: "code", Label: "Two-factor authentication code", Complete: "one-time-code", Mode: "numeric", Max: 6, Submits: 6},
 		}},
 		Fold{Label: "Use a recovery code", Fields: []any{Form{Action: "POST /ui/two-factor", Then: "/", Submit: "Verify and continue",
 			Fields: []any{Field{Name: "recovery_code", Label: "Recovery code", Complete: "off"}}}}},

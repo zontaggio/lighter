@@ -1119,3 +1119,32 @@ func TestErrorPageSettings(t *testing.T) {
 	reader.must("POST", "/ui/team/switch", body{"team": 0})
 	reader.refused(403, "", "PATCH", path, body{"proxy_error_page": "other"})
 }
+
+func TestSSHFields(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	key := b.must("POST", "/ui/server-key", body{"generate": true})
+	for _, suffix := range []string{";id", "|id", "\x60id\x60", "$(id)", "&id", "\nid", "\x00id"} {
+		for field, prefix := range map[string]string{"ip": "host.example", "user": "root", "port": "22"} {
+			in := body{"name": "host", "ip": "host.example", "private_key_uuid": key["uuid"]}
+			in[field] = prefix + suffix
+			b.refused(422, field, "POST", "/servers", in)
+		}
+	}
+}
+
+func TestSentinelSettingsRestart(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	id, _ := x.shells("running false")
+	db := x.app.DB
+	st := app.SettingsOf(db, db.ByUUID("servers", id))
+	db.Update(st, body{"is_sentinel_enabled": true})
+	for _, field := range []string{"is_metrics_enabled", "is_sentinel_debug_enabled"} {
+		db.Exec("DELETE FROM jobs WHERE kind='start_sentinel'")
+		b.must("PATCH", "/servers/"+id+"/sentinel", body{field: !st.Bool(field)})
+		if db.Value("SELECT count(*) FROM jobs WHERE kind='start_sentinel'") != int64(1) {
+			t.Error(field)
+		}
+	}
+}
