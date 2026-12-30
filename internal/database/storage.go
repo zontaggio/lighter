@@ -262,8 +262,6 @@ func ObjectSize(ctx context.Context, a *app.App, server, s *store.Row, file stri
 	return info.Size
 }
 
-const rcloneImage = "/rclone/rclone:1.75.2@sha256:2687085f718d3c628f7fdfb77c52a1d344332aed543110bb88088f2c70d43eb5"
-
 // Provider errors can echo credentials or signed URLs. Keep only known diagnostics.
 var storageReason = regexp.MustCompile(`(?i)\b(?:(?:rclone|mc): )?(?:upload rejected|access denied|accessdenied|invalidaccesskeyid|signaturedoesnotmatch|nosuchbucket|permission denied|no space left on device|connection refused|connection timed out|certificate signed by unknown authority)\b`)
 
@@ -293,17 +291,7 @@ func runRclone(ctx context.Context, a *app.App, server, s *store.Row, op, local,
 		return "", errors.New(why)
 	}
 	object := "storage:" + strings.Trim(prefix+"/"+strings.TrimLeft(file, "/"), "/")
-	image := os.Getenv("RCLONE_IMAGE")
-	if image == "" {
-		registry := strings.TrimSuffix(a.RegistryURL, "/")
-		if registry == "" || registry == "docker.io" {
-			registry = a.Settings().Str("docker_registry_url")
-		}
-		if registry == "" {
-			registry = "docker.io"
-		}
-		image = registry + rcloneImage
-	}
+	image := a.RcloneImage()
 	lifetime := int64(86400)
 	if until, ok := ctx.Deadline(); ok {
 		lifetime = max(1, int64(time.Until(until).Round(time.Second)/time.Second)) + 300

@@ -188,3 +188,4 @@ tests/v4/Browser/FleetMetricsTableSortTest.php = TestFleetCharts TestFleetEnable
 tests/v4/Browser/TransferFinishChecklistTest.php = TestServerActions
 tests/Feature/SshMultiplexingLockTest.php = TestSSH TestPooledSessions
 tests/Feature/ServerFunctionalRecheckTest.php = TestFunctionalNow
+tests/Feature/DockerCleanupJobTest.php = TestCleanup TestCleanupStates TestCleanupImages TestImageRetention TestRecoveredJobs

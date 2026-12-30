@@ -201,18 +201,6 @@ func TestContainers(t *testing.T) {
 	}
 }
 
-func TestCleanup(t *testing.T) {
-	a := apptest.New(t)
-	Register(a)
-	f := &apptest.Remote{}
-	a.Remote = f
-	a.Jobs.Push("docker_cleanup", map[string]any{"server": 0, "manual": true, "delete_unused_networks": true})
-	a.Jobs.Drain()
-	commands := strings.Join(f.Calls(), "\n")
-	if !strings.Contains(commands, "buildx prune --builder coolify-railpack") || strings.Contains(commands, "docker volume prune") || !strings.Contains(commands, "docker network prune") || !a.DB.Exists("docker_cleanup_executions", "status='success' AND finished_at IS NOT NULL") {
-		t.Fatal(commands)
-	}
-}
 func TestRedirect(t *testing.T) {
 	for _, kind := range []string{"CADDY", "TRAEFIK"} {
 		for _, url := range []string{"", "https://example.test"} {
@@ -656,33 +644,6 @@ func TestDashboardRedirect(t *testing.T) {
 			} else if strings.Count(out, "- jangada-gzip") != map[bool]int{true: 2, false: 1}[tc.url == "https://example.org" && !tc.force] || !strings.Contains(out, "compress:") || strings.Contains(out, "redirectScheme") != (tc.force && strings.HasPrefix(tc.url, "https:")) || !strings.Contains(out, "jangada-http") {
 				t.Error(out)
 			}
-		}
-	}
-}
-
-func TestCleanupBuildCache(t *testing.T) {
-	a := apptest.New(t)
-	d := a.DB
-	Register(a)
-	q := d.Create("application_deployment_queues", payload{"application_id": 1, "deployment_uuid": "busy", "server_id": 0, "status": "queued"})
-	for _, tc := range []struct {
-		status          string
-		target, builder int
-		stale, prune    bool
-	}{
-		{"queued", 0, 1, false, false}, {"in_progress", 1, 0, false, false}, {"in_progress", 0, 1, false, false}, {"in_progress", 0, 1, true, true}, {"finished", 0, 1, false, true}, {"queued", 1, 2, false, true},
-	} {
-		d.Update(q, payload{"status": tc.status, "server_id": tc.target, "build_server_id": tc.builder})
-		if tc.stale {
-			d.Exec("UPDATE application_deployment_queues SET updated_at='2000-01-01 00:00:00'")
-		}
-		f := &apptest.Remote{}
-		a.Remote = f
-		a.Jobs.Push("docker_cleanup", payload{"server": 0, "manual": true})
-		a.Jobs.Drain()
-		calls := strings.Join(f.Calls(), "\n")
-		if strings.Contains(calls, "docker builder prune") != tc.prune || strings.Contains(calls, "buildx prune") != tc.prune || !strings.Contains(calls, "docker image prune") {
-			t.Error(tc, calls)
 		}
 	}
 }

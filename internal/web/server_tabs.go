@@ -99,9 +99,13 @@ func (s *Server) serverTabs() {
 					}
 				}
 			case "docker-cleanup":
-				table := Table{Head: []string{"Started", "Finished", "Status", "Message"}, Empty: "No cleanup runs."}
+				table := Table{Head: []string{"Started", "Finished", "Status", "Message", "Output"}, Empty: "No cleanup runs."}
 				for _, r := range s.DB.All("docker_cleanup_executions", "server_id=? ORDER BY created_at DESC LIMIT 100", x.Row.ID()) {
-					table.Rows = append(table.Rows, Row{Cells: []any{r.Str("created_at"), r.Str("finished_at"), statusBadge(r.Str("status")), r.Str("message")}})
+					var output any
+					if text := cleanupOutput(r); text != "" {
+						output = Fold{Label: "Output", Fields: []any{Log{Label: "Cleanup output", Text: text, Tools: true}}}
+					}
+					table.Rows = append(table.Rows, Row{Cells: []any{moment(r.Time("created_at")), moment(r.Time("finished_at")), statusBadge(r.Str("status")), r.Str("message"), output}})
 				}
 				out = append(out, Button{Label: "Run cleanup", Action: "POST " + path + "/run", Confirm: &Confirm{Title: "Remove unused Docker data?", Checks: []Field{{Name: "delete_unused_volumes", Label: "Delete unused volumes"}, {Name: "delete_unused_networks", Label: "Delete unused networks"}}}}, table)
 			case "image-scanning":
@@ -934,4 +938,17 @@ func (s *Server) changeHostKey(c *api.Ctx) (int, any) {
 	c.DropConnection(h.ID())
 	c.Jobs.Push("server_connection_check", body{"server": h.ID()})
 	return 200, body{"toast": "Host key settings saved. Checking the connection."}
+}
+
+func cleanupOutput(execution *store.Row) string {
+	var out strings.Builder
+	for _, raw := range execution.List("cleanup_log") {
+		entry, _ := raw.(map[string]any)
+		text := strings.TrimSpace(store.String(entry["output"]))
+		if text == "" {
+			text = "No output returned."
+		}
+		out.WriteString("$ " + store.String(entry["command"]) + "\n" + text + "\n\n")
+	}
+	return strings.TrimSpace(out.String())
 }

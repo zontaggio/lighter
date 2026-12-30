@@ -1230,6 +1230,8 @@ func TestIncompleteReplicas(t *testing.T) {
 	}
 }
 
+const rcloneImage = "/rclone/rclone:1.75.2@sha256:2687085f718d3c628f7fdfb77c52a1d344332aed543110bb88088f2c70d43eb5"
+
 func TestRcloneTransfer(t *testing.T) {
 	a, _, f := fixture(t, "standalone_redis", map[string]any{})
 	h := a.DB.Find("servers", 0)

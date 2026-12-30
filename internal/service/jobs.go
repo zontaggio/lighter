@@ -68,8 +68,8 @@ func Register(a *app.App) {
 				if err := Stop(j.Context, a, r); err != nil {
 					return err
 				}
-				if j.Bool("docker_cleanup") && a.Jobs.Has("docker_cleanup") {
-					a.Jobs.PushOnce("docker_cleanup:"+store.String(r.Int("server_id")), "docker_cleanup", map[string]any{"server": r.Int("server_id")})
+				if j.Bool("docker_cleanup") {
+					a.CleanupAfterStop(r.Int("server_id"))
 				}
 				return nil
 			}

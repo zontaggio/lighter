@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
+	"strings"
+
 	"jangada/internal/app"
 	"jangada/internal/store"
-	"strings"
 )
 
 type notice struct {
@@ -394,6 +396,21 @@ func render(a *app.App, j app.Job) (notice, error) {
 		w["event"], w["message"], w["url"], w["success"] = n.event, text, base, j.Args["success"] == nil || j.Bool("success")
 		return n, nil
 	case "scheduled_job_recovered":
+		if failure := j.Str("failure"); failure != "" {
+			n.event = failure
+		}
+		if table := j.Str("resource_table"); table != "" {
+			n.resource = a.DB.Find(table, j.Int("resource_id"))
+			if team, ok := a.TeamOf(a.DB, n.resource); n.resource == nil || !ok || team != j.Int("team") {
+				return n, errors.New("unknown resource")
+			}
+		}
+		if details, ok := j.Args["details"].(data); ok {
+			maps.Copy(w, details)
+		}
+		if j.Str("url") != "" {
+			w["url"] = j.Str("url")
+		}
 		n.title = j.Str("title")
 		if n.title == "" {
 			n.title = "Scheduled task (" + name + ") works again."

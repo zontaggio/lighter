@@ -3,11 +3,25 @@ package app
 import (
 	"encoding/json"
 	"fmt"
-	"jangada/internal/store"
 	"regexp"
 	"strings"
 	"time"
+
+	"jangada/internal/store"
 )
+
+// CleanupAfterStop frees disk space one minute after a resource stops, so many stops in a row share one cleanup. It
+// does nothing for an hour after a cleanup of the server.
+func (a *App) CleanupAfterStop(server int64) {
+	const kind = "docker_cleanup_after_stop"
+	if last, ok := a.ServerProgress.Load(fmt.Sprint("cleaned:", server)); a.Jobs.Has(kind) && (!ok || store.Now().Sub(last.(time.Time)) > time.Hour) {
+		a.Jobs.PushAt(time.Now().Add(time.Minute), "", kind, map[string]any{"server": server})
+	}
+}
+
+func (a *App) Cleaned(server *store.Row) {
+	a.ServerProgress.Store(fmt.Sprint("cleaned:", server.ID()), store.Now())
+}
 
 func (a *App) ExpectStop(r *store.Row, grace int64) {
 	key := "expected-stop:" + r.UUID()

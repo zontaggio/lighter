@@ -12,7 +12,6 @@ import (
 	"jangada/internal/valid"
 	"slices"
 	"strings"
-	"time"
 )
 
 func anonymous(ctx context.Context, a *app.App, r, server *store.Row) bool {
@@ -121,8 +120,8 @@ func stop(ctx context.Context, a *app.App, r *store.Row, j app.Job) error {
 			return err
 		}
 	}
-	if enabled("docker_cleanup") && a.Jobs.Has("docker_cleanup") && !a.DB.Exists("docker_cleanup_executions", "server_id=? AND created_at>=?", server.ID(), store.Now().Add(-time.Hour)) {
-		a.Jobs.PushOnce(fmt.Sprintf("docker-cleanup:%d", server.ID()), "docker_cleanup", map[string]any{"server": server.ID(), "id": server.ID()})
+	if enabled("docker_cleanup") {
+		a.CleanupAfterStop(server.ID())
 	}
 	return nil
 }

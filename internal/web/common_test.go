@@ -559,7 +559,8 @@ func TestTeamResourceAccess(t *testing.T) {
 		b.refused(400, "A server with this IP/Domain and SSH port is already in use.", "POST", "/v1/servers", body{"ip": ip, "name": "duplicate", "private_key_uuid": key.UUID(), "user": "root"})
 		d.Create("docker_cleanup_executions", body{"server_id": other.ID(), "message": "unrelated-run"})
 	}
-	d.Create("docker_cleanup_executions", body{"server_id": h.ID(), "message": "local-run"})
+	d.Create("docker_cleanup_executions", body{"server_id": h.ID(), "message": "local-run", "cleanup_log": []any{body{"command": "docker image prune -f", "output": "Total reclaimed space: 5GB"}, body{"command": "docker builder prune -af", "output": ""}}})
+	b.sees("/server/"+id+"/docker-cleanup", "Total reclaimed space: 5GB", "$ docker image prune -f", "No output returned.")
 	if status, html := b.open("/server/" + id + "/docker-cleanup"); status != 200 || !strings.Contains(html, "local-run") || strings.Contains(html, "unrelated-run") {
 		t.Fatal("cleanup history scope", status)
 	}

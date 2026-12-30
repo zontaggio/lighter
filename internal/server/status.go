@@ -123,6 +123,7 @@ func Register(a *app.App) {
 		"validate_and_install_server": func(j app.Job, s *store.Row) error { return Validate(j.Context, a, s, true, int(j.Int("tries"))) },
 		"get_containers_status":       func(j app.Job, s *store.Row) error { return GetContainersStatus(j.Context, a, s) },
 		"docker_cleanup":              func(j app.Job, s *store.Row) error { return cleanup(a, j, s) },
+		"docker_cleanup_after_stop":   func(j app.Job, s *store.Row) error { return cleanupAfterStop(a, j, s) },
 		"restart_proxy": func(j app.Job, s *store.Row) error {
 			key := "restart-proxy:" + s.UUID()
 			if _, busy := a.ServerProgress.LoadOrStore(key, true); busy {
@@ -147,6 +148,12 @@ func Register(a *app.App) {
 		}}
 		if name == "restart_proxy" {
 			kind.Timeout = 2 * time.Minute
+		}
+		switch name {
+		case "docker_cleanup":
+			kind.Timeout = cleanupTimeout
+		case "docker_cleanup_after_stop":
+			kind.PendingBy, kind.Timeout = "server", cleanupTimeout
 		}
 		if name == "get_containers_status" {
 			kind.PendingBy = "server"

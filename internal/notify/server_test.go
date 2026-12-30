@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -317,5 +318,74 @@ func TestSecurityMessages(t *testing.T) {
 		if len([]rune(text)) > limit || !strings.Contains(text, " more.") || strings.Contains(text, "CVE-") {
 			t.Fatal(limit, len([]rune(text)))
 		}
+	}
+}
+
+func TestRecoveredJobs(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	settings := d.One("webhook_notification_settings", "team_id=0")
+	d.Update(settings, data{"webhook_enabled": true, "webhook_url": "https://hook.example.com"})
+	var got []data
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		var w data
+		if err := json.NewDecoder(r.Body).Decode(&w); err != nil {
+			t.Error(err)
+		}
+		got = append(got, w)
+		return 200, "{}"
+	})
+	p := d.Create("projects", data{"name": "project", "team_id": 0})
+	e := d.One("environments", "project_id=?", p.ID())
+	db := d.Create("standalone_postgresqls", data{"environment_id": e.ID(), "name": "demo", "postgres_password": "fixture", "destination_id": 0, "destination_type": app.Class("standalone_dockers")})
+	backup := d.Create("scheduled_database_backups", data{"team_id": 0, "database_id": db.ID(), "database_type": app.Class(db.T.Name), "frequency": "daily"})
+	volume := d.Create("local_persistent_volumes", data{"name": "files", "mount_path": "/data", "resource_id": db.ID(), "resource_type": app.Class(db.T.Name)})
+	storage := d.Create("scheduled_volume_backups", data{"team_id": 0, "backupable_id": volume.ID(), "backupable_type": app.Class(volume.T.Name), "frequency": "daily"})
+	host := d.Find("servers", 0)
+	for _, tc := range []struct {
+		args          data
+		failed, works string
+		event, title  string
+		key, value    string
+	}{
+		{data{"server": 0}, "docker_cleanup_failed", "docker_cleanup_success", "docker_cleanup_recovered", "Docker cleanup job works again on " + host.Str("name") + ".", "server_uuid", host.UUID()},
+		{data{"backup_id": backup.ID()}, "backup_failed", "backup_success", "backup_recovered", "Database backup for demo works again.", "database_uuid", db.UUID()},
+		{data{"backup_id": backup.ID()}, "backup_success_with_s3_warning", "backup_success", "backup_recovered", "Database backup for demo works again.", "backup_uuid", backup.UUID()},
+		{data{"backup_id": storage.ID()}, "volume_backup_failed", "volume_backup_success", "volume_backup_recovered", "Storage backup of Volume files works again.", "backup_uuid", storage.UUID()},
+	} {
+		tc.args["team"] = 0
+		run := func(event string) {
+			got = nil
+			args := maps.Clone(tc.args)
+			args["event"] = event
+			a.Jobs.Push("notify", args)
+			a.Jobs.Drain()
+		}
+		run(tc.works)
+		if len(got) > 1 {
+			t.Error("recovered without a failure", got)
+		}
+		run(tc.failed)
+		if len(got) != 1 {
+			t.Fatal(tc.failed, got)
+		}
+		run(tc.works)
+		if w := got[len(got)-1]; w["event"] != tc.event || w["message"] != tc.title || w[tc.key] != tc.value || w["success"] != true || !strings.HasPrefix(store.String(w["url"]), a.URL) {
+			t.Error(tc.works, got)
+		}
+		run(tc.works)
+		if len(got) > 1 {
+			t.Error("recovered twice", got)
+		}
+	}
+	// The choice for failures decides about recoveries too.
+	d.Update(settings, data{"backup_failure_webhook_notifications": false, "backup_success_webhook_notifications": false})
+	d.Create("notification_throttles", data{"notifiable_type": app.Class(backup.T.Name), "notifiable_id": backup.ID(), "notification": "backup_failed", "sent_at": store.Now()})
+	got = nil
+	a.Jobs.Push("notify", data{"event": "backup_success", "team": 0, "backup_id": backup.ID()})
+	a.Jobs.Drain()
+	if len(got) != 0 {
+		t.Error(got)
 	}
 }

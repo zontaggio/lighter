@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -38,6 +39,21 @@ func NewerVersion(a, b string) bool {
 		}
 	}
 	return len(left) > len(right)
+}
+
+// RcloneImage transfers files to and from storages.
+func (a *App) RcloneImage() string {
+	if image := os.Getenv("RCLONE_IMAGE"); image != "" {
+		return image
+	}
+	registry := strings.TrimSuffix(a.RegistryURL, "/")
+	if registry == "" || registry == "docker.io" {
+		registry = a.Settings().Str("docker_registry_url")
+	}
+	if registry == "" {
+		registry = "docker.io"
+	}
+	return registry + "/rclone/rclone:1.75.2@sha256:2687085f718d3c628f7fdfb77c52a1d344332aed543110bb88088f2c70d43eb5"
 }
 
 // HelperTag never downgrades the bundled helper or interpolates arbitrary

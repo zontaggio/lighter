@@ -17,6 +17,7 @@ import (
 	"jangada/internal/deploy"
 	"jangada/internal/notify"
 	"jangada/internal/schedule"
+	"jangada/internal/server"
 	"jangada/internal/web"
 )
 
@@ -50,10 +51,11 @@ func serve([]string) error {
 	pages := web.New(a, s)
 	pages.Mail = func(to, event string, data map[string]string) error { return notify.Mail(a, to, event, data) }
 	mux.Handle("/", pages)
-	server := &http.Server{Addr: a.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	listener := &http.Server{Addr: a.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	if err := deploy.Recover(a); err != nil {
 		return err
 	}
+	server.Recover(a)
 	stopSchedule := schedule.Start(context.Background(), a)
 	defer stopSchedule()
 	a.Jobs.Start()
@@ -65,10 +67,10 @@ func serve([]string) error {
 		<-stop.Done()
 		ctx, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
-		server.Shutdown(ctx)
+		listener.Shutdown(ctx)
 	}()
 	slog.Info("listening", "address", a.Listen, "version", app.Version)
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	if err := listener.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	s.FlushUsage()

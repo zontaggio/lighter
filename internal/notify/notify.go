@@ -120,6 +120,7 @@ func send(a *app.App, j app.Job) error {
 	if err != nil {
 		return err
 	}
+	n.recover(a, j)
 	var failures []error
 	checked := false
 	var delivered data
@@ -481,6 +482,42 @@ func serverNotice(j app.Job) string {
 		return `App\Notifications\Server\Unreachable`
 	}
 	return `App\Notifications\Server\HighDiskUsage`
+}
+
+// recover tells the team once that a backup or cleanup which failed before works again.
+func (n notice) recover(a *app.App, j app.Job) {
+	args := data{"event": "scheduled_job_recovered", "team": j.Int("team")}
+	subject, failures := n.schedule, []any{"backup_failed", "backup_success_with_s3_warning"}
+	fail := "backup_failure"
+	switch j.Str("event") {
+	case "docker_cleanup_success":
+		fail, subject, failures = "docker_cleanup_failure", n.resource, []any{"docker_cleanup_failed", ""}
+		args["server"], args["webhook_event"], args["title"] = subject.ID(), "docker_cleanup_recovered", "Docker cleanup job works again on "+subject.Str("name")+"."
+	case "backup_success":
+		args["webhook_event"], args["title"] = "backup_recovered", "Database backup for "+store.String(n.webhook["database_name"])+" works again."
+	case "volume_backup_success":
+		if n.webhook["warning"] != nil {
+			return
+		}
+		failures = []any{"volume_backup_failed", "volume_backup_success"}
+		args["webhook_event"], args["title"] = "volume_backup_recovered", "Storage backup of "+store.String(n.webhook["storage"])+" works again."
+	default:
+		return
+	}
+	if subject == nil || a.DB.Exec("DELETE FROM notification_throttles WHERE notifiable_type=? AND notifiable_id=? AND notification IN (?,?)", app.Class(subject.T.Name), subject.ID(), failures[0], failures[1]) == 0 {
+		return
+	}
+	args["failure"], args["url"] = fail, n.webhook["url"]
+	if n.schedule != nil {
+		args["details"] = data{"backup_uuid": subject.UUID()}
+		if w := n.webhook; w["database_uuid"] != nil {
+			args["details"] = data{"backup_uuid": subject.UUID(), "database_name": w["database_name"], "database_uuid": w["database_uuid"]}
+		}
+		if n.resource != nil {
+			args["resource_table"], args["resource_id"] = n.resource.T.Name, n.resource.ID()
+		}
+	}
+	a.Jobs.Push("notify", args)
 }
 
 func (n notice) claim(d *store.DB, j app.Job, now time.Time) bool {

@@ -94,8 +94,8 @@ func (s *Server) removeRemote(j app.Job, r *store.Row) error {
 		}
 		return errors.New("Server not found.")
 	}
-	if pr == 0 && r.T.Name != "applications" && flag("docker_cleanup") && s.Jobs.Has("docker_cleanup") {
-		defer s.Jobs.Push("docker_cleanup", map[string]any{"server": server.ID()})
+	if pr == 0 && r.T.Name != "applications" && flag("docker_cleanup") {
+		defer s.CleanupAfterStop(server.ID())
 	}
 	if r.T.Name == "services" {
 		if err := service.Stop(ctx, s.App, r); err != nil {
@@ -135,8 +135,8 @@ func (s *Server) removeRemote(j app.Job, r *store.Row) error {
 			continue
 		}
 		if r.T.Name == "applications" {
-			if pr == 0 && flag("docker_cleanup") && s.Jobs.Has("docker_cleanup") {
-				defer s.Jobs.Push("docker_cleanup", map[string]any{"server": host.ID()})
+			if pr == 0 && flag("docker_cleanup") {
+				defer s.CleanupAfterStop(host.ID())
 			}
 			if err := s.removeApplicationContainers(ctx, host, r, pr); err != nil {
 				if host.ID() == server.ID() {

@@ -290,7 +290,7 @@ func stopApplication(a *app.App, j app.Job) error {
 			remote.Try(j.Context, a.Remote, server, "docker network rm "+network)
 		}
 		if target == nil && j.Bool("docker_cleanup") {
-			a.Jobs.Push("docker_cleanup", map[string]any{"server": server.ID()})
+			a.CleanupAfterStop(server.ID())
 		}
 	}
 	if len(failures) > 0 {

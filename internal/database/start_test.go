@@ -299,14 +299,14 @@ func TestRegenerateCertificate(t *testing.T) {
 
 func TestStopCleanup(t *testing.T) {
 	a, r, _ := fixture(t, "standalone_redis", map[string]any{})
-	runs := 0
-	a.Jobs.Register("docker_cleanup", app.Kind{Run: func(app.Job) error { runs++; return nil }})
+	a.Jobs.Register("docker_cleanup_after_stop", app.Kind{PendingBy: "server"})
 	for _, cleanup := range []bool{false, true} {
 		a.DB.Update(r, map[string]any{"status": "running:healthy", "restart_count": 3})
 		a.Jobs.Push("database_stop", map[string]any{"table": r.T.Name, "id": r.ID(), "docker_cleanup": cleanup})
 		a.Jobs.Drain()
-		if a.DB.Find(r.T.Name, r.ID()).Int("restart_count") != 0 || (runs == 1) != cleanup {
-			t.Error(cleanup, runs)
+		queued := a.DB.Value("SELECT 1 FROM jobs WHERE kind='docker_cleanup_after_stop'") != nil
+		if a.DB.Find(r.T.Name, r.ID()).Int("restart_count") != 0 || queued != cleanup {
+			t.Error(cleanup, queued)
 		}
 	}
 }
