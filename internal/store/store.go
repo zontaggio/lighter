@@ -411,22 +411,27 @@ func (d *DB) Exec(q string, args ...any) int64 {
 }
 
 // Tx runs f in one transaction. An error or a panic rolls everything back. Inside f, use only the given DB.
-func (d *DB) Tx(f func(*DB) error) (err error) {
+func (d *DB) Tx(f func(*DB) error) error {
 	if d.tx != nil {
 		return f(d)
 	}
-	tx, err := d.write.BeginTx(context.Background(), nil)
-	check(err, "BEGIN")
-	defer tx.Rollback()
-	var after []func()
-	if err := f(&DB{core: d.core, tx: tx, after: &after, By: d.By}); err != nil {
-		return err
-	}
-	check(tx.Commit(), "COMMIT")
+	after, err := d.transact(f)
 	for _, run := range after {
 		run()
 	}
-	return nil
+	return err
+}
+
+// transact holds the only writer, so nothing slow may run in it. The tests look for its name in the stack.
+func (d *DB) transact(f func(*DB) error) (after []func(), err error) {
+	tx, err := d.write.BeginTx(context.Background(), nil)
+	check(err, "BEGIN")
+	defer tx.Rollback()
+	if err := f(&DB{core: d.core, tx: tx, after: &after, By: d.By}); err != nil {
+		return nil, err
+	}
+	check(tx.Commit(), "COMMIT")
+	return after, nil
 }
 
 // New returns a row with the defaults of the table. Save stores it.

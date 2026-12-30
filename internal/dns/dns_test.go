@@ -52,7 +52,7 @@ func TestZoneSyncAndWildcard(t *testing.T) {
 		}
 		return 200, `{"result":[]}`
 	})
-	if count, err := SyncZones(t.Context(), a, a.DB, token); count != 2 || err != nil {
+	if count, err := SyncZones(t.Context(), a, token); count != 2 || err != nil {
 		t.Fatal(count, err)
 	}
 	if z := Zones(a.DB, 0, "one.example.test"); len(z) != 1 || z[0].Zone.Str("name") != "example.test" {

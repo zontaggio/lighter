@@ -69,7 +69,7 @@ func integrationTokens(c *Ctx) (int, any) {
 			if t.Str("provider") != "cloudflare" {
 				c.Fail(422, "Only Cloudflare tokens have DNS zones.")
 			}
-			count, err := dns.SyncZones(c.R.Context(), c.App, c.DB, t)
+			count, err := dns.SyncZones(c.R.Context(), c.App, t)
 			if err != nil {
 				c.Fail(400, err.Error())
 			}
@@ -186,17 +186,20 @@ func integrationTokens(c *Ctx) (int, any) {
 			c.Fail(400, err.Error())
 		}
 	}
-	err := c.DB.Tx(func(d *store.DB) error {
+	var zones map[string]dns.RemoteZone
+	if cloud && changed {
+		var err error
+		if zones, err = dns.ListZones(c.R.Context(), c.App, t); err != nil {
+			c.Fail(400, err.Error())
+		}
+	}
+	c.DB.Tx(func(d *store.DB) error {
 		d.Save(t)
-		if cloud && changed {
-			_, e := dns.SyncZones(c.R.Context(), c.App, d, t)
-			return e
+		if zones != nil {
+			dns.SaveZones(d, t, zones)
 		}
 		return nil
 	})
-	if err != nil {
-		c.Fail(400, err.Error())
-	}
 	action := "updated"
 	if create {
 		action = "created"

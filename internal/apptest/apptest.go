@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -23,8 +24,8 @@ import (
 
 const Key = "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
 
-// New returns an app with the root user, the root team, and the server localhost. Commands and HTTP calls would be
-// real: set a.Remote and a.HTTP in tests that make them.
+// New returns an app with the root user, the root team, and the server localhost. Commands on servers do nothing and
+// HTTP calls fail: set a.Remote and a.HTTP in tests that need more.
 func New(t testing.TB) *app.App {
 	t.Helper()
 	dir := t.TempDir()
@@ -42,6 +43,8 @@ func New(t testing.TB) *app.App {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.Close)
+	a.Remote = &Remote{}
+	a.HTTP = HTTP(func(*http.Request) (int, string) { return 503, "" })
 	if list := os.Getenv("PARITY_LOG"); list != "" { // tools/parity reads which routes the tests reach
 		a.Answered = func(method, path string, status int) {
 			f, err := os.OpenFile(list, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -52,6 +55,13 @@ func New(t testing.TB) *app.App {
 		}
 	}
 	return a
+}
+
+// mustBeFree finds slow work inside a transaction, where it stops all other writes.
+func mustBeFree(what string) {
+	if stack := string(debug.Stack()); strings.Contains(stack, "store.(*DB).transact(") {
+		panic(what + " inside a transaction:\n" + stack)
+	}
 }
 
 // Remote stands in for the servers. It keeps every script, command, and copied file, and Reply answers them.
@@ -66,6 +76,7 @@ func (r *Remote) Do(_ context.Context, c remote.Call) (remote.Result, error) {
 	if c.Input != "" {
 		text += "\n<<< " + c.Input
 	}
+	mustBeFree("a command")
 	r.mu.Lock()
 	r.calls = append(r.calls, text)
 	r.mu.Unlock()
@@ -111,6 +122,7 @@ func HTTP(f func(r *http.Request) (status int, body string)) *http.Client {
 type transport func(r *http.Request) (int, string)
 
 func (f transport) RoundTrip(r *http.Request) (*http.Response, error) {
+	mustBeFree("an HTTP call")
 	status, body := f(r)
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": {"application/json"}}, Request: r}, nil
 }

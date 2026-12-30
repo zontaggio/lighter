@@ -8,6 +8,7 @@ import (
 	"jangada/internal/store"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -82,8 +83,14 @@ func TestServerJobs(t *testing.T) {
 	Register(a)
 	db := a.DB
 	h := db.Find("servers", 0)
+	var mu sync.Mutex
 	notices := map[string]int{}
-	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error { notices[j.Str("event")]++; return nil }})
+	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error {
+		mu.Lock()
+		defer mu.Unlock()
+		notices[j.Str("event")]++
+		return nil
+	}})
 	connected := false
 	a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
 		switch {
@@ -143,8 +150,13 @@ func TestUnreachableCleanup(t *testing.T) {
 	a := apptest.New(t)
 	Register(a)
 	db := a.DB
-	notices := map[string]int{}
-	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error { notices[j.Str("event")]++; return nil }})
+	notices, mu := map[string]int{}, sync.Mutex{}
+	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error {
+		mu.Lock()
+		defer mu.Unlock()
+		notices[j.Str("event")]++
+		return nil
+	}})
 	h := db.Create("servers", payload{"user": "root", "ip": "192.0.2.88", "team_id": 0, "port": 22, "private_key_id": 0, "name": "offline"})
 	st := app.SettingsOf(db, h)
 	db.Update(st, payload{"ssh_host_key_pending": "pending"})

@@ -236,11 +236,17 @@ func saveService(c *Ctx) (int, any) {
 		}
 		values["docker_compose_raw"] = string(b)
 	}
-	err := c.DB.Tx(func(db *store.DB) error {
+	if create && values["uuid"] == nil {
+		values["uuid"] = store.NewID()
+	}
+	var checked *remote.Error
+	trial := errors.New("trial")
+	save := func(db *store.DB, try bool) error {
 		old := ""
 		if create {
 			r = db.Create("services", values)
 		} else {
+			r = db.Find("services", r.ID())
 			old = r.Str("docker_compose_raw")
 			db.Update(r, values)
 		}
@@ -248,25 +254,32 @@ func saveService(c *Ctx) (int, any) {
 		if _, err := compose.Parse(db, r, 0); err != nil {
 			return err
 		}
-		if c.Has("docker_compose_raw") && old != r.Str("docker_compose_raw") {
-			server := app.ServerOf(db, r)
-			if server != nil && app.Functional(db, server) {
-				cmd := "docker compose --project-directory " + remote.Quote(service.Workdir(c.App, r)) + " -f - config --no-interpolate --no-path-resolution -q"
-				if server.Str("user") != "root" {
-					cmd = "sudo " + cmd
-				}
-				err := remote.Input(c.R.Context(), c.Remote, server, cmd, r.Str("docker_compose"))
-				var failure *remote.Error
-				if errors.As(err, &failure) && failure.Code != 124 && failure.Code != 255 {
-					return errors.New("Docker Compose rejected the file, so Coolify did not save it.\n" + failure.Error())
-				}
-			}
+		if try && old != r.Str("docker_compose_raw") {
+			return trial
 		}
 		if create {
 			applyServiceURLs(c, db, r)
 		}
 		return nil
-	})
+	}
+	server := app.ServerOf(c.DB, c.DB.New("services", values))
+	if !create {
+		server = app.ServerOf(c.DB, r)
+	}
+	try := c.Has("docker_compose_raw") && server != nil && app.Functional(c.DB, server)
+	err := c.DB.Tx(func(db *store.DB) error { return save(db, try) })
+	if err == trial { // Docker on the server checks the file, which takes too long for a transaction
+		cmd := "docker compose --project-directory " + remote.Quote(service.Workdir(c.App, r)) + " -f - config --no-interpolate --no-path-resolution -q"
+		if server.Str("user") != "root" {
+			cmd = "sudo " + cmd
+		}
+		err = remote.Input(c.R.Context(), c.Remote, server, cmd, r.Str("docker_compose"))
+		if errors.As(err, &checked) && checked.Code != 124 && checked.Code != 255 {
+			err = errors.New("Docker Compose rejected the file, so it was not saved.\n" + checked.Error())
+		} else {
+			err = c.DB.Tx(func(db *store.DB) error { return save(db, false) })
+		}
+	}
 	if err != nil {
 		panic(app.Invalid("docker_compose_raw", err.Error()))
 	}

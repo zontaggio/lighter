@@ -216,28 +216,40 @@ func Change(ctx context.Context, a *app.App, r *store.Row, team int64, req Reque
 	return record, err
 }
 
-func SyncZones(ctx context.Context, a *app.App, db *store.DB, token *store.Row) (int, error) {
+// SyncZones reads the zones of a token and stores them.
+func SyncZones(ctx context.Context, a *app.App, token *store.Row) (int, error) {
+	all, err := ListZones(ctx, a, token)
+	if err != nil {
+		return 0, err
+	}
+	count := len(all)
+	a.DB.Tx(func(d *store.DB) error { SaveZones(d, token, all); return nil })
+	return count, nil
+}
+
+type RemoteZone struct {
+	ID, Name string
+	Account  struct{ ID, Name string }
+}
+
+func ListZones(ctx context.Context, a *app.App, token *store.Row) (map[string]RemoteZone, error) {
 	if token.Str("provider") != "cloudflare" {
-		return 0, errors.New("not a Cloudflare token")
+		return nil, errors.New("not a Cloudflare token")
 	}
-	type zone struct {
-		ID, Name string
-		Account  struct{ ID, Name string }
-	}
-	all := map[string]zone{}
+	all := map[string]RemoteZone{}
 	for page := 1; ; page++ {
 		var reply struct {
-			Result []zone
+			Result []RemoteZone
 			Info   struct {
 				Pages int `json:"total_pages"`
 			} `json:"result_info"`
 		}
 		_, err := (Zone{Token: token}).call(ctx, a, "GET", fmt.Sprintf("?page=%d&per_page=50", page), nil, &reply)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		if reply.Result == nil {
-			return 0, unavailable
+			return nil, unavailable
 		}
 		for _, v := range reply.Result {
 			if v.ID != "" && v.Name != "" {
@@ -245,24 +257,24 @@ func SyncZones(ctx context.Context, a *app.App, db *store.DB, token *store.Row) 
 			}
 		}
 		if page >= reply.Info.Pages {
-			break
+			return all, nil
 		}
 	}
-	return len(all), db.Tx(func(d *store.DB) error {
-		for _, old := range d.All("dns_provider_zones", "integration_token_id = ?", token.ID()) {
-			id := old.Str("provider_zone_id")
-			if v, ok := all[id]; ok {
-				d.Update(old, map[string]any{"name": Normalize(v.Name), "account_id": v.Account.ID, "account_name": v.Account.Name})
-				delete(all, id)
-			} else if !d.Exists("managed_dns_records", "dns_provider_zone_id = ?", old.ID()) {
-				d.Delete(old)
-			}
+}
+
+func SaveZones(d *store.DB, token *store.Row, all map[string]RemoteZone) {
+	for _, old := range d.All("dns_provider_zones", "integration_token_id = ?", token.ID()) {
+		id := old.Str("provider_zone_id")
+		if v, ok := all[id]; ok {
+			d.Update(old, map[string]any{"name": Normalize(v.Name), "account_id": v.Account.ID, "account_name": v.Account.Name})
+			delete(all, id)
+		} else if !d.Exists("managed_dns_records", "dns_provider_zone_id = ?", old.ID()) {
+			d.Delete(old)
 		}
-		for id, v := range all {
-			d.Create("dns_provider_zones", map[string]any{"integration_token_id": token.ID(), "provider_zone_id": id, "name": Normalize(v.Name), "account_id": v.Account.ID, "account_name": v.Account.Name})
-		}
-		return nil
-	})
+	}
+	for id, v := range all {
+		d.Create("dns_provider_zones", map[string]any{"integration_token_id": token.ID(), "provider_zone_id": id, "name": Normalize(v.Name), "account_id": v.Account.ID, "account_name": v.Account.Name})
+	}
 }
 
 // AdoptRecord claims a transferred record only if the remote identity and the
