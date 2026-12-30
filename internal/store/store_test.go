@@ -90,3 +90,25 @@ func TestTransactionRollsBackAndHooksSeeChanges(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestReencrypt(t *testing.T) {
+	d := open(t)
+	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 32)))
+	old, _ := NewCrypt(key)
+	d.Exec("INSERT INTO users (id,email,name,two_factor_secret) VALUES (1,'a@example.com','a',?)", old.Encrypt("secret"))
+	if n, err := d.Reencrypt(key, true); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if _, err := d.Reencrypt("", false); err == nil {
+		t.Fatal("missing key")
+	}
+	if n, err := d.Reencrypt(key, false); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if plain, err := d.Crypt().Decrypt(d.Find("users", 1).Str("two_factor_secret")); err != nil || plain != "secret" {
+		t.Fatal("changed secret")
+	}
+	if n, err := d.Reencrypt("", false); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}

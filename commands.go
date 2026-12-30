@@ -1,0 +1,404 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"jangada/internal/access"
+	"jangada/internal/account"
+	"jangada/internal/api"
+	"jangada/internal/app"
+	"jangada/internal/deploy"
+	"jangada/internal/oauth"
+	"jangada/internal/session"
+	"jangada/internal/store"
+)
+
+const usage = `usage: jangada [command]
+Without a command it runs the server. The other commands:
+
+  health                    asks the server whether it works
+  import                    reads a dump of a Coolify database from the standard input
+  root:change-email         reads the new email address of the root user from the standard input
+  root:reset-password       reads the new password of the root user, twice, from the standard input
+  app-key:reencrypt [--dry-run | --force]
+                            encrypts all secrets with APP_KEY that a key of APP_PREVIOUS_KEYS still encrypts
+  oauth:rekey PROVIDER --from=OLD [--to=NEW] [--force]
+                            keeps the linked accounts when a sign-in provider gets a new address
+  user:allow-sso-link EMAIL [--force]
+                            lets the next SSO sign-in take over an invited account
+  admin:delete-user EMAIL [--dry-run | --auto-confirm]
+                            deletes a user and the teams that only this user has
+  services:delete           asks which resources to delete
+  check:deployment-queue [--seconds=3600] [--force]
+                            finds old deployments that never ended, and fails them
+  cleanup:deployment-queue --team-id=N
+                            fails the active deployments of a team
+`
+
+var commands = map[string]func(args []string) error{
+	"health":                   health,
+	"import":                   importCoolify,
+	"root:change-email":        rootChange("email"),
+	"root:reset-password":      rootChange("password"),
+	"app-key:reencrypt":        reencrypt,
+	"oauth:rekey":              rekey,
+	"user:allow-sso-link":      allowSSOLink,
+	"admin:delete-user":        adminDeleteUser,
+	"services:delete":          deleteServices,
+	"check:deployment-queue":   checkDeploymentQueue,
+	"cleanup:deployment-queue": cleanupDeploymentQueue,
+}
+
+// health is for the health check of the container, which has no other program.
+func health([]string) error {
+	res, err := http.Get("http://127.0.0.1" + app.ConfigFromEnv().Listen + "/api/health")
+	if err == nil && res.StatusCode != 200 {
+		err = errors.New(res.Status)
+	}
+	return err
+}
+
+// importCoolify takes over the data of a Coolify: "pg_dump --data-only -U coolify coolify | jangada import".
+func importCoolify([]string) error {
+	c := app.ConfigFromEnv()
+	db, err := store.Open(c.Database(), c.AppKey)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	counts, err := db.Import(os.Stdin)
+	for _, name := range slices.Sorted(maps.Keys(counts)) {
+		if err == nil {
+			fmt.Println(counts[name], name)
+		}
+	}
+	return err
+}
+
+func allowSSOLink(args []string) error {
+	force := slices.Contains(args, "--force")
+	args = slices.DeleteFunc(args, func(arg string) bool { return arg == "--force" })
+	if len(args) != 1 {
+		return errors.New("give one email address")
+	}
+	email, c := args[0], app.ConfigFromEnv()
+	db, err := store.Open(c.Database(), c.AppKey)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	a := &app.App{DB: db}
+	session.New(a)
+	err = account.AllowSSOLink(a, email, func(address string) bool {
+		fmt.Printf("This removes the password, passkeys, two-factor authentication, sessions, and API tokens of %s, and the other members and pending invitations of its personal team.\n", address)
+		fmt.Println("Do this only when you know that the owner of this email address asks for it.")
+		if force {
+			return true
+		}
+		fmt.Print("Continue? [y/N] ")
+		var answer string
+		fmt.Scanln(&answer)
+		return strings.EqualFold(answer, "yes") || strings.EqualFold(answer, "y")
+	})
+	if err == nil {
+		fmt.Printf("The next SSO sign-in of %s links this account.\n", strings.ToLower(strings.TrimSpace(email)))
+	}
+	return err
+}
+
+func rootChange(field string) func([]string) error {
+	return func(args []string) error {
+		if len(args) != 0 {
+			return errors.New("read the new value from standard input")
+		}
+		c := app.ConfigFromEnv()
+		db, err := store.Open(c.Database(), c.AppKey)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		u := db.Find("users", 0)
+		if u == nil {
+			return errors.New("Root user not found. Create the root account in the browser first.")
+		}
+		if info, err := os.Stdin.Stat(); field == "password" && err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			return errors.New("pipe the password twice on separate lines to avoid displaying it")
+		}
+		in := bufio.NewScanner(os.Stdin)
+		fmt.Fprintln(os.Stderr, "Give me a new "+field+" for root user:")
+		if !in.Scan() || in.Text() == "" {
+			return errors.New("missing " + field)
+		}
+		value := in.Text()
+		if field == "password" {
+			if !in.Scan() || in.Text() != value {
+				return errors.New("Passwords do not match.")
+			}
+			value = app.HashPassword(value)
+		} else {
+			value = strings.ToLower(strings.TrimSpace(value))
+			if len(value) > 255 || !account.ValidEmail(value) || db.Exists("users", "id!=0 AND lower(email)=?", value) {
+				return errors.New("invalid or unavailable email address")
+			}
+		}
+		db.Update(u, map[string]any{field: value})
+		fmt.Println("Root " + field + " updated successfully.")
+		return nil
+	}
+}
+
+func reencrypt(args []string) error {
+	dry := slices.Contains(args, "--dry-run")
+	if !dry && !slices.Contains(args, "--force") {
+		fmt.Println("Re-encrypt all stored secrets with the current APP_KEY? [y/N]")
+		var answer string
+		if fmt.Scanln(&answer); answer != "y" && answer != "yes" {
+			return errors.New("cancelled")
+		}
+	}
+	c := app.ConfigFromEnv()
+	db, err := store.Open(c.Database(), c.AppKey)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	n, err := db.Reencrypt(os.Getenv("APP_PREVIOUS_KEYS"), dry)
+	if err == nil {
+		fmt.Println("Values using previous keys:", n)
+	}
+	return err
+}
+
+func rekey(args []string) error {
+	if len(args) == 0 {
+		return errors.New("give a provider")
+	}
+	name := args[0]
+	flags := flag.NewFlagSet("oauth:rekey", flag.ContinueOnError)
+	from, to := flags.String("from", "", "previous instance"), flags.String("to", "", "new instance")
+	force := flags.Bool("force", false, "skip confirmation")
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	c := app.ConfigFromEnv()
+	db, err := store.Open(c.Database(), c.AppKey)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	key := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || name == "oidc" {
+			return raw
+		}
+		return oauth.Issuer(name, raw, raw)
+	}
+	a, b := key(*from), key(*to)
+	if *to == "" {
+		if r := db.One("oauth_settings", "provider=?", name); r != nil {
+			b = oauth.Issuer(name, r.Str("base_url"), r.Str("tenant"))
+		}
+	}
+	if a == "" || b == "" {
+		return errors.New("Could not determine the instance key. Pass --from and, if the provider is not configured, --to.")
+	}
+	count := db.Count("oauth_identities", "provider=? AND issuer=?", name, a)
+	if count == 0 || a == b {
+		return nil
+	}
+	if !*force {
+		fmt.Printf("Move %d %s identities from %s to %s? [y/N] ", count, name, a, b)
+		var answer string
+		if fmt.Scanln(&answer); answer != "y" && answer != "yes" {
+			return errors.New("cancelled")
+		}
+	}
+	return db.Tx(func(d *store.DB) error {
+		if d.Exists("oauth_identities", "provider=? AND issuer=? AND provider_user_id IN (SELECT provider_user_id FROM oauth_identities WHERE provider=? AND issuer=?)", name, b, name, a) {
+			return errors.New("identities already exist under " + b + ". Nothing was changed.")
+		}
+		d.Exec("UPDATE oauth_identities SET issuer=?,updated_at=? WHERE provider=? AND issuer=?", b, store.Now(), name, a)
+		return nil
+	})
+}
+
+// Use the same ownership transfers, session cleanup and blockers as the
+// instance administrator's user list.
+func adminDeleteUser(args []string) (err error) {
+	if len(args) == 0 {
+		return errors.New("give an email address")
+	}
+	for _, v := range args[1:] {
+		if v != "--dry-run" && v != "--auto-confirm" {
+			return errors.New("unknown option " + v)
+		}
+	}
+	c := app.ConfigFromEnv()
+	db, err := store.Open(c.Database(), c.AppKey)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	u := db.One("users", "lower(email)=?", strings.ToLower(args[0]))
+	if u == nil {
+		return errors.New("user not found")
+	}
+	if why := account.AccountBlockers(db, u); len(why) > 0 {
+		return errors.New(strings.Join(why, " "))
+	}
+	fmt.Println("Account:", u.Str("email"))
+	for _, r := range db.Rows("SELECT t.name,m.role FROM teams t JOIN team_user m ON m.team_id=t.id WHERE m.user_id=?", u.ID()) {
+		fmt.Println(r[0], r[1])
+	}
+	if slices.Contains(args, "--dry-run") {
+		return nil
+	}
+	if !slices.Contains(args, "--auto-confirm") {
+		fmt.Println("Permanently delete this account, its sessions, tokens and unshared teams? [y/N]")
+		var answer string
+		if fmt.Scanln(&answer); answer != "y" && answer != "yes" {
+			return errors.New("cancelled")
+		}
+	}
+	defer func() {
+		if e := recover(); e != nil {
+			if p, ok := e.(*app.Problem); ok {
+				err = errors.New(store.String(p.Body["message"]))
+				return
+			}
+			panic(e)
+		}
+	}()
+	a := &app.App{DB: db}
+	session.New(a)
+	account.DeleteUser(a, db, u)
+	return nil
+}
+
+func deleteServices(args []string) error {
+	if len(args) != 0 {
+		return errors.New("usage: jangada services:delete")
+	}
+	a, err := app.New(app.ConfigFromEnv())
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	api.New(a)
+	return selectDeletion(a, os.Stdin, os.Stdout)
+}
+
+func selectDeletion(a *app.App, in io.Reader, out io.Writer) error {
+	reader := bufio.NewScanner(in)
+	ask := func(prompt string) string {
+		fmt.Fprintln(out, prompt)
+		if !reader.Scan() {
+			return ""
+		}
+		return strings.TrimSpace(reader.Text())
+	}
+	kind := strings.ToLower(ask("Delete which kind of resource? Application, Database, Service or Server"))
+	tables := map[string][]string{"application": {"applications"}, "database": access.DatabaseTables, "service": {"services"}, "server": {"servers"}}[kind]
+	if tables == nil {
+		return errors.New("unknown resource type")
+	}
+	var choices []*store.Row
+	for _, table := range tables {
+		for _, r := range a.DB.All(table, "id > 0 ORDER BY id") {
+			choices = append(choices, r)
+			fmt.Fprintf(out, "%d. %s (%s, %s)\n", len(choices), r.Str("name"), table, r.UUID())
+		}
+	}
+	if len(choices) == 0 {
+		fmt.Fprintln(out, "No resources to delete.")
+		return nil
+	}
+	var selected []*store.Row
+	for _, choice := range strings.Split(ask("Enter the numbers to delete, separated by commas."), ",") {
+		i, err := strconv.Atoi(strings.TrimSpace(choice))
+		if err != nil || i < 1 || i > len(choices) {
+			return errors.New("invalid selection")
+		}
+		if !slices.Contains(selected, choices[i-1]) {
+			selected = append(selected, choices[i-1])
+		}
+	}
+	for _, r := range selected {
+		if !strings.EqualFold(ask("Delete "+r.Str("name")+" ("+r.UUID()+")? Type yes to confirm."), "yes") {
+			break
+		}
+		if r.T.Name == "servers" {
+			a.DB.Delete(r)
+			a.Jobs.Push("delete_server", map[string]any{"server": r.ID()})
+		} else {
+			a.Jobs.Push("delete_resource", map[string]any{"table": r.T.Name, "id": r.ID()})
+		}
+	}
+	return reader.Err()
+}
+
+func checkDeploymentQueue(args []string) error   { return deploymentQueue(args, false) }
+func cleanupDeploymentQueue(args []string) error { return deploymentQueue(args, true) }
+func deploymentQueue(args []string, cleanup bool) error {
+	flags := flag.NewFlagSet("deployment-queue", flag.ContinueOnError)
+	var force bool
+	var team, seconds int64
+	if cleanup {
+		flags.Int64Var(&team, "team-id", -1, "server team ID")
+	} else {
+		flags.Int64Var(&seconds, "seconds", 3600, "minimum age in seconds")
+		flags.BoolVar(&force, "force", false, "fail deployments without prompting")
+	}
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || team < 0 || seconds < 0 || seconds > int64((1<<63-1)/time.Second) {
+		return errors.New("invalid deployment queue options")
+	}
+	a, err := app.New(app.ConfigFromEnv())
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	deploy.Register(a)
+	ctx := context.Background()
+	if cleanup {
+		deploy.CleanupQueue(ctx, a, team)
+		return nil
+	}
+	ids := deploy.CheckQueue(ctx, a, time.Duration(seconds)*time.Second, false)
+	if len(ids) == 0 {
+		fmt.Printf("No deployments found in the last %d seconds.\n", seconds)
+		return nil
+	}
+	fmt.Printf("Found %d deployments created in the last %d seconds.\n", len(ids), seconds)
+	in := bufio.NewScanner(os.Stdin)
+	for _, id := range ids {
+		fmt.Printf("Deployment %d created at %v is older than %d seconds. Setting status to failed.\n", id, a.DB.Value("SELECT created_at FROM application_deployment_queues WHERE id=?", id), seconds)
+		if !force {
+			fmt.Print("Do you want to cancel this deployment? [Y/n] ")
+			if !in.Scan() {
+				return in.Err()
+			}
+			switch strings.ToLower(strings.TrimSpace(in.Text())) {
+			case "", "y", "yes":
+			default:
+				continue
+			}
+		}
+		deploy.FailStale(ctx, a, id)
+	}
+	return nil
+}

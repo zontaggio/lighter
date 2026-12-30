@@ -6,23 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"os"
 	"os/signal"
-	"slices"
-	"strings"
 	"syscall"
 	"time"
 
-	"jangada/internal/account"
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/deploy"
 	"jangada/internal/notify"
 	"jangada/internal/schedule"
-	"jangada/internal/session"
-	"jangada/internal/store"
 	"jangada/internal/web"
 )
 
@@ -39,52 +33,6 @@ func main() {
 		slog.Error("stopped", "error", err)
 		os.Exit(1)
 	}
-}
-
-const usage = `usage:
-  jangada                                      runs the server
-  jangada health                               asks the server whether it works
-  jangada import                               reads a dump of a Coolify database from the standard input
-  jangada check:deployment-queue [--seconds=3600] [--force]
-                                               finds old deployments that never ended, and fails them
-  jangada cleanup:deployment-queue --team-id=N fails the active deployments of a team
-  jangada services:delete                      asks which resources to delete
-  jangada user:allow-sso-link EMAIL [--force]  lets the next SSO sign-in take over an invited account
-`
-
-var commands = map[string]func(args []string) error{
-	"services:delete":          deleteServices,
-	"health":                   health,
-	"import":                   importCoolify,
-	"check:deployment-queue":   checkDeploymentQueue,
-	"cleanup:deployment-queue": cleanupDeploymentQueue,
-	"user:allow-sso-link":      allowSSOLink,
-}
-
-// health is for the health check of the container, which has no other program.
-func health([]string) error {
-	res, err := http.Get("http://127.0.0.1" + app.ConfigFromEnv().Listen + "/api/health")
-	if err == nil && res.StatusCode != 200 {
-		err = errors.New(res.Status)
-	}
-	return err
-}
-
-// importCoolify takes over the data of a Coolify: "pg_dump --data-only -U coolify coolify | jangada import".
-func importCoolify([]string) error {
-	c := app.ConfigFromEnv()
-	db, err := store.Open(c.Database(), c.AppKey)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	counts, err := db.Import(os.Stdin)
-	for _, name := range slices.Sorted(maps.Keys(counts)) {
-		if err == nil {
-			fmt.Println(counts[name], name)
-		}
-	}
-	return err
 }
 
 func serve([]string) error {
@@ -122,35 +70,4 @@ func serve([]string) error {
 	}
 	s.FlushUsage()
 	return nil
-}
-
-func allowSSOLink(args []string) error {
-	force := slices.Contains(args, "--force")
-	args = slices.DeleteFunc(args, func(arg string) bool { return arg == "--force" })
-	if len(args) != 1 {
-		return errors.New("give one email address")
-	}
-	email, c := args[0], app.ConfigFromEnv()
-	db, err := store.Open(c.Database(), c.AppKey)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	a := &app.App{DB: db}
-	session.New(a)
-	err = account.AllowSSOLink(a, email, func(address string) bool {
-		fmt.Printf("This removes the password, passkeys, two-factor authentication, sessions, and API tokens of %s, and the other members and pending invitations of its personal team.\n", address)
-		fmt.Println("Do this only when you know that the owner of this email address asks for it.")
-		if force {
-			return true
-		}
-		fmt.Print("Continue? [y/N] ")
-		var answer string
-		fmt.Scanln(&answer)
-		return strings.EqualFold(answer, "yes") || strings.EqualFold(answer, "y")
-	})
-	if err == nil {
-		fmt.Printf("The next SSO sign-in of %s links this account.\n", strings.ToLower(strings.TrimSpace(email)))
-	}
-	return err
 }

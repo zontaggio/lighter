@@ -37,6 +37,8 @@ func Mail(a *app.App, to, event string, data map[string]string) error {
 	minutes := data["minutes"]
 	var m message
 	switch event {
+	case "help":
+		m = email("[HELP]: "+data["subject"], data["from"]+"\n\n"+data["description"])
 	case "reset_password":
 		if minutes == "" {
 			minutes = "60"

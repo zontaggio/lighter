@@ -126,7 +126,11 @@ dl > div { display: grid; grid-template-columns: 12rem 1fr; gap: 1rem; padding: 
 dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 .note { border-left: 3px solid var(--link); background: var(--panel); padding: .6rem .9rem; margin-bottom: 1rem; border-radius: 0 8px 8px 0 }
 .note.warn { border-color: var(--warn) } .note.bad { border-color: var(--bad) } .note.ok { border-color: var(--ok) }
-.log { background: #06161b; color: #dbe7e4; padding: 1rem; border-radius: 9px; max-height: 65vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 }
+[data-console] { --console-bg: #06161b; --console-fg: #dbe7e4 }
+[data-console=light] { --console-bg: #f6f8fa; --console-fg: #24292f }
+[data-console=nord] { --console-bg: #2e3440; --console-fg: #eceff4 }
+[data-console=dracula] { --console-bg: #282a36; --console-fg: #f8f8f2 }
+.log { background: var(--console-bg); color: var(--console-fg); padding: 1rem; border-radius: 9px; max-height: 65vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 }
 .log .err { color: #ff9d90 }
 .steps { list-style: none; padding: 0 } .steps li { display: flex; gap: .6rem; padding: .25rem 0 }
 .codes { columns: 2; font-family: var(--mono) }
@@ -142,8 +146,8 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 
 @media (max-width: 800px) {
   body { grid-template-columns: 1fr }
-  body > nav { position: fixed; z-index: 8; width: 240px; transform: translateX(-100%); transition: transform .15s }
-  body.nav-open > nav { transform: none }
+  body > nav { position: fixed; z-index: 8; width: 240px; visibility: hidden; transform: translateX(-100%); transition: transform .15s }
+  body.nav-open > nav { visibility: visible; transform: none }
   .burger { display: block }
   main { padding: 1rem }
   dl > div { grid-template-columns: 1fr; gap: 0 }

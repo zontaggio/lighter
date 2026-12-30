@@ -23,12 +23,7 @@ func targets(c *api.Ctx) []*store.Row {
 	})
 }
 
-func (s *Server) newResource(c *api.Ctx) *Page {
-	p, e := s.environment(c)
-	c.AuthorizeCreate("applications", e)
-	page := &Page{Title: "New Resource", Crumbs: projectCrumbs(p, e)}
-	q := c.R.URL.Query()
-	kind := q.Get("type")
+func resourceKinds(c *api.Ctx, e *store.Row) []Option {
 	credentials := c.Actor.DenyCreate("credentials", c.Team, e) == ""
 	kinds := []Option{{Value: "public", Label: "Public Repository"}, {Value: "dockerfile", Label: "Dockerfile"}, {Value: "dockerimage", Label: "Docker Image"}, {Value: "compose", Label: "Docker Compose Empty"}}
 	if credentials {
@@ -40,6 +35,16 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 	for _, name := range databaseNames {
 		kinds = append(kinds, Option{Value: strings.ToLower(name), Label: name})
 	}
+	return kinds
+}
+
+func (s *Server) newResource(c *api.Ctx) *Page {
+	p, e := s.environment(c)
+	c.AuthorizeCreate("applications", e)
+	page := &Page{Title: "New Resource", Crumbs: projectCrumbs(p, e)}
+	q := c.R.URL.Query()
+	kind := q.Get("type")
+	kinds := resourceKinds(c, e)
 	if kind == "" {
 		for _, o := range kinds {
 			page.Body = append(page.Body, Button{Label: o.Label, Name: "Configure " + o.Label, Then: "?type=" + o.Value})
@@ -110,7 +115,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 			f.Note += " · " + item.Slogan
 			f.Extra["type"] = key
 		} else {
-			f.Fields = []any{Field{Name: "docker_compose_raw", Type: "code", Label: "Docker Compose", Required: true, Base64: true}}
+			f.Fields = []any{composeField("", false)}
 		}
 	case slices.ContainsFunc(databaseNames, func(n string) bool { return strings.ToLower(n) == kind }):
 		f.Action = "POST /databases/" + kind

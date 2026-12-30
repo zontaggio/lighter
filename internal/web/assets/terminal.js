@@ -1,7 +1,8 @@
 // A terminal: the output comes as server-sent events, and the input goes back in requests, one after the other.
 for (const box of $$('[data-terminal]')) {
   const field = $('input[name=target]', box), message = $('.state', box), modes = $('.modes', box)
-  const term = new Terminal({ cursorBlink: true, fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace', fontSize: 14, scrollback: 10000, theme: { background: '#06161b', foreground: '#dbe7e4', cursor: '#ff7a4d' } })
+  const style = getComputedStyle(document.documentElement)
+  const term = new Terminal({ cursorBlink: true, fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace', fontSize: 14, scrollback: 10000, theme: { background: style.getPropertyValue('--console-bg').trim(), foreground: style.getPropertyValue('--console-fg').trim(), cursor: '#ff7a4d' } })
   const fit = new FitAddon.FitAddon()
   let open // { id, source }
 

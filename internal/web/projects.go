@@ -2,12 +2,14 @@ package web
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
 	"jangada/internal/access"
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/service"
 	"jangada/internal/store"
 )
 
@@ -19,6 +21,7 @@ func (s *Server) projectPages() {
 	s.page("/project/{project}/environment/{environment}", s.environmentPage)
 	s.page("/project/{project}/environment/{environment}/edit", s.environmentEditPage)
 	s.api.UI("GET /search", api.Ready, s.search)
+	s.api.UI("POST /star/{kind}/{uuid}", api.Ready, s.toggleStar)
 }
 
 func (s *Server) visible(c *api.Ctx, table, where string, args ...any) []*store.Row {
@@ -42,9 +45,13 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 		p.Body = append(p.Body, section)
 	}
 	p.Body = append([]any{Section{Title: "Projects", Body: []any{s.projectCards(c), s.newProject(c)}}}, p.Body...)
+	if stars := s.starred(c); len(stars.Items) > 0 {
+		p.Body = append([]any{Section{Title: "Starred", Body: []any{stars}}}, p.Body...)
+	}
 	if running := s.runningDeployments(c); running != nil {
 		p.Body = append([]any{running}, p.Body...)
 	}
+	p.Body = append(p.Body, s.reminders(c)...)
 	return p
 }
 
@@ -263,27 +270,11 @@ func (s *Server) status(r *store.Row) string {
 	if r.T.Name != "services" {
 		return r.Str("status")
 	}
-	var states []string
-	for _, t := range []string{"service_applications", "service_databases"} {
-		for _, x := range s.DB.All(t, "service_id = ? AND exclude_from_status = 0", r.ID()) {
-			states = append(states, x.Str("status"))
-		}
-	}
-	running := 0
-	for _, x := range states {
-		if strings.HasPrefix(x, "running") {
-			running++
-		}
-	}
-	switch {
-	case running == 0:
+	parts := service.Parts(s.DB, r)
+	if len(parts) == 0 {
 		return "exited"
-	case running < len(states):
-		return "degraded"
-	case slices.ContainsFunc(states, func(x string) bool { return strings.HasSuffix(x, "unhealthy") }):
-		return "running:unhealthy"
 	}
-	return "running"
+	return service.Status(parts)
 }
 
 func addresses(db *store.DB, r *store.Row) any {
@@ -341,16 +332,123 @@ func (s *Server) search(c *api.Ctx) (int, any) {
 		}
 	}
 	for _, t := range access.ResourceTables {
-		for _, r := range s.visible(c, t, "environment_id IN (SELECT e.id FROM environments e JOIN projects p ON p.id = e.project_id WHERE p.team_id = ?) AND "+match, c.Team, q) {
+		where := "environment_id IN (SELECT e.id FROM environments e JOIN projects p ON p.id = e.project_id WHERE p.team_id = ?) AND "
+		args := []any{c.Team, q, q}
+		where += "(uuid LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\'"
+		if t == "applications" {
+			where += " OR fqdn LIKE ? ESCAPE '\\'"
+			args = append(args, q)
+		}
+		if t == "services" {
+			where += " OR id IN (SELECT service_id FROM service_applications WHERE deleted_at IS NULL AND fqdn LIKE ? ESCAPE '\\')"
+			args = append(args, q)
+		}
+		for _, r := range s.visible(c, t, where+") ORDER BY name LIMIT 8", args...) {
 			e := s.DB.Find("environments", r.Get("environment_id"))
 			p := s.DB.Find("projects", e.Get("project_id"))
 			add(r.Str("name"), p.Str("name")+" / "+e.Str("name"), resourceURL(p, e, r))
 		}
+	}
+	for _, e := range s.visible(c, "environments", "project_id IN (SELECT id FROM projects WHERE team_id=?) AND "+match, c.Team, q) {
+		p := s.DB.Find("projects", e.Int("project_id"))
+		add(e.Str("name"), p.Str("name")+" / Environment", environmentURL(p, e))
 	}
 	for _, n := range menu {
 		if n.url != "" && n.show(c) && c.Str("q") != "" && strings.Contains(strings.ToLower(n.label), strings.ToLower(c.Str("q"))) {
 			add(n.label, "Page", n.url)
 		}
 	}
+	if query := strings.ToLower(strings.TrimSpace(c.Str("q"))); query == "new" || strings.HasPrefix(query, "new ") {
+		term := strings.TrimSpace(strings.TrimPrefix(query, "new"))
+		if strings.HasPrefix("project", term) && c.Actor.DenyCreate("projects", c.Team, nil) == "" {
+			add("New project", "Projects", "/projects")
+		}
+		if strings.HasPrefix("server", term) && c.Actor.Admin(c.Team) && c.Actor.WholeTeam(c.Team) && c.Actor.DenyCreate("servers", c.Team, nil) == "" {
+			add("New server", "Setup", "/onboarding?new=manual")
+		}
+		for _, e := range s.visible(c, "environments", "project_id IN (SELECT id FROM projects WHERE team_id=?) ORDER BY name", c.Team) {
+			if c.Actor.DenyCreate("applications", c.Team, e) != "" {
+				continue
+			}
+			p := c.DB.Find("projects", e.Int("project_id"))
+			note := p.Str("name") + " / " + e.Str("name")
+			link := environmentURL(p, e) + "/new"
+			if term == "" || term == "resource" || term == "service" || term == "database" || term == "application" {
+				add("New resource", note, link)
+				continue
+			}
+			for _, o := range resourceKinds(c, e) {
+				if strings.Contains(strings.ToLower(o.Label), term) || strings.Contains(o.Value, strings.ReplaceAll(term, " ", "-")) {
+					add("New "+o.Label, note, link+"?type="+o.Value)
+				}
+			}
+			if key, _, ok := service.Lookup(term); ok {
+				add("New "+app.Headline(key), note, link+"?type=service&template="+url.QueryEscape(key))
+			}
+		}
+	}
 	return 200, body{"items": items}
+}
+
+const starScope = "user_id=? AND starrable_type=? AND starrable_id=?"
+
+func starButton(x *place) Button {
+	label := "Star"
+	if x.DB.Exists("stars", starScope, x.Actor.User.ID(), app.Class(x.Row.T.Name), x.Row.ID()) {
+		label = "Unstar"
+	}
+	return Button{Label: label, Action: "POST /ui/star/" + x.Kind + "/" + x.Row.UUID()}
+}
+
+func (s *Server) toggleStar(c *api.Ctx) (int, any) {
+	kind := c.Param("kind")
+	if !slices.Contains([]string{"server", "application", "database", "service"}, kind) {
+		c.Fail(404, "Unknown resource.")
+	}
+	r := s.placeOf(c, kind).Row
+	user, model := c.Actor.User.ID(), app.Class(r.T.Name)
+	err := c.DB.Tx(func(d *store.DB) error {
+		if star := d.One("stars", starScope, user, model, r.ID()); star != nil {
+			d.Delete(star)
+		} else {
+			d.Create("stars", body{"user_id": user, "starrable_type": model, "starrable_id": r.ID(), "position": d.Value("SELECT COALESCE(MAX(position),-1)+1 FROM stars WHERE user_id=?", user)})
+		}
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	return 200, body{}
+}
+
+func (s *Server) starred(c *api.Ctx) Cards {
+	var cards Cards
+	for _, star := range s.DB.All("stars", "user_id=? ORDER BY position", c.Actor.User.ID()) {
+		table := app.TableOf(star.Str("starrable_type"))
+		id := star.Int("starrable_id")
+		if table == "servers" {
+			if c.Actor.WholeTeam(c.Team) {
+				if r := s.DB.One(table, "team_id=? AND id=?", c.Team, id); r != nil {
+					cards.Items = append(cards.Items, Card{Title: r.Str("name"), URL: "/server/" + r.UUID(), Badges: []any{serverBadge(s.DB, r)}})
+				}
+			}
+			continue
+		}
+		if _, ok := kinds[table]; !ok {
+			continue
+		}
+		r := s.DB.Find(table, id)
+		if r == nil || !c.Actor.Allow("view", r) {
+			continue
+		}
+		e := s.DB.Find("environments", r.Int("environment_id"))
+		if e == nil {
+			continue
+		}
+		p := s.DB.One("projects", "id=? AND team_id=?", e.Int("project_id"), c.Team)
+		if p != nil {
+			cards.Items = append(cards.Items, Card{Title: r.Str("name"), URL: resourceURL(p, e, r), Note: p.Str("name") + " / " + e.Str("name"), Badges: []any{statusBadge(s.status(r))}})
+		}
+	}
+	return cards
 }

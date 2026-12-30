@@ -23,10 +23,10 @@ func checkApplicationDomains(c *Ctx, d *store.DB, r *store.Row) {
 	if c.Bool("force_domain_override", false) || !c.Has("domains") && !c.Has("docker_compose_domains") {
 		return
 	}
-	checkResourceDomains(c, d, r.UUID(), app.Domains(r))
+	CheckResourceDomains(c, d, r.UUID(), app.Domains(r))
 }
 
-func checkResourceDomains(c *Ctx, d *store.DB, uuid string, domains []string) {
+func CheckResourceDomains(c *Ctx, d *store.DB, uuid string, domains []string) {
 	wanted := map[string]bool{}
 	for _, domain := range domains {
 		wanted[applicationDomainKey(domain)] = true

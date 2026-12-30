@@ -70,7 +70,9 @@ func (s *Server) accountPages() {
 	ui("POST /invitations/{uuid}", api.InSetup, s.acceptInvitation)
 	ui("POST /verify", api.InSetup, s.sendVerification)
 	ui("POST /onboarding/skip", api.Ready, func(c *api.Ctx) (int, any) {
-		c.DB.Update(c.DB.Find("teams", c.Team), body{"show_boarding": false})
+		if c.Actor.Admin(c.Team) {
+			c.DB.Update(c.DB.Find("teams", c.Team), body{"show_boarding": false})
+		}
 		return 200, body{}
 	})
 	ui("PATCH /profile", api.InSetup, s.saveProfile)
@@ -569,17 +571,6 @@ func (s *Server) selectTeamPage(c *api.Ctx) *Page {
 	}
 	p.Body = append(p.Body, logoutButton)
 	return p
-}
-
-func (s *Server) onboardingPage(c *api.Ctx) *Page {
-	return &Page{Title: "Welcome", Plain: true, Heading: "Welcome aboard", Note: Text("Three steps take you to your first deployment."), Body: []any{
-		HTML(`<ol><li><strong>Server.</strong> Add a machine that you reach over SSH, or use the one that runs this program.</li>
-<li><strong>Project.</strong> A project groups applications, databases, and services in environments such as production.</li>
-<li><strong>Resource.</strong> Deploy a Git repository, a Docker image, a database, or a ready-made service.</li></ol>`),
-		Button{Label: "Add a server", Kind: "primary", Action: "POST /ui/onboarding/skip", Then: "/servers/new/manual"},
-		Button{Label: "Create a project", Action: "POST /ui/onboarding/skip", Then: "/projects"},
-		Button{Label: "Skip setup", Kind: "plain", Action: "POST /ui/onboarding/skip", Then: "/"},
-	}}
 }
 
 // ---- profile

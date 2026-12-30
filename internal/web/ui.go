@@ -77,6 +77,7 @@ type Field struct {
 	Complete    string // autocomplete
 	Max         int
 	Mode        string // inputmode
+	Check       string // endpoint for live validation
 	Submits     int    // the form is sent when the value has this length
 	When        string // "field=value": only visible while the other field of the form has the value
 }

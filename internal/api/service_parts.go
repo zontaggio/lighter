@@ -182,7 +182,19 @@ func updatePart(c *Ctx, kind string) (int, any) {
 		rules["public_port_timeout"] = []any{"nullable", "integer", "min:1"}
 	}
 	force := false
-	if kind == "applications" && c.R.URL.Query().Has("force_domain_override") {
+	if kind == "applications" && c.Session != nil {
+		if c.Has("url") && !c.Bool("override_port", false) {
+			m, _ := doc.ParseMap(r.Str("docker_compose_raw"))
+			port := compose.ServicePort(m.Map("services").Map(part.Str("name")), r.Str("service_type"))
+			for _, u := range valid.DomainList(c.Str("url")) {
+				if port != "" && valid.SplitURL(u).Port != port {
+					panic(app.Invalid("url", "Required port: "+port+". Confirm to use a different port."))
+				}
+			}
+		}
+		delete(c.In, "override_port")
+	}
+	if kind == "applications" && (c.R.URL.Query().Has("force_domain_override") || c.Session != nil) {
 		force = c.Bool("force_domain_override", false)
 		delete(c.In, "force_domain_override")
 	}
@@ -224,7 +236,7 @@ func updatePart(c *Ctx, kind string) (int, any) {
 				if len(duplicates) > 0 {
 					panic(&app.Problem{Status: 422, Body: map[string]any{"message": "Validation failed.", "errors": []string{"The current request contains duplicate URLs: " + strings.Join(duplicates, ", ") + ". Use force_domain_override=true to proceed."}}})
 				}
-				checkResourceDomains(c, c.DB, part.UUID(), urls)
+				CheckResourceDomains(c, c.DB, part.UUID(), urls)
 			}
 			fqdn = strings.Join(urls, ",")
 			changes["fqdn"] = fqdn

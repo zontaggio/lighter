@@ -317,7 +317,7 @@ func applyServiceURLs(c *Ctx, db *store.DB, r *store.Row) {
 			}
 			fqdn := valid.NormalizeDomains(store.String(item["url"]))
 			if !c.Bool("force_domain_override", false) {
-				checkResourceDomains(c, db, part.UUID(), valid.DomainList(fqdn))
+				CheckResourceDomains(c, db, part.UUID(), valid.DomainList(fqdn))
 			}
 			db.Update(part, map[string]any{"fqdn": fqdn})
 		}

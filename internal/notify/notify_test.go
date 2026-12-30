@@ -204,3 +204,13 @@ func TestServiceStopMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenNotices(t *testing.T) {
+	a := apptest.New(t)
+	for _, event := range []string{"api_token_expiring", "api_token_failing"} {
+		n, err := render(a, app.Job{Args: data{"team": 0, "event": event + "_notification", "token_name": "reports", "expires_at": "2027-01-02", "failed_requests": 30, "last_request": "GET /projects"}})
+		if err != nil || n.webhook["event"] != event || n.webhook["token_name"] != "reports" || !strings.Contains(n.webhook["message"].(string), "reports") {
+			t.Fatal(n.webhook, err)
+		}
+	}
+}

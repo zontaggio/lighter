@@ -150,6 +150,8 @@ func TestPages(t *testing.T) {
 	root, guest := x.root(), x.browser()
 	paths := strings.Fields(`
 		/
+		/help
+		/onboarding
 		/profile
 		/profile/appearance
 		/projects
@@ -289,6 +291,7 @@ func TestPasswordReset(t *testing.T) {
 func TestInvitationOfNewUser(t *testing.T) {
 	x := start(t)
 	root := x.root()
+	root.sees("/team/members", "Invite member")
 	show := root.must("POST", "/ui/team/invitations", body{"email": "New@example.com", "role": "admin", "via": "link"})["show"].(map[string]any)
 	root.refused(400, "Pending invitation already exists", "POST", "/ui/team/invitations", body{"email": "new@example.com", "role": "member"})
 	root.refused(400, "already a member", "POST", "/ui/team/invitations", body{"email": "root@example.com", "role": "member"})
@@ -298,6 +301,7 @@ func TestInvitationOfNewUser(t *testing.T) {
 	token := body{"token": link.Query().Get("token")}
 	b.must("POST", "/ui/auth/link", token)
 	b.redirects("/", "/force-password-reset")
+	b.sees("/force-password-reset", "Save password")
 	b.refused(403, "Set a new password", "POST", "/v1/projects", body{"name": "early"})
 	b.must("POST", "/ui/force-password", body{"password": "N3w!password", "password_confirmation": "N3w!password"})
 	b.sees("/team", "Root Team")
@@ -355,6 +359,7 @@ func TestTeamNeedsTwoFactor(t *testing.T) {
 	root.refused(400, "Enable two-factor authentication on your profile", "PATCH", "/ui/team", body{"is_two_factor_required": true})
 	x.app.DB.Exec("UPDATE teams SET is_two_factor_required = 1 WHERE id = 0")
 	root.redirects("/projects", "/two-factor-required")
+	root.sees("/select-team", "Root Team")
 	root.refused(403, "requires two-factor", "GET", "/v1/projects", nil)
 	root.refused(423, "Confirm your password", "POST", "/ui/profile/two-factor", nil)
 	root.refused(422, "password is incorrect", "POST", "/ui/confirm-password", body{"password": "wrong"})
@@ -391,6 +396,7 @@ func TestDeleteAccounts(t *testing.T) {
 	b := x.login("ana@example.com", rootPassword)
 	b.must("POST", "/v1/projects", body{"name": "kept"})
 	x.app.DB.Exec("INSERT INTO team_user (team_id, user_id, role) VALUES (?,?,'admin')", team, eva.ID())
+	root.sees("/team/admin", "ana@example.com")
 	root.refused(423, "Confirm your password", "DELETE", "/ui/users/"+ana.Str("id"), nil)
 	root.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	root.refused(400, "root user cannot", "DELETE", "/ui/users/0", nil)
@@ -407,6 +413,7 @@ func TestDeleteAccounts(t *testing.T) {
 	e.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	e.refused(400, "Delete all projects", "DELETE", "/ui/profile", nil)
 	x.app.DB.Delete(x.app.DB.One("projects", "name = 'kept'"))
+	e.sees("/team/danger", "Delete team")
 	e.must("DELETE", "/ui/team", nil)
 	e.must("DELETE", "/ui/profile", nil)
 	if x.app.DB.Exists("teams", "id != 0") {
@@ -456,6 +463,20 @@ func TestSettings(t *testing.T) {
 	b.refused(422, "not allowed", "PATCH", "/ui/settings", body{"smtp_password": "x"})
 	b.must("PATCH", "/ui/settings", body{"instance_name": "Mine", "instance_timezone": "America/Sao_Paulo"})
 	b.sees("/", "| Mine</title>")
+	x.resources()
+	b.sees("/settings", "Detect public IPs")
+	b.refused(422, "Could not detect", "POST", "/ui/settings/detect", nil)
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { return 200, "203.0.113.1\n" })
+	b.must("POST", "/ui/settings/detect", nil)
+	b.sees("/settings", "203.0.113.1")
+	b.sees("/settings/advanced", "Maximum failures per team", "Sponsorship popup")
+	b.refused(409, "conflicts", "PATCH", "/ui/settings", body{"fqdn": "https://web.example.com"})
+	b.must("PATCH", "/ui/settings", body{"fqdn": "https://127.0.0.1.sslip.io"})
+	b.refused(422, "60", "PATCH", "/ui/settings/advanced", body{"server_validation_rate_limit_seconds": 5})
+	b.must("PATCH", "/ui/settings/advanced", body{"is_sponsorship_popup_enabled": false, "server_validation_max_failures_per_team": 45})
+	if x.app.Settings().Bool("is_sponsorship_popup_enabled") || x.app.Settings().Int("server_validation_max_failures_per_team") != 45 {
+		t.Fatal("settings not saved")
+	}
 	b.sees("/team/audit?search=settings", "nstance")
 }
 
@@ -464,7 +485,129 @@ func TestAppearance(t *testing.T) {
 	b := x.root()
 	b.sees("/profile/appearance", "Color theme", "UI scale", "Navigation style", "Share code", "Chart times")
 	b.refused(422, "hex", "PATCH", "/ui/profile/appearance", body{"share": "red,blue,green,white"})
-	b.must("PATCH", "/ui/profile/appearance", body{"scale": "90", "width": "full", "times": "utc", "share": "#123456,#234567,#345678,#456789"})
-	b.sees("/profile", `data-scale="90"`, `data-theme="custom"`, `data-width="full"`, `data-chart-times="utc"`, "--bg:#456789")
+	b.must("PATCH", "/ui/profile/appearance", body{"console": "nord", "scale": "90", "width": "full", "times": "utc", "share": "#123456,#234567,#345678,#456789"})
+	b.sees("/profile", `data-console="nord"`, `data-scale="90"`, `data-theme="custom"`, `data-width="full"`, `data-chart-times="utc"`, "--bg:#456789")
 	x.root().sees("/profile", `data-scale="100"`)
+}
+
+func TestStarAndSearch(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	pages := x.resources()
+	path := pages["service"]
+	action := "/ui/star/service/" + x.app.DB.One("services", "name='blog'").UUID()
+	b.sees(path, "Star")
+	b.must("POST", action, nil)
+	b.sees(path, "Unstar")
+	b.sees("/", "Starred", path)
+	for _, q := range []string{"production", "web.example.com", "blog"} {
+		if len(b.must("GET", "/ui/search?q="+q, nil)["items"].([]any)) == 0 {
+			t.Error(q)
+		}
+	}
+	for q, want := range map[string]string{"new+postgres": "?type=postgresql", "new+compose": "?type=compose", "new+grafana": "?type=service&template=grafana"} {
+		results := b.must("GET", "/ui/search?q="+q, nil)["items"].([]any)
+		if len(results) == 0 || !strings.HasSuffix(results[0].(body)["url"].(string), want) {
+			t.Error(q, results)
+		}
+	}
+	other := x.login(x.user("outside@example.com").Str("email"), rootPassword)
+	if status, _ := other.send("POST", action, nil); status != 404 {
+		t.Fatal(status)
+	}
+	b.must("POST", action, nil)
+	if x.app.DB.Count("stars", "1") != 0 {
+		t.Fatal("star remained")
+	}
+}
+
+func TestBoarding(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	db := x.app.DB
+	db.Exec("UPDATE teams SET show_boarding=1 WHERE id=0")
+	b.redirects("/", "/onboarding")
+	b.sees("/onboarding", "localhost", "Add a server", "Restart setup")
+	b.sees("/onboarding?new=manual", "SSH private key", "Save and validate")
+	b.sees("/onboarding?new=cloud", "Cloud provider", "Add token")
+	uuid := db.Find("servers", 0).UUID()
+	at := "/onboarding?server=" + uuid
+	db.Exec("UPDATE server_settings SET is_reachable=0 WHERE server_id=0")
+	b.sees(at, "Validate server")
+	b.must("POST", "/v1/servers/"+uuid+"/validate", body{})
+	db.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1 WHERE server_id=0")
+	b.sees(at, "Create a project")
+	project := b.must("POST", "/v1/projects", body{"name": "first"})["uuid"].(string)
+	b.sees(at+"&project="+project, "New service", "production")
+	b.must("POST", "/ui/onboarding/skip", body{})
+	b.sees("/", "first")
+}
+
+func TestHelpAndVerification(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	b.sees("/help", "Send feedback")
+	b.refused(422, "subject", "POST", "/ui/help", body{})
+	msg := body{"subject": "Feedback", "description": "Something went wrong."}
+	b.must("POST", "/ui/help", msg)
+	x.app.UpdateSettings(body{"smtp_enabled": true})
+	b.must("POST", "/ui/help", msg)
+	if x.mails[0]["to"] != "feedback@coollabs.io" {
+		t.Fatal("recipient")
+	}
+	x.app.DB.Exec("UPDATE users SET email_verified_at=NULL WHERE id=0")
+	b.sees("/verify", "Send verification email")
+	mail := make(chan string, 1)
+	x.web.Mail = func(to, event string, data map[string]string) error { mail <- data["url"]; return nil }
+	b.must("POST", "/ui/verify", nil)
+	select {
+	case link := <-mail:
+		u, _ := url.Parse(link)
+		b.redirects(u.RequestURI(), "/")
+		b.redirects("/verify", "/")
+	case <-time.After(time.Second):
+		t.Fatal("missing verification email")
+	}
+}
+
+func TestTeamMenu(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	b.sees("/", "New team")
+	b.must("POST", "/ui/team", body{"name": "Studio"})
+	b.sees("/team", "Studio", "Delete team")
+	req, _ := http.NewRequest("POST", x.url+"/api/v1/projects", strings.NewReader(`{"name":"wrong-team"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Requested-With", "Jangada")
+	req.Header.Set("X-Page-Team", "0")
+	res, err := b.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 409 || x.app.DB.Exists("projects", "name='wrong-team'") {
+		t.Fatal("stale page changed teams")
+	}
+	b.must("PATCH", "/ui/team", body{"name": "Workshop"})
+	b.sees("/select-team", "Workshop", "Root Team")
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	b.sees("/team", "Root Team")
+}
+
+func TestReminders(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	b.sees("/", "Safer database imports", "Support Coolify", "Set up notifications")
+	for _, k := range []string{"release", "sponsor", "notifications"} {
+		b.must("POST", "/ui/reminders/"+k, nil)
+	}
+	_, page := b.open("/")
+	for _, title := range []string{"Safer database imports", "Support Coolify", "Set up notifications"} {
+		if strings.Contains(page, title) {
+			t.Fatal(title)
+		}
+	}
+	if !x.app.DB.Exists("user_changelog_reads", "user_id=0 AND release_tag=?", releaseNotice) {
+		t.Fatal("not read")
+	}
 }

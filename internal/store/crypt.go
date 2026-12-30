@@ -75,3 +75,73 @@ func (c *Crypt) Decrypt(text string) (string, error) {
 	}
 	return string(data[:len(data)-pad]), nil
 }
+
+// Reencrypt visits raw columns, including soft-deleted records. A missing
+// previous key rolls the whole transaction back.
+func (d *DB) Reencrypt(previous string, dry bool) (int, error) {
+	var keys []*Crypt
+	for _, key := range strings.Split(previous, ",") {
+		if strings.TrimSpace(key) == "" {
+			continue
+		}
+		c, err := NewCrypt(strings.TrimSpace(key))
+		if err != nil {
+			return 0, err
+		}
+		keys = append(keys, c)
+	}
+	rotate := func(value string) (string, error) {
+		if _, err := d.crypt.Decrypt(value); err == nil {
+			return value, nil
+		}
+		for _, key := range keys {
+			if plain, err := key.Decrypt(value); err == nil {
+				return d.crypt.Encrypt(plain), nil
+			}
+		}
+		return "", errDecrypt
+	}
+	count := 0
+	err := d.Tx(func(tx *DB) error {
+		for _, table := range sortedKeys(d.tables) {
+			for _, col := range d.tables[table].Cols {
+				name := table + "." + col.Name
+				switch name {
+				case "oauth_settings.client_secret", "users.two_factor_secret", "users.two_factor_recovery_codes", "gitlab_apps.webhook_token":
+				default:
+					if col.Kind != Encrypted && col.Kind != EncryptedJSON {
+						continue
+					}
+				}
+				field := "\"" + col.Name + "\""
+				for _, r := range tx.Rows("SELECT rowid," + field + " FROM " + table + " WHERE " + field + " IS NOT NULL") {
+					value := String(r[1])
+					if value == "" || name == "gitlab_apps.webhook_token" && !strings.HasPrefix(value, "eyJpdiI6") {
+						continue
+					}
+					next, err := rotate(value)
+					if err == nil && name == "server_settings.sentinel_token" {
+						inner, _ := d.crypt.Decrypt(next)
+						var token string
+						token, err = rotate(inner)
+						if token != inner {
+							next = d.crypt.Encrypt(token)
+						}
+					}
+					if err != nil {
+						return errors.New("cannot decrypt " + name + " with APP_KEY or APP_PREVIOUS_KEYS")
+					}
+					if next == value {
+						continue
+					}
+					count++
+					if !dry {
+						tx.Exec("UPDATE "+table+" SET "+field+"=? WHERE rowid=?", next, r[0])
+					}
+				}
+			}
+		}
+		return nil
+	})
+	return count, err
+}

@@ -410,6 +410,9 @@ func (s *Server) answerPage(c *Ctx, path string) (int, any) {
 			return 401, msg("Your session has ended. Log in again.")
 		}
 	} else if rt.when == Ready {
+		if team := c.R.Header.Get("X-Page-Team"); team != "" && team != strconv.FormatInt(c.Team, 10) && c.R.Method != "GET" {
+			return 409, msg("You switched to another team after this page was opened. Nothing was created. Reload the page and try again.")
+		}
 		if why := c.Blocked(); why != "" {
 			return 403, msg(why)
 		}

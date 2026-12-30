@@ -50,6 +50,9 @@ func New(a *app.App, s *api.Server) *Server {
 	w.mux.HandleFunc("GET /logs", w.containerLog)
 	w.mux.HandleFunc("/canvas/api/", s.ServeCanvas)
 	w.accountPages()
+	w.page("/help", w.helpPage)
+	s.UI("POST /help", api.Ready, w.feedback)
+	s.UI("POST /reminders/{key}", api.Ready, dismissReminder)
 	w.picturePages()
 	w.teamPages()
 	w.tokenPages()
@@ -61,6 +64,7 @@ func New(a *app.App, s *api.Server) *Server {
 	w.page("/project/{project}/environment/{environment}/new", w.newResource)
 	w.terminalPages()
 	w.applicationPages()
+	w.servicePages()
 	w.commonPages()
 	w.variablePages()
 	w.databasePages()
@@ -146,10 +150,10 @@ func (s *Server) enter(c *api.Ctx) {
 	case c.Team < 0:
 		need("/select-team")
 	case at == "/user/confirm-password" || at == "/profile/passkeys/confirm":
-	case at == "/profile" || at == "/two-factor-required":
+	case at == "/profile" || at == "/two-factor-required" || at == "/select-team":
 	case c.NeedsTwoFactor():
 		need("/two-factor-required")
-	case at != "/onboarding" && at != "/team" && !strings.HasPrefix(at, "/invitations/") && s.DB.Exists("teams", "id = ? AND show_boarding = 1", c.Team):
+	case c.Actor.Admin(c.Team) && at != "/onboarding" && at != "/team" && !strings.HasPrefix(at, "/invitations/") && s.DB.Exists("teams", "id = ? AND show_boarding = 1", c.Team):
 		need("/onboarding")
 	}
 }
@@ -157,6 +161,7 @@ func (s *Server) enter(c *api.Ctx) {
 func signedIn(c *api.Ctx) bool { return c.Session != nil && c.Session.User >= 0 }
 
 type frame struct {
+	TeamID                              int64
 	Page                                *Page
 	Instance, Theme, TeamName, UserName string
 	Appearance                          map[string]string
@@ -165,10 +170,11 @@ type frame struct {
 	Teams                               []Button
 	Nav                                 []Link
 	Notice, NewTeam                     any
+	CanDeleteTeam                       bool
 }
 
 func (s *Server) write(c *api.Ctx, status int, p *Page) {
-	f := frame{Page: p, Instance: "Jangada"}
+	f := frame{Page: p, Instance: "Jangada", TeamID: c.Team}
 	if n := s.Settings().Str("instance_name"); n != "" {
 		f.Instance = n
 	}
@@ -242,12 +248,13 @@ var (
 		{"Team", "/team", everyone, nil},
 		{"Notifications", "/notifications", whole, nil},
 		{"Keys and tokens", "/security/api-tokens", everyone, []string{"/security/"}},
-		{"Settings", "/settings", root, nil},
+		{"Settings", "/settings", root, nil}, {"Help", "/help", everyone, nil},
 	}
 )
 
 func (s *Server) navigation(c *api.Ctx, f *frame) {
 	at := c.R.URL.Path
+	f.CanDeleteTeam = c.Team > 0 && c.Actor.Role(c.Team) == "owner"
 	for _, n := range menu {
 		if !n.show(c) {
 			continue

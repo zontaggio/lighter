@@ -14,6 +14,7 @@ import (
 )
 
 var preferences = []Field{
+	{Name: "console", Label: "Console theme", Options: []Option{{Value: "default", Label: "Default"}, {Value: "light", Label: "Light"}, {Value: "nord", Label: "Nord"}, {Value: "dracula", Label: "Dracula"}}},
 	{Name: "theme", Label: "Color theme", Options: []Option{{Value: "system", Label: "System"}, {Value: "light", Label: "Light"}, {Value: "dark", Label: "Dark"}, {Value: "custom", Label: "Custom"}}},
 	{Name: "scale", Label: "UI scale", Options: []Option{{Value: "100", Label: "100%"}, {Value: "90", Label: "90%"}, {Value: "80", Label: "80%"}}},
 	{Name: "width", Label: "Page width", Options: []Option{{Value: "centered", Label: "Centered"}, {Value: "full", Label: "Full width"}}},

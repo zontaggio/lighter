@@ -1,0 +1,121 @@
+package web
+
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+
+	"jangada/internal/apptest"
+	"jangada/internal/remote"
+)
+
+func TestServicePages(t *testing.T) {
+	x := start(t)
+	url := x.resources()["service"]
+	b := x.root()
+	db := x.app.DB
+	r := db.One("services", "name='blog'")
+	path := "/v1/services/" + r.UUID()
+	b.sees(strings.Split(url, "/service/")[0]+"/new", "One-click Services", "Docker Compose Empty")
+	b.sees(url+"/compose", "Docker Compose", "nginx")
+	b.refused(422, "services section", "POST", "/ui/compose/check", body{"docker_compose_raw": "name: blog"})
+	raw := "services:\n  site:\n    image: nginx\n    expose: [8080]\n  data:\n    image: redis:7\n"
+	b.must("POST", "/ui/compose/check", body{"docker_compose_raw": raw})
+	b.must("PATCH", path, body{"docker_compose_raw": base64.StdEncoding.EncodeToString([]byte(raw)), "connect_to_docker_network": true})
+	b.sees(url, "Containers", "nginx", "redis:7")
+	b.sees(url+"/domains", "Required port: 8080", "Generate Domain for site")
+	site := db.One("service_applications", "service_id=? AND name='site'", r.ID())
+	data := db.One("service_databases", "service_id=?", r.ID())
+	b.sees(url+"/container/"+site.UUID(), "Restart site", "nginx")
+	b.sees(url+"/container/"+data.UUID(), "Restart data", "public_port")
+	b.must("PATCH", path+"/databases/"+data.UUID(), body{"public_port": 23456})
+	b.sees(url+"/container/"+data.UUID(), "23456")
+	edit := path + "/applications/" + site.UUID()
+	b.refused(422, "Required port", "PATCH", edit, body{"url": "https://blog.example.org"})
+	b.refused(409, "conflicts", "PATCH", edit, body{"url": "http://web.example.com:8080"})
+	b.must("PATCH", edit, body{"url": "https://blog.example.org:8080", "human_name": "Reader"})
+	b.sees(url+"/domains", "blog.example.org")
+	b.sees(url+"/container/"+site.UUID(), "Reader")
+	action := "/ui/services/" + r.UUID() + "/container/"
+	b.must("POST", action+site.UUID()+"/convert", nil)
+	moved := db.One("service_databases", "service_id=? AND name='site'", r.ID())
+	b.sees(url+"/container/"+moved.UUID(), "Convert to application")
+	b.must("POST", action+moved.UUID()+"/convert", nil)
+	site = db.One("service_applications", "service_id=? AND name='site'", r.ID())
+	b.sees(url+"/container/"+site.UUID(), "Reader", "Delete container")
+	b.refused(423, "Confirm your password", "DELETE", action+data.UUID(), nil)
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	b.must("DELETE", action+data.UUID(), nil)
+	if db.Find("service_databases", data.ID()) != nil {
+		t.Fatal("database remains")
+	}
+	other := x.login(x.user("outsider@example.org").Str("email"), rootPassword)
+	if status, _ := other.open(url + "/container/" + site.UUID()); status != 404 {
+		t.Fatal(status)
+	}
+}
+
+func TestServiceCreation(t *testing.T) {
+	x := start(t)
+	env := strings.Split(x.resources()["service"], "/service/")[0]
+	b := x.root()
+	db := x.app.DB
+	project := db.One("projects", "name='sea'")
+	e := db.One("environments", "project_id=?", project.ID())
+	db.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	b.sees(env, "New resource")
+	b.sees(env+"/new?type=compose", "Docker Compose")
+	b.sees(env+"/new?type=service&template=grafana", "Grafana")
+	fields := body{"server_uuid": db.Find("servers", 0).UUID(), "project_uuid": project.UUID(), "environment_uuid": e.UUID(), "type": "grafana"}
+	id := b.must("POST", "/v1/services", fields)["uuid"].(string)
+	url := env + "/service/" + id
+	b.sees(url, "Admin Password")
+	b.must("PATCH", "/ui/services/"+id+"/fields", body{"group": "Grafana", "SERVICE_PASSWORD_GRAFANA": "savedsecret", "OTHER_KEY": "forged"})
+	if !db.Exists("environment_variables", "key='SERVICE_PASSWORD_GRAFANA'") || db.Exists("environment_variables", "key='OTHER_KEY'") {
+		t.Fatal("extra fields")
+	}
+	delete(fields, "type")
+	fields["docker_compose_raw"] = base64.StdEncoding.EncodeToString([]byte("services:\n  web:\n    image: nginx\n"))
+	id = b.must("POST", "/v1/services", fields)["uuid"].(string)
+	r := db.ByUUID("services", id)
+	p := db.One("service_applications", "service_id=?", r.ID())
+	url = env + "/service/" + id
+	at := url + "/container/" + p.UUID()
+	path := "/v1/services/" + id
+	b.sees(at, "Persistent Storage", "Restart web")
+	b.sees(url+"/storages", "Add File")
+	b.must("POST", path+"/storages", body{"resource_uuid": p.UUID(), "type": "file", "mount_path": "/config.txt", "content": "hello"})
+	b.sees(at, "/config.txt", "hello")
+	file := db.One("local_file_volumes", "mount_path='/config.txt'")
+	b.must("PATCH", path+"/storages", body{"uuid": file.UUID(), "type": "file", "content": "updated"})
+	b.sees(at, "updated")
+	db.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	b.must("POST", path+"/applications/"+p.UUID()+"/restart", body{"latest": true})
+	b.must("POST", path+"/start", body{})
+	b.sees(url+"/danger", "Permanently delete all volumes")
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	b.must("DELETE", path, body{"delete_volumes": false})
+	if db.ByUUID("services", id) != nil {
+		t.Fatal("service remains")
+	}
+}
+
+func TestServiceAnalytics(t *testing.T) {
+	x := start(t)
+	page := x.resources()["service"] + "/analytics"
+	b := x.root()
+	b.sees(page, "disabled")
+	d := x.app.DB
+	d.Exec("UPDATE server_settings SET is_traffic_analytics_enabled=1, traffic_ip_mode='off'")
+	id := d.One("services", "name='blog'").UUID()
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if !strings.Contains(cmd, "/resource/"+id+"/traffic/dashboard?") || !strings.Contains(cmd, "range=7d") {
+			t.Error("wrong service or range")
+		}
+		return remote.Result{Stdout: `{"overview":{"requests":20,"status":{"s4xx":1,"s5xx":2}},"paths":[{"path":"/blog"}],"series":[{"bucket":1700000000,"requests":20}],"breakdowns":{"ip":[{"value":"private-address"}],"country":[{"value":"Brazil"}]}}`}
+	}}
+	status, html := b.open(page + "?range=7d")
+	if status != 200 || !strings.Contains(html, "15.00%") || !strings.Contains(html, "Brazil") || !strings.Contains(html, "/blog") || strings.Contains(html, "private-address") {
+		t.Fatal("traffic summary or privacy filter", status)
+	}
+}

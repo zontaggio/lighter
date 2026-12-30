@@ -1,6 +1,10 @@
 package web
 
 import (
+	"context"
+	"io"
+	"net"
+	"net/http"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -11,12 +15,14 @@ import (
 
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/dns"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
 
 func (s *Server) settingsPages() {
 	s.page("/settings", s.settingsPage)
+	s.api.UI("POST /settings/detect", api.Ready, s.detectAddresses)
 	s.page("/settings/advanced", s.advancedPage)
 	s.api.UI("PATCH /settings", api.Ready, s.saveSettings)
 	s.api.UI("PATCH /settings/advanced", api.Ready, s.saveAdvanced)
@@ -39,9 +45,9 @@ func (s *Server) settingsTabs(c *api.Ctx, p *Page) *Page {
 
 func (s *Server) settingsPage(c *api.Ctx) *Page {
 	r := s.Settings()
-	return s.settingsTabs(c, &Page{Body: []any{Form{Action: "PATCH /ui/settings", Submit: "Save changes", Done: "Instance settings updated successfully!", Fields: []any{
+	return s.settingsTabs(c, &Page{Actions: []any{Button{Label: "Detect public IPs", Action: "POST /ui/settings/detect"}}, Body: []any{Form{Action: "PATCH /ui/settings", Submit: "Save changes", Done: "Instance settings updated successfully!", Fields: []any{
 		Field{Name: "fqdn", Label: "URL", Value: r.Str("fqdn"), Placeholder: "https://jangada.example.com", Help: "Where people open this interface. The proxy of this server gets a certificate for an https address."},
-		Field{Name: "is_dashboard_force_https_enabled", Label: "Redirect HTTP to HTTPS", Type: "check", Value: r.Bool("is_dashboard_force_https_enabled")},
+		Field{Name: "force_domain_override", Type: "check", Label: "Allow conflicting domains"}, Field{Name: "is_dashboard_force_https_enabled", Label: "Redirect HTTP to HTTPS", Type: "check", Value: r.Bool("is_dashboard_force_https_enabled")},
 		Field{Name: "instance_name", Label: "Name", Value: r.Str("instance_name"), Placeholder: "Jangada"},
 		Field{Name: "instance_timezone", Label: "Time zone", Value: r.Str("instance_timezone"), Required: true, Placeholder: "UTC", Help: "Schedules run in this zone, such as America/Sao_Paulo."},
 		Field{Name: "public_ipv4", Label: "Public IPv4", Value: r.Str("public_ipv4")},
@@ -74,7 +80,9 @@ func (s *Server) saveSettings(c *api.Ctx) (int, any) {
 	port := []any{"required", "integer", "min:1025", "max:65535"}
 	all := valid.Rules{"fqdn": {"nullable", "string", "max:255", "url"}, "is_dashboard_force_https_enabled": {"boolean"}, "public_port_min": port, "public_port_max": port,
 		"instance_name": {"nullable", "string", "max:255"}, "public_ipv4": {"nullable", "ipv4"}, "public_ipv6": {"nullable", "ipv6"}, "instance_timezone": {"required", "string", valid.Func(timezone)}}
+	all["force_domain_override"] = []any{"boolean"}
 	changes := checkSent(c, all)
+	delete(changes, "force_domain_override")
 	first, last := s.Settings().Int("public_port_min"), s.Settings().Int("public_port_max")
 	if c.Has("public_port_min") {
 		first = store.ToInt(c.In["public_port_min"])
@@ -85,8 +93,25 @@ func (s *Server) saveSettings(c *api.Ctx) (int, any) {
 	if first > last {
 		panic(app.Invalid("public_port_min", "The minimum port must be lower than the maximum port."))
 	}
+	result := body{}
+	if c.Filled("fqdn") && c.Str("fqdn") != s.Settings().Str("fqdn") {
+		if !c.Bool("force_domain_override", false) {
+			api.CheckResourceDomains(c, s.DB, "", []string{c.Str("fqdn")})
+		}
+		expected := s.Settings().Str("public_ipv4")
+		if c.Filled("public_ipv4") {
+			expected = c.Str("public_ipv4")
+		}
+		if expected == "" {
+			expected = s.Settings().Str("public_ipv6")
+		}
+		check := dns.CheckDomainDNS(c.R.Context(), s.App, map[string]string{"instance": c.Str("fqdn")}, s.DB.Find("servers", 0), expected, false, 5*time.Second)["instance"].(map[string]any)
+		if check["status"] == "failed" {
+			result["toast"] = "Validating DNS failed. " + store.String(check["message"])
+		}
+	}
 	s.saveInstance(c, "general", changes)
-	return 200, body{}
+	return 200, result
 }
 
 func timezone(v any) []string {
@@ -124,7 +149,13 @@ func (s *Server) advancedPage(c *api.Ctx) *Page {
 	if r.Str("avatar_storage_type") == "s3" {
 		avatars = "s3:" + r.Str("avatar_s3_storage_id")
 	}
+	downloads := "local"
+	if !r.Null("file_download_s3_storage_id") {
+		downloads = "s3:" + r.Str("file_download_s3_storage_id")
+	}
 	return s.settingsTabs(c, &Page{Body: []any{
+		auto("Interface", flag("is_sponsorship_popup_enabled", "Sponsorship popup", ""), flag("do_not_track", "Do not track", "")),
+		text("Server validation", Field{Name: "server_validation_rate_limit_seconds", Label: "Time window in seconds", Type: "number", Value: r.Int("server_validation_rate_limit_seconds")}, Field{Name: "server_validation_max_failures_per_ip", Label: "Maximum failures per IP", Type: "number", Value: r.Int("server_validation_max_failures_per_ip")}, Field{Name: "server_validation_max_failures_per_team", Label: "Maximum failures per team", Type: "number", Value: r.Int("server_validation_max_failures_per_team")}),
 		auto("Accounts",
 			choice("is_registration_enabled", "Registration", r.Bool("is_registration_enabled"), "Anyone can register", "Registration disabled", ""),
 			flag("disable_registration_when_oauth_enabled", "Only register through a sign-in provider", "No password registration while a provider is enabled."),
@@ -136,7 +167,7 @@ func (s *Server) advancedPage(c *api.Ctx) *Page {
 		text("DNS servers", Field{Name: "custom_dns_servers", Label: "DNS servers for the check", Value: r.Str("custom_dns_servers"), Placeholder: "1.1.1.1,8.8.8.8"}),
 		auto("Webhooks and notifications", flag("webhook_allow_localhost", "Webhooks to this machine", "Notifications can call localhost. Every team can then reach services that only listen there.")),
 		text("Internal hosts", Field{Name: "webhook_allowed_internal_hosts", Label: "Internal hosts that notifications can call", Value: strings.Join(hosts, ","), Placeholder: "10.0.0.0/8,alerts.internal"}),
-		auto("Files", Field{Name: "avatar_storage", Label: "Pictures", Type: "select", Value: avatars, Options: storages}),
+		auto("Files", Field{Name: "avatar_storage", Label: "Pictures", Type: "select", Value: avatars, Options: storages}, Field{Name: "downloads", Label: "File downloads", Type: "select", Value: downloads, Options: storages}),
 		text("Image CDN", Field{Name: "image_cdn_url", Label: "URL of the CDN for pictures", Value: r.Str("image_cdn_url")}),
 	}})
 }
@@ -195,7 +226,11 @@ func withoutCovered(list []string) []string {
 func (s *Server) saveAdvanced(c *api.Ctx) (int, any) {
 	needInstanceAdmin(c)
 	rules := valid.Rules{"custom_dns_servers": {"nullable", "string"}, "allowed_ips": {"nullable", "string"}, "webhook_allowed_internal_hosts": {"nullable", "string"}, "image_cdn_url": {"nullable", "url", "max:255"}, "avatar_storage": {"string"}}
-	for _, k := range []string{"is_registration_enabled", "disable_registration_when_oauth_enabled", "do_not_track", "is_dns_validation_enabled", "is_api_enabled", "disable_two_step_confirmation", "is_passkey_enabled", "is_mcp_server_enabled", "webhook_allow_localhost"} {
+	rules["downloads"] = []any{"string"}
+	rules["server_validation_rate_limit_seconds"] = []any{"required", "integer", "min:60", "max:86400"}
+	rules["server_validation_max_failures_per_ip"] = []any{"required", "integer", "min:1", "max:1000"}
+	rules["server_validation_max_failures_per_team"] = []any{"required", "integer", "min:1", "max:10000"}
+	for _, k := range []string{"is_sponsorship_popup_enabled", "is_registration_enabled", "disable_registration_when_oauth_enabled", "do_not_track", "is_dns_validation_enabled", "is_api_enabled", "disable_two_step_confirmation", "is_passkey_enabled", "is_mcp_server_enabled", "webhook_allow_localhost"} {
 		if v := c.Str(k); v == "true" || v == "false" { // from a list
 			c.In[k] = v == "true"
 		}
@@ -230,6 +265,16 @@ func (s *Server) saveAdvanced(c *api.Ctx) (int, any) {
 			if text != "" {
 				changes[field] = strings.TrimRight(text, "/")
 			}
+		case "downloads":
+			delete(changes, field)
+			changes["file_download_s3_storage_id"] = nil
+			if text != "local" {
+				id, ok := strings.CutPrefix(text, "s3:")
+				if !ok || !s.DB.Exists("s3_storages", "id=? AND team_id=0 AND is_usable=1", id) {
+					c.Fail(400, "The selected storage is not available.")
+				}
+				changes["file_download_s3_storage_id"] = store.ToInt(id)
+			}
 		case "avatar_storage":
 			delete(changes, field)
 			changes["avatar_storage_type"], changes["avatar_s3_storage_id"] = "local", nil
@@ -256,4 +301,54 @@ func checkSent(c *api.Ctx, all valid.Rules) body {
 	}
 	c.Check(fields, rules)
 	return c.Only(fields...)
+}
+
+// Use separate connections so the two requests cannot reuse the same IP family.
+func (s *Server) detectAddresses(c *api.Ctx) (int, any) {
+	needInstanceAdmin(c)
+	results := make(chan netip.Addr, 2)
+	for _, network := range []string{"tcp4", "tcp6"} {
+		go func() {
+			var ip netip.Addr
+			defer func() { results <- ip }()
+			client := *s.HTTP
+			client.Timeout = 10 * time.Second
+			if client.Transport == nil {
+				client.Transport = &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+					return new(net.Dialer).DialContext(ctx, network, addr)
+				}}
+			}
+			req, _ := http.NewRequestWithContext(c.R.Context(), "GET", "https://ifconfig.io", nil)
+			res, err := client.Do(req)
+			if err != nil {
+				return
+			}
+			defer res.Body.Close()
+			if res.StatusCode == 200 {
+				b, _ := io.ReadAll(io.LimitReader(res.Body, 128))
+				ip, _ = netip.ParseAddr(strings.TrimSpace(string(b)))
+			}
+		}()
+	}
+	changes := body{}
+	var found []string
+	for range 2 {
+		ip := <-results
+		if !ip.IsValid() {
+			continue
+		}
+		field := "public_ipv4"
+		if ip.Is6() {
+			field = "public_ipv6"
+		}
+		if changes[field] == nil {
+			changes[field] = ip.String()
+			found = append(found, ip.String())
+		}
+	}
+	if len(found) == 0 {
+		c.Fail(422, "Could not detect a public IP address.")
+	}
+	s.saveInstance(c, "general", changes)
+	return 200, body{"toast": "Detected " + strings.Join(found, " and ") + "."}
 }

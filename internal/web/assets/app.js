@@ -43,7 +43,7 @@ async function send(method, url, body) {
   try {
     res = await fetch(url, {
       method,
-      headers: { 'X-Requested-With': 'Jangada', Accept: 'application/json', ...(body instanceof FormData || body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { 'X-Requested-With': 'Jangada', 'X-Page-Team': document.documentElement.dataset.team, Accept: 'application/json', ...(body instanceof FormData || body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
     })
   } catch {
@@ -292,6 +292,18 @@ document.addEventListener('input', e => {
   const form = e.target.form
   if (form?.dataset.action && !form.closest('dialog')) dirty = true
   if (e.target.dataset.submits && e.target.value.length >= e.target.dataset.submits) submit(form)
+  const field = e.target
+  if (field.dataset.check) {
+    clearTimeout(field.timer)
+    const value = field.value
+    field.timer = setTimeout(async () => {
+      const res = await send('POST', field.dataset.check, { [field.name]: value })
+      if (value !== field.value) return
+      const note = field.nextElementSibling?.matches('output') ? field.nextElementSibling : el('output')
+      note.textContent = res.data.message
+      field.after(note)
+    }, 350)
+  }
   if ('filter' in e.target.dataset) filter(e.target)
   if ('search' in e.target.dataset) search(e.target)
 })
@@ -363,7 +375,9 @@ let searching
 function search(field) {
   clearTimeout(searching)
   searching = setTimeout(async () => {
-    const res = await send('GET', '/api/ui/search?q=' + encodeURIComponent(field.value))
+    const value = field.value
+    const res = await send('GET', '/api/ui/search?q=' + encodeURIComponent(value))
+    if (value !== field.value) return
     $('.results', field.parentElement).replaceChildren(...(res.data.items || []).map(i =>
       el('li', {}, el('a', { href: i.url }, el('strong', { textContent: i.name }), el('small', { textContent: ' ' + i.note })))))
   }, 120)
@@ -395,7 +409,7 @@ document.addEventListener('click', e => {
   if (t.matches('[role=option]')) return choose(t)
   if (t.closest('.menu')) shut()
   if ('close' in d) t.closest('dialog').close()
-  if ('nav' in d) document.body.classList.toggle('nav-open')
+  if ('nav' in d && document.body.classList.toggle('nav-open')) $('body > nav a')?.focus()
   if ('fold' in d) {
     const box = t.nextElementSibling
     box.hidden = !box.hidden
@@ -425,8 +439,25 @@ document.addEventListener('click', e => {
   else if (d.action && t.type === 'button') act(t)
 })
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') shut()
-  if (e.key === '/' && !e.target.matches('input,textarea,[contenteditable]')) { e.preventDefault(); $('[data-opens=search]')?.click() }
+  if (e.key === 'Escape') {
+    shut()
+    if (document.body.classList.contains('nav-open')) {
+      document.body.classList.remove('nav-open')
+      $('[data-nav]')?.focus()
+    }
+  }
+  const panel = e.target.closest?.('dialog')
+  if (panel && $('[data-search]', panel)) {
+    const links = $$('.results a', panel)
+    const at = links.indexOf(e.target)
+    if (links.length && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
+      e.preventDefault()
+      links[at < 0 && e.key === 'ArrowUp' ? links.length - 1 : (at + (e.key === 'ArrowDown' ? 1 : -1) + links.length) % links.length].focus()
+    }
+    if (e.key === 'Enter' && at < 0) links[0]?.click()
+    return
+  }
+  if ((e.key === '/' || (e.ctrlKey || e.metaKey) && e.key === 'k') && !e.target.matches('input,textarea,[contenteditable]')) { e.preventDefault(); $('[data-opens=search]')?.click() }
   const list = e.target.closest?.('[role=listbox], [role=menu]') || e.target.matches?.('[aria-expanded=true]') && e.target.nextElementSibling
   if (!list) return
   const items = $$('[role=option], [role=menuitem]', list)

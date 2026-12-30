@@ -1,0 +1,266 @@
+package web
+
+import (
+	"net/url"
+	"strings"
+
+	"jangada/internal/api"
+	"jangada/internal/app"
+	"jangada/internal/compose"
+	"jangada/internal/database"
+	"jangada/internal/doc"
+	"jangada/internal/resource"
+	"jangada/internal/service"
+	"jangada/internal/store"
+	"jangada/internal/valid"
+)
+
+func (s *Server) servicePages() {
+	s.tab("service", config, "General", "", nil, s.serviceGeneral)
+	s.tab("service", config, "Compose", "compose", func(x *place) bool { return x.can("viewSensitive") }, func(x *place) []any {
+		return []any{Form{Action: "PATCH " + x.API, Fields: []any{composeField(x.Row.Str("docker_compose_raw"), !x.can("update"))}, Submit: "Save Compose", Then: x.URL}}
+	})
+	s.tab("service", config, "Domains", "domains", nil, s.serviceDomains)
+	s.tab("service", config, "", "container/{part}", nil, s.serviceContainer)
+	s.tab("service", "", "Analytics", "analytics", nil, serviceAnalytics)
+	s.api.UI("POST /services/{uuid}/container/{part}/convert", api.Ready, changePart)
+	s.api.UI("DELETE /services/{uuid}/container/{part}", api.Ready, changePart)
+	s.api.UI("PATCH /services/{uuid}/fields", api.Ready, saveServiceFields)
+	s.api.UI("POST /compose/check", api.Ready, func(c *api.Ctx) (int, any) {
+		m, err := doc.ParseMap(c.Str("docker_compose_raw"))
+		if err != nil {
+			c.Fail(422, "Invalid YAML format: "+err.Error())
+		}
+		items := m.Map("services")
+		if items.Len() == 0 {
+			c.Fail(422, "Docker Compose file must contain a services section.")
+		}
+		for _, k := range items.Keys() {
+			if items.Map(k) == nil {
+				c.Fail(422, "Invalid service: "+k)
+			}
+		}
+		return 200, body{"message": "Services: " + strings.Join(items.Keys(), ", ")}
+	})
+}
+
+func composeField(value string, locked bool) Field {
+	return Field{Name: "docker_compose_raw", Label: "Docker Compose", Type: "code", Value: value, ReadOnly: locked, Required: true, Base64: true, Check: "/api/ui/compose/check"}
+}
+
+func (s *Server) serviceGeneral(x *place) []any {
+	r := x.Row
+	fields := []any{Field{Name: "name", Label: "Name", Value: r.Str("name"), Required: true}, Field{Name: "description", Label: "Description", Value: r.Str("description")}}
+	for _, k := range strings.Fields("connect_to_docker_network is_container_label_escape_enabled redact_all_env_values_in_logs include_coolify_default_variables") {
+		fields = append(fields, Field{Name: k, Label: app.Headline(k), Type: "check", Value: r.Bool(k)})
+	}
+	var out []any
+	if x.can("update") {
+		out = append(out, Form{Action: "PATCH " + x.API, Fields: fields, Submit: "Save changes"})
+	}
+	if x.can("viewSensitive") {
+		groups := service.ExtraFields(s.DB, r)
+		for _, title := range groups.Keys() {
+			g := groups.Map(title)
+			f := Form{Title: title, Action: "PATCH /ui" + x.API + "/fields", Submit: "Save", Extra: body{"group": title}}
+			if !x.can("manageEnvironment") || !x.can("update") {
+				f.Submit = ""
+			}
+			for _, label := range g.Keys() {
+				v := g.Map(label)
+				a := Field{Label: label, Name: v.Str("key"), Value: v.Get("value"), Disabled: f.Submit == "" || v.Get("readonly") == true || v.Get("isLocked") == true}
+				if v.Get("isPassword") == true {
+					a.Type = "password"
+				}
+				f.Fields = append(f.Fields, a)
+			}
+			out = append(out, f)
+		}
+	}
+	table := Table{Head: []string{"Container", "Image", "Status", "Ports"}}
+	for _, p := range service.Parts(s.DB, r) {
+		table.Rows = append(table.Rows, Row{Cells: []any{Link{Label: p.Str("name"), URL: x.URL + "/container/" + p.UUID()}, Text(p.Str("image")), statusBadge(p.Str("status")), Text(p.Str("ports"))}})
+	}
+	return append(out, Section{Title: "Containers", Body: []any{table}})
+}
+
+func saveServiceFields(c *api.Ctx) (int, any) {
+	r := c.Service(c.Param("uuid"))
+	c.Authorize("update", r)
+	c.Authorize("manageEnvironment", r)
+	g := service.ExtraFields(c.DB, r).Map(c.Str("group"))
+	if g == nil {
+		c.Fail(404, "Unknown group.")
+	}
+	changes := doc.New()
+	for _, label := range g.Keys() {
+		v := g.Map(label)
+		key := v.Str("key")
+		if key == "" || !c.Has(key) || v.Get("readonly") == true || v.Get("isLocked") == true {
+			continue
+		}
+		if strings.Contains(v.Str("rules"), "required") && !c.Filled(key) {
+			panic(app.Invalid(key, label+" is required."))
+		}
+		changes.Set(label, v.Set("value", c.Str(key)))
+	}
+	if err := service.SaveExtraFields(c.DB, r, changes); err != nil {
+		c.Fail(422, err.Error())
+	}
+	return 200, body{}
+}
+
+func partPath(x *place, p *store.Row) string {
+	return x.API + "/" + strings.TrimPrefix(p.T.Name, "service_") + "/" + p.UUID()
+}
+
+func (s *Server) serviceDomains(x *place) []any {
+	var out []any
+	m, _ := doc.ParseMap(x.Row.Str("docker_compose_raw"))
+	for _, p := range s.DB.All("service_applications", "service_id=?", x.Row.ID()) {
+		if !x.can("update") {
+			out = append(out, Section{Title: p.Str("name"), Note: Text(p.Str("fqdn"))})
+			continue
+		}
+		port := compose.ServicePort(m.Map("services").Map(p.Str("name")), x.Row.Str("service_type"))
+		help := "Separate URLs with commas."
+		if port != "" {
+			help += " Required port: " + port
+		}
+		var domains []Option
+		for _, d := range valid.DomainList(p.Str("fqdn")) {
+			domains = append(domains, Option{Label: d, Value: d})
+		}
+		out = append(out, Form{Title: p.Str("name"), Action: "PATCH " + partPath(x, p), Submit: "Save domains", Fields: []any{
+			Field{Name: "url", Label: "Domains", Help: help, Value: p.Str("fqdn")},
+			Field{Name: "force_domain_override", Label: "Allow conflicting domains", Type: "check"}, Field{Name: "override_port", Label: "Allow a different port", Type: "check"}, Field{Name: "redirect", Label: "Redirect", Type: "select", Value: p.Str("redirect"), Options: []Option{{Label: "Both", Value: "both"}, {Label: "www", Value: "www"}, {Label: "Non-www", Value: "non-www"}}},
+			Field{Name: "noindex_domains", Label: "Prevent indexing", Type: "many", Options: domains, Value: p.List("noindex_domains")},
+		}})
+		if domain := generated(x, ""); domain != "" {
+			u := valid.SplitURL(domain)
+			if port != "" {
+				u.Port = port
+			}
+			value := strings.TrimLeft(p.Str("fqdn")+","+u.String(), ",")
+			out = append(out, Button{Label: "Generate Domain for " + p.Str("name"), Action: "PATCH " + partPath(x, p), Body: body{"url": value}})
+		}
+	}
+	if len(out) == 0 {
+		return []any{Text("No applications in this service.")}
+	}
+	return out
+}
+
+func (s *Server) serviceContainer(x *place) []any {
+	for _, p := range service.Parts(s.DB, x.Row) {
+		if p.UUID() != x.Param("part") {
+			continue
+		}
+		path := partPath(x, p)
+		keys := "human_name description image exclude_from_status is_log_drain_enabled "
+		if p.T.Name == "service_databases" {
+			keys += "is_public public_port public_port_timeout"
+		} else {
+			keys += "is_force_https_enabled is_permanent_redirect_enabled is_gzip_enabled is_stripprefix_enabled traefik_certificate_resolver max_restart_count"
+		}
+		f := Form{Title: p.Str("name"), Action: "PATCH " + path, Submit: "Save changes"}
+		for _, k := range strings.Fields(keys) {
+			v := Field{Name: k, Label: app.Headline(k), Value: p.Get(k), Disabled: !x.can("update")}
+			if strings.HasPrefix(k, "is_") || k == "exclude_from_status" {
+				v.Type = "check"
+				v.Value = p.Bool(k)
+			}
+			if strings.HasPrefix(k, "public_port") || k == "max_restart_count" {
+				v.Type = "number"
+			}
+			f.Fields = append(f.Fields, v)
+		}
+		if !x.can("update") {
+			f.Submit = ""
+		}
+		out := []any{statusBadge(p.Str("status")), f}
+		if x.can("deploy") {
+			out = append(out, Button{Label: "Restart " + p.Str("name"), Action: "POST " + path + "/restart"}, Button{Label: "Pull latest and restart", Action: "POST " + path + "/restart", Body: body{"latest": true}})
+		}
+		action := "/ui" + x.API + "/container/" + p.UUID()
+		if x.can("update") {
+			label := "Convert to database"
+			if p.T.Name == "service_databases" {
+				label = "Convert to application"
+			}
+			out = append(out, Button{Label: label, Action: "POST " + action + "/convert", Then: x.URL, Confirm: &Confirm{Title: label + "?", Text: "Settings specific to the previous type are removed.", Button: "Convert"}})
+		}
+		if x.can("delete") {
+			out = append(out, Button{Label: "Delete container", Kind: "danger", Action: "DELETE " + action, Then: x.URL, Confirm: &Confirm{Title: "Delete container?", Text: "The service may recreate it on the next deployment if it remains in the Compose file.", Password: true, Button: "Delete"}})
+		}
+		if !x.can("viewSensitive") {
+			return out
+		}
+		out = append(out, Button{Label: "Container logs", URL: x.URL + "/logs?container=" + url.QueryEscape(p.Str("name")+"-"+x.Row.UUID())})
+		out = append(out, Button{Label: "Persistent Storage", URL: x.URL + "/storages"})
+		for _, v := range s.DB.All(resource.Files, resource.Scope, app.Class(p.T.Name), p.ID()) {
+			out = append(out, mountPanel(x, p, v))
+		}
+		for _, v := range s.DB.All(resource.Volumes, resource.Scope, app.Class(p.T.Name), p.ID()) {
+			out = append(out, Text("Persistent volume "+v.Str("name")+" at "+v.Str("mount_path")+". Removing the volume deletes its data."))
+		}
+		return out
+	}
+	x.Fail(404, "Container not found.")
+	return nil
+}
+
+func changePart(c *api.Ctx) (int, any) {
+	r := c.Service(c.Param("uuid"))
+	for _, p := range service.Parts(c.DB, r) {
+		if p.UUID() != c.Param("part") {
+			continue
+		}
+		kind := strings.TrimSuffix(strings.TrimPrefix(p.T.Name, "service_"), "s")
+		info := body{"team_id": c.Team, "service_uuid": r.UUID(), "uuid": p.UUID()}
+		if c.R.Method == "DELETE" {
+			c.Authorize("delete", p)
+			c.NeedPassword()
+			err := service.CleanupRemote(c.R.Context(), c.App, r, p, false, false, false)
+			info["container_removed"] = err == nil
+			c.DB.Delete(p)
+			c.Audit("ui.service_"+kind+".deleted", info)
+			text := app.Headline(kind) + " deleted."
+			if err != nil {
+				text = app.Headline(kind) + " deleted from Coolify. The server does not respond, so its container is removed when the service starts again."
+			}
+			return 200, body{"toast": text}
+		}
+		c.Authorize("update", p)
+		next := "database"
+		if kind == "database" {
+			next = "application"
+		}
+		table := "service_" + next + "s"
+		if c.DB.Exists(table, "service_id=? AND name=?", r.ID(), p.Str("name")) {
+			c.Fail(422, "A "+next+" with this name already exists.")
+		}
+		if kind == "database" && p.Bool("is_public") {
+			if err := database.StopProxy(c.R.Context(), c.App, p); err != nil {
+				c.Fail(422, err.Error())
+			}
+		}
+		err := c.DB.Tx(func(d *store.DB) error {
+			values := body{"is_migrated": true}
+			for _, k := range strings.Fields("name human_name description exclude_from_status is_log_drain_enabled image service_id") {
+				values[k] = p.Get(k)
+			}
+			fresh := d.Create(table, values)
+			d.Delete(p)
+			info["service_"+next+"_uuid"] = fresh.UUID()
+			return nil
+		})
+		if err != nil {
+			panic(err)
+		}
+		c.Audit("ui.service_"+kind+".converted_to_"+next, info)
+		return 200, body{}
+	}
+	c.Fail(404, "Container not found.")
+	return 404, nil
+}

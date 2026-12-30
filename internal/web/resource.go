@@ -104,6 +104,7 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 			page.Side = append(page.Side, link)
 		}
 	}
+	page.Actions = []any{starButton(x)}
 	if kind == "server" {
 		page.Crumbs = []Link{{Label: "Servers", URL: "/servers"}, {Label: page.Heading, URL: x.URL}}
 		page.Note = serverBadge(s.DB, x.Row)
@@ -115,7 +116,7 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 		page.Body = append([]any{Alert{"warn", "Restart limit reached. Check the application logs before retrying."}}, page.Body...)
 	}
 	if x.can("deploy") {
-		page.Actions = s.lifecycle(x)
+		page.Actions = append(s.lifecycle(x), page.Actions...)
 	}
 	return page
 }

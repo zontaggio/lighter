@@ -92,13 +92,32 @@ func base(raw string) string {
 	return u.Scheme + "://" + host + strings.TrimRight(u.EscapedPath(), "/")
 }
 
+// Issuer identifies the instance in a non-OIDC subject key.
+func Issuer(name, address, tenant string) string {
+	switch name {
+	case "azure":
+		tenant = strings.ToLower(strings.TrimSpace(tenant))
+		if !slices.Contains([]string{"", "common", "organizations", "consumers"}, tenant) {
+			return tenant
+		}
+	case "authentik", "clerk", "gitlab", "zitadel":
+		if strings.TrimSpace(address) == "" {
+			address = providers[name].base
+		}
+		return base(address)
+	case "oidc":
+		return ""
+	}
+	return name
+}
+
 func New(a *app.App, r *store.Row, callback string) *Provider {
 	name := r.Str("provider")
 	secret, err := a.DB.Crypt().Decrypt(r.Str("client_secret"))
 	if err != nil || secret == "" {
 		return nil
 	}
-	p := &Provider{endpoints: providers[name], client: *a.HTTP, setting: r, provider: name, issuer: name, redirect: callback, secret: secret}
+	p := &Provider{endpoints: providers[name], client: *a.HTTP, setting: r, provider: name, issuer: Issuer(name, r.Str("base_url"), r.Str("tenant")), redirect: callback, secret: secret}
 	p.client.Timeout = 10 * time.Second
 	p.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if !r.Blank("redirect_uri") {
@@ -124,17 +143,11 @@ func New(a *app.App, r *store.Row, callback string) *Provider {
 	case "azure":
 		tenant := strings.ToLower(strings.TrimSpace(r.Str("tenant")))
 		p.base += "/" + url.PathEscape(tenant)
-		if !slices.Contains([]string{"common", "organizations", "consumers"}, tenant) {
-			p.issuer = tenant
-		}
 	case "authentik", "clerk", "gitlab", "zitadel":
-		if !r.Blank("base_url") {
-			p.base = base(r.Str("base_url"))
-		}
+		p.base = p.issuer
 		if p.base == "" {
 			return nil
 		}
-		p.issuer = p.base
 	}
 	for _, v := range []*string{&p.authorize, &p.token, &p.info} {
 		if strings.HasPrefix(*v, "/") {
