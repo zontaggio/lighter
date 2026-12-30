@@ -30,6 +30,8 @@ func TestFileBrowser(t *testing.T) {
 			return remote.Result{Stdout: size + " regular file"}
 		case strings.Contains(cmd, "stat -c"):
 			return remote.Result{Stdout: "644 4 1000 1001 regular file\nfile name\x00"}
+		case strings.Contains(cmd, "head -c") && !strings.Contains(cmd, "test -f"):
+			t.Error("reads a device, which may never end")
 		case strings.Contains(cmd, "head -c"), strings.Contains(cmd, "cat --"):
 			return remote.Result{Stdout: content}
 		}

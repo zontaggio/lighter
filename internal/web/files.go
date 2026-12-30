@@ -198,7 +198,7 @@ func (s *Server) filesTab(x *place) []any {
 	}
 	if name := q.Get("edit"); name != "" {
 		cleanFile(x.Ctx, name)
-		data, err := run("test ! -L " + remote.Quote(root+name) + " && head -c 5242881 -- " + remote.Quote(root+name))
+		data, err := run("test ! -L " + remote.Quote(root+name) + " && test -f " + remote.Quote(root+name) + " && head -c 5242881 -- " + remote.Quote(root+name))
 		if err != nil || len(data) > 5<<20 || strings.IndexByte(data, 0) >= 0 || !utf8.ValidString(data) {
 			return append(parts, Alert{"warn", "Choose a readable text file up to 5 MiB."})
 		}
