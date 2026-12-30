@@ -2,6 +2,8 @@ package web
 
 import (
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,6 +71,16 @@ func dismissReminder(c *api.Ctx) (int, any) {
 		now := store.Now()
 		next := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, now.Location())
 		http.SetCookie(c.W, &http.Cookie{Name: "dismiss-" + key, Value: "1", Path: "/", Expires: next, SameSite: http.SameSiteLaxMode})
+	case "security":
+		names := updateNow(c)
+		for _, old := range strings.Split(dismissed(c, key), ".") {
+			if old != "" && !slices.Contains(names, old) {
+				names = append(names, old)
+			}
+		}
+		dismiss(c, key, strings.Join(names, "."))
+	case "scanning":
+		dismiss(c, key, strconv.Itoa(notScanningServers(c)))
 	default:
 		c.Fail(404, "Unknown reminder.")
 	}

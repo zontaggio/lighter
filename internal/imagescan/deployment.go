@@ -1,6 +1,7 @@
 package imagescan
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -61,11 +62,8 @@ func (d Decision) lines() (out []string) {
 		return nil
 	}
 	rows := func(list []Fields, note string) {
-		for _, f := range gateRows(list) {
-			text := note
-			if text == "" {
-				text = map[any]string{"exploited": "used by attackers", "likely": "likely to be exploited"}[f["signal"]]
-			}
+		for i, f := range gateRows(list) {
+			text := cmp.Or(note, use(list[i]))
 			if text == "" && f["fixed_in"] != nil {
 				text = "fixed in " + store.String(f["fixed_in"])
 			}
@@ -114,6 +112,18 @@ func capital(s string) string {
 		return ""
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// named says which of the images of a Compose file a line of the log is about.
+func (g *Gate) named(line, ref string) string {
+	if ref == "" || !isCompose(g.Row) {
+		return line
+	}
+	text := strings.NewReplacer("this image", ref, "This image", ref, "Image scan:", "Image scan of "+ref+":").Replace(line)
+	if text == line {
+		text += " Image: " + ref + "."
+	}
+	return text
 }
 
 // Gate checks the images of one deployment before they start.
@@ -338,6 +348,9 @@ func (g *Gate) apply(d Decision, ref string, im image, row *store.Row) error {
 		db.Update(g.Queue, Fields{"scan_gate_result": result})
 	}
 	for i, line := range d.lines() {
+		if i == 0 || strings.Contains(line, "This image") {
+			line = g.named(line, ref)
+		}
 		stream := "stdout"
 		if rank > 0 || i > 0 {
 			stream = "stderr"
@@ -345,7 +358,7 @@ func (g *Gate) apply(d Decision, ref string, im image, row *store.Row) error {
 		g.Log(line, stream)
 	}
 	if d.Blocked {
-		return errors.New(d.Headline)
+		return errors.New(g.named(d.Headline, ref))
 	}
 	return nil
 }

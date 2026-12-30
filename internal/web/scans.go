@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"jangada/internal/access"
-	"jangada/internal/account"
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/imagescan"
@@ -19,7 +18,9 @@ import (
 )
 
 func (s *Server) scanPages() {
-	s.page("/vulnerabilities", func(c *api.Ctx) *Page { return &Page{Title: "Vulnerabilities", Live: true, Body: fleet(c, "")} })
+	s.page("/vulnerabilities", func(c *api.Ctx) *Page {
+		return &Page{Title: "Security", Live: true, Body: append(serversNotScanning(c), fleetOf(c, nil).parts(c)...)}
+	})
 	s.page("/settings/image-scanning", func(c *api.Ctx) *Page {
 		needInstanceAdmin(c)
 		return s.settingsTabs(c, &Page{Title: "Image scanning", Body: scanSettings(c, nil, true)})
@@ -28,13 +29,13 @@ func (s *Server) scanPages() {
 		wholeTeam(c)
 		return s.teamTabs(c, &Page{Body: scanSettings(c, c.DB.Find("teams", c.Team), c.Actor.CanTeam(access.Write, c.Team))})
 	})
-	s.page("/vulnerabilities/export/{as}", func(c *api.Ctx) *Page { return export(c, exportFleet(c, "")) })
+	s.page("/vulnerabilities/export/{as}", func(c *api.Ctx) *Page { return export(c, fleetOf(c, nil).export(c)) })
 	s.page("/server/{uuid}/security/vulnerabilities/export/{as}", func(c *api.Ctx) *Page {
 		x := s.placeOf(c, "server")
 		if !serverAdmin(x) {
 			c.Fail(404, "Report not found.")
 		}
-		return export(c, exportFleet(c, x.Row.UUID()))
+		return export(c, fleetOf(c, x.Row).export(c))
 	})
 	s.page("/server/{uuid}/security/host-vulnerabilities/export/{as}", func(c *api.Ctx) *Page {
 		x := s.placeOf(c, "server")
@@ -44,7 +45,7 @@ func (s *Server) scanPages() {
 		return export(c, exportHost(x))
 	})
 	s.tab("server", "Security", "Vulnerabilities", "security/vulnerabilities", func(x *place) bool { return x.can("update") }, func(x *place) []any {
-		return append(fleet(x.Ctx, x.Row.UUID()), scanSettings(x.Ctx, x.Row, true)...)
+		return append(fleetOf(x.Ctx, x.Row).parts(x.Ctx), scanSettings(x.Ctx, x.Row, true)...)
 	})
 	s.tab("application database service", "", "Vulnerabilities", "vulnerabilities", nil, scanReport)
 	for _, kind := range []string{"application", "database", "service"} {
@@ -139,65 +140,6 @@ func exportMenu(c *api.Ctx, path string, n int, word string) any {
 
 func fileName(name, rest string) string {
 	return strings.Trim(slug(name)+"-"+rest, "-") + "-" + store.Now().Format("2006-01-02")
-}
-
-func fleetRows(c *api.Ctx, server string) []body {
-	status := c.R.URL.Query().Get("status")
-	return slices.DeleteFunc(api.Fleet(c, func(s any) bool { return status == "" || s == status }), func(v body) bool { return server != "" && v["server_uuid"] != server })
-}
-
-func fleetURL(v body) string {
-	return fmt.Sprintf("/project/%s/environment/%s/%s/%s/vulnerabilities", v["project_uuid"], v["environment_uuid"], v["type"], v["uuid"])
-}
-
-func exportFleet(c *api.Ctx, server string) imagescan.Export {
-	name := func(table string, uuid any) any {
-		if r := c.DB.ByUUID(table, uuid); r != nil {
-			return r.Str("name")
-		}
-		return nil
-	}
-	rows := []body{}
-	for _, v := range fleetRows(c, server) {
-		info, images := v["security"].(body), v["images"].(body)
-		row := body{"resource": v["name"], "type": v["type"], "project": name("projects", v["project_uuid"]), "environment": name("environments", v["environment_uuid"]), "server": name("servers", v["server_uuid"]),
-			"status": info["label"], "action": info["action"], "images": nil, "checked_at": info["checked_at"], "url": account.BaseURL(c.App) + fleetURL(v)}
-		if n, of := store.ToInt(images["update"]), store.ToInt(images["total"]); n > 0 && of > 1 {
-			row["images"] = fmt.Sprintf("%d of %d images", n, of)
-		}
-		rows = append(rows, row)
-	}
-	team := c.DB.Find("teams", c.Team).Str("name")
-	of := team
-	if server != "" {
-		of = store.String(name("servers", server))
-	}
-	e := imagescan.ExportFleet("Security of "+of+" ("+plural(int64(len(rows)), "resource")+")", body{"team": team}, rows)
-	e.File = fileName(of, "security")
-	return e
-}
-
-func fleet(c *api.Ctx, server string) []any {
-	status := c.R.URL.Query().Get("status")
-	f := Field{Name: "status", Type: "select", Label: "Security status", Value: status, Options: []Option{{Label: "All"}}}
-	for _, v := range imagescan.Statuses {
-		f.Options = append(f.Options, Option{Label: settingLabel(v), Value: v})
-	}
-	table := Table{Head: []string{"Resource", "Security", "Critical", "High", "Medium", "Last checked"}, Search: "Search resources", Empty: "No matching resources."}
-	rows := fleetRows(c, server)
-	for _, v := range rows {
-		info := v["security"].(body)
-		table.Rows = append(table.Rows, Row{Cells: []any{Link{Label: store.String(v["name"]), URL: fleetURL(v)}, store.String(info["label"]), store.String(info["critical_count"]), store.String(info["high_count"]), store.String(info["medium_count"]), store.String(info["checked_at"])}})
-	}
-	out := []any{Query{Fields: []any{f}}, table}
-	if len(rows) > 0 {
-		path := "/vulnerabilities"
-		if server != "" {
-			path = "/server/" + server + "/security" + path
-		}
-		out = append(out, exportMenu(c, path, len(rows), "resource"))
-	}
-	return out
 }
 
 // foundRows returns the findings that the filters of the page leave.

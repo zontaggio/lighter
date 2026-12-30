@@ -501,7 +501,7 @@ document.addEventListener('change', e => {
 })
 
 function query(form) {
-  location.search = new URLSearchParams(Object.entries(values(form)).filter(([, v]) => v !== '' && v !== false))
+  location.search = new URLSearchParams(Object.entries(values(form)).filter(([, v]) => v !== '' && v !== false && v?.length !== 0))
 }
 
 function composePaths(base, file, fallback = 'docker-compose.yaml') {
@@ -576,6 +576,8 @@ function chips(box) {
 function toggle(option) {
   option.setAttribute('aria-selected', option.getAttribute('aria-selected') !== 'true')
   chips(option.closest('.listbox'))
+  const form = option.closest('form')
+  if (form && 'query' in form.dataset) return query(form)
   dirty = true
 }
 
@@ -864,7 +866,7 @@ async function showConfirm(button, c, resume) {
 
 // ---- live pages
 
-let waiting
+let waiting, due
 function live() {
   const seconds = Number(document.body.dataset.refresh)
   if (seconds > 0) {
@@ -879,8 +881,16 @@ function live() {
   if (!('live' in document.body.dataset)) return
   const events = new EventSource('/events')
   events.onmessage = e => {
-    document.dispatchEvent(new CustomEvent('live', { detail: JSON.parse(e.data) }))
-    waiting ??= setTimeout(() => { waiting = undefined; refresh() }, 400)
+    const detail = JSON.parse(e.data)
+    document.dispatchEvent(new CustomEvent('live', { detail }))
+    // The scan of a whole server sends an event for each image. Only the page of the resource shows its steps.
+    const other = detail.type?.startsWith('image_scan_') && !location.pathname.includes(detail.uuid)
+    if (other && detail.type === 'image_scan_progress') return
+    const at = Date.now() + (other ? 10000 : 400)
+    if (waiting && due <= at) return
+    clearTimeout(waiting)
+    due = at
+    waiting = setTimeout(() => { waiting = undefined; refresh() }, at - Date.now())
   }
 }
 
@@ -1253,6 +1263,7 @@ async function graph(root) {
     const href = row.link?.replace(/^\/project\/([^/]+)\/([^/]+)\//, '/project/$1/environment/$2/')
     box.append(href?.startsWith('/') ? el('a', { href, textContent: name }) : el('strong', { textContent: name }))
     if (!group) box.append(el('small', { textContent: [row.context, row.subtitle || row.type, row.status?.split(':')[0]].filter(Boolean).join(' · ') }))
+    if (row.security) box.append(el('span', { className: 'badge' + (row.security.status === 'update_now' ? ' bad' : ''), textContent: row.security.text, title: row.security.tooltip || '', ariaLabel: row.security.label }))
     box.title = [name, row.status, ...(row.children || []).map(c => c.name + ' ' + c.status)].filter(Boolean).join('\n')
     box.onpointerdown = e => {
       if (e.target.closest('a') && !linking) return

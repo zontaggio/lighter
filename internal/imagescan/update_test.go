@@ -317,6 +317,31 @@ func TestGateScans(t *testing.T) {
 	}
 }
 
+// The log of a Compose deployment names each image: "this image" would not tell which one to update.
+func TestGateNamesComposeImages(t *testing.T) {
+	k := newKit(t)
+	r := k.application("dockercompose", Fields{"docker_compose_raw": "services:\n  a:\n    image: nginx:1.21\n  b:\n    image: redis:7\n", "compose_parsing_version": "5"})
+	rule := k.DB.Create("image_scan_policies", Fields{"gate_mode": "on", "on_scan_error": "block"})
+	k.images["nginx:1.21"], k.images["redis:7"], k.images["mysql:8"] = id(1), id(2), id(3)
+	k.findings[id(2)] = find("Ka")
+	q := k.deployment(r, "in_progress", nil)
+	_, log, err := k.gate(r, q, nil, "nginx:1.21", "redis:7")
+	if want := "Deploy blocked: redis:7 has a security problem that attackers are using."; err == nil || err.Error() != want || !strings.Contains(log, "Image scan of nginx:1.21: passed.\n"+want) {
+		t.Error(err, log)
+	}
+	k.same("stored for the interface", q.Map("scan_gate_result")["headline"], "Deploy blocked: this image has a security problem that attackers are using.")
+	k.DB.Update(rule, Fields{"gate_mode": "strict"})
+	k.findings[id(2)] = oldSystem
+	k.DB.Exec("DELETE FROM image_scans")
+	if _, log, _ = k.gate(r, k.deployment(r, "in_progress", nil), nil, "redis:7"); !strings.Contains(log, "  redis:7 uses ") {
+		t.Error(log)
+	}
+	k.answers["grype"] = "coolify-scan-exit grype 124 0\ncoolify-scan-payload\n"
+	if _, log, err = k.gate(r, k.deployment(r, "in_progress", nil), nil, "mysql:8"); err == nil || !strings.HasPrefix(log, "Deploy blocked: ") || !strings.HasSuffix(log, " Image: mysql:8.") {
+		t.Error(err, log)
+	}
+}
+
 // A blocked image never becomes the baseline of its next deployment.
 func TestGateBaseline(t *testing.T) {
 	k := newKit(t)

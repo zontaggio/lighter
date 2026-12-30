@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"jangada/internal/store"
@@ -147,12 +148,27 @@ func ExportFindings(title string, resource Fields, findings []Fields, images, ig
 	return e
 }
 
-// ExportFleet takes the resources that the page of a team shows.
+// ExportFleet takes the resources that the page of a team shows; after a search each one has its match.
 func ExportFleet(title string, meta Fields, resources []Fields) Export {
 	e := Export{Title: title, Name: "resources", Meta: meta, Entries: resources, Head: []string{"Resource", "Project / Environment", "Server", "Status", "Action"},
 		Columns: strings.Fields("resource type project environment server status action images checked_at url")}
+	if meta["search"] != nil {
+		e.Head[3], e.Head[4] = "Match", "State"
+		e.Columns = strings.Fields("resource type project environment server status match_id severity package version state fixed_in other_matches checked_at url")
+	}
 	for _, x := range resources {
-		e.Rows = append(e.Rows, []string{link(x["resource"], x["url"]), cell(store.String(x["project"]) + " / " + store.String(x["environment"])), cell(x["server"]), cell(x["status"]), cell(x["action"])})
+		row := []string{link(x["resource"], x["url"]), cell(store.String(x["project"]) + " / " + store.String(x["environment"])), cell(x["server"]), cell(x["status"]), cell(x["action"])}
+		if meta["search"] != nil {
+			match, state := fmt.Sprintf("%s (%s) %s %s", x["match_id"], x["severity"], x["package"], x["version"]), store.String(x["state"])
+			if n := store.ToInt(x["other_matches"]); n > 0 {
+				match += fmt.Sprintf(", +%d more", n)
+			}
+			if x["fixed_in"] != nil {
+				state += " → " + store.String(x["fixed_in"])
+			}
+			row[3], row[4] = cell(match), cell(state)
+		}
+		e.Rows = append(e.Rows, row)
 	}
 	return e
 }

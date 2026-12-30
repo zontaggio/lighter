@@ -9,6 +9,7 @@ import (
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/env"
+	"jangada/internal/imagescan"
 	"jangada/internal/server"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -152,26 +153,23 @@ func canvas(c *Ctx) (int, any) {
 	}
 	var resources []*store.Row
 	index := map[string]*store.Row{}
-	for _, table := range access.ResourceTables {
-		where, values := c.Actor.Visible(table, c.Team)
-		for _, r := range c.DB.All(table, "environment_id IN (SELECT e.id FROM environments e JOIN projects p ON e.project_id = p.id WHERE p.team_id = ?) AND "+where, append([]any{c.Team}, values...)...) {
-			if environment != nil && r.Int("environment_id") != environment.ID() || project != nil && !c.DB.Exists("environments", "id = ? AND project_id = ?", r.Int("environment_id"), project.ID()) {
+	for _, r := range Resources(c) {
+		if environment != nil && r.Int("environment_id") != environment.ID() || project != nil && !c.DB.Exists("environments", "id = ? AND project_id = ?", r.Int("environment_id"), project.ID()) {
+			continue
+		}
+		if server != nil {
+			if s := app.ServerOf(c.DB, r); s == nil || s.ID() != server.ID() {
 				continue
 			}
-			if server != nil {
-				if s := app.ServerOf(c.DB, r); s == nil || s.ID() != server.ID() {
-					continue
-				}
-			}
-			if owner != nil && scope != "tag" {
-				id, ok := env.New(c.DB, r).IDs()[scope]
-				if !ok || id != owner.ID() {
-					continue
-				}
-			}
-			resources = append(resources, r)
-			index[r.UUID()] = r
 		}
+		if owner != nil && scope != "tag" {
+			id, ok := env.New(c.DB, r).IDs()[scope]
+			if !ok || id != owner.ID() {
+				continue
+			}
+		}
+		resources = append(resources, r)
+		index[r.UUID()] = r
 	}
 	if c.R.Method != "GET" {
 		if owner != nil {
@@ -499,7 +497,10 @@ func canvasPayload(c *Ctx, section, scope string, edit bool, project, environmen
 		visible[r.UUID()] = true
 		e := c.DB.Find("environments", r.Int("environment_id"))
 		p := c.DB.Find("projects", e.Int("project_id"))
-		n := card{"id": r.UUID(), "name": r.Str("name"), "zone": nil, "extra_zones": []string{}, "urls": []string{}, "children": []card{}, "status": "exited:unhealthy", "kind": nil, "logo": nil}
+		n := card{"id": r.UUID(), "name": r.Str("name"), "zone": nil, "extra_zones": []string{}, "urls": []string{}, "children": []card{}, "status": "exited:unhealthy", "kind": nil, "logo": nil, "security": nil}
+		if marker := imagescan.Marker(c.DB, c.Team, r); marker != nil {
+			n["security"] = marker
+		}
 		if r.Has("status") {
 			n["status"] = r.Str("status")
 		}

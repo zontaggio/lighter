@@ -323,9 +323,10 @@ func TestHeadlines(t *testing.T) {
 	}{
 		{"update now", r, find("Ka"), Fields{"candidates": fix}, "This image has a security problem that attackers are using. Update to 1.29 to fix it."},
 		{"likely", r, `{"id":"Ka","sev":"high","epss":0.5}`, Fields{"candidates": fix}, "This image has a security problem that attackers are likely to use. Update to 1.29 to fix it."},
-		{"update", r, find("b"), Fields{"candidates": fix}, "Update to 1.29. This fixes 1 problem (1 high). Attackers are not known to use it."},
+		{"update", r, find("b"), Fields{"candidates": fix}, "Update to 1.29. This fixes 1 serious problem (1 high). Attackers are not known to use it."},
 		{"two of three", r, find("Ka", "Kb", "Kx"), Fields{"candidates": found("ok", better("line", "nginx:1.29", id(2), "Ka", "Kb"), better("same_tag", "nginx:1.21", id(3), "Kx"))}, "This image has 3 security problems that attackers are using. Update to 1.29 to fix 2 of them."},
-		{"no fix", r, find("Kc"), Fields{"candidates": found("no_better")}, "This image has a security problem that attackers are using, and no fixed version exists yet."},
+		{"no fix", r, `{"id":"Kc","sev":"high","kev":true}`, Fields{"candidates": found("no_better")}, "This image has a security problem that attackers are using, and no fixed version exists yet. Jangada checks every day and tells you when a fix is out. Until then, limit who can reach this database, or ignore the problem if the affected part is not used."},
+		{"fix not in the image", r, find("Kc"), Fields{"candidates": found("no_better")}, "This image has a security problem that attackers are using. The fix is not in the newest nginx 1.x image yet. Until then, limit access to this database, or ignore the problem if the part is not used."},
 		{"builder", pack, find("Kc"), Fields{"builds_image": true}, "This image has a security problem that attackers are using. A fix exists, but it reaches this app only with a builder update"},
 		{"fine", r, "", nil, "No action needed."},
 		{"stale", r, "", Fields{"scanned_at": store.Now().AddDate(0, 0, -3)}, "Jangada needs to check this image again: the last check was 3 days ago."},
@@ -336,7 +337,11 @@ func TestHeadlines(t *testing.T) {
 	} {
 		k.DB.Exec("DELETE FROM image_scans")
 		k.scanOf(tc.r, 1, tc.raw, tc.more)
-		if got := Load(k.DB, 0, tc.r).Headline; !strings.Contains(got, tc.want) {
+		got := store.String(Load(k.DB, 0, tc.r).Security["action"])
+		if _, cards := Load(k.DB, 0, tc.r).Cards(k.DB); len(cards) == 1 {
+			got = cards[0].Lines[0]
+		}
+		if !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %s", tc.name, got)
 		}
 	}

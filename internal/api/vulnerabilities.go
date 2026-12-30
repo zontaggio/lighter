@@ -69,38 +69,57 @@ func scanFilter(c *Ctx, k string, allowed []string) func(any) bool {
 }
 
 func teamVulnerabilities(c *Ctx) (int, any) {
-	filter := scanFilter(c, "status", imagescan.Statuses)
-	return 200, map[string]any{"resources": Fleet(c, filter)}
+	filter, all := scanFilter(c, "status", imagescan.Statuses), []Scanned{}
+	Fleet(c, func(x Scanned) {
+		if filter(x.Security["status"]) {
+			x.Findings = nil
+			all = append(all, x)
+		}
+	})
+	slices.SortStableFunc(all, func(a, b Scanned) int {
+		return cmp.Or(a.Urgency()-b.Urgency(), strings.Compare(a.Row.Str("name"), b.Row.Str("name")))
+	})
+	out := []imagescan.Fields{}
+	for _, x := range all {
+		var server any
+		if x.Server != nil {
+			server = x.Server.UUID()
+		}
+		out = append(out, imagescan.Fields{"uuid": x.Row.UUID(), "name": x.Row.Str("name"), "type": x.Kind, "project_uuid": x.Project.UUID(), "environment_uuid": x.Environment.UUID(), "server_uuid": server, "images": imagescan.Fields{"update": x.Updates, "total": x.Total}, "security": x.Security})
+	}
+	return 200, map[string]any{"resources": out}
 }
 
-// Fleet lists visible resources in descending order of security urgency.
-func Fleet(c *Ctx, filter func(any) bool) []imagescan.Fields {
-	entries := []imagescan.Fields{}
+// Scanned is a resource with the results of its images. Server is nil when it has none.
+type Scanned struct {
+	Kind                              string
+	Row, Project, Environment, Server *store.Row
+	imagescan.Result
+}
+
+// Urgency is the place of the status in a list, the most urgent first.
+func (x Scanned) Urgency() int {
+	return slices.Index(imagescan.Statuses, store.String(x.Security["status"]))
+}
+
+// Fleet visits the resources of the team that the user may see, one at a time: the findings of all are too much to keep.
+func Fleet(c *Ctx, visit func(Scanned)) {
+	for _, r := range Resources(c) {
+		x := Scanned{Kind: app.Snake(r.T.Name), Row: r, Server: app.ServerOf(c.DB, r), Result: imagescan.Load(c.DB, c.Team, r)}
+		if strings.HasPrefix(r.T.Name, "standalone_") {
+			x.Kind = "database"
+		}
+		x.Environment = c.DB.Find("environments", r.Get("environment_id"))
+		x.Project = c.DB.Find("projects", x.Environment.Int("project_id"))
+		visit(x)
+	}
+}
+
+// Resources returns the resources of the team that the user may see.
+func Resources(c *Ctx) (rows []*store.Row) {
 	for _, table := range access.ResourceTables {
 		where, values := c.Actor.Visible(table, c.Team)
-		for _, r := range c.DB.All(table, "environment_id IN (SELECT e.id FROM environments e JOIN projects p ON e.project_id = p.id WHERE p.team_id = ?) AND "+where, append([]any{c.Team}, values...)...) {
-			result := imagescan.Load(c.DB, c.Team, r)
-			if !filter(result.Security["status"]) {
-				continue
-			}
-			e := c.DB.Find("environments", r.Get("environment_id"))
-			p := c.DB.Find("projects", e.Int("project_id"))
-			var server any
-			if s := app.ServerOf(c.DB, r); s != nil {
-				server = s.UUID()
-			}
-			kind := app.Snake(table)
-			if strings.HasPrefix(table, "standalone_") {
-				kind = "database"
-			}
-			entries = append(entries, imagescan.Fields{"uuid": r.UUID(), "name": r.Str("name"), "type": kind, "project_uuid": p.UUID(), "environment_uuid": e.UUID(), "server_uuid": server, "images": imagescan.Fields{"update": result.Updates, "total": result.Total}, "security": result.Security})
-		}
+		rows = append(rows, c.DB.All(table, "environment_id IN (SELECT e.id FROM environments e JOIN projects p ON e.project_id = p.id WHERE p.team_id = ?) AND "+where, append([]any{c.Team}, values...)...)...)
 	}
-	rank := func(m imagescan.Fields) int {
-		return slices.Index(imagescan.Statuses, m["security"].(imagescan.Fields)["status"].(string))
-	}
-	slices.SortStableFunc(entries, func(a, b imagescan.Fields) int {
-		return cmp.Or(rank(a)-rank(b), strings.Compare(store.String(a["name"]), store.String(b["name"])))
-	})
-	return entries
+	return rows
 }

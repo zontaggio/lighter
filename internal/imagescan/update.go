@@ -314,7 +314,7 @@ func TakePins(a *app.App, r, on *store.Row) (pins map[string]string) {
 		}
 		pins = p.Pins
 		if on == nil {
-			d.Exec("DELETE FROM image_scan_state WHERE name = ?", name)
+			forget(d, name)
 		} else {
 			p.Taken = append(p.Taken, on.ID())
 			raw, _ := json.Marshal(p)

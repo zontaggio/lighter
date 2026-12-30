@@ -197,9 +197,9 @@ type Result struct {
 	Off              any
 	Images, Findings []Fields
 	Security         Fields
-	Headline         string
 	Actions          []*Action
 	Total, Updates   int
+	rows             []*state
 }
 
 // Owners returns records whose current images belong to this resource.
@@ -228,12 +228,19 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 		policy := Resolve(db, team, owner)
 		if len(scans) == 0 {
 			all.images++
+			if service {
+				result.rows = append(result.rows, &state{owner: owner, ref: configured(db, owner)})
+			}
 		}
-		all.images += uncheckedImages(db, owner, scans)
+		for _, ref := range unchecked(db, owner, scans) {
+			all.images++
+			result.rows = append(result.rows, &state{owner: owner, ref: ref})
+		}
 		for _, s := range scans {
 			one := inspect(db, s, owner, policy)
+			sortActions(one.actions)
+			result.rows = append(result.rows, one)
 			state, _ := one.status()
-			result.Total++
 			if strings.HasPrefix(state, "update_") {
 				result.Updates++
 			}
@@ -244,14 +251,12 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 			}
 		}
 	}
+	result.Total = all.images
 	if r.T.Name == "services" {
 		all.actions = merge(all.actions)
 	}
 	sortActions(all.actions)
-	result.Security, result.Headline, result.Actions = all.security(result.Off), all.headline(), all.actions
-	if result.Off != nil {
-		result.Headline = store.String(result.Security["action"])
-	}
+	result.Security, result.Actions = all.security(result.Off), all.actions
 	slices.SortStableFunc(result.Findings, func(x, y Fields) int {
 		if x["kev"] != y["kev"] {
 			if x["kev"] == true {
@@ -262,6 +267,28 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 		return cmp.Or(slices.Index(Severities, store.String(x["severity"]))-slices.Index(Severities, store.String(y["severity"])), cmp.Compare(number(y["risk"]), number(x["risk"])))
 	})
 	return result
+}
+
+// Marker is what lists say about a resource with a problem that attackers use or probably use; nil for others. The text
+// of the results tells first whether there is one, so that a list does not read every result.
+func Marker(db *store.DB, team int64, r *store.Row) Fields {
+	const used = `SELECT 1 FROM (SELECT replace(findings, '": ', '":') AS f FROM image_scans WHERE resource_type = ? AND resource_id = ? AND status = 'completed')
+		WHERE f GLOB '*"kev":true*' OR f GLOB '*"epss":0.[1-9]*' OR f GLOB '*"epss":1[,.}]*' LIMIT 1`
+	if !slices.ContainsFunc(Owners(db, r), func(owner *store.Row) bool {
+		return db.Value(used, app.Class(owner.T.Name), owner.ID()) != nil
+	}) {
+		return nil
+	}
+	security := Load(db, team, r).Security
+	status, label := security["status"], store.String(security["label"])
+	if status != "update_now" && status != "no_fix" {
+		return nil
+	}
+	marker := Fields{"status": status, "text": label, "label": "Security: " + strings.ToLower(label), "tooltip": nil}
+	if status == "update_now" {
+		marker["label"], marker["tooltip"] = store.String(marker["label"])+". "+store.String(security["action"]), security["action"]
+	}
+	return marker
 }
 
 func advisoryURL(id string) any {

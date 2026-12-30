@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -62,7 +63,7 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 	if stars := s.starred(c); len(stars.Items) > 0 {
 		p.Body = append([]any{Section{Title: "Starred", Body: []any{stars}}}, p.Body...)
 	}
-	p.Body = append(s.dashboardDeployments(c), p.Body...)
+	p.Body = append(append(updateNotice(c), s.dashboardDeployments(c)...), p.Body...)
 	if u := c.Actor.User; !account.NeedsLink(u) {
 		for _, inv := range s.DB.All("team_invitations", "email=? ORDER BY id", u.Str("email")) {
 			if team := s.DB.Find("teams", inv.Int("team_id")); team != nil && !c.Actor.Member(team.ID()) && !account.Expired(inv) {
@@ -355,7 +356,7 @@ func (s *Server) environmentPage(c *api.Ctx) *Page {
 			if groups[g] == nil {
 				groups[g] = &Table{Head: []string{"Name", "Status", "Address", "Server"}}
 			}
-			groups[g].Rows = append(groups[g].Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}, s.resourceBadge(r), addresses(s.DB, r), serverName(s.DB, r)}})
+			groups[g].Rows = append(groups[g].Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}, marked(c, r, s.resourceBadge(r), resourceURL(p, e, r)), addresses(s.DB, r), serverName(s.DB, r)}})
 		}
 	}
 	for _, g := range []string{"Applications", "Databases", "Services"} {
@@ -442,13 +443,20 @@ func (s *Server) environmentEditPage(c *api.Ctx) *Page {
 
 // ---- search
 
+var vulnerabilityID = regexp.MustCompile(`(?i)^(cve|ghsa)-[a-z0-9-]+$`)
+
 func (s *Server) search(c *api.Ctx) (int, any) {
 	q := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(c.Str("q")) + "%"
 	items := []body{}
 	add := func(name, note, url string) { items = append(items, body{"name": name, "note": note, "url": url}) }
 	query := strings.ToLower(strings.TrimSpace(c.Str("q")))
+	if id := strings.TrimSpace(c.Str("q")); vulnerabilityID.MatchString(id) {
+		prefix, rest, _ := strings.Cut(id, "-")
+		id = strings.ToUpper(prefix) + "-" + rest
+		add("Find "+id+" in your images", "Search the Security page", "/vulnerabilities?search="+url.QueryEscape(id))
+	}
 	for _, n := range menu {
-		if n.url != "" && n.show(c) && query != "" && strings.Contains(strings.ToLower(n.label), query) {
+		if n.url != "" && n.show(c) && query != "" && strings.Contains(strings.ToLower(n.label)+" "+n.url, query) {
 			add(n.label, "Page", n.url)
 		}
 	}

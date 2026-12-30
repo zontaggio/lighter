@@ -318,7 +318,7 @@ var (
 		{"Terminal", "/terminal", admin, nil},
 		{"Metrics", "/metrics", whole, nil},
 		{"Analytics", "/analytics", whole, nil},
-		{"Vulnerabilities", "/vulnerabilities", everyone, nil},
+		{"Security", "/vulnerabilities", everyone, nil},
 		{"Team and access", "", everyone, nil},
 		{"Team", "/team", everyone, nil},
 		{"Notifications", "/notifications", whole, nil},

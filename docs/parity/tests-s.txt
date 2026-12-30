@@ -25,6 +25,6 @@ tests/Unit/ImageScan/ImageRefTest.php = TestRef
 tests/Unit/ImageScan/ScannerCommandsTest.php = TestCommandLimits TestServerOptions TestCommandScripts TestCommandsWithSudo TestCommandInput TestReadOutput TestHostFilter TestCertificates
 tests/Unit/ImageScan/SecurityActionsTest.php = TestActions TestUpdateCompose TestUpdateImage
 tests/Unit/ImageScan/SecurityRulesTest.php = TestRelevant TestCurrentAndIgnores
-tests/Unit/ImageScan/SecuritySentencesTest.php = not here: the page shows the status, the next step and one explanation (TestHeadlines), not the longer texts of the card
+tests/Unit/ImageScan/SecuritySentencesTest.php = TestSentences TestHeadlines TestCards TestSentencesPromiseNothing
 tests/Unit/ImageScan/TagSelectorTest.php = TestNewerTags
 tests/v4/Browser/VulnerabilitiesExportTest.php = TestScanExport TestExport

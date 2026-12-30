@@ -205,7 +205,7 @@ func ScanNow(a *app.App, r *store.Row) error {
 		return refuse("A scan started less than a minute ago. Try again later.")
 	}
 	for _, owner := range Owners(a.DB, r) {
-		a.ImageScans.Delete(key("error", owner))
+		forget(a.DB, key("error", owner))
 	}
 	a.Jobs.PushOnce(key("scan", r), "scan_resource_images", Fields{"table": r.T.Name, "id": r.ID(), "pull": true})
 	return nil
@@ -278,7 +278,7 @@ func resourceJob(a *app.App) func(app.Job) error {
 				remember(a, t.owner, f)
 			}
 			if f != nil && f.Code == "image_missing" && j.Bool("after_start") && j.Attempt < 3 {
-				a.ImageScans.Delete(key("error", t.owner))
+				forget(a.DB, key("error", t.owner))
 				waiting = true
 				continue
 			}

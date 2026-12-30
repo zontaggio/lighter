@@ -509,8 +509,14 @@ func TestScanResource(t *testing.T) {
 	if err := run(r, Fields{"after_start": true}, 3); err != nil {
 		t.Error(err)
 	}
-	if _, failed := ProgressOf(k.App, r); failed == nil || failed.Code != "image_missing" {
-		t.Error(failed)
+	k.ImageScans.Clear() // a restart
+	_, failed := ProgressOf(k.App, r)
+	if failed == nil || failed.Code != "image_missing" || !strings.HasPrefix(failed.Message, "The image is not on localhost.") {
+		t.Error("the reason did not survive a restart", failed)
+	}
+	k.DB.Exec("UPDATE image_scan_state SET until = 1")
+	if _, failed = ProgressOf(k.App, r); failed != nil {
+		t.Error("an old reason shows", failed)
 	}
 
 	// Scan now pulls it, once a minute.
@@ -543,8 +549,19 @@ func TestScanResource(t *testing.T) {
 		t.Error(err, later.Args)
 	}
 	release()
+	events, stop := k.Events.Subscribe(0)
 	if err := run(service, Fields{"done": done}, 2); err != nil {
 		t.Fatal(err)
+	}
+	stop()
+	// Pages know the service, not its parts, and tell a step of a scan from its result.
+	seen := map[string]bool{}
+	for len(events) > 0 {
+		m := <-events
+		seen[m.Type] = seen[m.Type] || m.UUID == service.UUID()
+	}
+	if !seen["image_scan_progress"] || !seen["image_scan_updated"] {
+		t.Error(seen)
 	}
 	k.same("only the rest", k.DB.Count("image_scans", "resource_type = ?", app.Class("service_applications")), 1)
 	if err := run(service, nil, 1); err != nil {

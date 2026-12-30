@@ -8,7 +8,7 @@ import (
 )
 
 // saveState keeps what must outlive a restart: the builds that wait for a start, the days on which the rescan of a
-// server failed, and the end dates of ignores that a digest named.
+// server failed, why the last scan of a resource failed, and the end dates of ignores that a digest named.
 func saveState(d *store.DB, name string, v any, until time.Time) {
 	raw, _ := json.Marshal(v)
 	d.Exec("DELETE FROM image_scan_state WHERE until < ? OR name = ?", store.Now().Unix(), name)
@@ -19,6 +19,8 @@ func loadState(d *store.DB, name string, v any) bool {
 	raw := d.Value("SELECT value FROM image_scan_state WHERE name = ? AND until >= ?", name, store.Now().Unix())
 	return raw != nil && json.Unmarshal([]byte(store.String(raw)), v) == nil
 }
+
+func forget(d *store.DB, name string) { d.Exec("DELETE FROM image_scan_state WHERE name = ?", name) }
 
 // failures counts the days in a row on which the rescan of a server failed. Named: a digest told the team.
 type failures struct {
@@ -34,7 +36,7 @@ func failuresOf(d *store.DB, on *store.Row) (f failures) {
 
 func recordRescan(d *store.DB, on *store.Row, ok bool) {
 	if ok {
-		d.Exec("DELETE FROM image_scan_state WHERE name = ?", key("rescan", on))
+		forget(d, key("rescan", on))
 		return
 	}
 	f, now := failuresOf(d, on), store.Now()

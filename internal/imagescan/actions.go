@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -27,6 +26,7 @@ type Action struct {
 	versions                                 []string
 	signal, critical, high, medium, relevant int
 	eol                                      bool
+	findings                                 []Fields // that it fixes
 }
 
 // Part is one image of an update: a newer tag, or with a digest the newer build of the same tag.
@@ -164,6 +164,9 @@ func survivors(db *store.DB, scan, owner *store.Row) map[string]bool {
 
 // state is what one image needs, or all images of a resource together.
 type state struct {
+	scan, owner              *store.Row // of one image; an image without a result has no scan
+	ref                      string
+	unfixed                  []Fields // the problems without a fix that attackers use or probably use
 	actions                  []*Action
 	fixed                    map[string]bool // the problems that an action fixes
 	signalled, known         int             // problems that attackers use or probably use, and that they use, with a fix
@@ -179,7 +182,7 @@ type state struct {
 
 func inspect(db *store.DB, scan, owner *store.Row, p Policy) *state {
 	report := storedReport(scan)
-	s := &state{fixed: map[string]bool{}, checked: scan.Time("scanned_at"), images: 1, scanned: 1}
+	s := &state{scan: scan, owner: owner, ref: scan.Str("image_ref"), fixed: map[string]bool{}, checked: scan.Time("scanned_at"), images: 1, scanned: 1}
 	kind := kindOf(scan, owner)
 	var line, build, base Fields
 	newBase := ""
@@ -240,6 +243,7 @@ func inspect(db *store.DB, scan, owner *store.Row, p Policy) *state {
 		if name == "" {
 			if !seen[id] && exploited > 0 {
 				s.open++
+				s.unfixed = append(s.unfixed, f)
 				if exploited == 2 {
 					s.openKnown++
 				}
@@ -264,6 +268,7 @@ func inspect(db *store.DB, scan, owner *store.Row, p Policy) *state {
 			continue
 		}
 		seen[id] = true
+		x.findings = append(x.findings, f)
 		x.relevant++
 		s.relevant++
 		if exploited > 0 {
@@ -305,10 +310,6 @@ func inspect(db *store.DB, scan, owner *store.Row, p Policy) *state {
 	own := owner.ID() == 0 || owner.Has("service_id") && owner.Int("service_id") == 0
 	compose := owner.T.Name == "applications" && owner.Str("build_pack") == "dockercompose"
 	blocked := (line != nil || build != nil) && blockedReason(db, scan, owner) != ""
-	name := owner.Str("name")
-	if owner.Has("human_name") && !owner.Blank("human_name") {
-		name = owner.Str("human_name")
-	}
 	for _, x := range s.actions {
 		entry := line
 		if x.Type == "pull_latest" {
@@ -318,7 +319,7 @@ func inspect(db *store.DB, scan, owner *store.Row, p Policy) *state {
 		case "update_image", "pull_latest":
 			ref, _ := ParseRef(store.String(entry["ref"]))
 			x.Ref, x.Target, x.Button = store.String(entry["ref"]), ref.Tag, !own && !blocked
-			part := Part{Owner: owner, Image: x.Image, Ref: x.Ref, Name: name}
+			part := Part{Owner: owner, Image: x.Image, Ref: x.Ref, Name: partName(owner)}
 			if x.Type == "pull_latest" {
 				part.Digest = store.String(entry["digest"])
 			}
@@ -347,7 +348,7 @@ func inspect(db *store.DB, scan, owner *store.Row, p Policy) *state {
 		case x.Type == "upgrade_package":
 			x.Copy = x.pkg + " " + x.fixedIn
 			if to := majorOf(x.fixedIn); slices.ContainsFunc(x.versions, func(v string) bool { from := majorOf(v); return to != "" && from != "" && from != to }) {
-				x.Sentence += " This is a major version change. Check for breaking changes."
+				x.Sentence += majorNote
 			}
 		}
 	}
@@ -563,102 +564,6 @@ func (s *state) advice() string {
 	return "ok"
 }
 
-func ago(t time.Time) string {
-	n, unit := int(store.Now().Sub(t).Hours()), "hour"
-	for _, step := range []struct {
-		size int
-		unit string
-	}{{24, "day"}, {7, "week"}} {
-		if n < step.size {
-			break
-		}
-		n, unit = n/step.size, step.unit
-	}
-	return plural(n, unit) + " ago"
-}
-
-func plural(n int, unit string) string {
-	if n != 1 {
-		unit += "s"
-	}
-	return fmt.Sprintf("%d %s", n, unit)
-}
-
-func (s *state) why(reason string) string {
-	switch reason {
-	case "images_unchecked":
-		return fmt.Sprintf("%d of %d images were checked", s.scanned, s.images)
-	case "stale":
-		return "the last check was " + ago(s.checked)
-	}
-	return map[string]string{"truncated": "the scan result was too large to read completely", "db_outdated": "the vulnerability database is out of date", "image_changed": "the running image is not the checked image", "versions_unchecked": "Jangada has not checked for newer versions yet"}[reason]
-}
-
-// headline explains the status in one or two sentences.
-func (s *state) headline() string {
-	status, reason := s.status()
-	n := s.signalled
-	if status == "no_fix" {
-		n = s.open
-	}
-	problems, it, use := "a security problem", "it", "are likely to use"
-	if n > 1 {
-		problems, it = fmt.Sprintf("%d security problems", n), "them"
-	}
-	if status == "update_now" && s.known > 0 || status == "no_fix" && s.openKnown > 0 {
-		use = "are using"
-	}
-	has := "This image has " + problems + " that attackers " + use
-	var first *Action
-	if len(s.actions) > 0 {
-		first = s.actions[0]
-	}
-	switch status {
-	case "ok":
-		return "No action needed."
-	case "check_needed":
-		return "Jangada needs to check this image again: " + s.why(reason) + "."
-	case "no_fix":
-		if s.builder == s.open {
-			return has + ". " + builderText
-		}
-		ignore := "ignore the problem if the affected part is not used"
-		if n > 1 {
-			ignore = "ignore the problems if the affected parts are not used"
-		}
-		return has + ", and no fixed version exists yet. Jangada checks every day and tells you when a fix is out. Until then, limit who can reach this app, or " + ignore + "."
-	case "update_now":
-		what := it
-		if first.signal > 0 && first.signal < n {
-			what = fmt.Sprintf("%d of them", first.signal)
-		}
-		if text, ok := strings.CutSuffix(first.Sentence, "."); ok && first.Type == "update_image" && first.Sentence != ownText && strings.HasPrefix(text, "Update ") {
-			return has + ". " + text + " to fix " + what + "."
-		}
-		return has + ". " + first.Sentence
-	case "update_available":
-		var parts []string
-		for _, c := range []struct {
-			n    int
-			name string
-		}{{first.critical, "critical"}, {first.high, "high"}, {first.medium, "medium"}} {
-			if c.n > 0 {
-				parts = append(parts, fmt.Sprintf("%d %s", c.n, c.name))
-			}
-		}
-		n := first.critical + first.high + first.medium
-		text := first.Sentence + " This fixes " + plural(n, "problem") + " (" + strings.Join(parts, ", ") + ")."
-		if s.open == 0 {
-			if it = "them"; n == 1 {
-				it = "it"
-			}
-			text += " Attackers are not known to use " + it + "."
-		}
-		return text
-	}
-	return "This image has not been scanned yet."
-}
-
 // security is the answer of the API for a resource.
 func (s *state) security(off any) Fields {
 	status, reason := s.status()
@@ -708,15 +613,14 @@ func (s *state) security(off any) Fields {
 	for _, x := range s.actions {
 		actions = append(actions, Fields{"type": x.Type, "sentence": x.Sentence, "target": optional(x.Target), "copy": optional(x.Copy), "image": optional(x.Image), "ref": optional(x.Ref)})
 	}
-	label := map[string]string{"ok": "No action needed", "not_checked": "Not checked", "update_now": "Update now", "update_available": "Security update", "no_fix": "No fix yet", "check_needed": "Check needed"}[status]
-	return Fields{"status": status, "label": label, "action": action, "check_reason": why, "problem_count": problems, "exploited_count": s.signalled + s.open, "any_exploited": exploited,
+	return Fields{"status": status, "label": Labels[status], "action": action, "check_reason": why, "problem_count": problems, "exploited_count": s.signalled + s.open, "any_exploited": exploited,
 		"critical_count": s.critical, "high_count": s.high, "medium_count": s.medium, "eol": eol, "checked_at": checked, "actions": actions}
 }
 
-// uncheckedImages counts the images of a Compose application whose current deployment has no result for them.
-func uncheckedImages(db *store.DB, owner *store.Row, current []*store.Row) (n int) {
+// unchecked returns the images of a Compose application for which its current deployment has no result.
+func unchecked(db *store.DB, owner *store.Row, current []*store.Row) (refs []string) {
 	if owner.T.Name != "applications" || owner.Str("build_pack") != "dockercompose" || len(current) == 0 {
-		return 0
+		return nil
 	}
 	rows := current
 	if !current[0].Null("deployment_queue_id") {
@@ -726,14 +630,39 @@ func uncheckedImages(db *store.DB, owner *store.Row, current []*store.Row) (n in
 	for _, row := range rows {
 		seen[imageName(row.Str("image_ref"))] = true
 		if row.Str("status") != "completed" {
-			n++
+			refs = append(refs, row.Str("image_ref"))
 		}
 	}
 	for _, ref := range composeImages(db, owner, composeServices(owner), false) {
 		if name := imageName(ref); !seen[name] {
 			seen[name] = true
-			n++
+			refs = append(refs, ref)
 		}
 	}
-	return n
+	return refs
+}
+
+// serviceOf names the service of a Compose file, or the part of a service, that runs an image.
+func serviceOf(db *store.DB, owner *store.Row, ref string) string {
+	if owner.Has("service_id") {
+		return partName(owner)
+	}
+	if owner.T.Name != "applications" || owner.Str("build_pack") != "dockercompose" {
+		return ""
+	}
+	services := composeServices(owner)
+	images := composeImages(db, owner, services, false)
+	for _, name := range services.Keys() {
+		if imageName(ref) == cmp.Or(imageName(images[name]), strings.ToLower(owner.UUID()+"_"+name)) {
+			return name
+		}
+	}
+	return ""
+}
+
+func partName(owner *store.Row) string {
+	if owner.Has("human_name") && !owner.Blank("human_name") {
+		return owner.Str("human_name")
+	}
+	return owner.Str("name")
 }

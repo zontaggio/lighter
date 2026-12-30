@@ -169,21 +169,24 @@ func changeScanner(c *api.Ctx) (int, any) {
 	return 200, body{}
 }
 
-// securityCard shows the status of a resource, what to do next, and why the last scan failed.
+// securityCard shows what each image of a resource needs and why, and why the last scan failed.
 func securityCard(x *place, result imagescan.Result) []any {
 	path := "/ui/image-scanning/" + x.Kind + "/" + x.Row.UUID()
-	label := store.String(result.Security["label"])
-	out := []any{Facts{{"Security", label}}, Text(result.Headline)}
-	if len(result.Actions) > 1 {
-		table := Table{Head: []string{"Next steps", ""}}
-		for _, a := range result.Actions {
-			table.Rows = append(table.Rows, Row{Cells: []any{a.Sentence, actionButton(x, path, a)}})
+	header, cards := result.Cards(x.DB)
+	out := []any{Facts{{"Security", securityBadge(result.Security)}}}
+	if header != "" {
+		out = append(out, Text(header))
+	}
+	for _, card := range cards {
+		if len(cards) == 1 {
+			out = append(out, imageCard(x, path, card)...)
+			continue
 		}
-		out = append(out, table)
-	} else if len(result.Actions) == 1 {
-		if b := actionButton(x, path, result.Actions[0]); b != nil {
-			out = append(out, b)
+		title := card.Ref
+		if card.Name != "" {
+			title = card.Name + " · " + card.Ref
 		}
+		out = append(out, Section{Title: title, Note: Badge{card.Label, scanKinds[card.Status]}, Body: imageCard(x, path, card)})
 	}
 	running, failed := imagescan.ProgressOf(x.App, x.Row)
 	if running != nil {
@@ -192,21 +195,14 @@ func securityCard(x *place, result imagescan.Result) []any {
 	} else if failed != nil {
 		out = append(out, Alert{"warn", failed.Message})
 	}
-	for _, im := range result.Images {
-		scan := x.DB.ByUUID("image_scans", im["scan_uuid"])
-		host := x.DB.Find("servers", scan.Get("server_id"))
-		if host == nil {
-			continue
-		}
-		found := scan.Map("candidates")
-		if note := imagescan.CandidateNote(scan.Str("image_ref"), host.Str("name"), found); note != "" {
-			out = append(out, Text(note))
-		}
-		if base, ok := found["base"].(body); ok {
-			if note := imagescan.CandidateNote(scan.Str("base_image_ref"), host.Str("name"), base); note != "" {
-				out = append(out, Text(note))
-			}
-		}
+	switch {
+	case result.Off != nil:
+		out = append(out, Text(store.String(result.Security["action"])))
+	case len(cards) > 0 || running != nil || failed != nil:
+	case x.Kind == "application":
+		out = append(out, Text("Not scanned yet. The next deploy scans the image."))
+	default:
+		out = append(out, Text("Not scanned yet."))
 	}
 	if x.Kind == "application" && x.can("update") {
 		overrides := compose.ImageOverrides(x.Row)
@@ -226,15 +222,97 @@ func securityCard(x *place, result imagescan.Result) []any {
 	return out
 }
 
+var scanKinds = map[string]string{"update_now": "bad", "update_available": "warn"}
+
+func securityBadge(security body) Badge {
+	return Badge{store.String(security["label"]), scanKinds[store.String(security["status"])]}
+}
+
+// imageCard explains one image: what to do, which problems that fixes, and how Jangada knows it.
+func imageCard(x *place, path string, card imagescan.Card) []any {
+	var out []any
+	for _, line := range card.Lines {
+		out = append(out, Text(line))
+	}
+	if card.With != "" {
+		out = append(out, Text("Updated with "+card.With))
+	} else if card.Action != nil {
+		out = append(out, actionButton(x, path, card, card.Action))
+	}
+	if card.Scan != nil {
+		if host := x.DB.Find("servers", card.Scan.Get("server_id")); host != nil {
+			found := card.Scan.Map("candidates")
+			notes := []string{imagescan.CandidateNote(card.Ref, host.Str("name"), found)}
+			if base, ok := found["base"].(body); ok {
+				notes = append(notes, imagescan.CandidateNote(card.Scan.Str("base_image_ref"), host.Str("name"), base))
+			}
+			for _, note := range notes {
+				if note != "" {
+					out = append(out, Text(note))
+				}
+			}
+		}
+	}
+	if len(card.Problems) > 0 {
+		title := "Fixed by this update"
+		if card.Status == "no_fix" {
+			title = "Not fixed yet"
+		}
+		table := Table{Head: []string{title, "Severity", "Package", "Advisory"}}
+		for _, f := range card.Problems {
+			severity := app.Headline(store.String(f["severity"]))
+			if f["cvss_score"] != nil {
+				severity += fmt.Sprintf(" (CVSS %.1f)", f["cvss_score"])
+			}
+			if use := store.String(f["use"]); use != "" {
+				severity += ", " + use
+			}
+			var advisory any = store.String(f["display_id"])
+			if f["advisory_url"] != nil {
+				advisory = Link{Label: store.String(f["display_id"]), URL: store.String(f["advisory_url"])}
+			}
+			table.Rows = append(table.Rows, Row{Cells: []any{store.String(f["title"]), severity, store.String(f["package"]) + " " + store.String(f["version"]), advisory}})
+		}
+		out = append(out, table)
+	}
+	if card.More != "" {
+		out = append(out, Text(card.More))
+	}
+	if card.Source != "" {
+		out = append(out, Text("How Jangada knows: "+card.Source))
+	}
+	if n := len(card.Others); n > 0 {
+		table := Table{Head: []string{"Fix", ""}}
+		for _, a := range card.Others {
+			table.Rows = append(table.Rows, Row{Cells: []any{a.Sentence, actionButton(x, path, card, a)}})
+		}
+		label := "1 other fix"
+		if n > 1 {
+			label = fmt.Sprintf("%d other fixes", n)
+		}
+		out = append(out, Fold{Label: label, Fields: []any{table}})
+	}
+	return out
+}
+
 // actionButton runs an action, or shows the text to copy into a Dockerfile. It is nil when there is nothing to do here.
-func actionButton(x *place, path string, a *imagescan.Action) any {
+func actionButton(x *place, path string, card imagescan.Card, a *imagescan.Action) any {
 	switch {
 	case a.Button && x.can("update") && x.can("deploy") && len(a.Parts) > 0:
-		confirm := Confirm{Title: a.Sentence, Text: "The new version starts now.", Button: "Update"}
-		if x.Kind == "database" {
-			confirm.Text = "Your data stays as it is. The database restarts and is unavailable for a few seconds."
+		confirm := Confirm{Title: "Update to " + a.Target + "?", Text: a.Warning(x.Row), Button: "Update"}
+		label := "Update to " + a.Target
+		if a.Type == "pull_latest" {
+			confirm.Title, label = "Pull the newest build of "+a.Image+"?", "Pull latest and restart"
+			confirm.Points = []string{"Pull the build of " + a.Image + " that Jangada scanned."}
+		} else if len(a.Parts) == 1 {
+			confirm.Points = []string{strings.TrimSpace(a.Image+" "+card.Digest) + " → " + a.Ref}
+		} else {
+			for _, p := range a.Parts {
+				confirm.Points = append(confirm.Points, p.Name+": "+p.Image+" → "+p.Ref)
+			}
 		}
-		return Button{Label: "Update image", Kind: "primary", Action: "POST " + path + "/update", Body: body{"key": a.Key()}, Done: "Update started.", Confirm: &confirm}
+		confirm.Points = append(confirm.Points, map[string]string{"application": "Redeploy the app.", "database": "Restart the database.", "service": "Pull the images and restart the service."}[x.Kind])
+		return Button{Label: label, Kind: "primary", Action: "POST " + path + "/update", Body: body{"key": a.Key()}, Done: "Update started.", Confirm: &confirm}
 	case a.Button && a.Type == "rebuild" && x.can("update") && x.can("deploy"):
 		return Button{Label: "Rebuild", Kind: "primary", Action: "POST " + path + "/rebuild", Done: "Rebuild started.", Confirm: &Confirm{Title: "Rebuild without cache?", Text: "Jangada builds the running commit again and deploys it."}}
 	case a.Copy != "":

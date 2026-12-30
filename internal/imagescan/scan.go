@@ -152,15 +152,15 @@ type Progress struct {
 
 func key(kind string, r *store.Row) string { return kind + ":" + r.T.Name + ":" + r.Str("id") }
 
-// ProgressOf returns the running scan of a resource and its last failure; both can be nil. They do not survive a
-// restart, like the scan itself.
+// ProgressOf returns the running scan of a resource and its last failure of this week; both can be nil. A restart ends
+// the scan, but not the failure.
 func ProgressOf(a *app.App, r *store.Row) (running, failed *Progress) {
 	for _, owner := range Owners(a.DB, r) {
 		if v, ok := a.ImageScans.Load(key("progress", owner)); ok && running == nil {
 			running = v.(*Progress)
 		}
-		if v, ok := a.ImageScans.Load(key("error", owner)); ok && failed == nil && time.Since(v.(*Progress).At) < 7*24*time.Hour {
-			failed = v.(*Progress)
+		if failed == nil {
+			loadState(a.DB, key("error", owner), &failed)
 		}
 	}
 	if running == nil && a.DB.Value("SELECT 1 FROM jobs WHERE key = ?", key("scan", r)) != nil {
@@ -169,14 +169,24 @@ func ProgressOf(a *app.App, r *store.Row) (running, failed *Progress) {
 	return running, failed
 }
 
-func tell(a *app.App, r *store.Row) {
-	if team, ok := a.TeamOf(a.DB, r); ok {
-		a.Events.Send(app.Message{Team: team, Type: "image_scan_updated", UUID: r.UUID()})
+func tell(a *app.App, r *store.Row) { send(a, r, "image_scan_updated") }
+
+// send names the resource, so that a page of another one can ignore the steps of a scan.
+func send(a *app.App, r *store.Row, event string) {
+	team, ok := a.TeamOf(a.DB, r)
+	if !ok {
+		return
+	}
+	if r.Has("service_id") {
+		r = a.DB.Find("services", r.Get("service_id"))
+	}
+	if r != nil {
+		a.Events.Send(app.Message{Team: team, Type: event, UUID: r.UUID()})
 	}
 }
 
 func remember(a *app.App, owner *store.Row, f *Failure) {
-	a.ImageScans.Store(key("error", owner), &Progress{Code: f.Code, Message: f.Error(), At: store.Now()})
+	saveState(a.DB, key("error", owner), Progress{Code: f.Code, Message: f.Error(), At: store.Now()}, store.Now().AddDate(0, 0, 7))
 	tell(a, owner)
 }
 
@@ -196,7 +206,7 @@ func newScanner(ctx context.Context, a *app.App, on *store.Row) *scanner {
 func (s *scanner) stage(name string) {
 	for _, owner := range s.owners {
 		s.a.ImageScans.Store(key("progress", owner), &Progress{Stage: name, At: store.Now()})
-		tell(s.a, owner)
+		send(s.a, owner, "image_scan_progress")
 	}
 }
 
@@ -472,7 +482,7 @@ func scan(ctx context.Context, a *app.App, w work) (rows []*store.Row, err error
 	}
 	for _, t := range w.targets {
 		rows = append(rows, w.complete(a, t, im, sbom, report, built))
-		a.ImageScans.Delete(key("error", t.owner))
+		forget(a.DB, key("error", t.owner))
 	}
 	return rows, nil
 }

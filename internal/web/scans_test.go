@@ -33,7 +33,7 @@ func TestImageScanPages(t *testing.T) {
 	sbom := db.Create("image_sboms", body{"server_id": 0, "image_id": "demo", "platform": "linux/arm64", "packages": []body{{"name": "sample-package", "version": "1.0", "licenses": []string{"MIT", "MIT", "BSD-2-Clause"}, "layerId": "private-layer"}, {"name": "second", "licenses": []string{"invalid expression"}}}, "last_used_at": store.Now()})
 	scan := db.Create("image_scans", body{"server_id": 0, "image_id": "demo", "image_sbom_id": sbom.ID(), "resource_type": app.Class("applications"), "resource_id": r.ID(), "status": "completed", "image_ref": "web:v1", "scanned_at": store.Now(), "findings": imagescan.Parse(`{"id":"GHSA-test","rel":["CVE-2025-1234"],"pkg":"lib","sev":"high"}`, 5).Findings})
 	for _, p := range []string{"/vulnerabilities", pages["server"] + "/security/vulnerabilities"} {
-		b.sees(p, pages["application"]+"/vulnerabilities", "Security status")
+		b.sees(p, pages["application"]+"/vulnerabilities", "Search by CVE, GHSA, or package")
 	}
 	page := pages["application"] + "/vulnerabilities"
 	b.sees(page, "web:v1", "CVE-2025-1234", "sample-package", "Copy as Markdown table", "Copy IDs", "Download CSV")
@@ -106,7 +106,11 @@ func TestScanActions(t *testing.T) {
 			t.Error(r.T.Name, out)
 		}
 	}
-	b.sees(pages["application"]+"/vulnerabilities", "Update now", "This image has a security problem that attackers are using. Update to 1.29 to fix it.", "Update image", "Scan now")
+	b.sees(pages["application"]+"/vulnerabilities", "Update now", "This image has a security problem that attackers are using. Update to 1.29 to fix it.", "Update to 1.29</button>", "Scan now", "Fixed by this update", "used by attackers", `href="https://nvd.nist.gov/vuln/detail/CVE-2025-1234"`,
+		"How Jangada knows: 1.29 is the newest 1.x release on Docker Hub. Jangada scanned it", "it fixes these problems and adds none that attackers use.", "nginx:alpine 111111111111 → nginx:1.29")
+	b.sees(pages["database"]+"/vulnerabilities", "This is a patch release of PostgreSQL 17. Your data stays as it is. The database restarts and is unavailable for a few seconds.", "Restart the database.")
+	db.Create("service_applications", body{"name": "cache", "service_id": blog.ID(), "image": "redis:7"})
+	b.sees(pages["service"]+"/vulnerabilities", "1 of 2 images needs an update", "web · nginx:1", "cache · redis:7", "redis:7 has not been checked yet.", "One-click services pin versions that work together.")
 	other.refused(404, "", "POST", path+"application/"+app1.UUID()+"/update", key(app1))
 	b.refused(409, "no longer offered", "POST", path+"application/"+app1.UUID()+"/update", body{"key": "old"})
 	b.must("POST", path+"application/"+app1.UUID()+"/update", key(app1))

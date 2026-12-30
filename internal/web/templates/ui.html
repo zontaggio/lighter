@@ -11,7 +11,7 @@
 {{define "Facts"}}<dl>{{range .}}<div><dt>{{.Name}}</dt><dd>{{render .Value}}</dd></div>{{end}}</dl>{{end}}
 
 {{define "Button"}}
-{{- if .URL}}<a class="button {{.Kind}}" href="{{.URL}}"{{with .Name}} aria-label="{{.}}"{{end}}>{{.Label}}</a>
+{{- if .URL}}<a class="button {{.Kind}}" href="{{.URL}}"{{with .Name}} aria-label="{{.}}"{{end}}{{with .Title}} title="{{.}}"{{end}}>{{.Label}}</a>
 {{- else}}<button type="button" class="{{.Kind}}"{{template "act" .}}>{{template "Picture" .Image}}{{.Label}}</button>{{end}}{{end}}
 
 {{define "act"}}{{with .Name}} aria-label="{{.}}"{{end}}{{with .Title}} title="{{.}}"{{end}}{{if .Off}} disabled title="{{.Off}}"{{end}}{{with .Opens}} data-opens="{{.}}"{{end}}{{with .Copy}} data-copy="{{.}}"{{end}}
