@@ -17,6 +17,7 @@ import (
 
 	"jangada/internal/access"
 	"jangada/internal/app"
+	"jangada/internal/session"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -33,12 +34,13 @@ type Sent struct{}
 
 type Server struct {
 	*app.App
-	routes router
-	used   lastUsed
+	Sessions *session.Store
+	routes   router
+	used     lastUsed
 }
 
 func New(a *app.App) *Server {
-	s := &Server{App: a}
+	s := &Server{App: a, Sessions: session.New(a)}
 	s.register()
 	app.Go("token usage", s.storeUsage)
 	return s
@@ -52,6 +54,31 @@ func (s *Server) on(pattern, abilities string, h Handler) *route {
 	return rt
 }
 
+// UI registers an action of the web interface that the public API does not have, below /api/ui. Only a browser session
+// can use it.
+func (s *Server) UI(pattern string, when UseWhen, h Handler) {
+	method, path, _ := strings.Cut(pattern, " ")
+	rt := s.on(method+" /ui"+path, "", h)
+	rt.ui, rt.when = true, when
+}
+
+// UseWhen tells which sessions can use an action of the web interface.
+type UseWhen int
+
+const (
+	Ready   UseWhen = iota // a user whose account and team are set up
+	InSetup                // a signed-in user who still must set a password, a team, or the second factor
+	Always                 // everybody, also before the login
+)
+
+// Open makes the context of a request that is not an API request, for the pages of the web interface.
+func (s *Server) Open(w http.ResponseWriter, r *http.Request) *Ctx {
+	c := &Ctx{App: s.App, W: w, R: r, API: s, In: map[string]any{}, Team: -1}
+	c.Actor = &access.Actor{DB: s.App.DB}
+	c.DB = s.App.DB.As(&app.By{Actor: c.Actor, IP: app.ClientIP(r), Agent: r.UserAgent(), Method: r.Method, Path: strings.Trim(r.URL.Path, "/")})
+	return c
+}
+
 // Ctx is one request.
 type Ctx struct {
 	*app.App
@@ -62,17 +89,24 @@ type Ctx struct {
 	Team  int64
 	In    map[string]any // the JSON body and the query, with trimmed strings and nil for ""
 
+	Session *session.Session // of a browser; nil for an API token
+	API     *Server
+
 	params map[string]string
 	body   []byte
 	isJSON bool
-	server *Server
 
 	Sensitive       bool // the token shows secrets of the team
 	MaybeSensitive  bool // the token has the ability; a member still needs a grant on the resource
 	ServerSensitive bool
 }
 
-func (c *Ctx) Param(name string) string { return c.params[name] }
+func (c *Ctx) Param(name string) string {
+	if v, ok := c.params[name]; ok {
+		return v
+	}
+	return c.R.PathValue(name)
+}
 
 func (c *Ctx) Str(name string) string { return store.String(c.In[name]) }
 func (c *Ctx) Has(name string) bool   { _, ok := c.In[name]; return ok }
@@ -168,6 +202,9 @@ func (c *Ctx) deny(why string) {
 }
 
 func (c *Ctx) Audit(event string, context map[string]any, level ...string) {
+	if rest, ok := strings.CutPrefix(event, "api."); ok && c.Session != nil {
+		event = "ui." + rest
+	}
 	c.App.Audit(c.DB, event, context, level...)
 }
 
@@ -231,12 +268,8 @@ func pick(rows []*store.Row, columns ...string) []store.Show {
 const maxBody = 32 << 20
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	c := &Ctx{App: s.App, W: w, R: r, server: s, In: map[string]any{}}
-	by := &app.By{IP: s.ClientIP(r), Agent: r.UserAgent(), Method: r.Method, Path: strings.Trim(r.URL.Path, "/")}
-	c.Actor = &access.Actor{DB: s.App.DB}
-	by.Actor = c.Actor
-	c.DB = s.App.DB.As(by)
-	status, body := s.answer(c, by)
+	c := s.Open(w, r)
+	status, body := s.answer(c, app.ClientIP(r))
 	if _, ok := body.(Sent); ok {
 		return
 	}
@@ -264,16 +297,19 @@ func (c *Ctx) write(status int, body any) {
 }
 
 // answer runs the request through the limits, the token checks, and the handler.
-func (s *Server) answer(c *Ctx, by *app.By) (status int, body any) {
+func (s *Server) answer(c *Ctx, ip string) (status int, body any) {
 	defer func() {
 		if e := recover(); e != nil {
 			status, body = problem(e)
 		}
 	}()
 	path := strings.TrimPrefix(c.R.URL.Path, "/api")
+	if c.fromPage() {
+		return s.answerPage(c, path)
+	}
 	health := path == "/health" || path == "/v1/health"
 	bearer, _ := strings.CutPrefix(c.R.Header.Get("Authorization"), "Bearer ")
-	failKey := "api-fail:ip:" + by.IP
+	failKey := "api-fail:ip:" + ip
 	if bearer != "" {
 		failKey = "api-fail:token:" + hash(bearer)
 	}
@@ -298,7 +334,7 @@ func (s *Server) answer(c *Ctx, by *app.By) (status int, body any) {
 		path = "/"
 	}
 	rt, params, allow := s.routes.find(c.R.Method, path)
-	if rt == nil {
+	if rt == nil || rt.ui {
 		if len(allow) > 0 && c.R.Method != "OPTIONS" {
 			c.W.Header().Set("Allow", strings.Join(allow, ", "))
 		}
@@ -306,7 +342,7 @@ func (s *Server) answer(c *Ctx, by *app.By) (status int, body any) {
 	}
 	c.params = params
 	c.read()
-	limitKey := "ip:" + by.IP
+	limitKey := "ip:" + ip
 	if !rt.noAuth {
 		if status, body := s.authenticate(c, bearer); status != 0 {
 			return status, body
@@ -326,6 +362,35 @@ func (s *Server) answer(c *Ctx, by *app.By) (status int, body any) {
 	if !rt.noAuth {
 		if status, body := s.authorize(c, rt); status != 0 {
 			return status, body
+		}
+	}
+	return rt.run(c)
+}
+
+// fromPage tells whether a page of this program sent the request. Another site cannot send the header, because we answer
+// no preflight request, so the header also protects the session from forged requests.
+func (c *Ctx) fromPage() bool {
+	return c.R.Header.Get("X-Requested-With") == "Jangada" && c.R.Header.Get("Authorization") == ""
+}
+
+// answerPage runs a request of a browser session. The session can do what its user can do, so the switch and the
+// allowed addresses of the public API do not matter.
+func (s *Server) answerPage(c *Ctx, path string) (int, any) {
+	path = strings.TrimPrefix(path, "/v1")
+	rt, params, _ := s.routes.find(c.R.Method, path)
+	if rt == nil {
+		return 404, msg("Not found.")
+	}
+	c.params = params
+	c.read()
+	s.SignIn(c)
+	if c.Session == nil || c.Session.User < 0 {
+		if !rt.noAuth && rt.when != Always {
+			return 401, msg("Your session has ended. Log in again.")
+		}
+	} else if rt.when == Ready {
+		if why := c.Blocked(); why != "" {
+			return 403, msg(why)
 		}
 	}
 	return rt.run(c)

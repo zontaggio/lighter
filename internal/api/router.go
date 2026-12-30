@@ -13,6 +13,8 @@ type route struct {
 	run      Handler
 	noAuth   bool
 	anyState bool // also while the API is disabled
+	ui       bool // only for the pages of this program
+	when     UseWhen
 }
 
 // router picks the first registered route that fits, as Laravel does. Routes are grouped by their first segment.

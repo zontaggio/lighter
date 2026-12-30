@@ -1,0 +1,325 @@
+// Package web is the interface in the browser. A page is made on the server from the database; its forms send JSON to
+// the API with the session of the user, so a rule exists only once.
+package web
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"net/url"
+	"path"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
+
+	"jangada/internal/account"
+	"jangada/internal/api"
+	"jangada/internal/app"
+	"jangada/internal/store"
+)
+
+type Server struct {
+	*app.App
+	api *api.Server
+	mux *http.ServeMux
+	// Mail sends a mail of the instance, such as a link to reset a password.
+	Mail func(to, event string, data map[string]string) error
+	// RootWindowEnds is when the first visitor can no longer become the root user.
+	RootWindowEnds time.Time
+}
+
+// View makes a page. It can end early like an API handler, with c.Fail and c.Authorize.
+type View func(c *api.Ctx) *Page
+
+func New(a *app.App, s *api.Server) *Server {
+	w := &Server{App: a, api: s, mux: http.NewServeMux(), RootWindowEnds: time.Now().Add(account.SetupWindow)}
+	w.mux.Handle("GET /assets/{name}", http.HandlerFunc(serveAsset))
+	w.mux.HandleFunc("GET /events", w.events)
+	w.accountPages()
+	w.teamPages()
+	w.tokenPages()
+	w.settingsPages()
+	w.projectPages()
+	w.mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+		w.show(rw, r, true, func(c *api.Ctx) *Page { c.Fail(404, "This page does not exist."); return nil })
+	})
+	return w
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'")
+	s.mux.ServeHTTP(w, r)
+}
+
+// page adds a page for signed-in users, guest one for everybody.
+func (s *Server) page(pattern string, v View) {
+	s.mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) { s.show(w, r, false, v) })
+}
+
+func (s *Server) guest(pattern string, v View) {
+	s.mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) { s.show(w, r, true, v) })
+}
+
+// Redirect ends a view and sends the browser to another page.
+type redirect string
+
+func goTo(url string) *Page { panic(redirect(url)) }
+
+func (s *Server) show(w http.ResponseWriter, r *http.Request, guest bool, v View) {
+	c := s.api.Open(w, r)
+	status := 200
+	page := func() (p *Page) {
+		defer func() {
+			switch e := recover().(type) {
+			case nil:
+			case redirect:
+				http.Redirect(w, r, string(e), http.StatusFound)
+				status = 0
+			case *app.Problem:
+				status, p = e.Status, &Page{Title: fmt.Sprintf("Error %d", e.Status), Heading: http.StatusText(e.Status), Body: []any{Text(store.String(e.Body["message"])), Button{Label: "Back to the dashboard", URL: "/"}}}
+			default:
+				slog.Error("page failed", "path", r.URL.Path, "error", e, "stack", string(debug.Stack()))
+				status, p = 500, &Page{Title: "Error 500", Heading: "Something went wrong", Body: []any{Text("The reason is in the log of the program."), Button{Label: "Back to the dashboard", URL: "/"}}}
+			}
+		}()
+		s.api.SignIn(c)
+		if !guest {
+			s.enter(c)
+		}
+		return v(c)
+	}()
+	if status == 0 || page == nil {
+		return
+	}
+	s.write(c, status, page)
+}
+
+// enter sends guests to the login and lets a user finish the setup of the account first.
+func (s *Server) enter(c *api.Ctx) {
+	at := c.R.URL.Path
+	if !signedIn(c) {
+		if s.DB.Count("users", "1") == 0 {
+			goTo("/register")
+		}
+		http.SetCookie(c.W, &http.Cookie{Name: "next", Value: url.QueryEscape(c.R.URL.RequestURI()), Path: "/", MaxAge: 600, SameSite: http.SameSiteLaxMode, HttpOnly: true})
+		goTo("/login")
+	}
+	need := func(p string) {
+		if at != p {
+			goTo(p)
+		}
+	}
+	switch {
+	case c.Actor.User.Bool("force_password_reset"):
+		need("/force-password-reset")
+	case c.Team < 0:
+		need("/select-team")
+	case at == "/profile" || at == "/two-factor-required":
+	case c.NeedsTwoFactor():
+		need("/two-factor-required")
+	case at != "/onboarding" && at != "/team" && !strings.HasPrefix(at, "/invitations/") && s.DB.Exists("teams", "id = ? AND show_boarding = 1", c.Team):
+		need("/onboarding")
+	}
+}
+
+func signedIn(c *api.Ctx) bool { return c.Session != nil && c.Session.User >= 0 }
+
+type frame struct {
+	Page                                *Page
+	Instance, Theme, TeamName, UserName string
+	Initial                             string
+	Teams                               []Button
+	Nav                                 []Link
+	Notice, NewTeam                     any
+}
+
+func (s *Server) write(c *api.Ctx, status int, p *Page) {
+	f := frame{Page: p, Instance: "Jangada"}
+	if n := s.Settings().Str("instance_name"); n != "" {
+		f.Instance = n
+	}
+	if t, err := c.R.Cookie("theme"); err == nil && (t.Value == "dark" || t.Value == "light") {
+		f.Theme = t.Value
+	}
+	name := "page"
+	if p.Plain || !signedIn(c) || c.Team < 0 {
+		name = "plain"
+	} else {
+		s.navigation(c, &f)
+	}
+	var b bytes.Buffer
+	if err := templates.ExecuteTemplate(&b, name, f); err != nil {
+		slog.Error("template failed", "path", c.R.URL.Path, "error", err)
+		http.Error(c.W, "The page could not be made. The reason is in the log.", 500)
+		return
+	}
+	h := c.W.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	send(c.W, c.R, status, b.Bytes())
+}
+
+var packers = sync.Pool{New: func() any { w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed); return w }}
+
+func send(w http.ResponseWriter, r *http.Request, status int, body []byte) {
+	if len(body) < 1400 || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.WriteHeader(status)
+		w.Write(body)
+		return
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Add("Vary", "Accept-Encoding")
+	w.WriteHeader(status)
+	z := packers.Get().(*gzip.Writer)
+	z.Reset(w)
+	z.Write(body)
+	z.Close()
+	packers.Put(z)
+}
+
+type nav struct {
+	label, url string
+	show       func(c *api.Ctx) bool
+	also       []string // paths of pages below this entry
+}
+
+var (
+	everyone = func(*api.Ctx) bool { return true }
+	whole    = func(c *api.Ctx) bool { return c.Actor.WholeTeam(c.Team) }
+	admin    = func(c *api.Ctx) bool { return c.Actor.Admin(c.Team) }
+	root     = func(c *api.Ctx) bool { return c.Actor.InstanceAdmin() && c.Team == 0 }
+	menu     = []nav{
+		{"Dashboard", "/", everyone, nil},
+		{"Projects", "/projects", everyone, []string{"/project/"}},
+		{"Servers", "/servers", whole, []string{"/server/"}},
+		{"Sources", "/sources", whole, []string{"/source/"}},
+		{"Destinations", "/destinations", whole, []string{"/destination/"}},
+		{"Storages", "/storages", whole, nil},
+		{"Shared variables", "/shared-variables", everyone, nil},
+		{"Tags", "/tags", whole, nil},
+		{"Operations", "", everyone, nil},
+		{"Terminal", "/terminal", admin, nil},
+		{"Metrics", "/metrics", whole, nil},
+		{"Analytics", "/analytics", whole, nil},
+		{"Vulnerabilities", "/vulnerabilities", everyone, nil},
+		{"Team and access", "", everyone, nil},
+		{"Team", "/team", everyone, nil},
+		{"Notifications", "/notifications", whole, nil},
+		{"Keys and tokens", "/security/api-tokens", everyone, []string{"/security/"}},
+		{"Settings", "/settings", root, nil},
+	}
+)
+
+func (s *Server) navigation(c *api.Ctx, f *frame) {
+	at := c.R.URL.Path
+	for _, n := range menu {
+		if !n.show(c) {
+			continue
+		}
+		active := at == n.url || n.url != "" && n.url != "/" && strings.HasPrefix(at, n.url+"/")
+		for _, p := range n.also {
+			active = active || strings.HasPrefix(at, p)
+		}
+		f.Nav = append(f.Nav, Link{n.label, n.url, active})
+	}
+	f.UserName = c.Actor.User.Str("name")
+	f.Initial = strings.ToUpper(string([]rune(f.UserName + "?")[:1]))
+	for _, r := range s.DB.Rows("SELECT t.id, t.name FROM teams t JOIN team_user u ON u.team_id = t.id WHERE u.user_id = ? ORDER BY t.name", c.Actor.User.ID()) {
+		id := store.ToInt(r[0])
+		if id == c.Team {
+			f.TeamName = store.String(r[1])
+		}
+		f.Teams = append(f.Teams, Button{Label: store.String(r[1]), Body: map[string]any{"team": id}})
+	}
+	f.NewTeam = Dialog{ID: "new-team", Title: "New team", Body: []any{Form{Action: "POST /ui/team", Submit: "Create team", Then: "/team",
+		Fields: []any{Field{Name: "name", Label: "Name", Required: true}, Field{Name: "description", Label: "Description"}}}}}
+}
+
+// ---- files
+
+var assets = sync.OnceValue(func() map[string]string {
+	out := map[string]string{}
+	list, _ := files.ReadDir("assets")
+	for _, f := range list {
+		raw, _ := files.ReadFile("assets/" + f.Name())
+		sum := sha256.Sum256(raw)
+		out[f.Name()] = hex.EncodeToString(sum[:5])
+	}
+	return out
+})
+
+func asset(name string) string { return "/assets/" + name + "?" + assets()[name] }
+
+func serveAsset(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	raw, err := files.ReadFile("assets/" + name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	send(w, r, 200, raw)
+}
+
+// ---- live messages
+
+// events tells an open page when something of the team changed.
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	c := s.api.Open(w, r)
+	s.api.SignIn(c)
+	if !signedIn(c) || c.Blocked() != "" {
+		http.Error(w, "Log in again.", 401)
+		return
+	}
+	messages, stop := s.Events.Subscribe(c.Team)
+	defer stop()
+	stream(w, r, func(send func(event string, v any)) {
+		beat := time.NewTicker(25 * time.Second)
+		defer beat.Stop()
+		for {
+			select {
+			case m, ok := <-messages:
+				if !ok {
+					return
+				}
+				send("", m)
+			case <-beat.C:
+				send("beat", 1)
+			case <-r.Context().Done():
+				return
+			}
+		}
+	})
+}
+
+// stream sends server-sent events.
+func stream(w http.ResponseWriter, r *http.Request, run func(send func(event string, v any))) {
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Accel-Buffering", "no")
+	control := http.NewResponseController(w)
+	io.WriteString(w, ": ok\n\n")
+	control.Flush()
+	run(func(event string, v any) {
+		if event != "" {
+			fmt.Fprintf(w, "event: %s\n", event)
+		}
+		raw, _ := json.Marshal(v)
+		fmt.Fprintf(w, "data: %s\n\n", raw)
+		control.Flush()
+	})
+}

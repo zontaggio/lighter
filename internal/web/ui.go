@@ -1,0 +1,276 @@
+package web
+
+import (
+	"bytes"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"reflect"
+	"strings"
+	"sync/atomic"
+
+	"jangada/internal/store"
+)
+
+// A page is data: a title, and parts such as forms and tables. The templates in ui.html give each part its look, so all
+// pages look and work alike. Forms and buttons send JSON to the API with the session of the user.
+
+type Page struct {
+	Title   string
+	Heading string // when it differs from the title
+	Note    any    // under the heading
+	Crumbs  []Link
+	Tabs    []Link // pages of the same record
+	Actions []any  // buttons beside the heading
+	Body    []any
+	Plain   bool // without the navigation: login and setup pages
+	Live    bool // loads itself again when something of the team changes
+}
+
+type Link struct {
+	Label, URL string
+	Active     bool
+}
+
+// HTML is markup that this program wrote.
+type HTML = template.HTML
+
+type Text string
+
+// Section groups parts under a heading.
+type Section struct {
+	Title string
+	Note  any
+	Body  []any
+	Kind  string // "danger" for actions that delete
+}
+
+// Form sends its fields to Action, such as "PATCH /projects/{uuid}": a path of the API, or below /ui one that only the
+// interface has.
+type Form struct {
+	Title, Note string
+	Action      string
+	Fields      []any
+	Submit      string
+	Done        string // the message after success
+	Then        string // the page to open; {uuid} comes from the answer. "" loads this page again, "-" does nothing
+	Pick        string // the field of the page that gets the new record as its value
+	All         bool   // send unchanged fields too; a form that makes a record always does
+	Auto        bool   // send each change at once
+	Extra       map[string]any
+}
+
+type Field struct {
+	Name, Label string
+	Type        string // text (default), password, email, number, area, code, check, select (one of a list), list (some of a list), many (checkboxes), abilities, hidden, file
+	Value       any
+	Options     []Option
+	Help        string
+	Placeholder string
+	Required    bool
+	Disabled    bool
+	ReadOnly    bool
+	Complete    string // autocomplete
+	Max         int
+	Mode        string // inputmode
+	Submits     int    // the form is sent when the value has this length
+	When        string // "field=value": only visible while the other field of the form has the value
+}
+
+type Option struct {
+	Value, Label string
+	Note         string
+	Header       bool
+}
+
+// Query is a form of filters: a change opens the page with them in its address.
+type Query struct{ Fields []any }
+
+// Fold hides fields that few need.
+type Fold struct {
+	Label  string
+	Fields []any
+}
+
+type Button struct {
+	Label   string
+	Name    string // for screen readers, when the label is not enough
+	Title   string
+	Kind    string // "", "primary", "danger", "plain", "link"
+	URL     string // a link
+	Opens   string // the id of a dialog
+	Action  string
+	Body    map[string]any
+	Done    string
+	Then    string
+	Pick    string
+	Confirm *Confirm
+	Off     string // why it cannot be used now
+}
+
+// Confirm asks before an action. With Label, the user types Value. With Password, the user gives the password, unless
+// that happened a short time ago.
+type Confirm struct {
+	Title, Text  string
+	Points       []string // what will happen
+	Label, Value string
+	Button       string
+	Password     bool
+	Security     bool   // the password counts also when the instance does not ask for it before dangerous actions
+	PasswordOK   string // the button of the password step
+	Checks       []Field
+}
+
+type Dialog struct {
+	ID, Title string
+	Body      []any
+	Wide      bool
+}
+
+type Menu struct {
+	Label, Name string
+	Items       []Button
+}
+
+type Table struct {
+	Head   []string
+	Rows   []Row
+	Empty  string
+	Search string // the label of a filter field
+}
+
+type Row struct {
+	Cells []any
+	Find  string // more text for the filter
+}
+
+// Cards are links to records.
+type Cards struct {
+	Items []Card
+	Empty string
+}
+
+type Card struct {
+	Title, URL, Name string
+	Note             any
+	Badges           []any
+}
+
+type Badge struct{ Label, Kind string } // ok, bad, warn, busy, or ""
+
+// Facts are names with values.
+type Facts []Fact
+type Fact struct {
+	Name  string
+	Value any
+}
+
+type Alert struct{ Kind, Text string }
+
+// Log shows lines of text and follows a source of new ones.
+type Log struct {
+	Label, Text, Source string
+}
+
+//go:embed templates assets
+var files embed.FS
+
+var templates *template.Template
+
+var ids atomic.Uint64
+
+func init() { // render uses the templates, so they cannot be set in the declaration
+	templates = template.Must(template.New("").Funcs(functions).ParseFS(files, "templates/*.html"))
+}
+
+var functions = template.FuncMap{
+	"render": render,
+	"json":   func(v any) string { b, _ := json.Marshal(v); return string(b) },
+	"str":    text,
+	"kind":   func(v any) string { return reflect.TypeOf(v).Name() },
+	"slug":   slug,
+	"method": func(action string) string { m, _, _ := strings.Cut(action, " "); return m },
+	"path": func(action string) string {
+		_, p, _ := strings.Cut(action, " ")
+		if strings.HasPrefix(p, "/ui/") {
+			return "/api" + p
+		}
+		return "/api/v1" + p
+	},
+	"has":    func(list any, v string) bool { return contains(list, v) },
+	"hasPfx": strings.HasPrefix,
+	"asset":  asset,
+	"id":     func() string { return fmt.Sprintf("f%d", ids.Add(1)) },
+}
+
+func text(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(fmt.Stringer); ok {
+		return s.String()
+	}
+	return store.String(v)
+}
+
+func contains(list any, v string) bool {
+	switch l := list.(type) {
+	case []string:
+		for _, s := range l {
+			if s == v {
+				return true
+			}
+		}
+	case []any:
+		for _, s := range l {
+			if text(s) == v {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// slug makes an id from a label.
+func slug(parts ...any) string {
+	s := strings.ToLower(fmt.Sprint(parts...))
+	return strings.Trim(strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, s), "-")
+}
+
+// render shows a part with the template of its type.
+func render(part any) (template.HTML, error) {
+	switch p := part.(type) {
+	case nil:
+		return "", nil
+	case template.HTML:
+		return p, nil
+	case string:
+		return template.HTML(template.HTMLEscapeString(p)), nil
+	case []any:
+		var all strings.Builder
+		for _, item := range p {
+			h, err := render(item)
+			if err != nil {
+				return "", err
+			}
+			all.WriteString(string(h))
+		}
+		return template.HTML(all.String()), nil
+	}
+	name := reflect.TypeOf(part)
+	if name.Kind() == reflect.Pointer {
+		name = name.Elem()
+	}
+	if t := templates.Lookup(name.Name()); t != nil && name.PkgPath() == "jangada/internal/web" {
+		var b bytes.Buffer
+		err := t.Execute(&b, part)
+		return template.HTML(b.String()), err
+	}
+	return template.HTML(template.HTMLEscapeString(text(part))), nil
+}

@@ -299,6 +299,13 @@ func (a *Actor) CanOpen(r *store.Row) bool {
 // CanTeam tells whether the actor has the level on the whole team.
 func (a *Actor) CanTeam(level Level, team int64) bool { return a.at(level, Place{Team: team}) }
 
+// Somewhere tells whether a grant of the member gives the level on any part of the team.
+func (a *Actor) Somewhere(level Level, team int64) bool {
+	return a.Admin(team) || slices.ContainsFunc(memberGrants(a.membership(team)), func(g Grant) bool {
+		return slices.ContainsFunc(g.Levels, func(l Level) bool { return slices.Contains(includes[l], level) })
+	})
+}
+
 func (a *Actor) WholeTeam(team int64) bool {
 	for _, l := range a.Layers(team) {
 		if !l.WholeTeam() {

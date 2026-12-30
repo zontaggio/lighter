@@ -131,7 +131,10 @@ func (a *App) hooks() {
 	}
 }
 
-func (a *App) userCreated(d *store.DB, u *store.Row) {
+func (a *App) userCreated(d *store.DB, u *store.Row) { PersonalTeam(d, u) }
+
+// PersonalTeam makes the user the owner of a new team. The first user gets the root team.
+func PersonalTeam(d *store.DB, u *store.Row) int64 {
 	team := map[string]any{"name": PersonalTeamName(u.Str("name")), "personal_team": true, "show_boarding": true}
 	var t *store.Row
 	if u.ID() == 0 {
@@ -147,6 +150,7 @@ func (a *App) userCreated(d *store.DB, u *store.Row) {
 	}
 	d.Exec("INSERT INTO team_user (team_id, user_id, role, created_at, updated_at) VALUES (?,?,'owner',?,?) ON CONFLICT (team_id, user_id) DO UPDATE SET role = 'owner'",
 		t.ID(), u.ID(), store.Now(), store.Now())
+	return t.ID()
 }
 
 var badNameLetters = regexp.MustCompile(`[^\p{L}\p{M}\p{N}\s\-_.@/&()#,:+]`)

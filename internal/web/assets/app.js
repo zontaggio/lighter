@@ -1,0 +1,435 @@
+// Forms, dialogs, menus, and live pages. The markup says what to do in data attributes: see ui.html.
+const $ = (sel, root = document) => root.querySelector(sel)
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)]
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props)
+  node.append(...children)
+  return node
+}
+
+// ---- messages
+
+function toast(text, bad) {
+  const box = $('#toasts')
+  // An open dialog hides everything behind it from screen readers, so the message goes into the dialog.
+  const top = $$('dialog[open]').pop() || document.body
+  if (box.parentElement !== top) top.append(box)
+  const node = el('div', { className: 'toast', textContent: text })
+  node.setAttribute('role', bad ? 'alert' : 'status')
+  box.append(node)
+  node.onclick = () => node.remove()
+  setTimeout(() => node.remove(), bad ? 9000 : 4500)
+}
+const later = sessionStorage.getItem('toast')
+if (later) { sessionStorage.removeItem('toast'); addEventListener('DOMContentLoaded', () => toast(later)) }
+
+// ---- requests
+
+async function send(method, url, body) {
+  let res
+  try {
+    res = await fetch(url, {
+      method,
+      headers: { 'X-Requested-With': 'Jangada', Accept: 'application/json', ...(body instanceof FormData || body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
+    })
+  } catch {
+    return { ok: false, data: { message: 'The server does not answer. Try again.' } }
+  }
+  const data = await res.json().catch(() => ({}))
+  if (res.status === 401 && !document.body.classList.contains('plain-page')) location.href = '/login'
+  return { ok: res.ok, status: res.status, data }
+}
+
+function explain(data, form) {
+  const errors = data.errors && typeof data.errors === 'object' ? data.errors : {}
+  const texts = []
+  for (const [name, list] of Object.entries(errors)) {
+    const text = [].concat(list).join(' ')
+    texts.push(text)
+    const field = form && $(`[name="${CSS.escape(name)}"]`, form)
+    if (!field) continue
+    field.setAttribute('aria-invalid', 'true')
+    field.closest('.field')?.append(el('small', { className: 'error', textContent: text }))
+  }
+  return texts.length ? texts.join('\n') : data.message || 'That did not work.'
+}
+
+const fill = (text, data) => text.replace(/\{(\w+)\}/g, (_, k) => encodeURIComponent(data[k] ?? ''))
+
+// after ends an action: it says what happened and opens the next page.
+async function after(at, data) {
+  const done = data.toast || at.dataset.done
+  if (data.show) await show(data.show)
+  const next = data.redirect || at.dataset.then
+  if (at.dataset.pick) {
+    pick(at.dataset.pick, data)
+    at.closest('dialog')?.close()
+  } else if (next === '-') {
+  } else if (next) {
+    if (done) sessionStorage.setItem('toast', done)
+    const url = fill(next, data)
+    if (url.split('#')[0] === location.pathname + location.search) location.reload()
+    else location.href = url
+    return
+  } else await refresh(true)
+  if (done) toast(done)
+  document.dispatchEvent(new CustomEvent('done', { detail: { at, data } }))
+}
+
+// show opens a dialog with a value that the page does not show again, such as a new token.
+function show(it) {
+  $$('dialog[open]').forEach(d => d.close())
+  const input = el('input', { id: 'shown', readOnly: true, value: it.value })
+  const copy = el('button', { type: 'button', textContent: 'Copy', onclick: async () => { input.select(); await navigator.clipboard?.writeText(it.value); copy.textContent = 'Copied' } })
+  const dialog = el('dialog', {}, el('header', {}, el('h2', { id: 'shown-title', textContent: it.title })), el('p', { textContent: it.text }),
+    el('div', { className: 'field' }, el('label', { htmlFor: 'shown', textContent: it.label }), el('div', { className: 'input' }, input, copy)),
+    el('div', { className: 'end' }, el('button', { type: 'button', className: 'primary', textContent: 'Done', onclick: () => dialog.close() })))
+  dialog.setAttribute('aria-labelledby', 'shown-title')
+  document.body.append(dialog)
+  dialog.showModal()
+  return new Promise(done => { dialog.onclose = () => { document.body.append($('#toasts')); dialog.remove(); done() } })
+}
+
+async function act(button, extra) {
+  const d = button.dataset
+  button.setAttribute('aria-busy', 'true')
+  const body = { ...(d.body ? JSON.parse(d.body) : {}), ...extra }
+  const res = await send(d.method, d.action, d.method === 'DELETE' && !Object.keys(body).length ? undefined : body)
+  button.removeAttribute('aria-busy')
+  if (!res.ok) toast(explain(res.data), true)
+  else await after(button, res.data)
+  return res.ok
+}
+
+// ---- pages
+
+let dirty = false
+const busy = () => dirty || $('dialog[open]') || $('[aria-expanded=true]') || document.activeElement?.matches?.('input,textarea')
+
+// refresh loads the page again and replaces its content, without a flash and without losing the place.
+async function refresh(force) {
+  if (!force && busy()) return
+  const res = await fetch(location.href, { headers: { Accept: 'text/html' } })
+  if (res.redirected) return void (location.href = res.url)
+  if (!res.ok || !force && busy()) return
+  const next = new DOMParser().parseFromString(await res.text(), 'text/html')
+  document.body.append($('#toasts'))
+  $$('dialog[open]').forEach(d => d.close())
+  for (const sel of ['main', '.crumbs', 'body > nav', '.body > header > .menu']) {
+    const old = $(sel), now = $(sel, next)
+    if (old && now) old.replaceWith(now)
+  }
+  document.title = next.title
+  dirty = false
+  start()
+}
+
+// ---- forms
+
+const initial = new WeakMap()
+
+function values(form) {
+  const out = {}
+  for (const f of $$('[name]', form)) {
+    if (f.disabled || f.type === 'file') continue
+    out[f.name] = f.type === 'checkbox' ? f.checked : f.type === 'number' ? (f.value === '' ? null : Number(f.value)) : f.value
+  }
+  for (const group of $$('[data-many]', form)) out[group.dataset.many] = $$('input:checked', group).map(i => i.value)
+  for (const list of $$('[data-list]', form)) out[list.dataset.list] = $$('[aria-selected=true]', list).map(o => o.dataset.value)
+  return out
+}
+
+async function submit(form) {
+  if (form.getAttribute('aria-busy')) return
+  $$('.error', form).forEach(e => e.remove())
+  $$('[aria-invalid]', form).forEach(e => e.removeAttribute('aria-invalid'))
+  let body = values(form)
+  const files = $$('input[type=file]', form)
+  if (files.length) {
+    const data = new FormData()
+    for (const [k, v] of Object.entries(body)) data.set(k, v ?? '')
+    for (const f of files) for (const file of f.files) data.append(f.name, file)
+    body = data
+  } else {
+    if (form.dataset.method === 'PATCH' && !('all' in form.dataset)) {
+      const before = initial.get(form) || {}
+      body = Object.fromEntries(Object.entries(body).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k])))
+      if (!Object.keys(body).length) return void (form.dataset.done && toast(form.dataset.done))
+    }
+    if (form.dataset.body) Object.assign(body, JSON.parse(form.dataset.body))
+  }
+  form.setAttribute('aria-busy', 'true')
+  const res = await send(form.dataset.method, form.dataset.action, body)
+  form.removeAttribute('aria-busy')
+  if (!res.ok) return toast(explain(res.data, form), true)
+  dirty = false
+  await after(form, res.data)
+}
+
+// pick gives a field of the page a record that was just made.
+function pick(name, record) {
+  const field = $(`main input[name="${name}"]`)
+  const list = $('ul', field.parentElement)
+  if (!$(`[data-value="${record.uuid}"]`, list)) {
+    const option = el('li', { textContent: record.name, tabIndex: -1 })
+    option.setAttribute('role', 'option')
+    option.dataset.value = record.uuid
+    list.append(option)
+  }
+  choose($(`[data-value="${record.uuid}"]`, list))
+}
+
+function choose(option) {
+  if (option.closest('.many')) return toggle(option)
+  const box = option.closest('.listbox'), field = $('input', box), button = $('button', box)
+  $$('[role=option]', box).forEach(o => o.setAttribute('aria-selected', o === option))
+  button.textContent = option.getAttribute('aria-label') || option.textContent
+  field.value = option.dataset.value
+  shut()
+  button.focus()
+  field.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+document.addEventListener('submit', e => {
+  e.preventDefault()
+  if ('query' in e.target.dataset) query(e.target)
+  else submit(e.target)
+})
+document.addEventListener('input', e => {
+  const form = e.target.form
+  if (form?.dataset.action && !form.closest('dialog')) dirty = true
+  if (e.target.dataset.submits && e.target.value.length >= e.target.dataset.submits) submit(form)
+  if ('filter' in e.target.dataset) filter(e.target)
+  if ('search' in e.target.dataset) search(e.target)
+})
+document.addEventListener('change', e => {
+  const form = e.target.closest('form')
+  if (e.target.closest('[data-abilities]')) abilities(e.target)
+  if (!form) return
+  conditions(form)
+  if ('auto' in form.dataset) submit(form)
+  if ('query' in form.dataset) query(form)
+})
+
+function query(form) {
+  location.search = new URLSearchParams(Object.entries(values(form)).filter(([, v]) => v !== ''))
+}
+
+// conditions shows the fields that depend on the value of another one.
+function conditions(form) {
+  const now = values(form)
+  for (const box of $$('[data-when]', form)) {
+    const [name, wanted] = box.dataset.when.split('=')
+    box.hidden = !wanted.split('|').includes(String(now[name]))
+  }
+}
+
+// abilities keeps the permissions of a token consistent: root contains all others, and secrets need read.
+function abilities(changed) {
+  const box = changed.closest('[data-abilities]'), inputs = $$('input', box)
+  if (changed.checked) {
+    for (const i of inputs) if (i !== changed && (changed.value === 'root' || i.value === 'root')) i.checked = false
+    if (changed.value === 'read:sensitive') inputs.find(i => i.value === 'read').checked = true
+  } else if (changed.value === 'read') inputs.filter(i => i.value === 'read:sensitive').forEach(i => { i.checked = false })
+  summary(box)
+}
+function summary(box) {
+  const list = $$('input:checked', box).map(i => i.value).sort().map(v => v.split(':').map(w => w[0].toUpperCase() + w.slice(1)).join(' '))
+  $('button', box).textContent = list.length ? 'Selected permissions: ' + list.join(', ') : 'Select permissions'
+}
+
+// chips show the chosen options of a list, each with a button that takes it out.
+function chips(box) {
+  $('.chips', box).replaceChildren(...$$('[aria-selected=true]', box).map(o => {
+    const button = el('button', { type: 'button', textContent: o.textContent + ' ×', onclick: () => toggle(o) })
+    button.setAttribute('aria-label', 'Remove ' + o.textContent)
+    return button
+  }))
+}
+function toggle(option) {
+  option.setAttribute('aria-selected', option.getAttribute('aria-selected') !== 'true')
+  chips(option.closest('.listbox'))
+  dirty = true
+}
+
+function filter(field) {
+  const text = field.value.toLowerCase()
+  const box = field.closest('.search').nextElementSibling
+  let shown = 0
+  for (const row of $$('tbody tr', box)) {
+    row.hidden = !(row.textContent + ' ' + (row.dataset.find || '')).toLowerCase().includes(text)
+    shown += !row.hidden
+  }
+  const empty = box?.nextElementSibling
+  if (!empty?.dataset.text) return
+  empty.hidden = shown > 0
+  empty.textContent = shown ? '' : empty.dataset.text
+}
+
+let searching
+function search(field) {
+  clearTimeout(searching)
+  searching = setTimeout(async () => {
+    const res = await send('GET', '/api/ui/search?q=' + encodeURIComponent(field.value))
+    $('.results', field.parentElement).replaceChildren(...(res.data.items || []).map(i =>
+      el('li', {}, el('a', { href: i.url }, el('strong', { textContent: i.name }), el('small', { textContent: ' ' + i.note })))))
+  }, 120)
+}
+
+// ---- menus and lists
+
+function shut(except) {
+  for (const b of $$('.menu > [aria-expanded=true], .listbox > [aria-expanded=true]')) {
+    if (b === except) continue
+    b.setAttribute('aria-expanded', 'false')
+    $(':scope > div, :scope > ul', b.parentElement).hidden = true
+  }
+}
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('button, a, [role=option]')
+  const opener = t?.matches('.menu > button, .listbox > button') ? t : null
+  if (!e.target.closest('[aria-expanded=true] + *')) shut(opener)
+  if (!t) return
+  const d = t.dataset
+  if (opener) {
+    const list = $(':scope > div, :scope > ul', t.parentElement)
+    list.hidden = t.getAttribute('aria-expanded') === 'true'
+    t.setAttribute('aria-expanded', !list.hidden)
+    if (!list.hidden) $('[aria-selected=true]', list)?.focus()
+    return
+  }
+  if (t.matches('[role=option]')) return choose(t)
+  if (t.closest('.menu')) shut()
+  if ('close' in d) t.closest('dialog').close()
+  if ('nav' in d) document.body.classList.toggle('nav-open')
+  if ('fold' in d) {
+    const box = t.nextElementSibling
+    box.hidden = !box.hidden
+    t.setAttribute('aria-expanded', !box.hidden)
+  }
+  if ('reveal' in d) {
+    const input = t.previousElementSibling
+    input.type = input.type === 'password' ? 'text' : 'password'
+  }
+  if ('themeSwitch' in d) {
+    const dark = getComputedStyle(document.documentElement).colorScheme === 'dark' || matchMedia('(prefers-color-scheme: dark)').matches && !document.documentElement.dataset.theme
+    const theme = document.documentElement.dataset.theme === 'dark' || dark ? 'light' : 'dark'
+    document.documentElement.dataset.theme = theme
+    document.cookie = `theme=${theme};path=/;max-age=31536000;samesite=lax`
+  }
+  if (d.opens) {
+    // The page keeps a dialog in a template, so its fields are fresh each time.
+    const dialog = document.getElementById(d.opens).content.firstElementChild.cloneNode(true)
+    dialog.onclose = () => { document.body.append($('#toasts')); dialog.remove() }
+    document.body.append(dialog)
+    start(dialog)
+    dialog.showModal()
+  }
+  if (d.confirm) confirm(t, JSON.parse(d.confirm))
+  else if (d.action && t.type === 'button') act(t)
+})
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') shut()
+  if (e.key === '/' && !e.target.matches('input,textarea,[contenteditable]')) { e.preventDefault(); $('[data-opens=search]')?.click() }
+  const list = e.target.closest?.('[role=listbox], [role=menu]') || e.target.matches?.('[aria-expanded=true]') && e.target.nextElementSibling
+  if (!list) return
+  const items = $$('[role=option], [role=menuitem]', list)
+  const at = items.indexOf(document.activeElement)
+  const go = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key]
+  if (go !== undefined && items.length) { e.preventDefault(); items[(go + items.length) % items.length].focus() }
+  else if (e.target.matches('[role=option]') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); choose(e.target) }
+  else if (e.key.length === 1) items.find(i => i.textContent.toLowerCase().startsWith(e.key.toLowerCase()))?.focus()
+})
+
+// ---- confirmation of actions that cannot be undone
+
+let confirmed = 0 // until when the password counts; the server decides, this only skips the question
+async function confirm(button, c) {
+  const field = (label, type, value = '') => {
+    const id = 'c' + Math.random().toString(36).slice(2)
+    const input = el('input', { id, type, value })
+    const node = el('div', { className: 'field' }, el('label', { htmlFor: id, textContent: label }), input)
+    return [node, input]
+  }
+  const needsPassword = c.Password && !(await send('GET', '/api/ui/confirmed')).data[c.Security ? 'security' : 'confirmed']
+  const dialog = el('dialog')
+  dialog.setAttribute('aria-labelledby', 'confirm-title')
+  const close = el('button', { type: 'button', className: 'plain', textContent: '×', onclick: () => dialog.close() })
+  close.setAttribute('aria-label', 'Close')
+  const ok = el('button', { className: 'danger', textContent: needsPassword ? 'Continue' : c.Button || 'Confirm' })
+  const step = el('form', {}, el('p', { textContent: c.Text }))
+  if (c.Points?.length) step.append(el('ul', {}, ...c.Points.map(p => el('li', { textContent: p }))))
+  const checks = (c.Checks || []).map(f => {
+    const id = 'c' + f.Name, input = el('input', { id, type: 'checkbox', checked: !!f.Value })
+    step.append(el('div', { className: 'field check' }, input, el('label', { htmlFor: id, textContent: f.Label })))
+    return [f.Name, input]
+  })
+  let typed
+  if (c.Label && !document.body.dataset.oneStep) {
+    const [node, input] = field(c.Label, 'text')
+    step.append(el('p', { textContent: `Type "${c.Value}" to confirm.` }), node)
+    typed = input
+    ok.disabled = true
+    input.oninput = () => { ok.disabled = input.value !== c.Value }
+  }
+  step.append(el('div', { className: 'end' }, el('button', { type: 'button', textContent: 'Cancel', onclick: () => dialog.close() }), ok))
+  dialog.append(el('header', {}, el('h2', { id: 'confirm-title', textContent: c.Title }), close), step)
+  const run = async () => { if (await act(button, Object.fromEntries(checks.map(([n, i]) => [n, i.checked])))) dialog.close() }
+  step.onsubmit = async e => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (typed && typed.value !== c.Value) return
+    if (!needsPassword) return run()
+    const [node, input] = field('Your Password', 'password')
+    input.autocomplete = 'current-password'
+    const last = el('form', {}, node, el('div', { className: 'end' }, el('button', { className: 'danger', textContent: c.PasswordOK || 'Confirm' })))
+    last.onsubmit = async e => {
+      e.preventDefault()
+      e.stopPropagation()
+      const res = await send('POST', '/api/ui/confirm-password', { password: input.value })
+      if (res.ok) run()
+      else toast(explain(res.data), true)
+    }
+    step.replaceWith(last)
+    input.focus()
+  }
+  dialog.onclose = () => { document.body.append($('#toasts')); dialog.remove() }
+  document.body.append(dialog)
+  dialog.showModal()
+}
+
+// ---- live pages
+
+let waiting
+function live() {
+  if (!('live' in document.body.dataset)) return
+  const events = new EventSource('/events')
+  events.onmessage = e => {
+    document.dispatchEvent(new CustomEvent('live', { detail: JSON.parse(e.data) }))
+    waiting ??= setTimeout(() => { waiting = undefined; refresh() }, 400)
+  }
+}
+
+// follow adds new lines to a log until the source ends.
+function follow(log) {
+  const source = new EventSource(log.dataset.source)
+  log.scrollTop = log.scrollHeight
+  source.onmessage = e => {
+    const atEnd = log.scrollTop + log.clientHeight > log.scrollHeight - 40
+    const line = JSON.parse(e.data)
+    log.append(el('span', { textContent: line.text + '\n', className: line.err ? 'err' : '' }))
+    if (atEnd) log.scrollTop = log.scrollHeight
+  }
+  source.addEventListener('end', () => { source.close(); refresh() })
+}
+
+function start(root = document) {
+  $$('[data-abilities]', root).forEach(summary)
+  $$('.listbox.many', root).forEach(chips)
+  $$('form[data-action]', root).forEach(f => { initial.set(f, values(f)); conditions(f) })
+  $$('time', root).forEach(t => { t.textContent = new Date(t.dateTime).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) })
+  $$('[data-source]', root).forEach(follow)
+}
+document.addEventListener('DOMContentLoaded', () => { start(); live() })

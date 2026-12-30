@@ -65,6 +65,8 @@ type App struct {
 
 	// DropConnection closes the open SSH connection of a server after its address or key changed.
 	DropConnection func(server int64)
+	// EndSessions signs the user out in every browser.
+	EndSessions func(db *store.DB, user int64)
 	// TokenFailing tells the team that requests with an API token fail all the time.
 	TokenFailing func(token *store.Row, lastRequest string)
 }

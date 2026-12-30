@@ -24,6 +24,8 @@ Jangada is a rewrite of Coolify 4.7.13 in one Go program with SQLite. `upstream/
 | `internal/doc` | ordered YAML and JSON, byte-equal to Symfony's `Yaml::dump` |
 | `internal/env` | values, escaping, and references of environment variables; hiding secrets in logs |
 | `internal/api` | `/api/v1` |
+| `internal/web` | the pages in the browser and their own actions below `/api/ui` |
+| `internal/account`, `internal/session` | users, invitations, two-factor authentication, browser sessions |
 | `internal/apptest` | an app for tests, with fake servers and HTTP |
 
 A feature has its own package (`internal/database`, `internal/deploy`, ...) with `func Register(a *app.App)` for its
@@ -43,6 +45,21 @@ to `internal/api/routes.go`.
 - Remote commands go through `a.Remote`, HTTP to other services through `a.HTTP`, waiting through `a.Remote.Sleep`, the
   time through `store.Now`. Tests replace them.
 - Quote every value from a user in a shell command with `remote.Quote`, the same places as upstream or more.
+
+## Pages
+
+- A page is a `func(c *api.Ctx) *Page` in `internal/web/<feature>.go`, registered with `s.page("/thing/{uuid}", s.thingPage)`
+  in `func (s *Server) thingPages()`, which `web.New` calls. It is data: parts such as `Form`, `Table`, `Section`, `Button`,
+  and `Dialog` from `ui.go`. Do not write HTML or JavaScript for one page. When no part fits, add one that others can use.
+- Forms and buttons call the public API (`"PATCH /servers/"+uuid`), so a rule exists only once. What the API does not
+  have is an action: `s.api.UI("POST /thing", api.Ready, h)`, called as `"POST /ui/thing"`. It must check the rights itself.
+- A form sends a `PATCH` with only the changed fields. An answer can have `redirect`, `toast`, or `show` (a value to copy).
+- `c.NeedPassword()` in an action, with `Password: true` in its `Confirm`, asks for the password before something dangerous.
+- `Live: true` loads the page again when a row of the team changes. A `Log` follows a stream of server-sent events.
+- Use the labels, titles, and messages of upstream: `upstream/e2e/ui` finds elements by role and name.
+- Show only what the user may see: `c.Actor.Allow(...)`, `c.Actor.Visible(...)`, `wholeTeam(c)`. Never put a secret in a
+  page for a user without `viewSensitive`.
+- Add each page to `TestPages`, and test actions with the helpers of `web_test.go`.
 
 ## Tests
 

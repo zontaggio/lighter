@@ -1,0 +1,56 @@
+{{define "Text"}}<p>{{.}}</p>{{end}}
+
+{{define "Link"}}<a href="{{.URL}}">{{.Label}}</a>{{end}}
+
+{{define "Badge"}}<span class="badge {{.Kind}}">{{.Label}}</span>{{end}}
+
+{{define "Alert"}}<div class="note {{.Kind}}" role="note">{{.Text}}</div>{{end}}
+
+{{define "Section"}}<section class="{{.Kind}}">{{if .Title}}<h2>{{.Title}}</h2>{{end}}{{with .Note}}<div class="muted">{{render .}}</div>{{end}}{{range .Body}}{{render .}}{{end}}</section>{{end}}
+
+{{define "Facts"}}<dl>{{range .}}<div><dt>{{.Name}}</dt><dd>{{render .Value}}</dd></div>{{end}}</dl>{{end}}
+
+{{define "Button"}}
+{{- if .URL}}<a class="button {{.Kind}}" href="{{.URL}}"{{with .Name}} aria-label="{{.}}"{{end}}>{{.Label}}</a>
+{{- else}}<button type="button" class="{{.Kind}}"{{template "act" .}}>{{.Label}}</button>{{end}}{{end}}
+
+{{define "act"}}{{with .Name}} aria-label="{{.}}"{{end}}{{with .Title}} title="{{.}}"{{end}}{{if .Off}} disabled title="{{.Off}}"{{end}}{{with .Opens}} data-opens="{{.}}"{{end}}
+{{- if .Action}} data-method="{{method .Action}}" data-action="{{path .Action}}"{{with .Body}} data-body="{{json .}}"{{end}}{{end}}
+{{- with .Done}} data-done="{{.}}"{{end}}{{with .Then}} data-then="{{.}}"{{end}}{{with .Pick}} data-pick="{{.}}"{{end}}{{with .Confirm}} data-confirm="{{json .}}"{{end}}{{end}}
+
+{{define "Menu"}}<div class="menu"><button type="button" aria-haspopup="menu" aria-expanded="false"{{with .Name}} aria-label="{{.}}"{{end}}>{{.Label}}</button>
+<div role="menu" hidden>{{range .Items}}{{if .URL}}<a role="menuitem" href="{{.URL}}">{{.Label}}</a>{{else}}<button type="button" role="menuitem" class="{{.Kind}}"{{template "act" .}}>{{.Label}}</button>{{end}}{{end}}</div></div>{{end}}
+
+{{define "Dialog"}}<template id="{{.ID}}"><dialog aria-labelledby="{{.ID}}-title"{{if .Wide}} class="wide"{{end}}><header><h2 id="{{.ID}}-title">{{.Title}}</h2><button type="button" class="plain" data-close aria-label="Close">×</button></header>{{range .Body}}{{render .}}{{end}}</dialog></template>{{end}}
+
+{{define "Form"}}<form data-method="{{method .Action}}" data-action="{{path .Action}}"{{with .Done}} data-done="{{.}}"{{end}}{{with .Then}} data-then="{{.}}"{{end}}{{with .Pick}} data-pick="{{.}}"{{end}}{{if .All}} data-all{{end}}{{if .Auto}} data-auto{{end}}{{with .Extra}} data-body="{{json .}}"{{end}} novalidate>
+{{with .Title}}<h2>{{.}}</h2>{{end}}{{with .Note}}<p class="muted">{{.}}</p>{{end}}{{range .Fields}}{{render .}}{{end}}{{if .Submit}}<div class="end"><button class="primary">{{.Submit}}</button></div>{{end}}</form>{{end}}
+
+{{define "Fold"}}<div class="fold"><button type="button" class="plain" aria-expanded="false" data-fold>{{.Label}}</button><div hidden>{{range .Fields}}{{render .}}{{end}}</div></div>{{end}}
+
+{{define "Field"}}{{with .When}}<div data-when="{{.}}">{{end}}{{template "field" .}}{{if .When}}</div>{{end}}{{end}}
+
+{{define "field"}}{{$id := id}}{{$f := .}}
+{{- if eq .Type "hidden"}}<input type="hidden" name="{{.Name}}" value="{{str .Value}}">
+{{- else if eq .Type "check"}}<div class="field check"><input type="checkbox" id="{{$id}}" name="{{.Name}}"{{if eq (str .Value) "1" "true"}} checked{{end}}{{if .Disabled}} disabled{{end}}{{with .Help}} aria-describedby="{{$id}}h"{{end}}><label for="{{$id}}">{{.Label}}</label>{{with .Help}}<small id="{{$id}}h">{{.}}</small>{{end}}</div>
+{{- else if eq .Type "select"}}{{template "listbox" .}}
+{{- else if eq .Type "list"}}<div class="field listbox many" data-list="{{.Name}}"><button type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="{{.Label}}"{{if .Disabled}} disabled{{end}}>{{or .Placeholder "Choose…"}}</button><ul role="listbox" aria-multiselectable="true" aria-label="{{.Label}}" hidden>{{range .Options}}{{if .Header}}<li role="presentation" class="head">{{.Label}}</li>{{else}}<li role="option" tabindex="-1" data-value="{{.Value}}" aria-selected="{{has $f.Value .Value}}">{{.Label}}</li>{{end}}{{end}}</ul><div class="chips"></div>{{with .Help}}<small>{{.}}</small>{{end}}</div>
+{{- else if eq .Type "abilities"}}<div class="field menu many" data-many="{{.Name}}" data-abilities><button type="button" aria-haspopup="true" aria-expanded="false"></button><div hidden>{{range .Options}}{{$o := id}}<div class="check"><input type="checkbox" id="{{$o}}" value="{{.Value}}"{{if has $f.Value .Value}} checked{{end}} aria-describedby="{{$o}}n"><label for="{{$o}}">{{.Label}}</label><small id="{{$o}}n">{{.Note}}</small></div>{{end}}</div></div>
+{{- else if eq .Type "many"}}<fieldset class="field" data-many="{{.Name}}"><legend>{{.Label}}</legend>{{range .Options}}{{$o := id}}<div class="check"><input type="checkbox" id="{{$o}}" value="{{.Value}}"{{if has $f.Value .Value}} checked{{end}}{{if $f.Disabled}} disabled{{end}}><label for="{{$o}}">{{.Label}}</label>{{with .Note}}<small>{{.}}</small>{{end}}</div>{{end}}{{with .Help}}<small>{{.}}</small>{{end}}</fieldset>
+{{- else}}<div class="field"><label for="{{$id}}">{{.Label}}</label>
+{{- if or (eq .Type "area") (eq .Type "code")}}<textarea id="{{$id}}" name="{{.Name}}" rows="{{if eq .Type "code"}}14{{else}}4{{end}}"{{template "attrs" .}}{{if eq .Type "code"}} class="code" spellcheck="false" wrap="off"{{end}}{{if .Help}} aria-describedby="{{$id}}h"{{end}}>{{str .Value}}</textarea>
+{{- else}}<div class="input"><input type="{{or .Type "text"}}" id="{{$id}}" name="{{.Name}}"{{if ne .Type "file"}} value="{{str .Value}}"{{end}}{{template "attrs" .}}{{if .Help}} aria-describedby="{{$id}}h"{{end}}>{{if and (eq .Type "password") (not .Disabled)}}<button type="button" class="plain" data-reveal aria-label="Toggle password visibility">👁</button>{{end}}</div>{{end}}
+{{- with .Help}}<small id="{{$id}}h">{{.}}</small>{{end}}</div>{{end}}{{end}}
+
+{{define "Query"}}<form class="query" data-query>{{range .Fields}}{{render .}}{{end}}</form>{{end}}
+
+{{define "attrs"}}{{with .Placeholder}} placeholder="{{.}}"{{end}}{{if .Required}} required{{end}}{{if .Disabled}} disabled{{end}}{{if .ReadOnly}} readonly{{end}}{{with .Complete}} autocomplete="{{.}}"{{end}}{{with .Max}} maxlength="{{.}}"{{end}}{{with .Mode}} inputmode="{{.}}"{{end}}{{with .Submits}} data-submits="{{.}}"{{end}}{{end}}
+
+{{define "listbox"}}{{$id := id}}{{$v := str .Value}}{{$shown := .Placeholder}}{{range .Options}}{{if eq .Value $v}}{{$shown = .Label}}{{end}}{{end}}<div class="field listbox"><span id="{{$id}}l">{{.Label}}</span><input type="hidden" name="{{.Name}}" value="{{$v}}"><button type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="{{$id}}l"{{if .Disabled}} disabled{{end}}>{{or $shown "Select…"}}</button><ul role="listbox" aria-labelledby="{{$id}}l" hidden>{{range .Options}}{{if .Header}}<li role="presentation" class="head">{{.Label}}</li>{{else}}<li role="option" tabindex="-1" data-value="{{.Value}}" aria-selected="{{eq .Value $v}}"{{if .Note}} aria-label="{{.Label}}"{{end}}>{{.Label}}{{with .Note}}<small>{{.}}</small>{{end}}</li>{{end}}{{end}}</ul>{{with .Help}}<small>{{.}}</small>{{end}}</div>{{end}}
+
+{{define "Table"}}{{$id := id}}{{if .Search}}<div class="field search"><input type="search" id="{{$id}}" aria-label="{{.Search}}" placeholder="{{.Search}}" data-filter></div>{{end}}
+{{- if .Rows}}<div class="scroll"><table>{{if .Head}}<thead><tr>{{range .Head}}<th scope="col">{{.}}</th>{{end}}</tr></thead>{{end}}<tbody>{{range .Rows}}<tr{{with .Find}} data-find="{{.}}"{{end}}>{{range .Cells}}<td>{{render .}}</td>{{end}}</tr>{{end}}</tbody></table></div><p class="empty" hidden data-text="{{or .Empty "Nothing found"}}"></p>{{else}}<p class="empty">{{.Empty}}</p>{{end}}{{end}}
+
+{{define "Cards"}}{{if .Items}}<ul class="cards">{{range .Items}}<li><a href="{{.URL}}"{{with .Name}} aria-label="{{.}}"{{end}}><strong>{{.Title}}</strong>{{with .Note}}<span class="muted">{{render .}}</span>{{end}}</a>{{range .Badges}}{{render .}}{{end}}</li>{{end}}</ul>{{else}}<p class="empty">{{.Empty}}</p>{{end}}{{end}}
+
+{{define "Log"}}<pre class="log" role="log" aria-label="{{.Label}}" tabindex="0"{{with .Source}} data-source="{{.}}"{{end}}>{{.Text}}</pre>{{end}}
