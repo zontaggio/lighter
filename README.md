@@ -44,6 +44,17 @@ run both at the same time: both would manage the same servers.
 All of Coolify's API, pages, notifications, MCP tools, and scheduled work, with the same routes and answers.
 [docs/openapi.yaml](docs/openapi.yaml) describes the API. [PARITY.md](PARITY.md) lists each part with the state of its test, and what is missing or left out on purpose.
 
+## Know before you use it
+
+- It is new. Its tests cover the behavior of Coolify, but no one has run it in production for months.
+- Coolify Cloud's parts are left out: subscriptions, limits, and its administration.
+- Hetzner, Hostinger, and the other cloud providers, the sign-in providers, and the messaging services are tested against simulated
+  answers, not real accounts. The same goes for S3 Object Lock.
+- After a hard kill, a scheduled task does not run twice. The same promise for a deployment or a backup is not proven.
+- The program does not look for its own updates unless `VERSIONS_URL`, `UPDATE_URL`, and `CHANGELOG_URL` are set. Run `install.sh` again instead.
+- The import leaves out the history of old database imports.
+- Validation of IP addresses is stricter, and an account that still owns resources cannot be deleted.
+
 ## Develop
 
 ```sh
