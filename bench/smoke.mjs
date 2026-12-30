@@ -35,6 +35,7 @@ const until = async (what, check, seconds = 180) => {
   }
 }
 
+await api('POST', '/ui/onboarding/skip') // a new instance opens the setup on every page
 await api('POST', '/ui/confirm-password', { password: env.ROOT_USER_PASSWORD }) // for the deletes
 const project = await api('POST', '/projects', { name: 'Smoke' })
 const environment = (await api('GET', '/projects/' + project.uuid)).environments[0]
