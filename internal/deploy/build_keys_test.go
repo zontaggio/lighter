@@ -70,6 +70,7 @@ func TestBuildVariableNames(t *testing.T) {
 	a.DB.Exec("UPDATE environment_variables SET key='my-var' WHERE id=?", legacy.ID())
 
 	// The launcher runs here with a docker command that shows its environment.
+	// It needs bash: dash drops names with dots, which the real docker, not a script, receives.
 	files, _, logs := deployed(t, a, r, "")
 	dir := t.TempDir()
 	local := strings.NewReplacer("/artifacts/", dir+"/")
@@ -80,7 +81,7 @@ func TestBuildVariableNames(t *testing.T) {
 			}
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho \"args $*\"\nexec env\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/bash\necho \"args $*\"\nexec env\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	script := regexp.MustCompile(`^cd \S+ && `).ReplaceAllString(local.Replace(files["/artifacts/build.sh"]), "")
