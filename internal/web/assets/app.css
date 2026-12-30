@@ -45,9 +45,10 @@ body > nav > .team > button { width: 100%; text-align: left; background: #ffffff
 .crumbs li + li::before { content: "/"; color: var(--muted); margin-right: .4rem }
 .crumbs a { text-decoration: none }
 .burger { display: none }
+.body > header button { white-space: nowrap }
 .avatar { border-radius: 50%; width: 2.1rem; height: 2.1rem; padding: 0; font-weight: 600 }
 main { padding: 1.5rem; max-width: 1200px }
-.title { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem }
+.title { overflow-wrap: anywhere; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem }
 .actions, .end, .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: flex-start }
 .end { margin-top: 1rem }
 .tabs { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; border-bottom: 1px solid var(--line); margin-bottom: 1.25rem }
@@ -112,7 +113,7 @@ table { border-collapse: collapse; width: 100% }
 th { text-align: left; font-weight: 550; color: var(--muted); font-size: .85rem }
 th, td { padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--line); vertical-align: top }
 td > .row { gap: .4rem } td:last-child > .row { justify-content: flex-end }
-td .field { margin: 0 } td .field:not(.check) > label { position: absolute; clip-path: inset(50%) }
+td .field { margin: 0; min-width: 9rem } td .field:not(.check) > label { position: absolute; clip-path: inset(50%) }
 .cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: .75rem }
 .cards li { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: .85rem 1rem; position: relative }
 .cards li:hover { border-color: var(--main) }
@@ -177,7 +178,8 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 .side a[aria-current] { background: var(--panel); color: var(--text); font-weight: 550 }
 .logtools { display: flex; gap: .5rem; margin-bottom: .5rem }
 .logtools input { max-width: 22rem }
-@media (max-width: 800px) { .sided { grid-template-columns: 1fr } .side { flex-flow: row wrap; position: static } }
+@media (max-width: 800px) { .sided { grid-template-columns: minmax(0, 1fr) } .side { flex-flow: row; overflow-x: auto; position: static; white-space: nowrap }
+  .tabs { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap } }
 .picture { border-radius: 50%; vertical-align: middle; margin-inline-end: .4rem } .avatar .picture { margin: 0 }
 [data-scale="80"] { zoom: .8 }
 [data-scale="90"] { zoom: .9 }
