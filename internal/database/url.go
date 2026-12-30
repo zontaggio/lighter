@@ -1,0 +1,103 @@
+package database
+
+import (
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"jangada/internal/app"
+	"jangada/internal/env"
+	"jangada/internal/store"
+)
+
+var redisLegacy = regexp.MustCompile(`^[0-5](?:\.|-|$)`)
+
+func URLs(d *store.DB, r, server *store.Row) (any, any) {
+	k := Type(r)
+	port := ports[k]
+	if port == 0 {
+		return nil, nil
+	}
+	ssl := r.Has("enable_ssl") && r.Bool("enable_ssl")
+	mode := ""
+	if ssl {
+		mode = r.Str("ssl_mode")
+	}
+	user, pass, name, scheme := "", "", "", k
+	const ca = "/etc/ssl/certs/coolify-ca.crt"
+	switch k {
+	case "postgresql":
+		user, pass, name, scheme = r.Str("postgres_user"), r.Str("postgres_password"), r.Str("postgres_db"), "postgres"
+		if ssl {
+			name += "?sslmode=" + mode
+			if mode == "verify-ca" || mode == "verify-full" {
+				name += "&sslrootcert=" + ca
+			}
+		}
+	case "mysql", "mariadb":
+		user, pass, name, scheme = r.Str(k+"_user"), r.Str(k+"_password"), r.Str(k+"_database"), "mysql"
+		if ssl && k == "mysql" {
+			name += "?ssl-mode=" + mode
+			if mode == "VERIFY_CA" || mode == "VERIFY_IDENTITY" {
+				name += "&ssl-ca=" + ca
+			}
+		}
+	case "mongodb":
+		user, pass, name = r.Str("mongo_initdb_root_username"), r.Str("mongo_initdb_root_password"), "?directConnection=true"
+		if ssl {
+			name += "&tls=true&tlsCAFile=/etc/mongo/certs/ca.pem"
+			if mode == "verify-full" {
+				name += "&tlsCertificateKeyFile=/etc/mongo/certs/server.pem"
+			}
+		}
+	case "clickhouse":
+		user, pass, name = r.Str("clickhouse_admin_user"), r.Str("clickhouse_admin_password"), r.Str("clickhouse_db")
+	default:
+		scheme, name = "redis", "0"
+		if k != "redis" {
+			pass = r.Str(k + "_password")
+		} else {
+			user = "default"
+		}
+		e := env.New(d, r)
+		for _, v := range d.All("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND is_runtime = 1 AND key IN ('REDIS_USERNAME','REDIS_PASSWORD')", app.Class(r.T.Name), r.ID()) {
+			if e.Locked(v) {
+				return nil, nil
+			}
+			value, _ := e.Local(v)
+			if e.Remote(v) {
+				value = v.Str("value")
+			}
+			if v.Str("key") == "REDIS_PASSWORD" && value != "" {
+				pass = value
+			} else if k == "redis" && v.Str("key") == "REDIS_USERNAME" {
+				user = value
+			}
+		}
+		if ssl {
+			port = 6380
+			scheme = "rediss"
+			if mode == "verify-ca" {
+				name += "?cacert=" + ca
+			}
+		}
+	}
+	escape := func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
+	credentials := escape(user) + ":"
+	if _, tag, _ := strings.Cut(r.Str("image"), ":"); k == "redis" && (tag == "" || redisLegacy.MatchString(tag)) {
+		credentials = ""
+	}
+	makeURL := func(host string, p int64) string {
+		return fmt.Sprintf("%s://%s%s@%s:%d/%s", scheme, credentials, escape(pass), host, p, name)
+	}
+	var external any
+	if server != nil && r.Bool("is_public") && r.Int("public_port") > 0 {
+		host := server.Str("ip")
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		external = makeURL(host, r.Int("public_port"))
+	}
+	return makeURL(r.UUID(), int64(port)), external
+}

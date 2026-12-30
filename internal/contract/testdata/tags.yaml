@@ -1,0 +1,28 @@
+- do: POST /tags
+  as: read
+  body: {name: Testing}
+- do: POST /tags
+  body: {name: x, extra: true}
+- do: POST /tags
+  body: {name: "<i>z</i>"}
+- do: POST /tags
+  body: {name: "<i>Test</i>"}
+  save: {tag: uuid}
+- do: POST /tags
+  body: {name: TEST}
+- do: POST /tags
+  body: {name: Alpha}
+  save: {second: uuid}
+- GET /tags
+- do: GET /tags
+  as: otherTeamRoot
+- do: PATCH /tags/$tag
+  as: otherTeamRoot
+  body: {name: Beta}
+- do: PATCH /tags/$tag
+  body: {name: Alpha}
+- do: PATCH /tags/$tag
+  body: {name: Beta}
+- DELETE /tags/missing
+- DELETE /tags/$tag
+- DELETE /tags/$second

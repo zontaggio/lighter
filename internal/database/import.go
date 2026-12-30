@@ -1,0 +1,169 @@
+package database
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"jangada/internal/app"
+	"jangada/internal/env"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+)
+
+const MaxImportBytes = 10 << 30
+
+func UploadPath(a *app.App, team int64, r *store.Row, id string) string {
+	if !safeID.MatchString(r.UUID()) || !safeID.MatchString(id) {
+		return ""
+	}
+	return filepath.Join(a.DataDir, "upload", "imports", fmt.Sprint(team), r.UUID(), id, "restore")
+}
+
+func BackupExtension(name string) string {
+	name = strings.ToLower(filepath.Base(name))
+	for _, suffix := range strings.Fields("sql.gz tar.gz bson.gz archive.gz db.gz sqlite.gz sqlite3.gz sql gz zip tar tgz dump bak bson archive bz2 xz dmp db sqlite sqlite3") {
+		stem, ok := strings.CutSuffix(name, "."+suffix)
+		if !ok {
+			continue
+		}
+		if stem == "" || strings.HasSuffix(stem, ".") {
+			return ""
+		}
+		for _, part := range strings.Split(stem, ".") {
+			if slices.Contains(strings.Fields("asp aspx bat bash cgi cmd com exe htm html jar js jsp php php3 php4 php5 phtml pl ps1 py rb sh"), part) {
+				return ""
+			}
+		}
+		return suffix
+	}
+	return ""
+}
+
+func InspectUpload(file, ext string, size int64) (string, bool) {
+	f, err := os.Open(file)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	buf, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil || len(buf) == 0 {
+		return "", false
+	}
+	s := string(buf)
+	mime, _, _ := strings.Cut(http.DetectContentType(buf), ";")
+	text := utf8.Valid(buf) && !strings.ContainsRune(s, 0)
+	switch ext {
+	case "sql":
+		return mime, text
+	case "bak", "dump", "archive", "dmp":
+		return mime, text || strings.HasPrefix(s, "PGDMP")
+	case "zip":
+		return mime, strings.HasPrefix(s, "PK\x03\x04") || strings.HasPrefix(s, "PK\x05\x06") || strings.HasPrefix(s, "PK\x07\x08")
+	case "tar":
+		return "application/x-tar", len(s) >= 262 && s[257:262] == "ustar"
+	case "bz2":
+		return "application/x-bzip2", strings.HasPrefix(s, "BZh")
+	case "xz":
+		return "application/x-xz", strings.HasPrefix(s, "\xfd7zXZ\x00")
+	case "bson":
+		return mime, len(buf) >= 5 && binary.LittleEndian.Uint32(buf) >= 5 && int64(binary.LittleEndian.Uint32(buf)) <= size
+	case "db", "sqlite", "sqlite3":
+		return "application/vnd.sqlite3", strings.HasPrefix(s, "SQLite format 3\x00")
+	default:
+		return "application/gzip", (ext == "tgz" || strings.HasSuffix(ext, "gz")) && strings.HasPrefix(s, "\x1f\x8b")
+	}
+}
+
+func registerImports(a *app.App) {
+	a.Jobs.Register("database_import", app.Kind{Timeout: 10 * time.Hour, Run: func(j app.Job) error {
+		act := a.DB.Find("activity_log", j.Int("activity_id"))
+		if act == nil {
+			return nil
+		}
+		p := maps.Clone(act.Map("properties"))
+		p["status"] = "in_progress"
+		a.DB.Update(act, map[string]any{"properties": p})
+		r := a.DB.Find(j.Str("table"), j.Int("id"))
+		p = maps.Clone(p)
+		out, err := importSource(j, a, r)
+		p["status"], p["exitCode"] = "finished", 0
+		if err != nil {
+			p["status"], p["exitCode"], out = "error", 1, err.Error()
+		}
+		if r != nil {
+			known, locked := env.New(a.DB, r).LogSecrets(a.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=?", app.Class(r.T.Name), r.ID()), true)
+			out = env.RedactText(out, known, locked)
+		}
+		p["output"] = out
+		a.DB.Update(act, map[string]any{"properties": p})
+		if err != nil {
+			return errors.New(out)
+		}
+		return nil
+	}})
+	a.Jobs.Register("cleanup_database_import_uploads", app.Kind{Run: func(j app.Job) error {
+		dirs, err := filepath.Glob(filepath.Join(a.DataDir, "upload/imports/*/*/*"))
+		for _, dir := range dirs {
+			if info, e := os.Stat(dir); e == nil && info.ModTime().Before(store.Now().Add(-24*time.Hour)) {
+				if e = os.RemoveAll(dir); e != nil {
+					return e
+				}
+			}
+		}
+		return err
+	}})
+}
+func importSource(j app.Job, a *app.App, r *store.Row) (string, error) {
+	if r == nil {
+		return "", errors.New("Database not found.")
+	}
+	server := app.ServerOf(a.DB, r)
+	if server == nil || server.Int("team_id") != j.Int("team") {
+		return "", errors.New("Invalid database server.")
+	}
+	ctx := j.Context
+	file := j.Str("path")
+	if j.Str("source") != "server" {
+		dir := "/tmp/jangada-import-" + rand.Text()
+		if _, err := remote.RunRaw(ctx, a.Remote, server, "mkdir -m 700 "+dir); err != nil {
+			return "", err
+		}
+		defer remote.Try(context.WithoutCancel(ctx), a.Remote, server, "rm -rf "+dir)
+		file = dir + "/restore"
+		if j.Str("source") == "upload" {
+			local := UploadPath(a, j.Int("team"), r, j.Str("upload_id"))
+			if local == "" {
+				return "", errors.New("Invalid upload.")
+			}
+			defer os.RemoveAll(filepath.Dir(local))
+			if err := a.Remote.Upload(ctx, server, local, file); err != nil {
+				return "", err
+			}
+		} else {
+			s := a.DB.One("s3_storages", "uuid=? AND team_id=? AND is_usable=1", j.Str("s3_storage_uuid"), j.Int("team"))
+			if s == nil {
+				return "", errors.New("S3 storage was not found or has an invalid bucket.")
+			}
+			if err := transfer(ctx, a, server, s, "download", file, j.Str("path")); err != nil {
+				return "", err
+			}
+		}
+	}
+	size, err := remote.Run(ctx, a.Remote, server, "stat -c %s -- "+remote.Quote(file))
+	if err != nil || store.ToInt(size) < 1 || store.ToInt(size) > MaxImportBytes {
+		return "", errors.New("The backup file is empty or exceeds the 10 GiB limit.")
+	}
+	return Restore(ctx, a, r, file, j)
+}

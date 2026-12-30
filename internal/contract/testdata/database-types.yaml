@@ -1,0 +1,94 @@
+- do: POST /projects
+  body: {name: Database types}
+  save: {project: uuid}
+- do: POST /databases/mysql
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, name: Test mysql}
+  save: {mysql: uuid}
+- do: GET /databases/$mysql
+  as: read
+  ignore: [destination.server] # live server state
+- do: GET /databases/$mysql
+  as: read:sensitive
+  ignore: [destination.server] # live server state and credentials
+- do: POST /databases/mariadb
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, name: Test mariadb}
+  save: {mariadb: uuid}
+- do: GET /databases/$mariadb
+  as: read
+  ignore: [destination.server] # live server state
+- do: GET /databases/$mariadb
+  as: read:sensitive
+  ignore: [destination.server] # live server state and credentials
+- do: POST /databases/redis
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, name: Test redis}
+  save: {redis: uuid}
+- do: GET /databases/$redis
+  as: read
+  ignore: [destination.server] # live server state
+- do: GET /databases/$redis
+  as: read:sensitive
+  ignore: [destination.server] # live server state and credentials
+- do: POST /databases/keydb
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, name: Test keydb}
+  save: {keydb: uuid}
+- do: GET /databases/$keydb
+  as: read
+  ignore: [destination.server] # live server state
+- do: GET /databases/$keydb
+  as: read:sensitive
+  ignore: [destination.server] # live server state and credentials
+- do: POST /databases/dragonfly
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, name: Test dragonfly}
+  save: {dragonfly: uuid}
+- do: GET /databases/$dragonfly
+  as: read
+  ignore: [destination.server] # live server state
+- do: GET /databases/$dragonfly
+  as: read:sensitive
+  ignore: [destination.server] # live server state and credentials
+- do: POST /databases/clickhouse
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, name: Test clickhouse}
+  save: {clickhouse: uuid}
+- do: GET /databases/$clickhouse
+  as: read
+  ignore: [destination.server] # live server state
+- do: GET /databases/$clickhouse
+  as: read:sensitive
+  ignore: [destination.server] # live server state and credentials
+- do: POST /databases/mongodb
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, name: Test mongodb}
+  save: {mongodb: uuid}
+- do: GET /databases/$mongodb
+  as: read
+  ignore: [destination.server] # live server state
+- do: GET /databases/$mongodb
+  as: read:sensitive
+  ignore: [destination.server] # live server state and credentials
+- do: POST /databases/sqlite
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, name: Test sqlite}
+  save: {sqlite: uuid}
+- do: GET /databases/$sqlite
+  as: read
+  ignore: [destination.server] # live server state
+- do: GET /databases/$sqlite
+  as: read:sensitive
+  ignore: [destination.server] # live server state and credentials
+- do: POST /databases/postgresql
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, name: Test postgresql}
+  save: {postgresql: uuid}
+- do: GET /databases/$postgresql
+  as: read
+  ignore: [destination.server] # live server state
+- do: GET /databases/$postgresql
+  as: read:sensitive
+  ignore: [destination.server] # live server state and credentials
+- DELETE /databases/$mysql
+- DELETE /databases/$mariadb
+- DELETE /databases/$redis
+- DELETE /databases/$keydb
+- DELETE /databases/$dragonfly
+- DELETE /databases/$clickhouse
+- DELETE /databases/$mongodb
+- DELETE /databases/$sqlite
+- DELETE /databases/$postgresql
+- DELETE /projects/$project

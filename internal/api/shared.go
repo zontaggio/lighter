@@ -1,0 +1,113 @@
+package api
+
+import (
+	"jangada/internal/store"
+	"jangada/internal/valid"
+	"maps"
+	"slices"
+)
+
+const variableExists = "Environment variable already exists. Use PATCH request to update it."
+const variableMissing = "Environment variable not found."
+
+var variableRules = valid.Rules{
+	"key": {"required|string|max:255", valid.EnvKeyPattern}, "value": {"nullable|string"},
+	"is_literal": {"boolean"}, "is_multiline": {"boolean"}, "is_shown_once": {"boolean"}, "comment": {"nullable|string|max:256"},
+}
+
+func (s *Server) commonRoutes() {
+	for kind, path := range map[string]string{"team": "/team/envs", "project": "/projects/{uuid}/envs", "environment": "/projects/{uuid}/environments/{environment}/envs", "server": "/servers/{uuid}/envs"} {
+		h := func(c *Ctx) (int, any) { return c.sharedVariables(kind) }
+		s.on("GET "+path, "read", h)
+		s.on("POST "+path, "write", h)
+		s.on("PATCH "+path+"/{id}", "write", h)
+		s.on("DELETE "+path+"/{id}", "delete", h)
+	}
+	s.on("GET /tags", "read", teamTags)
+	s.on("POST /tags", "write", teamTags)
+	s.on("PATCH /tags/{uuid}", "write", teamTags)
+	s.on("DELETE /tags/{uuid}", "delete", teamTags)
+	for kind, find := range map[string]func(*Ctx, string) *store.Row{"applications": (*Ctx).Application, "services": (*Ctx).Service, "databases": (*Ctx).Database} {
+		path := "/" + kind + "/{uuid}/"
+		on := func(method, sub, ability string, h func(*Ctx, *store.Row) (int, any)) {
+			s.on(method+" "+path+sub, ability, func(c *Ctx) (int, any) { return h(c, find(c, c.Param("uuid"))) })
+		}
+		on("GET", "tags", "read", resourceTags)
+		on("POST", "tags", "write", resourceTags)
+		on("DELETE", "tags/{tag}", "delete", resourceTags)
+	}
+}
+
+func (c *Ctx) sharedVariables(kind string) (int, any) {
+	var parent *store.Row
+	switch kind {
+	case "project":
+		parent = c.Project(c.Param("uuid"))
+	case "environment":
+		parent = c.mustEnvironment(c.Project(c.Param("uuid")))
+	case "server":
+		parent = c.Server(c.Param("uuid"))
+	case "team":
+		parent = c.DB.Find("teams", c.Team)
+	}
+	const table = "shared_environment_variables"
+	where := "team_id = ? AND type = ? AND " + kind + "_id = ?"
+	args := []any{c.Team, kind, parent.ID()}
+	show := func(v *store.Row) store.Show {
+		s := c.Show(v, "team_id", "project_id", "environment_id", "server_id", "version")
+		s.Secrets = c.CanReadSecrets(v) && !v.Bool("is_shown_once")
+		if !s.Secrets {
+			s.Except["value"] = true
+		}
+		return s
+	}
+	method := c.R.Method
+	if method == "GET" {
+		c.Authorize("viewSharedVariables", parent)
+		out := []store.Show{}
+		for _, v := range c.DB.All(table, where+" ORDER BY id", args...) {
+			out = append(out, show(v))
+		}
+		return 200, out
+	}
+	var v *store.Row
+	audit := func(action string) {
+		c.Audit("api.shared_env."+action, map[string]any{"team_id": c.Team, "type": kind, "env_id": v.ID(), "env_key": v.Str("key")})
+	}
+	rules := maps.Clone(variableRules)
+	if method != "POST" {
+		c.Authorize("view", parent)
+		v = c.need(c.DB.One(table, where+" AND id = ?", append(args, c.Param("id"))...), variableMissing)
+		if method == "DELETE" {
+			c.Authorize("delete", v)
+			c.DB.Delete(v)
+			audit("deleted")
+			return 200, msg("Environment variable deleted.")
+		}
+		c.Authorize("update", v)
+		rules["key"] = []any{"nullable|string|max:255", valid.EnvKeyPattern}
+	} else if kind == "project" || kind == "environment" {
+		c.Authorize("update", parent)
+	}
+	c.NeedJSON()
+	c.Check(slices.Collect(maps.Keys(rules)), rules)
+	if v == nil && (kind == "team" || kind == "server") {
+		c.AuthorizeCreate(table, nil)
+	}
+	if c.Has("key") && (v == nil || v.Str("key") != c.Str("key")) && c.DB.Exists(table, where+" AND key = ?", append(args, c.Str("key"))...) {
+		if v == nil {
+			c.Fail(409, variableExists)
+		}
+		c.Fail(409, "Environment variable already exists with this key.")
+	}
+	if v == nil {
+		data := maps.Clone(c.In)
+		data["type"], data["team_id"], data[kind+"_id"] = kind, c.Team, parent.ID()
+		v = c.DB.Create(table, data)
+		audit("created")
+		return 201, map[string]any{"id": v.ID()}
+	}
+	c.DB.Update(v, c.In)
+	audit("updated")
+	return 200, show(v)
+}

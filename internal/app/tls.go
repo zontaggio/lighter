@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -70,7 +71,7 @@ func CreateCertificate(d *store.DB, resource, server *store.Row, name string, na
 	d.Exec("DELETE FROM local_file_volumes WHERE resource_type = ? AND resource_id = ? AND mount_path IN (?)", class, resource.ID(),
 		[]string{mount + "/server.crt", mount + "/server.key", mount + "/server.pem"})
 	file := func(name, content, mode string) {
-		d.Create("local_file_volumes", map[string]any{"fs_path": dir + "/ssl/" + name, "mount_path": mount + "/" + name, "content": content, "is_directory": false, "chmod": mode,
+		d.Create("local_file_volumes", map[string]any{"fs_path_hash": fmt.Sprintf("%x", sha256.Sum256([]byte(dir+"/ssl/"+name))), "fs_path": dir + "/ssl/" + name, "mount_path": mount + "/" + name, "content": content, "is_directory": false, "chmod": mode,
 			"resource_type": class, "resource_id": resource.ID()})
 	}
 	if onePEM {

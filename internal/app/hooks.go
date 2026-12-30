@@ -38,7 +38,7 @@ var databaseVolumes = map[string][][2]string{
 	"standalone_dragonflies": {{"dragonfly-data", "/data"}},
 	"standalone_clickhouses": {{"clickhouse-data", "/var/lib/clickhouse"}},
 	"standalone_mongodbs":    {{"mongodb-configdb", "/data/configdb"}, {"mongodb-db", "/data/db"}},
-	"standalone_sqlites":     {{"sqlite-data", "/data"}},
+	"standalone_sqlites":     {{"sqlite-data", "/var/lib/sqlite"}},
 }
 
 func on(db *store.DB, table string, e store.Event, f func(*store.DB, *store.Row)) {

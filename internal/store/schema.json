@@ -1187,6 +1187,7 @@
   ["created_at", "t", true, null, false],
   ["updated_at", "t", true, null, false],
   ["exclude_from_status", "b", false, false, false],
+  ["is_domain_removed", "b", false, false, false],
   ["required_fqdn", "b", false, false, false],
   ["image", "s", true, null, false],
   ["is_log_drain_enabled", "b", false, false, false],

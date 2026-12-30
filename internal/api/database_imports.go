@@ -1,0 +1,282 @@
+package api
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"unicode/utf8"
+
+	"jangada/internal/access"
+	"jangada/internal/app"
+	"jangada/internal/database"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+	"jangada/internal/valid"
+)
+
+func DatabaseImport(c *Ctx, r *store.Row) (int, any) {
+	if c.R.Method == "GET" {
+		c.Authorize("view", r)
+		x := c.DB.Find("activity_log", store.ToInt(c.Param("activity")))
+		if x == nil {
+			c.Fail(404, "Database import not found.")
+		}
+		p := x.Map("properties")
+		if p["operation"] != "database_import" || p["type_uuid"] != r.UUID() || store.ToInt(p["team_id"]) != c.Team {
+			c.Fail(404, "Database import not found.")
+		}
+		result := map[string]any{"id": x.ID(), "status": p["status"], "exit_code": p["exitCode"], "output": nil, "created_at": x.Get("created_at"), "updated_at": x.Get("updated_at"), "finished_at": nil}
+		if slices.Contains([]string{"finished", "error", "killed", "cancelled", "closed"}, store.String(p["status"])) {
+			result["finished_at"] = x.Get("updated_at")
+		}
+		if c.CanReadSecrets(r) && c.Actor.Allow("update", r) {
+			result["output"] = p["output"]
+		}
+		return 200, result
+	}
+	if strings.HasSuffix(c.R.URL.Path, "/uploads") {
+		return uploadImport(c, r)
+	}
+	c.Authorize("update", r)
+	fields := strings.Fields("source upload_id s3_storage_uuid path dump_all replace_existing keep_owners restore_mysql_users sqlite_database")
+	errs := c.Errors(fields, valid.Rules{"source": {"required", "in:upload,s3,server"}, "upload_id": {"required_if:source,upload", "uuid"}, "s3_storage_uuid": {"required_if:source,s3", "string"}, "path": {"required_if:source,s3,server", "string", "max:4096"}, "dump_all": {"boolean"}, "replace_existing": {"boolean"}, "keep_owners": {"boolean"}, "restore_mysql_users": {"boolean"}, "sqlite_database": {"string", "max:255"}})
+	source := c.Str("source")
+	if errs == nil {
+		errs = valid.Errors{}
+	}
+	if source == "upload" && c.Filled("path") {
+		errs["path"] = append([]string{"The path field is prohibited when source is upload."}, errs["path"]...)
+	}
+	for field, want := range map[string]string{"upload_id": "upload", "s3_storage_uuid": "s3"} {
+		if source != want && c.Filled(field) {
+			errs[field] = append([]string{"The " + strings.ReplaceAll(field, "_", " ") + " field is prohibited unless source is in " + want + "."}, errs[field]...)
+		}
+	}
+	if len(errs) > 0 {
+		panic(app.InvalidAll(errs))
+	}
+	if !can(c.Actor.Token, "root") && !can(c.Actor.Token, "deploy") {
+		c.Fail(403, "Missing required permissions: deploy. An import runs the dump in the database container, so it needs a token with the deploy permission.")
+	}
+	kind, container := database.Target(c.DB, r)
+	if !slices.Contains([]string{"postgresql", "mysql", "mariadb", "mongodb", "sqlite"}, kind) {
+		c.Fail(422, "Database imports are not supported for this database type.")
+	}
+	if !strings.HasPrefix(r.Str("status"), "running") {
+		c.Fail(422, "The database must be running before an import can start.")
+	}
+	server := app.ServerOf(c.DB, r)
+	if server == nil || !valid.ContainerPattern.MatchString(container) {
+		c.Fail(400, "The database server or container is invalid.")
+	}
+	settings := app.SettingsOf(c.DB, server)
+	if settings.Bool("is_swarm_manager") || settings.Bool("is_swarm_worker") {
+		c.Fail(501, "Database imports are not supported for Swarm servers yet.")
+	}
+	if kind == "sqlite" && c.Has("sqlite_database") && !slices.Contains(strings.Split(r.Str("sqlite_databases"), ","), c.Str("sqlite_database")) {
+		c.Fail(422, "The SQLite database file is not one of the files of this database.")
+	}
+	checkImportSource(c, r, server, container)
+	args := c.Only(fields...)
+	args["team"], args["table"], args["id"] = c.Team, r.T.Name, r.ID()
+	var x *store.Row
+	err := c.DB.Tx(func(d *store.DB) error {
+		key := "database-operation:" + r.UUID()
+		if d.Value("SELECT 1 FROM jobs WHERE key=?", key) != nil {
+			return app.Fail(409, "Another start, restart or import of this database is already in progress.")
+		}
+		x = d.Create("activity_log", map[string]any{"description": "Database import", "subject_type": app.Class(r.T.Name), "subject_id": r.ID(), "properties": map[string]any{"team_id": c.Team, "type_uuid": r.UUID(), "operation": "database_import", "status": "queued"}})
+		args["activity_id"] = x.ID()
+		c.Jobs.Enqueue(d, store.Now(), key, "database_import", args)
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	c.Audit("api.database.import_started", map[string]any{"team_id": c.Team, "database_uuid": r.UUID(), "database_name": r.Str("name"), "source": source, "activity_id": x.ID()})
+	url := fmt.Sprintf("%s/%d", strings.TrimSuffix(c.R.URL.Path, "/"), x.ID())
+	c.W.Header().Set("Location", url)
+	return 202, map[string]any{"id": x.ID(), "status": "queued", "message": "Database import queued.", "status_url": url}
+}
+
+func checkImportSource(c *Ctx, r, server *store.Row, container string) {
+	source, path := c.Str("source"), c.Str("path")
+	if source == "upload" {
+		if _, err := os.Stat(database.UploadPath(c.App, c.Team, r, c.Str("upload_id"))); err != nil {
+			c.Fail(422, "The completed upload was not found.")
+		}
+		return
+	}
+	bad := !utf8.ValidString(path) || strings.Contains(path, "..") || strings.ContainsAny(path, "$()\x60|;&><\r\n\x00'\"\\")
+	if source == "server" && (bad || !strings.HasPrefix(path, "/")) {
+		c.Fail(422, "The server path is invalid.")
+	}
+	if source == "s3" && (bad || database.BackupExtension(path) == "") {
+		c.Fail(422, "The S3 path is invalid.")
+	}
+	if !c.Actor.CanTeam(access.Write, c.Team) {
+		pattern := fmt.Sprintf("^%s/backups/databases/[^/]*-%d/[^/]*-%s/[^/]+$", regexp.QuoteMeta(c.BasePath), c.Team, regexp.QuoteMeta(container))
+		if !regexp.MustCompile(pattern).MatchString("/" + strings.TrimLeft(path, "/")) {
+			c.Fail(403, "You can import only backups of this database. Importing other files needs write access on the whole team.")
+		}
+	}
+	if source == "server" {
+		size := store.ToInt(remote.Try(c.R.Context(), c.Remote, server, "stat -c %s -- "+remote.Quote(path)))
+		if size <= 0 || size > database.MaxImportBytes {
+			c.Fail(422, "The backup file is empty or exceeds the 10 GiB limit.")
+		}
+	} else if !c.DB.Exists("s3_storages", "team_id=? AND uuid=? AND is_usable=1 AND bucket<>''", c.Team, c.Str("s3_storage_uuid")) {
+		c.Fail(422, "S3 storage was not found or has an invalid bucket.")
+	}
+}
+
+func uploadImport(c *Ctx, r *store.Row) (int, any) {
+	c.Authorize("uploadBackup", r)
+	delete(c.In, "file")
+	if strings.HasPrefix(c.R.Header.Get("Content-Type"), "multipart/") {
+		c.R.Body = http.MaxBytesReader(c.W, c.R.Body, database.MaxImportBytes+(1<<20))
+		if err := c.R.ParseMultipartForm(4 << 20); err != nil {
+			c.Fail(413, "Payload too large.")
+		}
+		defer c.R.MultipartForm.RemoveAll()
+		for k, v := range c.R.MultipartForm.Value {
+			c.In[k] = v[0]
+		}
+		if len(c.R.MultipartForm.File["file"]) > 0 {
+			c.In["file"] = true
+		}
+	}
+	c.Check(nil, valid.Rules{"upload_id": {"required", "uuid"}, "file": {"required"}, "dzchunkindex": {"integer", "min:0"}, "dztotalchunkcount": {"integer", "min:1", "max:10000"}, "dztotalfilesize": {"integer", "min:1"}})
+	h := c.R.MultipartForm.File["file"][0]
+	ext := database.BackupExtension(h.Filename)
+	if ext == "" {
+		panic(app.Invalid("file", "Unsupported backup file extension."))
+	}
+	total, n, i := store.ToInt(c.In["dztotalfilesize"]), max(1, store.ToInt(c.In["dztotalchunkcount"])), store.ToInt(c.In["dzchunkindex"])
+	if total > database.MaxImportBytes || h.Size > database.MaxImportBytes {
+		panic(app.Invalid("file", "The backup exceeds the 10 GiB limit."))
+	}
+	if n > 1 && total == 0 {
+		panic(app.Invalid("dztotalfilesize", "The total file size is required for an upload in more than one chunk."))
+	}
+	id := c.Str("upload_id")
+	file := database.UploadPath(c.App, c.Team, r, id)
+	if file == "" || i >= n {
+		c.Fail(422, "Invalid upload.")
+	}
+	dir := filepath.Dir(file)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		panic(err)
+	}
+	in, err := h.Open()
+	if err != nil {
+		panic(err)
+	}
+	defer in.Close()
+	if total == 0 {
+		total = h.Size
+	}
+	lock := filepath.Join(dir, ".busy")
+	if err := os.Mkdir(lock, 0700); err != nil {
+		c.Fail(429, "Too many uploads at the same time. Try again later.")
+	}
+	defer os.Remove(lock)
+	if _, err := os.Stat(file); err == nil {
+		c.Fail(409, "Upload already completed.")
+	}
+	reserveUpload(c, dir, total)
+	pending := filepath.Join(dir, fmt.Sprint(i)+".partial")
+	flags := os.O_APPEND | os.O_WRONLY
+	if i == 0 {
+		parts, _ := filepath.Glob(filepath.Join(dir, "*.partial"))
+		if len(parts) > 0 {
+			c.Fail(409, "Upload in progress.")
+		}
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	out, err := os.OpenFile(pending, flags, 0600)
+	if err != nil {
+		c.Fail(422, "Missing upload chunk.")
+	}
+	defer os.Remove(pending)
+	info, err := out.Stat()
+	if err != nil {
+		out.Close()
+		panic(err)
+	}
+	size := info.Size() + h.Size
+	if size > total {
+		out.Close()
+		c.Fail(422, "The upload is larger than its declared size.")
+	}
+	_, err = io.Copy(out, in)
+	if closeErr := out.Close(); err != nil || closeErr != nil {
+		c.Fail(500, "Could not store the uploaded backup.")
+	}
+	if i+1 < n {
+		if err := os.Rename(pending, filepath.Join(dir, fmt.Sprint(i+1)+".partial")); err != nil {
+			panic(err)
+		}
+		return 200, map[string]any{"upload_id": id, "status": true, "done": (i + 1) * 100 / n}
+	}
+	mime, ok := database.InspectUpload(pending, ext, size)
+	if !ok || total > 0 && size != total {
+		panic(app.Invalid("file", "Uploaded file failed validation."))
+	}
+	if err := os.Link(pending, file); err != nil {
+		c.Fail(409, "Upload already completed.")
+	}
+	return 201, map[string]any{"upload_id": id, "filename": h.Filename, "mime_type": mime, "size": size}
+}
+
+// Reservations include the bytes that have not arrived yet. They expire with the staged files.
+var uploadMu sync.Mutex
+
+func reserveUpload(c *Ctx, dir string, total int64) {
+	uploadMu.Lock()
+	defer uploadMu.Unlock()
+	reservation := filepath.Join(dir, ".size")
+	if raw, err := os.ReadFile(reservation); err == nil {
+		if store.ToInt(string(raw)) != total {
+			c.Fail(422, "The upload is larger than its declared size.")
+		}
+		return
+	}
+	var own, all int64
+	root := filepath.Join(c.DataDir, "upload", "imports")
+	files, err := filepath.Glob(filepath.Join(root, "*", "*", "*", ".size"))
+	if err != nil {
+		panic(err)
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		size := store.ToInt(string(raw))
+		all += size
+		if strings.HasPrefix(f, filepath.Join(root, fmt.Sprint(c.Team))+"/") {
+			own += size
+		}
+	}
+	if own+total > 2*database.MaxImportBytes {
+		c.Fail(507, "The backup uploads of this team use their storage limit of 20 GiB. Import the uploaded backups, or wait until unfinished uploads expire, then try again.")
+	}
+	if all+total > 10*database.MaxImportBytes {
+		c.Fail(507, "The backup uploads of all teams use their storage limit. Try again later.")
+	}
+	var fs syscall.Statfs_t
+	if syscall.Statfs(dir, &fs) != nil || int64(fs.Bavail)*int64(fs.Bsize)-total < int64(fs.Blocks)*int64(fs.Bsize)/10 {
+		c.Fail(507, "Not enough free disk space for this upload.")
+	}
+	if err := os.WriteFile(reservation, []byte(fmt.Sprint(total)), 0600); err != nil {
+		panic(err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/store"
 	"jangada/internal/valid"
+	"slices"
 )
 
 func (s *Server) projectRoutes() {
@@ -178,5 +179,8 @@ func deleteEnvironment(c *Ctx) (int, any) {
 func (c *Ctx) Resource(r *store.Row) any {
 	server := app.ServerOf(c.DB, r)
 	r.With("server_status", server != nil && app.Functional(c.DB, server))
+	if slices.Contains(access.DatabaseTables, r.T.Name) {
+		return c.databaseResource(r, server)
+	}
 	return c.Show(r)
 }

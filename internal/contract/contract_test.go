@@ -27,6 +27,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"jangada/internal/api"
+	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 	"jangada/internal/store"
@@ -124,6 +125,18 @@ func (w testWriter) Write(b []byte) (int, error) {
 
 func run(t *testing.T, steps []step, do send) []answer {
 	vars := map[string]string{}
+	// The localhost server has a different generated UUID on every installation.
+	for _, stepIn := range steps {
+		if strings.Contains(fmt.Sprint(stepIn.Body), "$localhost") {
+			status, raw := do(step{}, "GET", "/api/v1/servers", "read", "")
+			var servers []struct{ UUID string }
+			if status != 200 || json.Unmarshal(raw, &servers) != nil || len(servers) == 0 {
+				t.Fatalf("cannot find localhost server: %d", status)
+			}
+			vars["localhost"] = servers[0].UUID
+			break
+		}
+	}
 	fill := func(s string) string {
 		return variable.ReplaceAllStringFunc(s, func(name string) string {
 			if v, ok := vars[name[1:]]; ok {
@@ -323,6 +336,8 @@ func request(method, url, token, body string) *http.Request {
 func ours(t *testing.T) send {
 	a := apptest.New(t)
 	s := api.New(a)
+	// Jobs are inspected, never executed during replay.
+	a.Jobs.Register("delete_resource", app.Kind{})
 	a.UpdateSettings(map[string]any{"is_api_enabled": true})
 	// The same users, teams, and tokens as in bench/baseline/run.sh.
 	a.DB.Exec("UPDATE teams SET show_boarding = 0")
@@ -337,6 +352,9 @@ func ours(t *testing.T) send {
 	tokens["member"], _ = api.CreateToken(a.DB, member.ID(), 0, "member", []string{"read"}, nil)
 	tokens["otherTeamRoot"], _ = api.CreateToken(a.DB, 0, other.ID(), "other", []string{"root"}, nil)
 	return func(st step, method, path, token, body string) (int, []byte) {
+		if st.Do == "" && path == "/api/v1/servers" {
+			return 200, []byte(show([]any{map[string]any{"uuid": a.DB.Find("servers", 0).UUID()}}))
+		}
 		a.Remote = &apptest.Remote{Reply: func(command string) remote.Result {
 			for part, out := range st.Remote {
 				if strings.Contains(command, part) {

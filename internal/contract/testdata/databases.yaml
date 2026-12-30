@@ -1,0 +1,62 @@
+- GET /databases
+- GET /databases/missing
+- do: POST /databases/postgresql
+  body: {name: demo}
+- do: POST /databases/mysql
+  body: {environment_name: production, project_uuid: missing}
+- do: POST /databases/redis
+  body: {unknown: test}
+- do: POST /databases/redis
+  as: read
+- do: POST /projects
+  body: {name: Database contract}
+  save: {project: uuid}
+- do: POST /databases/postgresql
+  body: &pg {project_uuid: $project, server_uuid: $localhost, environment_name: production, name: Test db, postgres_password: example-test-password}
+  save: {pg: uuid}
+# Server state, host keys and credentials are specific to the disposable host.
+- do: GET /databases/$pg
+  ignore: &host [destination.server]
+  as: read
+- do: GET /databases/$pg
+  ignore: *host
+- do: GET /databases/$pg
+  as: otherTeamRoot
+- do: GET /databases
+  ignore: ["*.destination.server"]
+  as: read
+- do: PATCH /databases/$pg
+  body: {name: New database, postgres_conf: "bWF4X2Nvbm5lY3Rpb25zID0gNTA="}
+- do: PATCH /databases/$pg
+  body: {postgres_conf: "bad%"}
+- do: PATCH /databases/$pg
+  body: {public_port: 1}
+- do: PATCH /databases/$pg
+  body: {unknown: true}
+- do: PATCH /databases/$pg
+  as: otherTeamRoot
+  body: {name: Other}
+- do: POST /databases/postgresql
+  body: {<<: *pg, postgres_user: invalid-user}
+- do: POST /databases/postgresql
+  body: {<<: *pg, postgres_password: 'invalid$'}
+- do: POST /databases/postgresql
+  body: {<<: *pg, image: 'not valid'}
+- do: POST /databases/postgresql
+  body: {<<: *pg, public_port: 1}
+- do: POST /databases/postgresql
+  body: {<<: *pg, server_uuid: missing}
+- do: GET /databases/$pg/logs
+  as: read
+- GET /databases/$pg/logs
+- GET /databases/$pg/logs?lines=-1
+- GET /databases/$pg/start
+- POST /databases/$pg/stop
+- do: POST /databases/$pg/start
+  as: read
+- POST /databases/missing/restart
+- do: DELETE /databases/$pg
+  as: otherTeamRoot
+- do: DELETE /databases/$pg
+  jobs: [delete_resource]
+- DELETE /projects/$project

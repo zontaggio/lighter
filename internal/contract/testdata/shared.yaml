@@ -1,0 +1,67 @@
+- do: POST /projects
+  body: {name: Common}
+  save: {project: uuid}
+- do: GET /projects/$project/environments
+  save: {environment: 0.uuid}
+- GET /projects/missing/envs
+- GET /projects/$project/environments/nope/envs
+- GET /servers/missing/envs
+- do: POST /team/envs
+  body: {key: bad-key, extra: true, value: 3}
+- do: POST /team/envs
+  body: {key: SAMPLE, value: "  hello  ", comment: One}
+  save: {item: id}
+- do: POST /team/envs
+  body: {key: SAMPLE}
+- GET /team/envs
+- do: GET /team/envs
+  as: read
+- do: PATCH /team/envs/$item
+  body: {is_shown_once: true}
+- do: PATCH /team/envs/$item
+  body: {is_shown_once: false, value: changed}
+- do: DELETE /team/envs/$item
+  as: otherTeamRoot
+- DELETE /team/envs/$item
+- do: POST /projects/$project/envs
+  as: read
+  body: {key: ITEM}
+- do: POST /projects/$project/envs
+  body: {key: ITEM, value: abc}
+  save: {item: id}
+- GET /projects/$project/envs
+- do: GET /projects/$project/envs
+  as: otherTeamRoot
+- do: GET /projects/$project/envs
+  as: read
+- do: PATCH /projects/$project/envs/$item
+  body: {key: TWO}
+- DELETE /projects/$project/envs/$item
+- do: POST /projects/$project/environments/$environment/envs
+  as: read
+  body: {key: ITEM}
+- do: POST /projects/$project/environments/$environment/envs
+  body: {key: ITEM, value: abc}
+  save: {item: id}
+- GET /projects/$project/environments/$environment/envs
+- do: GET /projects/$project/environments/$environment/envs
+  as: otherTeamRoot
+- do: GET /projects/$project/environments/$environment/envs
+  as: read
+- do: PATCH /projects/$project/environments/$environment/envs/$item
+  body: {key: TWO}
+- DELETE /projects/$project/environments/$environment/envs/$item
+- do: POST /servers/missing/envs
+  as: read
+  body: {key: ITEM}
+- do: POST /servers/missing/envs
+  body: {key: ITEM, value: abc}
+- GET /servers/missing/envs
+- do: GET /servers/missing/envs
+  as: otherTeamRoot
+- do: GET /servers/missing/envs
+  as: read
+- do: PATCH /servers/missing/envs/$item
+  body: {key: TWO}
+- DELETE /servers/missing/envs/$item
+- DELETE /projects/$project

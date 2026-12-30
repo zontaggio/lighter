@@ -1,0 +1,182 @@
+// Package notify delivers team notifications and transactional mail.
+package notify
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"jangada/internal/app"
+)
+
+var hostname = regexp.MustCompile("^[a-zA-Z0-9-]+$")
+
+func HostError(s string) string {
+	switch {
+	case len(s) > 253:
+		return "must not exceed 253 characters."
+	case strings.HasPrefix(s, ".") || strings.HasSuffix(s, "."):
+		return "cannot start or end with a dot."
+	case strings.Contains(s, ".."):
+		return "cannot contain consecutive dots."
+	}
+	for _, l := range strings.Split(s, ".") {
+		switch {
+		case len(l) > 63 || l == "":
+			return "contains an invalid label. Each segment must be 1-63 characters."
+		case l[0] == '-' || l[len(l)-1] == '-':
+			return "contains an invalid label. Labels cannot start or end with a hyphen."
+		case !hostname.MatchString(l):
+			return "contains invalid characters. Only letters (a-z, A-Z), numbers (0-9), hyphens (-), and dots (.) are allowed."
+		}
+	}
+	return ""
+}
+
+func inRanges(ip netip.Addr, ranges string) bool {
+	for _, s := range strings.Fields(ranges) {
+		if netip.MustParsePrefix(s).Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+const metadata = "100.100.100.200/32 168.63.129.16/32 fd00:ec2::/32 fd20:ce::254/128 fd00:c1::a9fe:a9fe/128 fd00:42::42/128 fd00:a9fe:a9fe::1/128"
+const reserved = "0.0.0.0/8 100.64.0.0/10 192.0.0.0/24 192.0.2.0/24 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 240.0.0.0/4 ::/96 64:ff9b::/96 64:ff9b:1::/48 100::/64 2001::/23 2001:db8::/32 2002::/16"
+
+func resolve(ctx context.Context, a *app.App, host string, private bool) ([]netip.Addr, string) {
+	host = strings.ToLower(host)
+	literal, err := netip.ParseAddr(host)
+	if err != nil && HostError(host) != "" || literal.Zone() != "" {
+		return nil, "must be a valid hostname or IP address."
+	}
+	settings := a.Settings()
+	trusted := false
+	var allowed []netip.Prefix
+	for _, v := range settings.List("webhook_allowed_internal_hosts") {
+		s, _ := v.(string)
+		s = strings.TrimSuffix(strings.TrimSpace(strings.ToLower(s)), ".")
+		trusted = trusted || s == host
+		if p, e := netip.ParsePrefix(s); e == nil {
+			allowed = append(allowed, p)
+		} else if ip, e := netip.ParseAddr(s); e == nil {
+			allowed = append(allowed, netip.PrefixFrom(ip, ip.BitLen()))
+		}
+	}
+	blocked := "points to a local or private address that is not allowed. Configure allowed internal targets: " + strings.TrimRight(a.URL, "/") + "/settings/advanced#endpoint-section"
+	if !trusted && (host == "localhost" || !private && (strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".local"))) {
+		return nil, blocked
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		return nil, "could not be resolved."
+	}
+	for _, addr := range ips {
+		ip := addr.Unmap()
+		if ip.IsLinkLocalUnicast() {
+			if literal.IsValid() {
+				return nil, "must not point to link-local addresses."
+			}
+			return nil, "must not resolve to a link-local address."
+		}
+		if inRanges(ip, metadata) || ip.IsLoopback() && !settings.Bool("webhook_allow_localhost") {
+			return nil, blocked
+		}
+		if ip.IsGlobalUnicast() && !ip.IsPrivate() && !inRanges(ip, reserved) {
+			continue
+		}
+		if private && (ip.IsPrivate() || inRanges(ip, "100.64.0.0/10")) {
+			continue
+		}
+		ok := trusted && (ip.IsPrivate() || ip.IsLoopback())
+		for _, p := range allowed {
+			ok = ok || p.Contains(ip)
+		}
+		if !ok {
+			return nil, blocked
+		}
+	}
+	return ips, ""
+}
+func Validate(a *app.App, field, value string) string {
+	if field == "smtp_ehlo_domain" {
+		if why := HostError(value); why != "" {
+			return "The smtp ehlo domain " + why
+		}
+		return ""
+	}
+	if field == "smtp_host" {
+		_, why := resolve(context.Background(), a, strings.TrimSuffix(strings.Trim(value, "[]"), "."), true)
+		if why != "" {
+			return "The SMTP host " + why
+		}
+		return ""
+	}
+	prefix := "The " + strings.ReplaceAll(field, "_", " ") + " "
+	u, e := url.Parse(value)
+	switch {
+	case e != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(value, "{} \t\n"):
+		return prefix + "must be a valid URL."
+	case u.Scheme != "https" && u.Scheme != "http":
+		return prefix + "must use the http or https scheme."
+	case strings.HasSuffix(u.Hostname(), "."):
+		return prefix + "host must not end with a trailing dot."
+	}
+	_, why := resolve(context.Background(), a, u.Hostname(), false)
+	if why == "could not be resolved." {
+		why = "host " + why
+	}
+	if why != "" {
+		return prefix + why
+	}
+	return ""
+}
+
+// Pin the checked addresses at dial time. The request still carries the original Host and TLS server name.
+func Do(a *app.App, r *http.Request) (*http.Response, error) {
+	if r.URL.User != nil || r.URL.Scheme != "https" && r.URL.Scheme != "http" {
+		return nil, errors.New("invalid endpoint")
+	}
+	client := *a.HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	tr, standard := client.Transport.(*http.Transport)
+	if client.Transport == nil || standard {
+		if tr == nil {
+			tr = http.DefaultTransport.(*http.Transport)
+		}
+		tr = tr.Clone()
+		tr.Proxy = nil
+		tr.DialTLSContext = nil
+		tr.DialTLS = nil
+		tr.DisableKeepAlives = true
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, why := resolve(ctx, a, host, false)
+			if why != "" {
+				return nil, errors.New(why)
+			}
+			for _, ip := range ips {
+				var c net.Conn
+				c, err = (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if err == nil {
+					return c, nil
+				}
+			}
+			return nil, err
+		}
+		client.Transport = tr
+	}
+	return client.Do(r)
+}

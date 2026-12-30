@@ -1,0 +1,14 @@
+{"do":"POST /tags","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /tags","status":422,"body":{"errors":{"extra":["This field is not allowed."],"name":["The name field must be at least 2 characters."]},"message":"Validation failed."}}
+{"do":"POST /tags","status":422,"body":{"errors":{"name":["The tag name must be at least 2 characters after sanitization."]},"message":"Validation failed."}}
+{"do":"POST /tags","status":201,"body":{"created_at":"\u003ctime\u003e","name":"test","updated_at":"\u003ctime\u003e","uuid":"$tag"}}
+{"do":"POST /tags","status":409,"body":{"message":"Tag with this name already exists."}}
+{"do":"POST /tags","status":201,"body":{"created_at":"\u003ctime\u003e","name":"alpha","updated_at":"\u003ctime\u003e","uuid":"$second"}}
+{"do":"GET /tags","status":200,"body":[{"created_at":"\u003ctime\u003e","name":"alpha","updated_at":"\u003ctime\u003e","uuid":"$second"},{"created_at":"\u003ctime\u003e","name":"test","updated_at":"\u003ctime\u003e","uuid":"$tag"}]}
+{"do":"GET /tags","status":200,"body":[]}
+{"do":"PATCH /tags/$tag","status":404,"body":{"message":"Tag not found."}}
+{"do":"PATCH /tags/$tag","status":409,"body":{"message":"Tag with this name already exists."}}
+{"do":"PATCH /tags/$tag","status":200,"body":{"created_at":"\u003ctime\u003e","name":"beta","updated_at":"\u003ctime\u003e","uuid":"$tag"}}
+{"do":"DELETE /tags/missing","status":404,"body":{"message":"Tag not found."}}
+{"do":"DELETE /tags/$tag","status":200,"body":{"message":"Tag deleted."}}
+{"do":"DELETE /tags/$second","status":200,"body":{"message":"Tag deleted."}}

@@ -1,0 +1,269 @@
+- GET /services
+- GET /services/missing
+- do: POST /services
+  body: {bad: true}
+- do: POST /services
+  as: read
+- do: POST /services
+  as: write
+  body: {instant_deploy: true}
+- do: POST /projects
+  body: {name: Stack contract}
+  save: {project: uuid}
+- do: POST /services
+  body: {project_uuid: $project, server_uuid: $localhost, type: whoami}
+- do: POST /services
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, type: whoami, docker_compose_raw: bad}
+- do: POST /services
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, docker_compose_raw: 'bad%'}
+- do: POST /services
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, docker_compose_raw: c2VydmljZXM6CiAgd2ViOgogICAgaW1hZ2U6IG5naW54OmFscGluZQogIGRiOgogICAgaW1hZ2U6IHBvc3RncmVzOjE2Cg==, name: Stack}
+  save: {stack: uuid}
+# The baseline server includes host keys, engine versions and live proxy status.
+- do: GET /services
+  ignore: ["*.server", "*.laravel_through_key"] # Project sequence differs on each recording.
+  as: read
+- do: GET /services/$stack
+  ignore: [server]
+  as: read
+- do: GET /services/$stack
+  as: otherTeamRoot
+# Host state and generated compose include the disposable server's IP and local keys.
+- do: GET /services/$stack
+  ignore: [server, destination.server, docker_compose]
+- do: PATCH /services/$stack
+  body: {name: Changed, description: service, connect_to_docker_network: true}
+- do: PATCH /services/$stack
+  body: {unknown: true}
+- do: PATCH /services/$stack
+  body: {urls: [{name: web, url: https://web.example.com}]}
+- GET /services/$stack/logs
+- GET /services/$stack/logs?sub_service_name=web
+- do: GET /services/$stack/logs
+  as: read
+- do: GET /services/$stack/applications
+  save: {web: 0.uuid}
+- GET /services/$stack/applications/missing
+- do: GET /services/$stack/applications/$web
+  as: read
+- do: GET /services/$stack/applications/$web
+  as: otherTeamRoot
+- do: PATCH /services/$stack/applications/$web
+  as: read
+- do: PATCH /services/$stack/applications/$web
+  body: {human_name: Example, description: Test part, exclude_from_status: true}
+- do: PATCH /services/$stack/applications/$web
+  body: {name: invalid, is_log_drain_enabled: 2}
+- do: PATCH /services/$stack/applications/$web
+  body: {is_log_drain_enabled: true}
+- GET /services/$stack/applications/$web/logs
+- do: GET /services/$stack/applications/$web/logs
+  as: read
+- POST /services/$stack/applications/$web/logs
+- do: PATCH /services/$stack/applications/$web
+  body: {url: https://portal.example.com, is_gzip_enabled: false, max_restart_count: 3}
+- do: PATCH /services/$stack/applications/$web
+  body: {redirect: www}
+- do: GET /services/$stack/databases
+  save: {db: 0.uuid}
+- GET /services/$stack/databases/missing
+- do: GET /services/$stack/databases/$db
+  as: read
+- do: GET /services/$stack/databases/$db
+  as: otherTeamRoot
+- do: PATCH /services/$stack/databases/$db
+  as: read
+- do: PATCH /services/$stack/databases/$db
+  body: {human_name: Example, description: Test part, exclude_from_status: true}
+- do: PATCH /services/$stack/databases/$db
+  body: {name: invalid, is_log_drain_enabled: 2}
+- do: PATCH /services/$stack/databases/$db
+  body: {is_log_drain_enabled: true}
+- GET /services/$stack/databases/$db/logs
+- do: GET /services/$stack/databases/$db/logs
+  as: read
+- do: PATCH /services/$stack/databases/$db
+  body: {is_public: true}
+- POST /services/$stack/databases/$db/imports/uploads
+- do: POST /services/$stack/databases/$db/imports
+  body: {source: invalid}
+- do: POST /services/$stack/databases/$db/imports
+  as: write
+  body: {source: invalid}
+- do: POST /services/$stack/databases/$db/imports
+  body: {source: server, path: /data/coolify/backups/example.sql}
+- do: POST /services/$stack/databases/$db/imports
+  as: write
+  body: {source: server, path: /data/coolify/backups/example.sql}
+- do: POST /services/$stack/databases/$db/imports
+  body: {source: upload}
+- do: POST /services/$stack/databases/$db/imports
+  body: {source: s3}
+- GET /services/$stack/databases/$db/imports/123
+- GET /services/$stack/databases/missing/imports/123
+- do: PATCH /services/$stack/applications/$web
+  body: {url: "https://a.example.com,https://a.example.com"}
+- do: PATCH /services/$stack/applications/$web?force_domain_override=true
+  body: {url: "https://portal.example.com,https://portal.example.com"}
+- do: PATCH /services/$stack
+  body: {urls: [{name: missing, url: https://other.example.com}]}
+- do: PATCH /services/$stack
+  body: {urls: [{name: web, url: https://web.example.com}, {name: other, url: https://web.example.com}]}
+- do: POST /services
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, docker_compose_raw: c2VydmljZXM6CiAgd2ViOgogICAgaW1hZ2U6IG5naW54OmFscGluZQogIGRiOgogICAgaW1hZ2U6IHBvc3RncmVzOjE2Cg==, name: Second}
+  save: {second: uuid}
+- do: GET /services/$second/applications
+  save: {otherweb: 0.uuid}
+- do: PATCH /services/$second/applications/$otherweb
+  body: {url: https://portal.example.com}
+- do: PATCH /services/$second
+  body: {urls: [{name: web, url: https://portal.example.com}]}
+- do: DELETE /services/$second
+  jobs: [delete_resource]
+- do: PATCH /services/$stack
+  as: write
+  body: {docker_compose_raw: c2VydmljZXM6CiAgd2ViOgogICAgaW1hZ2U6IG5naW54CiAgICB2b2x1bWVzOgogICAgICAtIHR5cGU6IGJpbmQKICAgICAgICBzb3VyY2U6IC4vZXhhbXBsZS5jb25mCiAgICAgICAgdGFyZ2V0OiAvZXRjL2V4YW1wbGUuY29uZgogICAgICAgIGNvbnRlbnQ6IGV4YW1wbGUK}
+- do: PATCH /services/$stack/databases/$db
+  as: write
+  body: {is_public: true, public_port: 45432}
+- do: POST /services/$stack/databases/$db/imports
+  body: {source: upload, path: /tmp/file.sql}
+- do: POST /services/$stack/databases/$db/imports
+  body: {source: server, upload_id: invalid}
+# Verify ownership and ability checks before real lifecycle requests.
+- GET /services/$stack/start
+- POST /services/missing/start
+- do: POST /services/$stack/start
+  as: otherTeamRoot
+- GET /services/$stack/restart
+- POST /services/missing/restart
+- do: POST /services/$stack/restart
+  as: otherTeamRoot
+- GET /services/$stack/stop
+- POST /services/missing/stop
+- do: POST /services/$stack/stop
+  as: otherTeamRoot
+- GET /services/missing/logs?sub_service_name=web
+- do: GET /services/$stack/logs?sub_service_name=web
+  as: otherTeamRoot
+- PATCH /services/missing
+- do: PATCH /services/$stack
+  as: otherTeamRoot
+- GET /services/$stack/applications/$web/start
+- POST /services/$stack/applications/missing/start
+- do: POST /services/$stack/applications/$web/start
+  as: otherTeamRoot
+- GET /services/$stack/applications/$web/restart
+- POST /services/$stack/applications/missing/restart
+- do: POST /services/$stack/applications/$web/restart
+  as: otherTeamRoot
+- GET /services/$stack/applications/$web/stop
+- POST /services/$stack/applications/missing/stop
+- do: POST /services/$stack/applications/$web/stop
+  as: otherTeamRoot
+- GET /services/$stack/applications/missing/logs
+- do: GET /services/$stack/applications/$web/logs
+  as: otherTeamRoot
+- PATCH /services/$stack/applications/missing
+- do: PATCH /services/$stack/applications/$web
+  as: otherTeamRoot
+- do: GET /services/$stack/applications
+  as: otherTeamRoot
+- GET /services/missing/applications
+- do: GET /services/$stack/applications
+  as: write
+- do: GET /services/$stack/applications/$web
+  as: write
+- POST /services/$stack/databases/missing/start
+- do: POST /services/$stack/databases/$db/start
+  as: otherTeamRoot
+- POST /services/$stack/databases/missing/restart
+- do: POST /services/$stack/databases/$db/restart
+  as: otherTeamRoot
+- POST /services/$stack/databases/missing/stop
+- do: POST /services/$stack/databases/$db/stop
+  as: otherTeamRoot
+- GET /services/$stack/databases/missing/logs
+- do: GET /services/$stack/databases/$db/logs
+  as: otherTeamRoot
+- PATCH /services/$stack/databases/missing
+- do: PATCH /services/$stack/databases/$db
+  as: otherTeamRoot
+- do: GET /services/$stack/databases
+  as: otherTeamRoot
+- GET /services/missing/databases
+- do: GET /services/$stack/databases
+  as: write
+- do: GET /services/$stack/databases/$db
+  as: write
+- do: POST /services/$stack/databases/$db/imports/uploads
+  as: otherTeamRoot
+- do: POST /services/$stack/databases/$db/imports/uploads
+  as: read
+- POST /services/$stack/databases/missing/imports/uploads
+- do: POST /services/$stack/databases/$db/imports
+  as: otherTeamRoot
+- do: POST /services/$stack/databases/$db/imports
+  as: read
+- POST /services/$stack/databases/missing/imports
+- do: GET /services/$stack/databases/$db/imports/123
+  as: otherTeamRoot
+- do: GET /services/$stack/databases/$db/imports/123
+  as: write
+- DELETE /services/missing
+- do: DELETE /services/$stack
+  as: otherTeamRoot
+- do: DELETE /services/$stack
+  as: read
+- do: GET /services
+  as: otherTeamRoot
+- do: GET /services
+  as: write
+- do: GET /services/$stack
+  as: write
+- do: POST /services/$stack/applications/$web/stop
+  as: read
+- do: POST /services/$stack/applications/$web/stop
+  jobs: [stop_service_application]
+- do: POST /services/$stack/applications/$web/restart
+  as: read
+- do: POST /services/$stack/applications/$web/restart
+  jobs: [restart_service_application]
+- do: POST /services/$stack/applications/$web/start
+  as: read
+- do: POST /services/$stack/applications/$web/start
+  jobs: [deploy_service_application]
+- do: POST /services/$stack/databases/$db/stop
+  as: read
+- do: POST /services/$stack/databases/$db/stop
+  jobs: [stop_service_application]
+- do: POST /services/$stack/databases/$db/restart
+  as: read
+- do: POST /services/$stack/databases/$db/restart
+  jobs: [restart_service_application]
+- do: POST /services/$stack/databases/$db/start
+  as: read
+- do: POST /services/$stack/databases/$db/start
+  jobs: [deploy_service_application]
+- do: POST /services/$stack/stop
+  as: read
+- do: POST /services/$stack/stop
+  jobs: []
+- do: POST /services/$stack/restart
+  as: read
+- do: POST /services/$stack/restart
+  jobs: [restart_service]
+- do: POST /services/$stack/start
+  as: read
+- do: POST /services/$stack/start
+  jobs: [start_service]
+- DELETE /services/$stack?delete_from_coolify_only=true
+- do: DELETE /services/$stack
+  jobs: [delete_resource]
+- GET /services/$stack
+- do: POST /services
+  body: {type: cloudflared, project_uuid: $project, environment_name: production, server_uuid: $localhost}
+  save: {tunnel: uuid}
+- do: DELETE /services/$tunnel
+  jobs: [delete_resource]
+- DELETE /projects/$project

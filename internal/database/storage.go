@@ -1,0 +1,289 @@
+package database
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+
+	"jangada/internal/app"
+	"jangada/internal/notify"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+)
+
+func PathStyle(host string) bool {
+	host = strings.ToLower(host)
+	for _, suffix := range []string{"aliyuncs.com", "myqcloud.com", "volces.com", "bytepluses.com"} {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return false
+		}
+	}
+	return true
+}
+
+func Destinations(d *store.DB, b *store.Row) []*store.Row {
+	key := strings.TrimSuffix(b.T.Name, "s")
+	return d.All("s3_storages", "team_id = ? AND (id = ? OR id IN (SELECT s3_storage_id FROM "+key+"_s3_storage WHERE "+key+"_id = ?)) ORDER BY id = ? DESC, id", b.Int("team_id"), b.Get("s3_storage_id"), b.ID(), b.Get("s3_storage_id"))
+}
+
+func ValidateStorage(ctx context.Context, a *app.App, s *store.Row) error {
+	var err error
+	if s.Str("type") == "s3" && !s.Bool("skip_tls_verification") {
+		err = listBucket(ctx, a, s, s.Bool("use_path_style_endpoint"))
+		if errors.Is(err, errPathStyle) && s.Bool("use_path_style_endpoint") {
+			err = listBucket(ctx, a, s, false)
+			if err == nil {
+				s.Set("use_path_style_endpoint", false)
+			}
+		}
+	} else {
+		server := a.DB.Find("servers", 0)
+		if server == nil {
+			return errors.New("No local server available.")
+		}
+		err = transfer(ctx, a, server, s, "list", "", "")
+	}
+	s.Set("is_usable", err == nil)
+	if err == nil {
+		s.Set("unusable_email_sent", false)
+	}
+	a.DB.Save(s)
+	return err
+}
+
+var errPathStyle = errors.New("The storage requires a virtual-hosted style URL.")
+
+func listBucket(ctx context.Context, a *app.App, s *store.Row, pathStyle bool) error {
+	u, err := url.Parse(s.Str("endpoint"))
+	if err != nil || u.User != nil || u.Host == "" {
+		return errors.New("Invalid storage endpoint.")
+	}
+	if pathStyle {
+		u.Path = strings.TrimRight(u.Path, "/") + "/" + s.Str("bucket")
+	} else {
+		u.Host = s.Str("bucket") + "." + u.Host
+		if u.Path == "" {
+			u.Path = "/"
+		}
+	}
+	u.RawQuery = "list-type=2&max-keys=1"
+	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+	if err != nil {
+		return err
+	}
+	date := store.Now().UTC().Format("20060102T150405Z")
+	region := s.Str("region")
+	scope := date[:8] + "/" + region + "/s3/aws4_request"
+	hash := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	sign := func(key []byte, s string) []byte {
+		h := hmac.New(sha256.New, key)
+		h.Write([]byte(s))
+		return h.Sum(nil)
+	}
+	key := []byte("AWS4" + s.Str("secret"))
+	for _, part := range strings.Split(scope, "/") {
+		key = sign(key, part)
+	}
+	const headers = "host;x-amz-content-sha256;x-amz-date"
+	canonical := "GET\n" + u.EscapedPath() + "\n" + u.RawQuery + "\nhost:" + u.Host + "\nx-amz-content-sha256:" + hash("") + "\nx-amz-date:" + date + "\n\n" + headers + "\n" + hash("")
+	signature := sign(key, "AWS4-HMAC-SHA256\n"+date+"\n"+scope+"\n"+hash(canonical))
+	req.Header.Set("X-Amz-Date", date)
+	req.Header.Set("X-Amz-Content-Sha256", hash(""))
+	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%x", s.Str("key"), scope, headers, signature))
+	res, err := notify.Do(a, req)
+	if err != nil {
+		return errors.New("Could not reach the storage endpoint.")
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 == 2 {
+		return nil
+	}
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 8192))
+	for _, marker := range []string{"secondleveldomainforbidden", "pathstyledomainforbidden", "virtual hosted style", "virtual-hosted style", "virtual-styled"} {
+		if strings.Contains(strings.ToLower(string(raw)), marker) {
+			return errPathStyle
+		}
+	}
+	return fmt.Errorf("S3 storage connection failed (HTTP %d).", res.StatusCode)
+}
+
+// rclone stores an obscured password in its configuration. Its fixed key is public.
+func obscure(value string) string {
+	key, _ := hex.DecodeString("9c935b48730a554d6bfd7c63c886a92bd390198eb8128afbf4de162b8b95f638")
+	block, _ := aes.NewCipher(key)
+	data := make([]byte, aes.BlockSize+len(value))
+	iv := data[:aes.BlockSize]
+	rand.Read(iv)
+	cipher.NewCTR(block, iv).XORKeyStream(data[aes.BlockSize:], []byte(value))
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+
+func rcloneConfig(d *store.DB, s *store.Row) (string, string, error) {
+	u, err := url.Parse(s.Str("endpoint"))
+	if err != nil || u.User != nil || u.Hostname() == "" {
+		return "", "", errors.New("Invalid storage endpoint.")
+	}
+	kind := s.Str("type")
+	prefix := strings.Trim(u.Path, "/")
+	var pairs [][2]string
+	switch kind {
+	case "s3":
+		prefix = s.Str("bucket")
+		pairs = [][2]string{{"type", "s3"}, {"provider", "Other"}, {"endpoint", s.Str("endpoint")}, {"region", s.Str("region")}, {"access_key_id", s.Str("key")}, {"secret_access_key", s.Str("secret")}, {"force_path_style", fmt.Sprint(s.Bool("use_path_style_endpoint"))}}
+	case "sftp":
+		if s.Blank("sftp_host_key") {
+			return "", "", errors.New("The SFTP host key of this storage is not saved yet. Validate the connection in the storage settings to save it.")
+		}
+		port := u.Port()
+		if port == "" {
+			port = "22"
+		}
+		pairs = [][2]string{{"type", "sftp"}, {"host", u.Hostname()}, {"port", port}, {"shell_type", "none"}, {"host_keys", s.Str("sftp_host_key")}}
+	case "ftps":
+		port := u.Port()
+		if port == "" {
+			port = "21"
+		}
+		pairs = [][2]string{{"type", "ftp"}, {"host", u.Hostname()}, {"port", port}, {"explicit_tls", "true"}}
+	case "webdav":
+		prefix = ""
+		pairs = [][2]string{{"type", "webdav"}, {"url", s.Str("endpoint")}, {"vendor", "other"}}
+	default:
+		return "", "", errors.New("Unsupported storage type.")
+	}
+	if kind != "s3" {
+		pairs = append(pairs, [2]string{"user", s.Str("key")})
+		if kind == "sftp" && !s.Null("private_key_id") {
+			key := d.One("private_keys", "id = ? AND team_id = ? AND is_git_related = 0", s.Int("private_key_id"), s.Int("team_id"))
+			if key == nil {
+				return "", "", errors.New("Private key not found.")
+			}
+			pairs = append(pairs, [2]string{"key_pem", strings.ReplaceAll(key.Str("private_key"), "\n", `\n`)})
+		} else {
+			pairs = append(pairs, [2]string{"pass", obscure(s.Str("secret"))})
+		}
+	}
+	config := "[storage]\n"
+	for _, p := range pairs {
+		if strings.ContainsAny(p[1], "\r\n\x00") {
+			return "", "", errors.New("Invalid storage configuration.")
+		}
+		config += p[0] + " = " + p[1] + "\n"
+	}
+	return config, prefix, nil
+}
+
+func transfer(ctx context.Context, a *app.App, server, s *store.Row, op, local, file string) error {
+	config, prefix, err := rcloneConfig(a.DB, s)
+	if err != nil {
+		return err
+	}
+	u, _ := url.Parse(s.Str("endpoint"))
+	if why := notify.Validate(a, "endpoint", "https://"+u.Host); why != "" {
+		return errors.New(why)
+	}
+	object := "storage:" + strings.Trim(prefix+"/"+strings.TrimLeft(file, "/"), "/")
+	image := strings.TrimSuffix(a.RegistryURL, "/")
+	if image == "" {
+		image = "docker.io"
+	}
+	image += "/rclone/rclone:1.75.2@sha256:2687085f718d3c628f7fdfb77c52a1d344332aed543110bb88088f2c70d43eb5"
+	cmd := "docker run --rm -i --entrypoint sh --tmpfs /cfg:mode=0700"
+	if server.Str("user") != "" && server.Str("user") != "root" {
+		cmd = "sudo " + cmd
+	}
+	if local != "" {
+		mount := "type=bind,src=" + filepath.Dir(local) + ",dst=/backup"
+		if op == "upload" {
+			mount += ",readonly"
+		}
+		cmd += " --mount " + remote.Quote(mount)
+	}
+	target := remote.Quote("/backup/" + filepath.Base(local))
+	script := "umask 077; cat > /cfg/rclone.conf && rclone --config /cfg/rclone.conf --retries 3 "
+	if s.Bool("skip_tls_verification") {
+		script += "--no-check-certificate "
+	}
+	switch op {
+	case "list":
+		script += "lsf --max-depth 1 " + remote.Quote(object) + " >/dev/null"
+	case "upload":
+		script += "copyto " + target + " " + remote.Quote(object)
+	case "download":
+		script += "copyto " + remote.Quote(object) + " " + target
+	case "delete":
+		script += "deletefile " + remote.Quote(object)
+	default:
+		return errors.New("Invalid storage operation.")
+	}
+	if err := remote.Input(ctx, a.Remote, server, cmd+" "+remote.Quote(image)+" -c "+remote.Quote(script), config); err != nil {
+		return fmt.Errorf("Storage %s failed.", op)
+	}
+	return nil
+}
+
+func replicaTable(b *store.Row) string {
+	return strings.TrimSuffix(strings.TrimPrefix(b.T.Name, "scheduled_"), "s") + "_s3_replicas"
+}
+func DeleteArchive(ctx context.Context, a *app.App, server, b, x *store.Row, s3 bool) error {
+	if server == nil || !app.Functional(a.DB, server) || x.Blank("filename") {
+		return nil
+	}
+	if !x.Bool("local_storage_deleted") {
+		if err := removeArchive(ctx, a, server, x, false, b); err != nil {
+			return err
+		}
+	}
+	if s3 && !x.Bool("s3_storage_deleted") {
+		return removeArchive(ctx, a, server, x, true, b)
+	}
+	return nil
+}
+func removeArchive(ctx context.Context, a *app.App, server, x *store.Row, s3 bool, b *store.Row) error {
+	file := x.Str("filename")
+	if !strings.HasPrefix(filepath.Clean(file), filepath.Clean(a.BasePath)+"/backups/") {
+		return errors.New("Invalid backup file path.")
+	}
+	if !s3 {
+		if _, err := remote.Run(ctx, a.Remote, server, "rm -f -- "+remote.Quote(file)); err != nil {
+			return err
+		}
+		a.DB.Update(x, map[string]any{"local_storage_deleted": true})
+		return nil
+	}
+	replicas := a.DB.All(replicaTable(b), "execution_id = ?", x.ID())
+	if len(replicas) == 0 && x.Bool("s3_uploaded") {
+		for _, s := range Destinations(a.DB, b) {
+			if err := transfer(ctx, a, server, s, "delete", "", file); err != nil {
+				return err
+			}
+		}
+	}
+	for _, rep := range replicas {
+		if !rep.Bool("s3_uploaded") || rep.Bool("s3_storage_deleted") {
+			continue
+		}
+		s := a.DB.One("s3_storages", "id = ? AND team_id = ?", rep.Get("s3_storage_id"), b.Int("team_id"))
+		if s == nil {
+			return errors.New("Backup storage no longer exists.")
+		}
+		if err := transfer(ctx, a, server, s, "delete", "", file); err != nil {
+			return err
+		}
+		a.DB.Update(rep, map[string]any{"s3_storage_deleted": true})
+	}
+	a.DB.Update(x, map[string]any{"s3_storage_deleted": true})
+	return nil
+}

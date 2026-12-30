@@ -1,0 +1,377 @@
+package database
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"jangada/internal/app"
+	"jangada/internal/env"
+	"jangada/internal/notify"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+	"jangada/internal/valid"
+)
+
+const schedules = "scheduled_database_backups"
+const volumes = "scheduled_volume_backups"
+
+func registerBackups(a *app.App) {
+	for kind, table := range map[string]string{"database_backup": schedules, "volume_backup": volumes} {
+		a.Jobs.Register(kind, app.Kind{Timeout: 11 * time.Hour, Run: func(j app.Job) error {
+			b := a.DB.Find(table, j.Int("id"))
+			if b == nil {
+				return nil
+			}
+			return Backup(j.Context, a, b, j.Str("execution_uuid"))
+		}})
+		a.Jobs.Register("check_missing_"+kind+"s", app.Kind{Run: func(j app.Job) error { checkMissing(a, table); return nil }})
+	}
+	a.Jobs.Register("revalidate_unusable_s3_storages", app.Kind{Run: func(j app.Job) error {
+		for _, s := range a.DB.All("s3_storages", "is_usable = 0") {
+			if j.Context.Err() != nil {
+				return j.Context.Err()
+			}
+			_ = ValidateStorage(j.Context, a, s)
+		}
+		return nil
+	}})
+	a.Jobs.Register("volume_backup_recovery", app.Kind{Run: func(j app.Job) error { return recoverVolumes(j.Context, a, j.Int("id")) }})
+	a.Jobs.Register("volume_clone", app.Kind{Run: func(j app.Job) error { return cloneVolume(a, j) }})
+}
+func executionTable(b *store.Row) string { return strings.TrimSuffix(b.T.Name, "s") + "_executions" }
+func scheduleKey(b *store.Row) string    { return strings.TrimSuffix(b.T.Name, "s") + "_id" }
+func checkMissing(a *app.App, table string) {
+	event := "backup_missing"
+	if table == volumes {
+		event = "volume_backup_missing"
+	}
+	for _, b := range a.DB.All(table, "enabled = 1 AND missing_backup_notification_days > 0") {
+		last := b.Time("created_at")
+		if b.Has("last_execution_at") && !b.Null("last_execution_at") {
+			last = b.Time("last_execution_at")
+		} else if x := a.DB.One(executionTable(b), scheduleKey(b)+" = ? ORDER BY created_at DESC", b.ID()); x != nil {
+			last = x.Time("created_at")
+		}
+		if last.IsZero() || last.After(store.Now().AddDate(0, 0, -int(b.Int("missing_backup_notification_days")))) || !notify.Enabled(a.DB, b.Int("team_id"), "backup_failure") {
+			continue
+		}
+		if a.DB.Exists("notification_throttles", "notifiable_type = ? AND notifiable_id = ? AND notification = ? AND sent_at >= ?", table, b.ID(), event, last) {
+			continue
+		}
+		a.DB.Exec("INSERT INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at) VALUES (?,?,?,?) ON CONFLICT(notifiable_type,notifiable_id,notification) DO UPDATE SET sent_at=excluded.sent_at", table, b.ID(), event, store.Now())
+		a.Jobs.Push("notify", map[string]any{"team": b.Int("team_id"), "event": event, "backup_id": b.ID(), "frequency": b.Str("frequency")})
+	}
+}
+
+type backup struct {
+	*app.App
+	ctx                                context.Context
+	schedule, resource, server, target *store.Row
+	kind, container, dir               string
+}
+
+func Backup(ctx context.Context, a *app.App, b *store.Row, execution string) error {
+	team := a.DB.Find("teams", b.Int("team_id"))
+	if team == nil {
+		return errors.New("Backup team no longer exists.")
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(b.Int("timeout"))*time.Second)
+	defer cancel()
+	w := &backup{App: a, ctx: ctx, schedule: b}
+	folder := fmt.Sprintf("%s-%d/", slug(team.Str("name")), team.ID())
+	if b.T.Name == volumes {
+		w.target = app.Morph(a.DB, b, "backupable")
+		w.resource = app.Morph(a.DB, w.target, "resource")
+		if w.target != nil {
+			w.dir = a.BasePath + "/backups/volumes/" + folder + w.target.UUID()
+		}
+	} else {
+		w.resource = app.Morph(a.DB, b, "database")
+	}
+	r := w.resource
+	if r == nil {
+		return errors.New("Backup resource no longer exists.")
+	}
+	w.server = app.ServerOf(a.DB, r)
+	if w.server == nil || w.server.Int("team_id") != team.ID() || !app.Functional(a.DB, w.server) {
+		return errors.New("Server is not functional")
+	}
+	if b.T.Name == volumes {
+		return w.run("", execution)
+	}
+	w.kind, w.container = Target(a.DB, r)
+	name := slug(r.Str("name"))
+	if r.T.Name == "service_databases" {
+		service := a.DB.Find("services", r.Get("service_id"))
+		if service == nil {
+			return errors.New("Service no longer exists.")
+		}
+		name = slug(service.Str("name"))
+	}
+	if !valid.ContainerPattern.MatchString(w.container) {
+		return errors.New("Invalid database container.")
+	}
+	w.dir = a.BasePath + "/backups/databases/" + folder + name + "-" + w.container
+	if r.ID() == 0 {
+		w.container = "coolify-db"
+		w.dir = a.BasePath + "/backups/coolify/coolify-db-" + slug(w.server.Str("ip"))
+	}
+	names := b.Str("databases_to_backup")
+	if b.Bool("dump_all") {
+		names = "all"
+	} else if names == "" {
+		field := map[string]string{"postgresql": "postgres_db", "mysql": "mysql_database", "mariadb": "mariadb_database", "sqlite": "sqlite_databases", "clickhouse": "clickhouse_db"}[w.kind]
+		if field != "" && r.Has(field) {
+			names = r.Str(field)
+		}
+		if w.kind == "mongodb" {
+			names = "all"
+		}
+		if names == "" && r.T.Name == "service_databases" && field != "" {
+			names = remote.Try(ctx, a.Remote, w.server, "docker exec "+remote.Quote(w.container)+" printenv "+strings.ToUpper(field))
+		}
+	}
+	sep := ","
+	if w.kind == "mongodb" {
+		sep = "|"
+	}
+	var failures []error
+	for _, n := range strings.Split(names, sep) {
+		if err := w.run(strings.TrimSpace(n), ""); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+var invalidPart = regexp.MustCompile(`[^a-zA-Z0-9_.-]+`)
+
+func (w *backup) run(name, id string) (failure error) {
+	b, r := w.schedule, w.resource
+	if id == "" {
+		id = store.NewID()
+	}
+	fields := map[string]any{"uuid": id, scheduleKey(b): b.ID()}
+	if w.target == nil {
+		fields["database_name"] = name
+		w.DB.Update(b, map[string]any{"last_execution_at": store.Now()})
+	} else {
+		fields["s3_storage_id"] = b.Get("s3_storage_id")
+	}
+	x := w.DB.Create(executionTable(b), fields)
+	var warning string
+	defer func() {
+		status, event, message := "success", "backup_success", warning
+		if failure != nil {
+			status, event, message = "failed", "backup_failed", failure.Error()
+		} else if warning != "" && w.target == nil {
+			event = "backup_success_with_s3_warning"
+		}
+		if w.target != nil {
+			event = "volume_" + event
+		}
+		known, locked := env.New(w.DB, r).LogSecrets(w.DB.All("environment_variables", "resourceable_type = ? AND resourceable_id = ?", app.Class(r.T.Name), r.ID()), false)
+		message = env.RedactText(message, known, locked)
+		w.DB.Update(x, map[string]any{"status": status, "finished_at": store.Now(), "message": message})
+		if w.Jobs.Has("notify") {
+			w.Jobs.Push("notify", map[string]any{"team": b.Int("team_id"), "event": event, "backup_id": b.ID(), "execution_id": x.ID(), "database_name": name, "database_uuid": r.UUID(), "database_type": w.kind, "frequency": b.Str("frequency"), "output": message})
+		}
+		if failure != nil {
+			failure = errors.New(message)
+		} else {
+			failure = w.retention()
+		}
+	}()
+	if !safeID.MatchString(id) {
+		return errors.New("Invalid execution identifier.")
+	}
+	var filename, cmd string
+	if w.target != nil {
+		var kind, source string
+		if w.target.T.Name == "local_file_volumes" {
+			kind, source = "directory", w.target.Str("mount_path")
+		} else {
+			kind, source = "volume", w.target.Str("name")
+		}
+		filename = fmt.Sprintf("%s-%s-%d.tar.gz", kind, slug(source), store.Now().Unix())
+	} else {
+		if !strings.HasPrefix(r.Str("status"), "running") && r.ID() != 0 {
+			return errors.New("Database is not running.")
+		}
+		if name == "" {
+			return errors.New("Could not determine databases to back up.")
+		}
+		if w.DB.Value("SELECT 1 FROM jobs WHERE key = ?", "database-operation:"+r.UUID()) != nil {
+			return errors.New("A database operation is in progress.")
+		}
+		part := invalidPart.ReplaceAllString(name, "-")
+		prefix, ext := w.kind+"-dump-"+part, ".dmp"
+		switch w.kind {
+		case "postgresql":
+			prefix = "pg-dump-" + part
+		case "mongodb":
+			prefix, ext = "mongo-dump-"+part, ".tar.gz"
+		case "clickhouse":
+			prefix, ext = "clickhouse-backup", ".zip"
+		case "sqlite":
+			prefix, ext = "sqlite-backup-"+part, ".gz"
+		}
+		if b.Bool("dump_all") && ext == ".dmp" {
+			ext = ".gz"
+		}
+		filename = fmt.Sprintf("%s-%d-%s%s", prefix, store.Now().Unix(), id, ext)
+	}
+	file := w.dir + "/" + filename
+	w.DB.Update(x, map[string]any{"filename": file})
+	if _, err := remote.Run(w.ctx, w.Remote, w.server, "mkdir -p "+remote.Quote(w.dir), "chmod 700 "+remote.Quote(w.dir)); err != nil {
+		return err
+	}
+	if w.target != nil {
+		if err := w.archiveVolume(x, file); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		cmd, err = w.dump(name, file)
+		if err != nil {
+			return err
+		}
+		if w.kind == "clickhouse" {
+			defer remote.Try(context.WithoutCancel(w.ctx), w.Remote, w.server, "docker exec "+remote.Quote(w.container)+" rm -f "+remote.Quote("/var/lib/clickhouse/backups/"+filename))
+		}
+		if _, err = remote.Run(w.ctx, w.Remote, w.server, "bash -o pipefail -ec "+remote.Quote("umask 077; "+cmd)); err != nil {
+			remote.Try(w.ctx, w.Remote, w.server, "rm -f -- "+remote.Quote(file))
+			return err
+		}
+	}
+	size, err := remote.Run(w.ctx, w.Remote, w.server, "stat -c %s -- "+remote.Quote(file))
+	if err != nil {
+		return err
+	}
+	if store.ToInt(size) < 1 {
+		return errors.New("The backup file is empty.")
+	}
+	w.DB.Update(x, map[string]any{"size": store.ToInt(size)})
+	if b.Bool("save_s3") {
+		targets := Destinations(w.DB, b)
+		if len(targets) == 0 {
+			return errors.New("No backup storage selected.")
+		}
+		for _, s := range targets {
+			rep := w.DB.Create(replicaTable(b), map[string]any{"execution_id": x.ID(), "s3_storage_id": s.ID()})
+			err := transfer(w.ctx, w.App, w.server, s, "upload", file, file)
+			update := map[string]any{"s3_uploaded": err == nil}
+			if err != nil {
+				update["message"] = err.Error()
+				warning += "Upload failed for " + s.Str("name") + ". "
+			}
+			w.DB.Update(rep, update)
+		}
+		w.DB.Update(x, map[string]any{"s3_uploaded": warning == ""})
+		if b.Bool("disable_local_backup") {
+			if warning != "" {
+				return errors.New(warning)
+			}
+			return removeArchive(w.ctx, w.App, w.server, x, false, b)
+		}
+	}
+	return nil
+}
+func (w *backup) dump(name, file string) (string, error) {
+	q := remote.Quote
+	exec := "docker exec " + q(w.container) + " "
+	all := w.schedule.Bool("dump_all")
+	var cmd string
+	switch w.kind {
+	case "postgresql":
+		user := "postgres"
+		if w.resource.Has("postgres_user") {
+			user = w.resource.Str("postgres_user")
+		}
+		pg := "pg_dump --format=custom --username " + q(user) + " " + q(name)
+		if all {
+			pg = "pg_dumpall --username " + q(user)
+		}
+		if w.resource.T.Name == "service_databases" {
+			pg = strings.Replace(pg, q(user), "\"${POSTGRES_USER:-postgres}\"", 1)
+			pg = "sh -c " + q(`export PGPASSWORD="$POSTGRES_PASSWORD"; exec `+pg)
+		}
+		cmd = exec + pg
+	case "mysql", "mariadb":
+		bin, pass := "mysqldump", "$MYSQL_ROOT_PASSWORD"
+		if w.kind == "mariadb" {
+			bin, pass = "mariadb-dump", "${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"
+		}
+		arg := q(name)
+		if all {
+			arg = "--all-databases --single-transaction --quick --lock-tables=false"
+		}
+		cmd = exec + "sh -c " + q(`MYSQL_PWD="`+pass+`" `+bin+" -u root "+arg)
+	case "mongodb":
+		db, exclude, _ := strings.Cut(name, ":")
+		args := `mongodump --username="$MONGO_INITDB_ROOT_USERNAME" --password="$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase=admin --gzip --archive`
+		if db != "all" && db != "*" {
+			args += " --db " + q(db)
+		}
+		for _, c := range strings.Split(exclude, ",") {
+			if c != "" {
+				args += " --excludeCollection " + q(strings.TrimSpace(c))
+			}
+		}
+		cmd = exec + "sh -c " + q(args)
+	case "clickhouse":
+		if !valid.DBIdentifierPattern.MatchString(name) {
+			return "", errors.New("Invalid ClickHouse database name.")
+		}
+		archive := filepath.Base(file)
+		return exec + "clickhouse-client --query " + q("BACKUP DATABASE `"+name+"` TO File('"+archive+"')") + " && docker cp " + q(w.container+":/var/lib/clickhouse/backups/"+archive) + " " + q(file), nil
+	case "sqlite":
+		if !valid.ContainerPattern.MatchString(name) {
+			return "", errors.New("Invalid database file name.")
+		}
+		cmd = exec + "sh -c " + q(`f=$(mktemp) && sqlite3 -readonly `+q("/var/lib/sqlite/"+name)+` '.timeout 10000' "VACUUM INTO '$f'" && cat "$f"; s=$?; rm -f "$f"; exit $s`)
+	default:
+		return "", errors.New("Scheduled backups are not supported for this database type.")
+	}
+	if all && w.kind != "mongodb" || w.kind == "sqlite" {
+		cmd += " | gzip -c"
+	}
+	return cmd + " > " + q(file), nil
+}
+
+func (w *backup) retention() error {
+	b := w.schedule
+	prefix := "retention_"
+	if b.T.Name == schedules {
+		prefix = "database_backup_" + prefix
+	}
+	for _, where := range []string{"locally", "s3"} {
+		amount, days := b.Int(prefix+"amount_"+where), b.Int(prefix+"days_"+where)
+		gb, _ := strconv.ParseFloat(b.Str(prefix+"max_storage_"+where), 64)
+		if amount == 0 && days == 0 && gb == 0 {
+			continue
+		}
+		s3 := where == "s3"
+		condition := "local_storage_deleted = 0"
+		if s3 {
+			condition = "s3_storage_deleted = 0 AND s3_uploaded = 1"
+		}
+		rows := w.DB.All(executionTable(b), scheduleKey(b)+" = ? AND status = 'success' AND "+condition+" ORDER BY created_at DESC, id DESC", b.ID())
+		var size int64
+		for i, x := range rows {
+			size += x.Int("size")
+			if amount > 0 && int64(i) >= amount || days > 0 && x.Time("created_at").Before(store.Now().AddDate(0, 0, -int(days))) || gb > 0 && i > 0 && float64(size) > gb*(1<<30) {
+				if err := removeArchive(w.ctx, w.App, w.server, x, s3, b); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}

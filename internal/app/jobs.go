@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -70,7 +71,14 @@ func (q *Jobs) Push(kind string, args map[string]any) { q.PushAt(time.Now(), "",
 func (q *Jobs) PushOnce(key, kind string, args map[string]any) { q.PushAt(time.Now(), key, kind, args) }
 
 func (q *Jobs) PushAt(at time.Time, key, kind string, args map[string]any) {
-	if _, ok := q.kinds[kind]; !ok {
+	q.Enqueue(q.app.DB, at, key, kind, args)
+}
+
+func (q *Jobs) Has(kind string) bool { _, ok := q.kinds[kind]; return ok }
+
+// Enqueue lets a scheduler commit the job and its occurrence in one transaction.
+func (q *Jobs) Enqueue(db *store.DB, at time.Time, key, kind string, args map[string]any) {
+	if !q.Has(kind) {
 		panic("app: unknown job " + kind)
 	}
 	raw, err := json.Marshal(args)
@@ -81,8 +89,8 @@ func (q *Jobs) PushAt(at time.Time, key, kind string, args map[string]any) {
 	if key != "" {
 		unique = key
 	}
-	q.app.DB.Exec("INSERT INTO jobs (kind, args, key, run_at) VALUES (?,?,?,?) ON CONFLICT (key) DO NOTHING", kind, string(raw), unique, at.UnixMilli())
-	q.poke()
+	db.Exec("INSERT INTO jobs (kind, args, key, run_at) VALUES (?,?,?,?) ON CONFLICT (key) DO NOTHING", kind, string(raw), unique, at.UnixMilli())
+	db.AfterCommit(q.poke)
 }
 
 func (q *Jobs) poke() {
@@ -100,12 +108,14 @@ func (q *Jobs) Start() {
 func (q *Jobs) loop() {
 	for {
 		wait := time.Hour
+		// A worker can finish after the SELECT but before we reach its row.
+		// Only this loop starts workers, so exclude the jobs active before the read.
+		q.mu.Lock()
+		active := maps.Clone(q.active)
+		q.mu.Unlock()
 		for _, r := range q.app.DB.Rows("SELECT id, kind, args, attempt, run_at FROM jobs ORDER BY run_at, id LIMIT 200") {
 			id := store.ToInt(r[0])
-			q.mu.Lock()
-			_, busy := q.active[id]
-			q.mu.Unlock()
-			if busy {
+			if _, busy := active[id]; busy {
 				continue
 			}
 			if due := time.Until(time.UnixMilli(store.ToInt(r[4]))); due > 0 {

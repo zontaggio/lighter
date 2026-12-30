@@ -1,0 +1,194 @@
+package notify
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"jangada/internal/app"
+	"jangada/internal/store"
+	"mime"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/mail"
+	"net/smtp"
+	"net/textproto"
+	"net/url"
+	"strings"
+	"time"
+)
+
+type message struct{ subject, text, html string }
+
+func email(subject, text string) message {
+	return message{subject, "Hello,\n\n" + text + "\n\nThank you,\nCoolify\n\nContact Support: https://coolify.io/docs/contact",
+		"Hello,\n<p>" + strings.ReplaceAll(html.EscapeString(text), "\n\n", "</p>\n<p>") + "</p>\n<hr />\nThank you,<br>\nCoolify\n<p><a href=\"https://coolify.io/docs/contact\">Contact Support</a></p>"}
+}
+
+// Mail sends transactional mail using the instance provider. data contains url, team, code and minutes as appropriate.
+func Mail(a *app.App, to, event string, data map[string]string) error {
+	link := data["url"]
+	minutes := data["minutes"]
+	var m message
+	switch event {
+	case "reset_password":
+		if minutes == "" {
+			minutes = "60"
+		}
+		m = email("Coolify: Reset Password", "A password reset has been requested for this email address.\n\nClick [here]("+link+") to reset your password.\n\nThis link will expire in "+minutes+" minutes.")
+	case "email_change_verification":
+		if minutes == "" {
+			minutes = "15"
+		}
+		m = email("Coolify: Verify Your New Email Address", "You have requested to change your email address to: "+to+"\n\nPlease use the following verification code to confirm this change:\n\nVerification Code: "+data["code"]+"\n\nThis code is valid for "+minutes+" minutes.\n\nIf you did not request this change, please ignore this email and your email address will remain unchanged.")
+	case "invitation_link", "magic_link":
+		m = email("Coolify: Invitation for "+data["team"], "You have been invited to \""+data["team"]+"\" on \"Coolify\".\n\nPlease [click here]("+link+") to accept the invitation.\n\nIf you have any questions, please contact the team owner.\n\nIf it was not you who requested this invitation, please ignore this email.")
+	case "email_verification":
+		m = email("Coolify: Verify your email.", "Verify your email [here]("+link+").")
+	case "test":
+		m = email("Coolify: Test Email", "If you are seeing this, it means that your Email settings are correct.")
+	default:
+		return errors.New("unknown transactional email")
+	}
+	if u, err := url.Parse(link); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
+		for _, label := range []string{"here", "click here"} {
+			escaped := html.EscapeString(link)
+			m.html = strings.ReplaceAll(m.html, "["+label+"]("+escaped+")", "<a href=\""+escaped+"\">"+label+"</a>")
+		}
+	}
+	return sendMail(context.Background(), a, a.Settings(), []string{to}, m, false)
+}
+
+func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m message, alert bool) error {
+	instance := s.T.Name == "instance_settings"
+	from := s.Str("smtp_from_address")
+	name := s.Str("smtp_from_name")
+	if s.Bool("resend_enabled") {
+		if !s.Blank("resend_from_address") {
+			from = s.Str("resend_from_address")
+		}
+		if !s.Blank("resend_from_name") {
+			name = s.Str("resend_from_name")
+		}
+	}
+	if instance && alert {
+		if !s.Blank("notification_from_address") {
+			from = s.Str("notification_from_address")
+		}
+		if !s.Blank("notification_from_name") {
+			name = s.Str("notification_from_name")
+		}
+	}
+	if len(to) == 0 {
+		return errors.New("no recipients")
+	}
+	for _, v := range append([]string{from}, to...) {
+		addr, e := mail.ParseAddress(v)
+		if e != nil || addr.Address != v {
+			return errors.New("invalid email address")
+		}
+	}
+	if strings.ContainsAny(name+m.subject, "\r\n") {
+		return errors.New("invalid mail header")
+	}
+	sender := (&mail.Address{Name: name, Address: from}).String()
+	if s.Bool("resend_enabled") {
+		raw, _ := json.Marshal(map[string]any{"from": sender, "to": to, "subject": m.subject, "text": m.text, "html": m.html})
+		r, _ := http.NewRequestWithContext(ctx, "POST", "https://api.resend.com/emails", bytes.NewReader(raw))
+		r.Header.Set("Authorization", "Bearer "+s.Str("resend_api_key"))
+		r.Header.Set("Content-Type", "application/json")
+		return deliver(a, r)
+	}
+	if !s.Bool("smtp_enabled") {
+		return errors.New("email delivery is disabled")
+	}
+	host := strings.TrimSuffix(strings.Trim(s.Str("smtp_host"), "[]"), ".")
+	target := host
+	if !instance {
+		ips, why := resolve(ctx, a, host, true)
+		if why != "" {
+			return errors.New("SMTP host rejected")
+		}
+		target = ips[0].String()
+	}
+	timeout := time.Duration(s.Int("smtp_timeout")) * time.Second
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	port := s.Str("smtp_port")
+	if port == "" {
+		port = "25"
+	}
+	conn, e := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", net.JoinHostPort(target, port))
+	if e != nil {
+		return errors.New("SMTP connection failed")
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(timeout))
+	cfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+	mode := s.Str("smtp_encryption")
+	implicit := mode == "tls" || mode == "" && port == "465"
+	if implicit {
+		conn = tls.Client(conn, cfg)
+	}
+	client, e := smtp.NewClient(conn, host)
+	if e != nil {
+		return e
+	}
+	defer client.Close()
+	if domain := s.Str("smtp_ehlo_domain"); domain != "" {
+		if e = client.Hello(domain); e != nil {
+			return e
+		}
+	}
+	if ok, _ := client.Extension("STARTTLS"); !implicit && mode != "none" && (ok || mode == "starttls") {
+		if e = client.StartTLS(cfg); e != nil {
+			return e
+		}
+	}
+	if user := s.Str("smtp_username"); user != "" {
+		if e = client.Auth(smtp.PlainAuth("", user, s.Str("smtp_password"), host)); e != nil {
+			return e
+		}
+	}
+	if e = client.Mail(from); e != nil {
+		return e
+	}
+	for _, addr := range to {
+		if e = client.Rcpt(addr); e != nil {
+			return e
+		}
+	}
+	w, e := client.Data()
+	if e != nil {
+		return e
+	}
+	parts := multipart.NewWriter(w)
+	fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=%q\r\n\r\n", sender, strings.Join(to, ", "), mime.QEncoding.Encode("utf-8", m.subject), store.Now().Format(time.RFC1123Z), parts.Boundary())
+	for _, p := range [][2]string{{"plain", m.text}, {"html", m.html}} {
+		part, e := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {"text/" + p[0] + "; charset=UTF-8"}, "Content-Transfer-Encoding": {"base64"}})
+		if e != nil {
+			return e
+		}
+		raw := base64.StdEncoding.EncodeToString([]byte(p[1]))
+		for len(raw) > 0 {
+			n := min(len(raw), 76)
+			if _, e = fmt.Fprintf(part, "%s\r\n", raw[:n]); e != nil {
+				return e
+			}
+			raw = raw[n:]
+		}
+	}
+	if e = parts.Close(); e != nil {
+		return e
+	}
+	if e = w.Close(); e != nil {
+		return e
+	}
+	return client.Quit()
+}
