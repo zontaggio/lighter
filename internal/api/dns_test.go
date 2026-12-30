@@ -3,18 +3,18 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"jangada/internal/apptest"
 )
 
 func TestManagedDNS(t *testing.T) {
-	for _, scenario := range []string{"delete", "changed", "unowned", "retry", "keep", "conflict", "service-conflict", "automatic", "shared", "purge", "orphan"} {
+	for _, scenario := range []string{"delete", "changed", "unowned", "retry", "keep", "conflict", "service-conflict", "service-keep", "automatic", "shared", "purge", "orphan"} {
 		t.Run(scenario, func(t *testing.T) {
 			table := "applications"
-			if scenario == "service-conflict" {
-				scenario = "conflict"
-				table = "services"
+			if name, ok := strings.CutPrefix(scenario, "service-"); ok {
+				scenario, table = name, "services"
 			}
 			f := commonFixture(t, table)
 			f.UpdateSettings(map[string]any{"public_ipv4": "8.8.8.8"})

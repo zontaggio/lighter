@@ -52,3 +52,22 @@ ctx.shut()
 assert.equal(menu.hidden, true)
 assert.equal(expanded, 'false')
 assert(source.includes("if (t.closest('.menu')) shut()"))
+
+// A record that points elsewhere is replaced only after a confirmation.
+const from = source.indexOf('async function submit(')
+const sent = [], questions = [], finished = []
+const form = { dataset: { method: 'POST', action: '/dns', body: '{"hostname":"a.test"}' }, getAttribute() {}, setAttribute() {}, removeAttribute() {} }
+const page = {
+  $$: () => [], values: () => ({ address: '' }), initial: new WeakMap(), toast() {}, explain() {}, Object, JSON,
+  send: async (method, url, body) => { sent.push([url, body]); return url === '/dns' ? { ok: false, status: 409, data: { conflict: { record_id: 'r1', current: '1.1.1.1', proposed: '2.2.2.2' } } } : { ok: true, data: {} } },
+  showConfirm: (_, question, resume) => questions.push([question, resume]), after: async () => finished.push(1),
+}
+require('node:vm').runInNewContext(source.slice(from, source.indexOf('\n}', from) + 2), page)
+page.submit(form).then(async () => {
+  assert.equal(questions[0][0].Points[0], '1.1.1.1 becomes 2.2.2.2.')
+  assert.equal(sent.length, 1)
+  await questions[0][1]()
+  assert.deepEqual({ ...sent[1][1] }, { address: '', hostname: 'a.test', record_id: 'r1', current: '1.1.1.1' })
+  assert.equal(sent[1][0], '/dns/replace')
+  assert.equal(finished.length, 1)
+}).catch(e => { console.error(e); process.exit(1) })

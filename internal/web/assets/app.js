@@ -280,6 +280,12 @@ async function submit(form) {
   const res = await send(form.dataset.method, form.dataset.action, body)
   form.removeAttribute('aria-busy')
   if (res.status === 423) return showConfirm(form, { Title: 'Confirm changes', Password: true, Text: res.data.message }, () => submit(form))
+  const old = res.data.conflict
+  if (old) return showConfirm(form, { Title: 'Replace the DNS record?', Password: true, Text: res.data.message, Points: [`${old.current} becomes ${old.proposed}.`], Button: 'Replace' }, async () => {
+    const res = await send('POST', form.dataset.action + '/replace', { ...body, record_id: old.record_id, current: old.current })
+    if (res.ok) await after(form, res.data)
+    else toast(explain(res.data, form), true)
+  })
   if (!res.ok) return toast(explain(res.data, form), true)
   dirty = false
   await after(form, res.data)
