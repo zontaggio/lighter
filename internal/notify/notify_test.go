@@ -126,7 +126,7 @@ func TestChannels(t *testing.T) {
 			t.Error(body)
 		}
 		seen[key] = true
-		return 200, "{}"
+		return 200, `{"id":"sent"}`
 	})
 	j := app.Job{Context: t.Context(), Args: data{"event": "reachable", "server": 0, "team": 0}}
 	if err := send(a, j); err != nil || len(seen) != 0 {
@@ -139,6 +139,46 @@ func TestChannels(t *testing.T) {
 	j.Args["team"] = 1
 	if send(a, j) == nil {
 		t.Error("wrong team")
+	}
+}
+
+func TestResendDelivery(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	r := d.One("email_notification_settings", "team_id=0")
+	d.Update(r, data{"resend_enabled": true, "resend_from_address": "alerts@example.test", "resend_api_key": "sample-key", "use_instance_email_settings": false})
+	for _, tc := range []struct {
+		code       int
+		body, want string
+	}{
+		{200, "{}", "missing email ID"},
+		{401, `{"error":{"message":"key restricted"}}`, "restricted permissions"},
+		{401, `{"name":"validation_error","message":"API key is invalid"}`, "Invalid Resend"},
+		{403, `{"name":"validation_error","message":"unknown domain"}`, "Email validation failed"},
+		{422, "{}", "Email validation failed"},
+		{429, "{}", "rate limit"},
+		{500, "{}", "Failed to send"},
+		{200, `{"id":"sent"}`, ""},
+	} {
+		a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return tc.code, tc.body })
+		err := sendMail(t.Context(), a, r, []string{"member@example.test"}, email("Test", "Body"), false)
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Fatal(tc, err)
+		}
+	}
+	calls := 0
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { calls++; return 403, `{"message":"sample-key"}` })
+	j := app.Job{Context: t.Context(), Args: data{"team": 0, "channel": "email", "event": "test"}}
+	if err := send(a, j); err == nil || !strings.Contains(err.Error(), "Invalid Resend") || d.Find(r.T.Name, r.ID()).Int("failure_count") != 0 {
+		t.Fatal(err)
+	}
+	for range 3 {
+		track(a, r, "email", sendMail(t.Context(), a, r, []string{"member@example.test"}, email("Test", "Body"), true))
+	}
+	current := d.Find(r.T.Name, r.ID())
+	if calls != 4 || current.Bool("resend_enabled") || current.Int("failure_count") != 0 || current.Str("resend_api_key") != "sample-key" || d.Exists("audit_events", "metadata LIKE '%sample-key%'") {
+		t.Fatal(calls, current.Bool("resend_enabled"))
 	}
 }
 
@@ -202,7 +242,7 @@ func TestTransactional(t *testing.T) {
 		if !strings.HasPrefix(body["subject"].(string), "Jangada: ") || strings.Contains(body["html"].(string), "<script>") || body["text"] == nil {
 			t.Error(body)
 		}
-		return 200, "{}"
+		return 200, `{"id":"sent"}`
 	})
 	for _, event := range []string{"invitation_link", "magic_link", "email_verification", "reset_password", "email_change_verification", "test"} {
 		if err := Mail(a, "user@example.com", event, map[string]string{"url": "https://example.com/verify", "team": "<script>"}); err != nil {
@@ -371,7 +411,7 @@ func TestRecipientScope(t *testing.T) {
 		} else {
 			full++
 		}
-		return 200, "{}"
+		return 200, `{"id":"sent"}`
 	})
 	j := app.Job{Context: t.Context(), Args: data{"event": "task_failed", "task": task.ID(), "team": 0, "output": "private-output"}}
 	synctest.Test(t, func(t *testing.T) {
@@ -523,6 +563,13 @@ func TestCommitDetails(t *testing.T) {
 }
 
 func TestMailIdentity(t *testing.T) {
+	const name = `"Advanced Digital Marketing LTDA"`
+	const address = " <contact@advanceddigitalmarketingltda.com>"
+	for host, want := range map[string]string{"smtp.protonmail.ch": name + address, "smtp.example.com": name + "\r\n" + address} {
+		if got := smtpSender(host, name+address); got != want {
+			t.Errorf("%s: %q", host, got)
+		}
+	}
 	a := apptest.New(t)
 	a.UpdateSettings(data{"resend_enabled": true, "resend_from_address": "account@example.test", "resend_from_name": "Account", "notification_from_name": "Alerts", "notification_from_address": "alerts@example.test"})
 	for _, alert := range []bool{false, true} {
@@ -536,7 +583,7 @@ func TestMailIdentity(t *testing.T) {
 			if payload["from"] != want {
 				t.Fatal(payload["from"])
 			}
-			return 200, "{}"
+			return 200, `{"id":"sent"}`
 		})
 		if err := sendMail(t.Context(), a, a.Settings(), []string{"receiver@example.test"}, email("Subject", "body"), alert); err != nil {
 			t.Fatal(err)
@@ -599,7 +646,7 @@ func TestBlockedSMTP(t *testing.T) {
 	}
 	a.UpdateSettings(data{"webhook_allow_localhost": true, "webhook_allowed_internal_hosts": []string{"127.0.0.1"}})
 	for _, host := range []string{"mail_server", "smtp.example.com.", "SMTP.Example.COM", "missing.example.com"} {
-		ips, why := resolveHost(t.Context(), a, strings.TrimSuffix(host, "."), true, func(_ context.Context, _, name string) ([]netip.Addr, error) {
+		ips, why := resolveHost(t.Context(), a, strings.TrimSuffix(host, "."), true, "", func(_ context.Context, _, name string) ([]netip.Addr, error) {
 			if name == "mail_server" || name == "smtp.example.com" {
 				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 			}
@@ -636,7 +683,7 @@ func TestInvitationMarkdown(t *testing.T) {
 		if strings.Count(body, "<a href=") != 1 || !strings.Contains(body, "[test](https://example.test)") || strings.Contains(body, "<img") {
 			t.Fatal(body)
 		}
-		return 200, "{}"
+		return 200, `{"id":"sent"}`
 	})
 	if err := Mail(a, "member@example.test", "invitation_link", map[string]string{"team": "[test](https://example.test)<img>", "url": "https://example.test/join"}); err != nil {
 		t.Fatal(err)
@@ -656,7 +703,7 @@ func TestInvitationText(t *testing.T) {
 			if !strings.Contains(m["from"].(string), "Example Sender") || !strings.Contains(html, "&quot;"+strings.ReplaceAll(strings.Join(strings.Fields(name), " "), "'", "&#39;")+"&quot;") || strings.Count(html, "<a href=") != 1 {
 				t.Error(name, html)
 			}
-			return 200, "{}"
+			return 200, `{"id":"sent"}`
 		})
 		if err := Mail(a, "guest@example.test", "invitation_link", map[string]string{"team": name, "url": "https://example.test/invite"}); err != nil {
 			t.Fatal(err)
@@ -737,7 +784,7 @@ func TestWebhookDNS(t *testing.T) {
 			a.UpdateSettings(data{"webhook_allowed_internal_hosts": []string{"minio"}})
 		}
 		for _, address := range []string{"1.1.1.1", "10.0.0.5", "::ffff:10.0.0.5", "169.254.169.254"} {
-			_, reason := resolveHost(t.Context(), a, "minio", false, func(context.Context, string, string) ([]netip.Addr, error) {
+			_, reason := resolveHost(t.Context(), a, "minio", false, "", func(context.Context, string, string) ([]netip.Addr, error) {
 				return []netip.Addr{netip.MustParseAddr(address)}, nil
 			})
 			if (reason == "") != (address == "1.1.1.1" || trusted && address != "169.254.169.254") {
@@ -807,5 +854,70 @@ func TestSMTPGreeting(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("SMTP timeout ignored")
 		}
+	}
+}
+
+func TestCommitMessageText(t *testing.T) {
+	a := apptest.New(t)
+	n := notice{mail: email("Deployment", "Deployment logs: test")}
+	n.mail.html = "<hr />"
+	row := a.DB.New("application_deployment_queues", data{"commit_message": "<img>\xff[link](https://example.test)" + strings.Repeat("é", 1100) + "end-marker"})
+	n.commitDetails(a.DB, row)
+	if !strings.Contains(n.mail.html, "&lt;img&gt;�[link]") || strings.Contains(n.mail.html, "<a ") || strings.Contains(n.mail.text, "end-marker") || !strings.Contains(n.mail.text, "é...") {
+		t.Fatal("unsafe or unbounded commit text")
+	}
+}
+
+func TestBucketHost(t *testing.T) {
+	a := apptest.New(t)
+	lookup := func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		if host != "backups.minio.lan" {
+			t.Fatal(host)
+		}
+		return []netip.Addr{netip.MustParseAddr("10.0.1.1")}, nil
+	}
+	for _, tc := range []struct {
+		allowed, endpoint string
+		want              bool
+	}{{"", "minio.lan", false}, {"other.lan", "minio.lan", false}, {"minio.lan", "", false}, {"minio.lan", "minio.lan", true}} {
+		a.UpdateSettings(data{"webhook_allowed_internal_hosts": []string{tc.allowed}})
+		ips, why := resolveHost(t.Context(), a, "backups.minio.lan", false, tc.endpoint, lookup)
+		if (why == "") != tc.want || tc.want && (len(ips) != 1 || ips[0].String() != "10.0.1.1") {
+			t.Error(tc, ips, why)
+		}
+	}
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) { return 200, "" })
+	req, _ := http.NewRequest("GET", "https://backups.minio.lan/", nil)
+	if _, err := DoBucket(a, req, "https://user@minio.lan", "backups"); err == nil {
+		t.Fatal("credentials accepted")
+	}
+}
+
+type offlineProvider struct{}
+
+func (offlineProvider) RoundTrip(r *http.Request) (*http.Response, error) {
+	return nil, errors.New("unreachable " + r.URL.String())
+}
+
+func TestProviderErrorRedaction(t *testing.T) {
+	a := apptest.New(t)
+	a.HTTP = &http.Client{Transport: offlineProvider{}}
+	for _, ch := range []string{"telegram", "webhook"} {
+		synctest.Test(t, func(t *testing.T) {
+			err := notice{}.request(a, app.Job{Context: t.Context()}, ch, "https://example.test/secret-path", data{})
+			if err == nil || strings.Contains(err.Error(), "secret-path") {
+				t.Error(ch, err)
+			}
+		})
+	}
+	Register(a)
+	r := a.DB.One("telegram_notification_settings", "team_id=0")
+	a.DB.Update(r, data{"telegram_enabled": true})
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 401, `{"description":"provider-secret"}` })
+	for range 3 {
+		track(a, r, "telegram", notice{}.request(a, app.Job{Context: t.Context()}, "telegram", "https://example.test/secret-path", data{}))
+	}
+	if a.DB.Find(r.T.Name, r.ID()).Bool("telegram_enabled") || a.DB.Value("SELECT 1 FROM jobs WHERE args LIKE '%provider-secret%'") != nil || a.DB.Exists("audit_events", "metadata LIKE '%provider-secret%'") {
+		t.Fatal("provider failure disclosure")
 	}
 }

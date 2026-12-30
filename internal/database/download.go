@@ -130,7 +130,7 @@ func registerDownloads(a *app.App) {
 		if err != nil {
 			return errors.New("Invalid download endpoint.")
 		}
-		resp, err := notify.Do(a, req)
+		resp, err := notify.DoBucket(a, req, s.Str("endpoint"), s.Str("bucket"))
 		if err != nil {
 			return errors.New("Could not delete temporary download.")
 		}

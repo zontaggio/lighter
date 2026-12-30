@@ -443,26 +443,39 @@ func (c *Ctx) destinations(volume bool, current *store.Row) []*store.Row {
 	}
 	return out
 }
-func (c *Ctx) SyncBackup(b *store.Row, v map[string]any, targets []*store.Row, replace bool) {
+func (c *Ctx) SyncBackup(b *store.Row, v map[string]any, targets []*store.Row, replace bool) []string {
 	key := strings.TrimSuffix(b.T.Name, "s")
+	var fields []string
+	var old []*store.Row
+	has := func(rows []*store.Row, r *store.Row) bool {
+		return slices.ContainsFunc(rows, func(x *store.Row) bool { return x.ID() == r.ID() })
+	}
 	if replace {
 		v["s3_storage_id"] = nil
 		if len(targets) > 0 {
 			v["s3_storage_id"] = targets[0].ID()
-			var current []*store.Row
-			if b.T.Name == "scheduled_database_backups" && b.ID() != 0 && !(b.Bool("save_s3") && b.Dirty("save_s3")) {
-				current = database.Destinations(c.DB, b)
-			}
-			for _, target := range targets {
-				if !slices.ContainsFunc(current, func(old *store.Row) bool { return old.ID() == target.ID() }) {
-					c.AuthorizeCreate("credentials", nil)
-					break
-				}
+		}
+		if b.ID() != 0 {
+			old = database.Destinations(c.DB, b)
+			if len(old) != len(targets) || slices.ContainsFunc(old, func(x *store.Row) bool { return !has(targets, x) }) {
+				fields = append(fields, "s3_storages")
 			}
 		}
 	}
+	b.Fill(v)
+	// Keeping a destination that is in use needs no right to the team's credentials.
+	if b.T.Name != "scheduled_database_backups" || b.Bool("save_s3") && b.Dirty("save_s3") {
+		old = nil
+	}
+	if replace && slices.ContainsFunc(targets, func(x *store.Row) bool { return !has(old, x) }) {
+		c.AuthorizeCreate("credentials", nil)
+	}
+	for _, col := range b.T.Cols {
+		if b.Dirty(col.Name) {
+			fields = append(fields, col.Name)
+		}
+	}
 	c.DB.Tx(func(d *store.DB) error {
-		b.Fill(v)
 		d.Save(b)
 		if replace {
 			d.Exec("DELETE FROM "+key+"_s3_storage WHERE "+key+"_id = ?", b.ID())
@@ -472,6 +485,7 @@ func (c *Ctx) SyncBackup(b *store.Row, v map[string]any, targets []*store.Row, r
 		}
 		return nil
 	})
+	return fields
 }
 
 // SaveInstanceSchedule shares retention validation and destination synchronization
@@ -511,7 +525,15 @@ func (c *Ctx) SaveInstanceSchedule(b *store.Row) {
 	if c.Bool("disable_local_backup", false) && len(targets) == 0 {
 		c.Fail(422, "Choose a destination before disabling local copies.")
 	}
-	c.SyncBackup(b, v, targets, true)
+	create := b.ID() == 0
+	fields := c.SyncBackup(b, v, targets, true)
+	if create || len(fields) > 0 {
+		event := "updated"
+		if create {
+			event = "created"
+		}
+		c.Audit("ui.database.backup_schedule_"+event, card{"team_id": c.Team, "backup_uuid": b.UUID(), "changed_fields": fields})
+	}
 }
 
 func saveBackup(c *Ctx) (int, any) {
@@ -547,7 +569,7 @@ func saveBackup(c *Ctx) (int, any) {
 	replace := c.Has("s3_storage_uuids") || c.Filled("s3_storage_uuid")
 	var b *store.Row
 	if create {
-		b = c.DB.New("scheduled_database_backups", map[string]any{"team_id": c.Team, "database_type": app.Class(r.T.Name), "database_id": r.ID(), "save_s3": false})
+		b = c.DB.New("scheduled_database_backups", map[string]any{"team_id": c.Team, "database_type": app.Class(r.T.Name), "database_id": r.ID(), "save_s3": false, "dump_all": database.DefaultDumpAll(c.DB, r)})
 		if !c.Filled("databases_to_backup") {
 			if key := map[string]string{"postgresql": "postgres_db", "mysql": "mysql_database", "mariadb": "mariadb_database", "clickhouse": "clickhouse_db"}[k]; key != "" && r.Has(key) {
 				v["databases_to_backup"] = r.Str(key)
@@ -588,14 +610,7 @@ func saveBackup(c *Ctx) (int, any) {
 			}
 		}
 	}
-	b.Fill(v)
-	fields := []string{}
-	for _, col := range b.T.Cols {
-		if b.Dirty(col.Name) {
-			fields = append(fields, col.Name)
-		}
-	}
-	c.SyncBackup(b, v, targets, replace)
+	fields := c.SyncBackup(b, v, targets, replace)
 	if create || len(fields) > 0 {
 		event := "updated"
 		if create {
@@ -712,7 +727,10 @@ func (c *Ctx) volumeBackup(area string) (int, any) {
 				}
 			}
 		}
-		c.SyncBackup(b, v, targets, true)
+		fields := c.SyncBackup(b, v, targets, true)
+		if status == 201 || len(fields) > 0 {
+			c.Audit("api.volume_backup.schedule_set", card{"team_id": c.Team, "resource_type": resourceKind(r), "resource_uuid": r.UUID(), "storage_uuid": storage.UUID(), "backup_uuid": b.UUID(), "created": status == 201, "changed_fields": fields})
+		}
 		delete(v, "s3_storage_id")
 		v["uuid"], v["message"], v["storage_type"], v["storage_uuid"] = b.UUID(), message, kind, storage.UUID()
 		v["timeout"], v["missing_backup_notification_days"] = b.Int("timeout"), b.Int("missing_backup_notification_days")
@@ -737,6 +755,7 @@ func (c *Ctx) volumeBackup(area string) (int, any) {
 		if err := database.DeleteVolumeSchedule(c.R.Context(), c.App, app.ServerOf(c.DB, r), b, local, offsite); err != nil {
 			c.Fail(409, err.Error())
 		}
+		c.Audit("api.volume_backup.schedule_deleted", card{"team_id": c.Team, "resource_type": resourceKind(r), "resource_uuid": r.UUID(), "storage_uuid": storage.UUID(), "backup_uuid": b.UUID()})
 		if !local || !offsite {
 			return 200, msg("Storage backup schedule deleted.")
 		}

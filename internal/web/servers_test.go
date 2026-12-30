@@ -1400,3 +1400,65 @@ func TestPatchBadgeVisibility(t *testing.T) {
 	d.Update(st, body{"patch_check_error": "error"})
 	m.lacks("/servers", "Patch check failed")
 }
+
+func TestFleetMembership(t *testing.T) {
+	x := start(t)
+	id, _ := x.shells("running false")
+	x.root().must("PATCH", "/servers/"+id+"/sentinel", body{"is_metrics_enabled": true})
+	d := x.app.DB
+	u := x.user("fleet-reader@example.test")
+	d.Create("team_user", body{"user_id": u.ID(), "team_id": 0, "role": "member"})
+	b := x.login(u.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	d.Exec("UPDATE server_settings SET is_reachable=1")
+	x.app.Remote = &apptest.Remote{Reply: func(string) remote.Result {
+		return remote.Result{Stdout: "null\x1e" + `[{"time":300001,"percent":75}]` + "\x1e[]\x1e[]\x1e[]\x1e[]"}
+	}}
+	b.sees("/fleet", "75.00 %")
+	x.app.Remote = &apptest.Remote{Reply: func(string) remote.Result { t.Error("queried transferred server"); return remote.Result{} }}
+	d.Update(d.ByUUID("servers", id), body{"team_id": d.Create("teams", body{"name": "Away"}).ID()})
+	if _, html := b.open("/fleet"); strings.Contains(html, "75.00 %") || strings.Contains(html, id) {
+		t.Fatal("stale host")
+	}
+	d.Exec("DELETE FROM team_user WHERE team_id=0 AND user_id=?", u.ID())
+	d.Update(d.ByUUID("servers", id), body{"team_id": 0})
+	req, _ := http.NewRequest("GET", x.url+"/fleet", nil)
+	req.Header.Set("X-Page-Team", "0")
+	res, err := b.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 403 {
+		t.Fatal("stale fleet refresh", res.StatusCode)
+	}
+}
+
+func TestOnboardingKeyAccess(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	owner := x.root()
+	u := x.user("onboarding@example.com")
+	private, _, err := sshkey.Generate(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := d.Create("private_keys", body{"team_id": 0, "name": "Installation key", "private_key": private})
+	url := "/onboarding?new=manual&key=" + key.UUID()
+	owner.sees(url, "Installation key", key.UUID())
+	b := x.login(u.Str("email"), rootPassword)
+	if code, html := b.open(url); code != 200 || strings.Contains(html, "Installation key") {
+		t.Error("foreign key", code)
+	}
+	data := body{"name": "remote", "ip": "remote.invalid", "private_key_uuid": key.UUID()}
+	b.refused(404, "", "POST", "/servers", data)
+	d.Create("team_user", body{"team_id": 0, "user_id": u.ID(), "role": "member"})
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	if code, html := b.open(url); code != 200 || strings.Contains(html, "Installation key") || strings.Contains(html, "Save and validate") {
+		t.Error("member", code)
+	}
+	b.refused(403, "", "POST", "/servers", data)
+	b.refused(403, "", "POST", "/projects", body{"name": "restricted"})
+	host := owner.must("POST", "/servers", data)
+	owner.sees("/onboarding?server="+host["uuid"].(string), "Validate server")
+}

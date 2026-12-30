@@ -659,6 +659,24 @@ func TestMCPAccessLimits(t *testing.T) {
 	}
 }
 
+func TestMCPResourceActions(t *testing.T) {
+	for _, kind := range []string{"application", "service", "database"} {
+		for _, status := range []string{"running:healthy", "running:unhealthy", "exited:unhealthy"} {
+			actions := resourceActions(kind, "demo", status)
+			if kind == "application" {
+				actions = applicationActions("demo", status)
+			}
+			raw, _ := json.Marshal(actions)
+			running := strings.HasPrefix(status, "running:")
+			for key, want := range map[string]bool{"get_logs": running, "restart": running, "start": !running, "stop": kind == "application" && running, "deploy": kind == "application" && !running} {
+				if strings.Contains(string(raw), `"`+key+`"`) != want {
+					t.Error(kind, status, key, string(raw))
+				}
+			}
+		}
+	}
+}
+
 func TestMCPProjections(t *testing.T) {
 	s, call := mcpClient(t)
 	d := s.DB
@@ -770,6 +788,173 @@ func TestRestoreServerIP(t *testing.T) {
 		}
 		if result = call(); !strings.Contains(result, "cannot be restored") {
 			t.Fatal(result)
+		}
+	}
+}
+
+func TestMCPEndpoint(t *testing.T) {
+	s, call := mcpClient(t)
+	d := s.DB
+	token, _ := CreateToken(d, 0, 0, "mcp", []string{"root"}, nil)
+	request := func(method string, params card, want int) card {
+		t.Helper()
+		raw := store.AppendJSON(nil, card{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+		req.Header.Set("Mcp-Method", method)
+		if name, ok := params["name"].(string); ok {
+			req.Header.Set("Mcp-Name", name)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		var reply card
+		if w.Code != want || json.Unmarshal(w.Body.Bytes(), &reply) != nil {
+			t.Fatalf("%s %d %.150s", method, w.Code, w.Body.String())
+		}
+		return object(reply["result"])
+	}
+	team := d.Find("teams", 0)
+	d.Update(team, card{"is_mcp_server_enabled": false})
+	request("ping", nil, 403)
+	d.Update(team, card{"is_mcp_server_enabled": true})
+	for in, want := range map[string]string{"2025-06-18": "2025-06-18", "2026-07-28": "2025-11-25"} {
+		if got := request("initialize", card{"protocolVersion": in}, 200)["protocolVersion"]; got != want {
+			t.Fatal(in, got)
+		}
+	}
+	tools := request("tools/list", nil, 200)["tools"].([]any)
+	for _, tool := range tools {
+		v := object(tool)
+		name := v["name"].(string)
+		write := slices.ContainsFunc(strings.Fields("manage_ create_ rollback_ docker_cleanup cloud_provider control deploy cancel_deployment"), func(prefix string) bool { return strings.HasPrefix(name, prefix) })
+		annotations := object(v["annotations"])
+		if annotations["readOnlyHint"] != !write || write && annotations["destructiveHint"] != true {
+			t.Error(name, annotations)
+		}
+	}
+	for _, name := range []string{"Oak", "Ash", "Elm"} {
+		d.Create("projects", card{"team_id": 0, "name": name})
+	}
+	for _, size := range []int{2, 500} {
+		var result card
+		if err := json.Unmarshal([]byte(call("list_projects", card{"per_page": size}, 200)), &result); err != nil {
+			t.Fatal(err)
+		}
+		page := object(result["_pagination"])
+		if page["total"] != float64(3) || page["per_page"] != float64(min(100, size)) || len(result["data"].([]any)) != min(3, size) || size == 2 && object(object(page["next"])["args"])["page"] != float64(2) {
+			t.Fatal(page)
+		}
+	}
+	call("get_server", card{"uuid": "missing-server"}, 200)
+	call("get_server", card{"uuid": "https://admin:private-value" + strings.Repeat("x", 400) + "@example.test/"}, 200)
+	token, _ = CreateToken(d, 0, 0, "no-read", []string{"deploy"}, nil)
+	if result := request("tools/call", card{"name": "list_projects", "arguments": card{}}, 200); result["isError"] != true {
+		t.Fatal(result)
+	}
+	for _, pair := range []struct{ tool, outcome string }{{"list_projects", "success"}, {"list_projects", "denied"}, {"get_server", "error"}} {
+		if !d.Exists("audit_events", "event='mcp.tool.called' AND team_id=0 AND json_extract(metadata,'$.tool')=? AND json_extract(metadata,'$.outcome')=?", pair.tool, pair.outcome) {
+			t.Error(pair)
+		}
+	}
+	if !d.Exists("audit_events", "event='mcp.tool.called' AND resource_uuid='missing-server'") || d.Exists("audit_events", "length(resource_uuid)>255 OR metadata LIKE '%private-value%' OR resource_uuid LIKE '%private-value%'") {
+		t.Error("unsafe or missing audited resource")
+	}
+}
+
+func TestMCPApplicationActions(t *testing.T) {
+	s, call := mcpClient(t)
+	s.Remote = &apptest.Remote{}
+	d := s.DB
+	p := d.Create("projects", card{"name": "Apps", "team_id": 0})
+	e := d.One("environments", "project_id=?", p.ID())
+	create := card{"project_uuid": p.UUID(), "environment_uuid": e.UUID(), "server_uuid": d.Find("servers", 0).UUID(), "docker_registry_image_name": "nginx", "docker_registry_image_tag": "latest", "ports_exposes": "80", "autogenerate_domain": false, "name": "mcp-created"}
+	got := call("create_application", card{"action": "docker_image", "data": create}, 200)
+	r := d.One("applications", "name='mcp-created'")
+	if r == nil || !strings.Contains(got, r.UUID()) || r.Int("environment_id") != e.ID() {
+		t.Fatal(got)
+	}
+	for _, unused := range []any{"unused", 123, 1.5, false, nil, []any{"bad"}, card{"uuid": "bad"}} {
+		d.Update(d.Find("applications", r.ID()), card{"name": "before"})
+		out := call("manage_application", card{"action": "update", "uuid": r.UUID(), "destination_uuid": unused, "data": card{"name": "changed"}}, 200)
+		_, array := unused.([]any)
+		_, obj := unused.(card)
+		if (d.Find("applications", r.ID()).Str("name") == "changed") == (array || obj) || strings.Contains(out, "destination_uuid must be a string") != (array || obj) {
+			t.Fatal(unused, out)
+		}
+	}
+	got = call("manage_application", card{"action": "clone", "uuid": r.UUID(), "data": card{"destination_uuid": d.Find("standalone_dockers", 0).UUID(), "name": "cloned"}}, 200)
+	clone := d.One("applications", "name='cloned'")
+	if clone == nil {
+		t.Fatal(got)
+	}
+	target := d.Create("environments", card{"name": "staging", "project_id": p.ID()})
+	got = call("manage_application", card{"action": "move", "uuid": clone.UUID(), "confirm": true, "data": card{"environment_uuid": target.UUID()}}, 200)
+	if d.Find("applications", clone.ID()).Int("environment_id") != target.ID() {
+		t.Fatal(got)
+	}
+	got = call("manage_application", card{"action": "delete", "uuid": clone.UUID(), "confirm": true}, 200)
+	if d.Find("applications", clone.ID()) != nil {
+		t.Fatal(got)
+	}
+	preview := card{"action": "create", "uuid": r.UUID(), "data": card{"pull_request_id": 7, "docker_tag": "pr-7", "instant_deploy": false}}
+	got = call("manage_preview", preview, 200)
+	pr := d.One("application_previews", "application_id=? AND pull_request_id=7", r.ID())
+	if pr == nil {
+		t.Fatal(got)
+	}
+	args := card{"action": "update", "uuid": r.UUID(), "pull_request_id": "7", "data": card{"domains": "https://pr7.example.com"}}
+	got = call("manage_preview", args, 200)
+	if !strings.Contains(call("get_application_preview", card{"action": "get", "uuid": r.UUID(), "pull_request_id": "7"}, 200), "pr7.example.com") {
+		t.Fatal(got)
+	}
+	del := card{"action": "delete", "uuid": r.UUID(), "pull_request_id": "7"}
+	if !strings.Contains(call("manage_preview", del, 200), "confirm=true") || d.Find("application_previews", pr.ID()) == nil {
+		t.Fatal("unconfirmed deletion")
+	}
+	del["confirm"] = true
+	if got = call("manage_preview", del, 200); d.Find("application_previews", pr.ID()) != nil {
+		t.Fatal(got)
+	}
+	d.Create("application_deployment_queues", card{"application_id": r.ID(), "deployment_uuid": "mcp-rollback-source", "status": "finished", "commit": "abc1234"})
+	rollback := card{"action": "rollback", "uuid": r.UUID(), "confirm": true, "data": card{"commit": "abc1234"}}
+	if got = call("rollback_application", rollback, 200); !d.Exists("application_deployment_queues", `application_id=? AND rollback=1 AND "commit"='abc1234'`, r.ID()) {
+		t.Fatal(got)
+	}
+	public := card{"project_uuid": p.UUID(), "environment_uuid": e.UUID(), "server_uuid": d.Find("servers", 0).UUID(), "git_repository": "https://gitlab.com/org/demo", "git_branch": "main", "build_pack": "static", "ports_exposes": "80", "autogenerate_domain": false, "name": "public-site"}
+	got = call("create_application", card{"action": "public", "data": public}, 200)
+	site := d.One("applications", "name='public-site'")
+	if site == nil || site.Int("environment_id") != e.ID() || site.Int("destination_id") != 0 {
+		t.Fatal(got)
+	}
+	host := d.Create("servers", card{"team_id": 0, "private_key_id": 0, "name": "extra", "ip": "192.0.2.1", "user": "root"})
+	dest := d.One("standalone_dockers", "server_id=?", host.ID())
+	add := card{"action": "add_server", "uuid": site.UUID(), "data": card{"destination_uuid": dest.UUID()}}
+	got = call("manage_application", add, 200)
+	if !d.Exists("additional_destinations", "application_id=? AND server_id=?", site.ID(), host.ID()) {
+		t.Fatal(got)
+	}
+	got = call("manage_application", card{"action": "remove_server", "uuid": site.UUID(), "destination_uuid": dest.UUID(), "confirm": true}, 200)
+	if d.Exists("additional_destinations", "application_id=?", site.ID()) {
+		t.Fatal(got)
+	}
+	other := d.Create("teams", card{"name": "away"})
+	d.Update(host, card{"team_id": other.ID()})
+	got = call("manage_application", add, 200)
+	if d.Exists("additional_destinations", "application_id=?", site.ID()) {
+		t.Fatal(got)
+	}
+	d.Update(p, card{"team_id": other.ID()})
+	for name, params := range map[string]card{
+		"manage_preview":       preview,
+		"rollback_application": rollback,
+		"manage_application":   {"action": "update", "uuid": r.UUID(), "data": card{"name": "foreign"}},
+		"create_application":   {"action": "docker_image", "data": create},
+		"list_rollback_images": {"action": "list", "uuid": r.UUID()},
+	} {
+		if got := call(name, params, 200); !strings.Contains(strings.ToLower(got), "not found") {
+			t.Error(name, got)
 		}
 	}
 }

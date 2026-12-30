@@ -20,6 +20,12 @@ func (s *Server) notificationPages() {
 			r := notificationRow(c, channel)
 			c.Authorize("update", r)
 			throttleTest(c, channel)
+			if channel == "email" && r.Bool("resend_enabled") && !r.Bool("use_instance_email_settings") {
+				if err := notify.TryResend(c.R.Context(), s.App, r, c.Actor.User.Str("email")); err != nil {
+					c.Fail(422, err.Error())
+				}
+				return 200, body{"toast": "Test email sent."}
+			}
 			if channel == "telegram" {
 				if err := notify.TryTelegram(c.R.Context(), s.App, r); err != nil {
 					c.Fail(422, "Telegram rejected the test notification. "+err.Error())

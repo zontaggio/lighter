@@ -70,6 +70,20 @@ func TestNotificationPages(t *testing.T) {
 		t.Fatal(sent)
 	}
 }
+
+func TestResendTestNotification(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	b.must("PATCH", "/notifications/email", body{"resend_enabled": true, "resend_api_key": "example", "resend_from_address": "sender@example.org"})
+	calls := 0
+	x.app.HTTP = apptest.HTTP(func(*http.Request) (int, string) { calls++; return 401, `{"message":"API key is invalid"}` })
+	b.refused(422, "Invalid Resend API key", "POST", "/ui/notifications/email/test", nil)
+	b.refused(429, "Too many", "POST", "/ui/notifications/email/test", nil)
+	if calls != 1 || x.app.DB.One("email_notification_settings", "team_id=0").Int("failure_count") != 0 {
+		t.Fatal(calls)
+	}
+}
+
 func TestUpdatePage(t *testing.T) {
 	x := start(t)
 	b := x.root()
@@ -197,6 +211,14 @@ func TestNotificationAccess(t *testing.T) {
 	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
 	member := x.login(u.Str("email"), rootPassword)
 	member.must("POST", "/ui/team/switch", body{"team": 0})
+	key := "deployment_commit_details_email_notifications"
+	root.must("PATCH", "/notifications/email", body{key: true})
+	member.refused(403, "", "PATCH", "/notifications/email", body{key: false})
+	other := x.login(x.user("other@example.org").Str("email"), rootPassword)
+	other.must("PATCH", "/notifications/email", body{key: false})
+	if !d.One("email_notification_settings", "team_id=0").Bool(key) {
+		t.Fatal("changed another team's commit details")
+	}
 	for _, ch := range notify.Channels {
 		path := "/notifications/" + ch
 		member.sees(path, "Events")
@@ -289,7 +311,7 @@ func TestNotificationRecipients(t *testing.T) {
 		if len(payload.To) != 3 || !slices.Contains(payload.To, "restricted@example.test") {
 			t.Error(payload.To)
 		}
-		return 200, "{}"
+		return 200, `{"id":"sent"}`
 	})
 	if err := a.Jobs.Kind("notify").Run(app.Job{Context: t.Context(), Args: body{"event": "test", "team": 0, "channel": "email"}}); err != nil || !testSent {
 		t.Fatal("test email", err)
@@ -303,7 +325,7 @@ func TestNotificationRecipients(t *testing.T) {
 				t.Fatal(payload)
 			}
 			sent = true
-			return 200, "{}"
+			return 200, `{"id":"sent"}`
 		})
 		if err := a.Jobs.Kind("notify").Run(app.Job{Context: t.Context(), Args: args}); err != nil || !sent {
 			t.Fatal(args, err)
@@ -441,4 +463,13 @@ func TestImageNotificationSettings(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestSMTPHostGuidance(t *testing.T) {
+	x := start(t)
+	root := x.root()
+	owner := x.login(x.user("owner@example.org").Str("email"), rootPassword)
+	settings := body{"smtp_host": "127.0.0.1"}
+	root.refused(422, "/settings/advanced#endpoint-section", "PATCH", "/notifications/email", settings)
+	owner.refused(422, "Ask your Jangada administrator", "PATCH", "/notifications/email", settings)
 }

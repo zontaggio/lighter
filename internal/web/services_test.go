@@ -447,3 +447,30 @@ func TestComposeServiceSubmission(t *testing.T) {
 		t.Fatal(first, next, d.Value("SELECT count(*) FROM jobs WHERE kind='configure_dns_record'"))
 	}
 }
+
+func TestComposeValidationOffline(t *testing.T) {
+	x := start(t)
+	x.resources()
+	b := x.root()
+	d := x.app.DB
+	s := d.One("services", "name='blog'")
+	path := "/v1/services/" + s.UUID()
+	fake := &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Code: 255, Stderr: "SSH failed"} }}
+	x.app.Remote = fake
+	for _, reachable := range []bool{true, false} {
+		d.Exec("UPDATE server_settings SET is_reachable=?,is_usable=1", reachable)
+		raw := "services:\n  web: {image: nginx:1}\n"
+		if !reachable {
+			raw = strings.Replace(raw, "nginx:1", "nginx:2", 1)
+		}
+		data := body{"docker_compose_raw": base64.StdEncoding.EncodeToString([]byte(raw))}
+		b.must("PATCH", path, data)
+		if (len(fake.Calls()) > 0) != reachable || d.Find("services", s.ID()).Str("docker_compose_raw") != raw {
+			t.Fatal("offline save", reachable)
+		}
+		b.must("PATCH", path, data)
+		if len(fake.Calls()) != 0 {
+			t.Fatal("checked unchanged file")
+		}
+	}
+}

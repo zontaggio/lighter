@@ -397,6 +397,10 @@ func TestInvitationOfNewUser(t *testing.T) {
 	b.redirects("/", "/force-password-reset")
 	b.sees("/force-password-reset", "Save password")
 	b.refused(403, "Set a new password", "POST", "/v1/projects", body{"name": "early"})
+	b.refused(422, "", "POST", "/ui/force-password", body{"password": "short"})
+	if x.app.DB.Exists("audit_events", "event='ui.user.password_changed'") || !x.app.DB.Exists("audit_events", "event='ui.team_invitation.accepted' AND team_id=0 AND actor_email='new@example.com' AND metadata NOT LIKE ?", "%"+link.Query().Get("token")+"%") {
+		t.Fatal("failed reset or magic invitation audit")
+	}
 	b.must("POST", "/ui/force-password", body{"password": "N3w!password", "password_confirmation": "N3w!password"})
 	b.sees("/team", "Root Team")
 	if !x.app.DB.Exists("audit_events", "event='ui.user.password_changed' AND metadata LIKE '%forced_reset%' AND metadata NOT LIKE '%N3w!password%'") {
@@ -492,6 +496,9 @@ func TestInvitationOfKnownUser(t *testing.T) {
 	}
 	ana.must("POST", "/ui"+path, body{"token": strings.TrimPrefix(query, "token=")})
 	ana.sees("/team", "Root Team")
+	if !x.app.DB.Exists("audit_events", "event='ui.team_invitation.accepted' AND actor_id=? AND team_id=0 AND json_extract(metadata,'$.role')='member'", u.ID()) {
+		t.Fatal("invitation audit")
+	}
 	hidden(ana)
 	if got := x.app.DB.Value("SELECT access FROM team_user WHERE team_id = 0 AND user_id = ?", u.ID()); !strings.Contains(store.String(got), "write") {
 		t.Errorf("access = %v", got)
@@ -500,6 +507,9 @@ func TestInvitationOfKnownUser(t *testing.T) {
 }
 
 func TestTeamNeedsTwoFactor(t *testing.T) {
+	old := store.Now
+	store.Now = func() time.Time { return time.Unix(1111111109, 0) }
+	defer func() { store.Now = old }()
 	x := start(t)
 	root := x.root()
 	root.refused(400, "Enable two-factor authentication on your profile", "PATCH", "/ui/team", body{"is_two_factor_required": true})
@@ -523,8 +533,28 @@ func TestTeamNeedsTwoFactor(t *testing.T) {
 		t.Error("the page has no QR code")
 	}
 	root.refused(422, "code was invalid", "POST", "/ui/profile/two-factor/confirm", body{"code": "000000"})
-	x.app.DB.Exec("UPDATE users SET two_factor_confirmed_at = '2026-01-01 00:00:00'")
+	d := x.app.DB
+	user := d.Find("users", 0)
+	secrets := append(account.RecoveryCodes(d, user), account.TwoFactorSecret(d, user))
+	// Use the RFC 6238 vector at 1111111109.
+	const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+	d.Update(user, body{"two_factor_secret": d.Crypt().Encrypt(secret)})
+	root.must("POST", "/ui/profile/two-factor/confirm", body{"code": "081804"})
 	root.sees("/projects", "<h1>")
+	root.must("POST", "/ui/profile/recovery-codes", nil)
+	secrets = append(secrets, account.RecoveryCodes(d, d.Find("users", 0))...)
+	root.must("DELETE", "/ui/profile/two-factor", nil)
+	for _, event := range []string{"two_factor_enabled", "two_factor_confirmed", "recovery_codes_regenerated", "two_factor_disabled"} {
+		row := d.One("audit_events", "event=? AND actor_id=0 AND team_id=0", "auth.user."+event)
+		if row == nil {
+			t.Fatal(event)
+		}
+		for _, value := range append(secrets, secret) {
+			if value == "" || strings.Contains(row.Str("metadata")+row.Str("description"), value) {
+				t.Fatal(event, "leaked credential")
+			}
+		}
+	}
 }
 
 func TestEmailChange(t *testing.T) {
@@ -564,6 +594,9 @@ func TestDeleteAccounts(t *testing.T) {
 	x.app.DB.Exec("INSERT INTO team_user (team_id, user_id, role) VALUES (?,?,'admin')", team, eva.ID())
 	root.sees("/team/admin", "ana@example.com")
 	root.refused(423, "Confirm your password", "DELETE", "/ui/users/"+ana.Str("id"), nil)
+	if x.app.DB.Exists("audit_events", "event='ui.user.deleted'") {
+		t.Fatal("refused deletion recorded")
+	}
 	root.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	root.refused(400, "root user cannot", "DELETE", "/ui/users/0", nil)
 	admin := x.user("admin@site.test")
@@ -578,7 +611,13 @@ func TestDeleteAccounts(t *testing.T) {
 	mgr.refused(400, "own account", "DELETE", "/ui/users/"+admin.Str("id"), nil)
 	mgr.refused(403, "higher role", "DELETE", "/ui/users/"+owner.Str("id"), nil)
 	mgr.must("DELETE", "/ui/users/"+x.user("outside@site.test").Str("id"), nil)
+	for _, key := range []string{"target_user_id", "deleted_user_id", "member_id"} {
+		x.app.DB.Create("audit_events", body{"source": "ui", "action": "removed", "description": "Member removed", "event": "ui.team_member.removed", "actor_type": "token", "actor_id": ana.ID(), "actor_name": "Automation", "metadata": body{key: ana.ID(), "details": []string{"ANA@example.com", "keep"}}})
+	}
 	mgr.must("DELETE", "/ui/users/"+ana.Str("id"), nil)
+	if x.app.DB.Count("audit_events", "actor_type='token' AND actor_name='Automation' AND json_extract(metadata,'$.details[0]')='[deleted user]' AND json_extract(metadata,'$.details[1]')='keep'") != 3 || !x.app.DB.Exists("audit_events", "event='ui.user.deleted' AND actor_id=? AND json_extract(metadata,'$.deleted_user_id')=?", admin.ID(), ana.ID()) {
+		t.Fatal("incorrect actor or nested deletion references")
+	}
 	root.must("DELETE", "/ui/users/"+admin.Str("id"), nil)
 	root.must("DELETE", "/ui/users/"+owner.Str("id"), nil)
 	b.redirects("/", "/login")
@@ -598,7 +637,13 @@ func TestDeleteAccounts(t *testing.T) {
 	e.sees("/team/danger", "1 project")
 	x.app.DB.Delete(x.app.DB.One("projects", "name = 'kept'"))
 	e.sees("/team/danger", "Delete team")
+	member := x.user("member-delete@example.com")
+	other := x.login(member.Str("email"), rootPassword)
+	x.app.DB.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(?,?,'member')", team, member.ID())
 	e.must("DELETE", "/ui/team", nil)
+	other.redirects("/profile", "/login")
+	root.sees("/profile", "root@example.com")
+	root.must("DELETE", "/ui/users/"+member.Str("id"), nil)
 	e.must("DELETE", "/ui/profile", nil)
 	if x.app.DB.Exists("teams", "id != 0") {
 		t.Error("the teams of deleted users are still there")
@@ -987,6 +1032,62 @@ func TestTokenEditor(t *testing.T) {
 	if !token.Null("paused_at") || !token.Null("expires_at") || len(token.List("abilities")) != 1 || token.List("abilities")[0] != "delete" {
 		t.Error("saved token")
 	}
+}
+
+func TestTokenScopeChanges(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	d := x.app.DB
+	x.app.UpdateSettings(body{"is_api_enabled": true, "is_mcp_server_enabled": true})
+	p := d.Create("projects", body{"team_id": 0, "name": "first"})
+	other := d.Create("projects", body{"team_id": 0, "name": "second"})
+	team := d.Create("teams", body{"name": "other"})
+	foreign := d.Create("projects", body{"team_id": team.ID(), "name": "foreign"})
+	form := body{"description": "scope changes", "scope_mode": "team", "permissions": []any{"read"}, "expires_in": "7"}
+	secret := b.must("POST", "/ui/tokens", form)["show"].(body)["value"].(string)
+	token := d.One("personal_access_tokens", "name='scope changes'")
+	path := "/ui/tokens/" + token.Str("id")
+	check := func(paused, scoped bool) {
+		t.Helper()
+		for _, endpoint := range []string{"/api/v1/projects", "/mcp"} {
+			method := "GET"
+			if endpoint == "/mcp" {
+				method = "POST"
+			}
+			req := httptest.NewRequest(method, endpoint, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+secret)
+			rec := httptest.NewRecorder()
+			x.web.api.ServeHTTP(rec, req)
+			if paused {
+				if rec.Code != 401 {
+					t.Error(endpoint, rec.Code)
+				}
+				continue
+			}
+			visible, hidden := p.UUID(), other.UUID()
+			if endpoint == "/mcp" {
+				visible, hidden = `"name":"list_applications"`, `"name":"list_team_members"`
+			}
+			text := rec.Body.String()
+			if rec.Code != 200 || !strings.Contains(text, visible) || strings.Contains(text, hidden) == scoped || strings.Contains(text, foreign.UUID()) {
+				t.Fatalf("%s scoped=%v HTTP %d %.180s", endpoint, scoped, rec.Code, text)
+			}
+		}
+	}
+	check(false, false)
+	form["expires_in"], form["scope_mode"], form["scopes"] = "keep", "selected", []string{"project:" + foreign.UUID()}
+	b.refused(400, "does not exist", "PATCH", path, form)
+	form["scopes"] = []string{"project:" + p.UUID()}
+	b.must("PATCH", path, form)
+	if !d.Find("personal_access_tokens", token.ID()).Time("expires_at").Equal(token.Time("expires_at")) {
+		t.Fatal("expiry changed")
+	}
+	check(false, true)
+	b.must("POST", path+"/pause", nil)
+	check(true, true)
+	b.must("POST", path+"/resume", nil)
+	check(false, true)
 }
 
 func TestTokenOwnership(t *testing.T) {
@@ -1695,5 +1796,17 @@ func TestFormControls(t *testing.T) {
 				t.Error(part)
 			}
 		}
+	}
+}
+
+func TestPasswordChangeAudit(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	fields := body{"current_password": "bad", "new_password": "An0ther!password", "new_password_confirmation": "An0ther!password"}
+	b.refused(422, "incorrect", "POST", "/ui/profile/password", fields)
+	fields["current_password"] = rootPassword
+	b.must("POST", "/ui/profile/password", fields)
+	if x.app.DB.Count("audit_events", "event='ui.user.password_changed' AND team_id=0 AND actor_id=0") != 1 || x.app.DB.Exists("audit_events", "metadata LIKE '%An0ther!password%'") {
+		t.Fatal("password audit")
 	}
 }

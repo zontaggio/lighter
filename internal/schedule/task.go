@@ -156,7 +156,11 @@ func execute(a *app.App, j app.Job, s, p, t *store.Row) (string, string) {
 		if res.Code != 0 {
 			return "failed", remote.Failure(res).Error()
 		}
-		return "success", strings.TrimSpace(res.Stdout)
+		output := strings.TrimSpace(res.Stdout)
+		if output == "null" {
+			output = ""
+		}
+		return "success", output
 	}
 	return "failed", "ScheduledTaskJob failed: No valid container was found. Is the container name correct?"
 }

@@ -217,7 +217,7 @@ func backupTab(x *place) []any {
 	}
 	var parts []any
 	if x.can("update") {
-		b := x.DB.New("scheduled_database_backups", body{"frequency": "daily", "save_s3": false, "enabled": true})
+		b := x.DB.New("scheduled_database_backups", body{"frequency": "daily", "save_s3": false, "enabled": true, "dump_all": database.DefaultDumpAll(x.DB, x.Row)})
 		parts = append(parts, Button{Label: "New Backup", Opens: "backup-" + x.Row.UUID()}, Dialog{ID: "backup-" + x.Row.UUID(), Title: "New Backup", Body: []any{backupForm(x, b, "POST "+path, false)}})
 	}
 	summaries := map[int64]Text{}
@@ -651,20 +651,27 @@ func replaceBackupStorage(c *api.Ctx) (int, any) {
 	if !found {
 		c.Fail(404, "Backup not found.")
 	}
-	fields := []string{"s3_storages"}
 	v := body{}
-	if len(targets) == 0 || targets[0].ID() != b.Int("s3_storage_id") {
-		fields = append(fields, "s3_storage_id")
-	}
 	if len(targets) == 0 {
-		fields = append(fields, "save_s3")
-		v["save_s3"] = false
-		if b.Bool("disable_local_backup") {
-			v["disable_local_backup"] = false
-			fields = append(fields, "disable_local_backup")
+		v["save_s3"], v["disable_local_backup"] = false, false
+	}
+	fields := c.SyncBackup(b, v, targets, true)
+	meta := body{"team_id": c.Team, "backup_uuid": b.UUID(), "changed_fields": fields}
+	if table == "scheduled_volume_backups" {
+		if storage := app.Morph(c.DB, b, "backupable"); storage != nil {
+			meta["storage_uuid"] = storage.UUID()
+			r := app.Morph(c.DB, storage, "resource")
+			if r != nil && (r.T.Name == "service_applications" || r.T.Name == "service_databases") {
+				r = c.DB.Find("services", r.Int("service_id"))
+			}
+			if r != nil {
+				meta["resource_uuid"], meta["resource_type"] = r.UUID(), "database"
+				if r.T.Name == "applications" || r.T.Name == "services" {
+					meta["resource_type"] = strings.TrimSuffix(r.T.Name, "s")
+				}
+			}
 		}
 	}
-	c.SyncBackup(b, v, targets, true)
-	c.Audit(event, body{"backup_uuid": b.UUID(), "changed_fields": fields})
+	c.Audit(event, meta)
 	return 200, body{}
 }

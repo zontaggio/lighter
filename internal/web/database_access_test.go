@@ -139,3 +139,39 @@ func TestDatabaseSecretScopes(t *testing.T) {
 		check(0, nil, false)
 	}
 }
+
+func TestDatabaseDeployGrant(t *testing.T) {
+	x := start(t)
+	x.resources()
+	d := x.app.DB
+	p := d.One("projects", "name='sea'")
+	e := d.One("environments", "project_id=?", p.ID())
+	id := x.root().must("POST", "/v1/databases/redis", body{"project_uuid": p.UUID(), "environment_uuid": e.UUID(), "server_uuid": d.Find("servers", 0).UUID()})["uuid"].(string)
+	d.Update(d.ByUUID("standalone_redis", id), body{"status": "running:healthy"})
+	user := x.user("deploy@example.com")
+	m := d.Create("team_user", body{"user_id": user.ID(), "team_id": 0, "role": "member"})
+	b := x.login(user.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	page := environmentURL(p, e) + "/database/" + id
+	for _, level := range []string{"read", "deploy"} {
+		d.Update(m, body{"access": []body{{"scope": "environment", "uuid": e.UUID(), "levels": []string{level}}}})
+		code, html := b.open(page)
+		if code != 200 || strings.Contains(html, id+"/stop") != (level == "deploy") || strings.Contains(html, "Flush database") {
+			t.Error(level, code, "database controls")
+		}
+		b.refused(403, "", "POST", "/ui/databases/"+id+"/operation/flush", nil)
+		if level == "read" {
+			b.refused(403, "", "POST", "/v1/databases/"+id+"/stop", nil)
+		}
+	}
+	b.refused(404, "", "POST", "/v1/applications/"+id+"/stop", nil)
+	b.refused(404, "", "POST", "/v1/applications/"+id+"/restart", nil)
+	part := d.Create("service_databases", body{"service_id": d.One("services", "").ID(), "name": "store", "image": "postgres:17"})
+	result := b.must("POST", "/v1/deploy", body{"uuid": part.UUID()})
+	if result["deployments"].([]any)[0].(map[string]any)["message"] != "Unauthorized to start this database." {
+		t.Error(result)
+	}
+	b.must("POST", "/v1/databases/"+id+"/stop", nil)
+	d.Update(m, body{"access": []body{{"scope": "resource", "uuid": id, "levels": []string{"deploy"}}}})
+	b.refused(404, "", "POST", "/v1/deploy", body{"uuid": part.UUID()})
+}

@@ -49,6 +49,27 @@ func TestProviders(t *testing.T) {
 			t.Error(provider, values, err)
 		}
 	}
+	d.Update(token, object{"provider": "infisical"})
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+		switch req.URL.Path {
+		case "/api/v1/auth/universal-auth/login":
+			return 200, `{"accessToken":"login"}`
+		case "/api/v4/secrets":
+			if req.URL.Query().Get("includeImports") != "true" || req.URL.Query().Get("projectId") != "qa" {
+				t.Error(req.URL)
+			}
+			return 200, `{"imports":[{"secrets":[{"secretKey":"A","secretValue":"old"}]},{"secrets":[{"secretKey":"A","secretValue":"new"},{"secretKey":"B","secretValue":"old"}]}],"secrets":[{"secretKey":"B","secretValue":"own"}]}`
+		}
+		t.Fatal(req.URL.Path)
+		return 500, ""
+	})
+	if values, err := FetchSecrets(d, link); err != nil || values["A"] != "new" || values["B"] != "own" {
+		t.Fatal(values, err)
+	}
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 401, `{"message":"invalid sample"}` })
+	if _, err := FetchSecrets(d, link); err == nil || strings.Contains(err.Error(), "sample") {
+		t.Fatal("provider secret exposed")
+	}
 	d.Update(token, object{"team_id": d.Create("teams", object{"name": "other"}).ID()})
 	if _, err := FetchSecrets(d, link); err == nil || !strings.Contains(err.Error(), "team") {
 		t.Fatal(err)

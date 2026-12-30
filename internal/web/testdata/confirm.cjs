@@ -5,10 +5,19 @@ const nodes = {}
 let submitted
 const open = require('node:vm').runInNewContext(js.slice(start, js.indexOf('\n}', js.indexOf('async function showConfirm(')) + 2) + '\nshowConfirm', {
   el: (tag, props) => nodes[tag] = { ...props, append() {}, setAttribute() {}, showModal() {}, close() {}, focus() {} },
-  document: { body: { append() {} } },
+  document: { body: { dataset: {}, append() {} } },
+  send: async () => ({ data: { confirmed: true } }),
   act: (_, body) => { submitted = body.docker_cleanup }
 })
 async function check() {
+  await open({}, { Label: 'Resource Name', Value: 'web', Password: true }, () => { submitted = true })
+  const submit = () => nodes.form.onsubmit({ preventDefault() {}, stopPropagation() {} })
+  nodes.input.value = 'wrong'
+  await submit()
+  assert.equal(submitted, undefined)
+  nodes.input.value = 'web'
+  await submit()
+  assert.equal(submitted, true)
   const options = { Checks: [{ Name: 'docker_cleanup', Value: true }] }
   await open({}, options)
   nodes.input.checked = false

@@ -202,3 +202,30 @@ proxy.send('POST', '/api/ui/test').then(reply => {
   assert.equal(reply.ok, false)
   assert.equal(ctx.explain(reply.data), 'Jangada did not receive a response. Please try again.')
 }).catch(e => { console.error(e); process.exitCode = 1 })
+
+{
+  let change, link
+  const style = { dataset: {} }
+  const form = { elements: { use_path_style_endpoint: style }, dataset: {} }
+  const endpoint = { name: 'endpoint', closest: key => key === 'form' && form }
+  style.closest = endpoint.closest
+  const start = source.indexOf("document.addEventListener('change', e => {", source.indexOf('function splitImageName('))
+  require('node:vm').runInNewContext(source.slice(start, source.indexOf('\n})', start) + 3), {
+    document: { addEventListener: (_, fn) => change = fn }, URL, conditions() {}
+  })
+  const update = value => { endpoint.value = value; change({ target: endpoint }) }
+  update('s3.oss-ap-southeast-1.aliyuncs.com')
+  assert.equal(style.checked, false)
+  update('https://minio.internal')
+  assert.equal(style.checked, true)
+  change({ target: style })
+  update('s3.oss-ap-southeast-1.aliyuncs.com')
+  assert.equal(style.checked, true)
+
+  ctx.$ = $
+  ctx.$$ = () => []
+  ctx.el = (tag, props) => ({ ...el(tag, props), append(child) { link = child } })
+  ctx.toast('Blocked. Configure allowed internal targets: https://example.org/settings/advanced#endpoint-section', true)
+  assert.equal(link.href, '/settings/advanced#endpoint-section')
+  assert.equal(link.textContent, 'Configure allowed internal targets')
+}

@@ -117,6 +117,9 @@ func TestOAuthGitlab(t *testing.T) {
 	if u == nil || account.Role(db, 0, u.ID()) != "member" || db.Count("team_user", "user_id=?", u.ID()) != 1 {
 		t.Fatal("root team provisioning")
 	}
+	if !db.Exists("audit_events", "event='auth.user.registered' AND actor_id=? AND json_extract(metadata,'$.via')='oauth' AND json_extract(metadata,'$.provider')='gitlab'", u.ID()) {
+		t.Fatal("missing OAuth registration audit")
+	}
 	raw["id"] = 14
 	login("/login?notice=linked")
 	db.Update(u, body{"two_factor_confirmed_at": "2026-01-01 00:00:00"})
@@ -326,6 +329,9 @@ func TestIdentityBinding(t *testing.T) {
 	}
 	if d.Count("oauth_identities", "user_id=?", u.ID()) != 1 {
 		t.Fatal("duplicate identity")
+	}
+	if d.Count("audit_events", "event='auth.user.oauth_identity_linked' AND actor_id=? AND json_extract(metadata,'$.issuer')=?", u.ID(), i.Issuer) != 1 {
+		t.Fatal("missing or duplicate identity link audit")
 	}
 	i.Issuer = "https://two.example"
 	if _, notice := account.OAuth(x.app, d, r, &i); notice != "linked" {

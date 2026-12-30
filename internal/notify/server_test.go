@@ -220,7 +220,7 @@ func TestTransactionalTemplates(t *testing.T) {
 				t.Errorf("%s: %v %q", row.Name, err, mail.HTML)
 			}
 			count++
-			return 200, "{}"
+			return 200, `{"id":"sent"}`
 		})
 		if err := Mail(a, "user@example.com", row.Name, map[string]string{"url": "https://example.com/verify", "team": "Example", "code": "123456"}); err != nil {
 			t.Fatal(err)

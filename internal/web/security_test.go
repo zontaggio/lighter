@@ -398,3 +398,36 @@ func TestCredentialRoles(t *testing.T) {
 		t.Fatal("former member saw team audit")
 	}
 }
+
+func TestUnusedKeyCleanup(t *testing.T) {
+	x := start(t)
+	owner := x.root()
+	d := x.app.DB
+	member := x.user("guest@example.org")
+	b := x.login(member.Str("email"), rootPassword)
+	generate := func(b *browser, name string) string {
+		return b.must("POST", "/ui/security/generate-key", body{"name": name, "type": "ed25519"})["uuid"].(string)
+	}
+	other := generate(b, "Foreign")
+	unused := generate(owner, "Unused")
+	pending := generate(owner, "Pending")
+	x.app.Jobs.Push("rotate_private_key", body{"new_private_key_id": d.ByUUID("private_keys", pending).ID()})
+	d.Create("team_user", body{"user_id": member.ID(), "team_id": 0, "role": "member"})
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	const cleanup = "/ui/security/keys/cleanup"
+	if status, _ := b.open("/security/private-key"); status != 403 {
+		t.Fatal(status)
+	}
+	b.refused(403, "", "POST", cleanup, nil)
+	b.refused(403, "", "POST", "/ui/notifications/discord/test", nil)
+	owner.sees("/security/private-key", "Clean up unused keys", "Unused")
+	owner.refused(423, "", "POST", cleanup, nil)
+	if d.ByUUID("private_keys", unused) == nil {
+		t.Fatal("unconfirmed deletion")
+	}
+	owner.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	owner.must("POST", cleanup, nil)
+	if d.ByUUID("private_keys", unused) != nil || d.ByUUID("private_keys", other) == nil || d.ByUUID("private_keys", pending) == nil || d.Find("private_keys", 0) == nil {
+		t.Fatal("wrong keys removed")
+	}
+}

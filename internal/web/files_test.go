@@ -43,6 +43,7 @@ func TestFileBrowser(t *testing.T) {
 		t.Error("synchronous SSH")
 	}
 	b.sees(p+"/files?load=1", "file name", "Permissions")
+	b.sees(p+"/files?path=/operator%27s", "file name", "operator&#39;s")
 	ticket := func(path string) string {
 		_, html := b.open(p + "/files?" + path)
 		m := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(html)

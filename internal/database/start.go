@@ -98,6 +98,9 @@ func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startO
 			return err
 		}
 		key := v.Str("key")
+		if key == "REDIS_PASSWORD" && (s.kind == "keydb" || s.kind == "dragonfly") && raw == "" && !e.Remote(v) {
+			continue
+		}
 		s.variable(key, e.Compose(v, raw))
 		s.values[key] = e.Command(v, raw)
 		if key == "REDIS_PASSWORD" && r.Has("legacy_password_quoting") {

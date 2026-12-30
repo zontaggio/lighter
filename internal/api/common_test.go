@@ -935,11 +935,18 @@ func TestTaskAccessAndAudit(t *testing.T) {
 		task := f.call("POST", "/scheduled-tasks", `{"name":"job","frequency":"daily","command":"sample command","enabled":false}`, 201).(map[string]any)
 		path := "/scheduled-tasks/" + task["uuid"].(string)
 		f.call("PATCH", path, `{"enabled":true}`, 403)
+		f.call("PATCH", path, `{"command":"edited","use_shell":false}`, 200)
+		writer := f.token
 		f.call("POST", path+"/execute", "", 403)
 		f.token, _ = CreateToken(f.DB, 0, 0, "all", []string{"root"}, nil)
 		f.call("PATCH", path, `{"enabled":true}`, 200)
+		root := f.token
+		f.token = writer
+		f.call("PATCH", path, `{"command":"blocked"}`, 403)
+		f.call("PATCH", path, `{"enabled":false}`, 200)
+		f.token = root
 		f.call("DELETE", path, "", 200)
-		if f.DB.Count("audit_events", "event LIKE 'api.scheduled_task.%'") != 3 || f.DB.Exists("audit_events", "metadata LIKE '%sample command%'") {
+		if f.DB.Count("audit_events", "event LIKE 'api.scheduled_task.%'") != 5 || f.DB.Exists("audit_events", "metadata LIKE '%sample command%'") {
 			t.Fatal("schedule audit")
 		}
 	}

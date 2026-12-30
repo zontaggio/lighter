@@ -172,13 +172,13 @@ func TestValidationMarkup(t *testing.T) {
 	a := apptest.New(t)
 	h := a.DB.Find("servers", 0)
 	a.Remote = &apptest.Remote{Reply: func(string) remote.Result {
-		return remote.Result{Code: 1, Stderr: `<script>alert(1)</script><img src=x onerror="alert(2)">`}
+		return remote.Result{Code: 1, Stderr: `<script>alert(1)</script><img src=x onerror="alert(2)"> postgres://admin:validation-db-secret@db/app`}
 	}}
 	if Validate(t.Context(), a, h, false, 0) == nil {
 		t.Fatal("failed connection accepted")
 	}
 	log := a.DB.Find("servers", 0).Str("validation_logs")
-	if !strings.Contains(log, "<a ") || !strings.Contains(log, "&lt;script&gt;") || strings.Contains(log, "<img") || strings.Contains(log, "<script") {
+	if strings.Contains(log, "validation-db-secret") || !strings.Contains(log, "<a ") || !strings.Contains(log, "&lt;script&gt;") || strings.Contains(log, "<img") || strings.Contains(log, "<script") {
 		t.Error(log)
 	}
 }

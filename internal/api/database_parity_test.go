@@ -296,6 +296,10 @@ func TestDirectoryBackup(t *testing.T) {
 	if f.call("PUT", path, `{"frequency":"weekly"}`, 200).(card)["uuid"] != b.UUID() {
 		t.Fatal("duplicate schedule")
 	}
+	f.call("PUT", path, `{"frequency":"weekly"}`, 200)
+	if d.Count("audit_events", "event='api.volume_backup.schedule_set'") != 2 || !d.Exists("audit_events", "event='api.volume_backup.schedule_set' AND json_extract(metadata,'$.changed_fields')='[\"frequency\"]' AND json_extract(metadata,'$.storage_uuid')=?", dir.UUID()) {
+		t.Fatal(d.Rows("SELECT metadata FROM audit_events WHERE event='api.volume_backup.schedule_set'"))
+	}
 	f.call("DELETE", storage, "", 422)
 	job := f.call("POST", path+"/run", "{}", 200).(card)
 	if job["execution_uuid"] == "" || d.Value("SELECT json_extract(args,'$.execution_uuid') FROM jobs WHERE kind='volume_backup'") != job["execution_uuid"] {
@@ -318,6 +322,9 @@ func TestDirectoryBackup(t *testing.T) {
 		}
 	}
 	f.call("DELETE", path, "", 200)
+	if !d.Exists("audit_events", "event='api.volume_backup.schedule_deleted' AND json_extract(metadata,'$.backup_uuid')=?", b.UUID()) {
+		t.Fatal("missing volume schedule deletion")
+	}
 	f.call("GET", path+"/executions", "", 404)
 }
 

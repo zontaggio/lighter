@@ -58,3 +58,45 @@ func TestWorkflowJob(t *testing.T) {
 		t.Fatal("not cancelled")
 	}
 }
+
+func TestRunnerReassignment(t *testing.T) {
+	for _, state := range []string{"queued", "failed", "provisioning", "idle", "running"} {
+		t.Run(state, func(t *testing.T) {
+			a := apptest.New(t)
+			Register(a)
+			d := a.DB
+			source := d.Find("github_apps", 0)
+			d.Update(source, fields{"installation_id": 42})
+			d.Create(configs, fields{"server_id": 0, "github_app_id": 0, "labels": []string{"test"}})
+			send := func(id int, action, name string) {
+				WorkflowJob(t.Context(), a, source, fields{"installation": fields{"id": 42}, "action": action, "workflow_job": fields{"id": id, "runner_name": name, "name": "build", "labels": []any{"self-hosted", "test"}}})
+			}
+			send(1, "queued", "")
+			send(2, "queued", "")
+			one := d.One(executions, "trigger_workflow_job_id=1")
+			two := d.One(executions, "trigger_workflow_job_id=2")
+			d.Update(one, fields{"runner_name": "first", "status": "idle", "provision_attempts": 3})
+			d.Update(two, fields{"status": state})
+			d.Exec("DELETE FROM jobs")
+			send(2, "in_progress", "first")
+			if d.Count(executions, "") != 2 || !d.Exists(executions, "id=? AND status='running' AND workflow_job_id=2", one.ID()) {
+				t.Fatal("unexpected execution")
+			}
+			queued := d.Value("SELECT count(*) FROM jobs WHERE kind='provision_github_runner'")
+			if state != "queued" && state != "failed" {
+				if queued != int64(0) || d.Find(executions, two.ID()).Str("status") != state {
+					t.Fatal("replaced pending runner")
+				}
+				return
+			}
+			if queued != int64(1) || d.Find(executions, two.ID()) != nil || !d.Exists(executions, "trigger_workflow_job_id=1 AND job_name='build' AND status='queued'") {
+				t.Fatal("lost original job")
+			}
+			send(2, "completed", "first")
+			send(1, "completed", "elsewhere")
+			if d.Count(executions, "status='completed'") != 1 || d.Count(executions, "status='cancelled'") != 1 {
+				t.Fatal("stale runner after completion")
+			}
+		})
+	}
+}

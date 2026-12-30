@@ -32,7 +32,7 @@ func ConfigureDownloads(ctx context.Context, a *app.App, s *store.Row) error {
 	if err != nil {
 		return err
 	}
-	res, err := notify.Do(a, req)
+	res, err := notify.DoBucket(a, req, s.Str("endpoint"), s.Str("bucket"))
 	if err != nil {
 		return errors.New("Cannot reach download storage.")
 	}
@@ -43,7 +43,7 @@ func ConfigureDownloads(ctx context.Context, a *app.App, s *store.Row) error {
 	u.RawQuery = "lifecycle="
 	req.URL = u
 	signBucket(s, req, "")
-	res, err = notify.Do(a, req)
+	res, err = notify.DoBucket(a, req, s.Str("endpoint"), s.Str("bucket"))
 	if err != nil {
 		return errors.New("Cannot read the bucket lifecycle configuration.")
 	}
@@ -82,7 +82,7 @@ func ConfigureDownloads(ctx context.Context, a *app.App, s *store.Row) error {
 	checksum := md5.Sum([]byte(payload))
 	req.Header.Set("Content-MD5", base64.StdEncoding.EncodeToString(checksum[:]))
 	signBucket(s, req, payload)
-	res, err = notify.Do(a, req)
+	res, err = notify.DoBucket(a, req, s.Str("endpoint"), s.Str("bucket"))
 	if err != nil {
 		return errors.New("Cannot write bucket lifecycle rules.")
 	}

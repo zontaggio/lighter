@@ -154,6 +154,9 @@ func TestInstanceBackupPage(t *testing.T) {
 	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	b.must("PATCH", "/ui/settings/backup", body{"frequency": "hourly", "enabled": true})
 	b.sees("/settings/backup", "hourly")
+	if !x.app.DB.Exists("audit_events", "event='ui.database.backup_schedule_created' AND team_id=0") {
+		t.Fatal("missing instance schedule audit")
+	}
 	b.must("POST", "/ui/settings/backup", body{})
 	x.app.Jobs.Drain()
 	b.sees("/settings/backup", ".tar.gz", "success")
@@ -1134,5 +1137,31 @@ func TestSFTPHostKey(t *testing.T) {
 		}
 		b.must("POST", path+"/validate", nil)
 		b.sees(page, fingerprint, "Usable")
+	}
+}
+
+func TestServiceBackupDefaults(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["service"] + "/database-backups"
+	d := x.app.DB
+	s := d.One("services", "name='blog'")
+	r := d.Create("service_databases", body{"name": "postgresql", "service_id": s.ID(), "image": "postgres:16-alpine"})
+	path := "/ui/services/" + s.UUID() + "/databases/" + r.UUID() + "/backups"
+	for _, tc := range []struct {
+		service        string
+		explicit, want bool
+	}{{"drupal-with-postgresql", false, false}, {"odoo", false, true}, {"odoo", true, false}} {
+		d.Update(s, body{"service_type": tc.service})
+		fields := body{"frequency": "daily"}
+		if tc.explicit {
+			fields["dump_all"] = false
+		}
+		id := b.must("POST", path, fields)["uuid"].(string)
+		schedule := d.ByUUID("scheduled_database_backups", id)
+		if schedule.Bool("dump_all") != tc.want || schedule.Int("database_id") != r.ID() || schedule.Int("team_id") != 0 {
+			t.Error(tc, schedule.Bool("dump_all"))
+		}
+		b.sees(page, "postgresql", id)
 	}
 }

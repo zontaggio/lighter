@@ -379,3 +379,17 @@ func TestOrphanedResourcePages(t *testing.T) {
 		b.sees(paths[kind]+"/danger", "Danger zone", "Delete "+kind)
 	}
 }
+
+func TestLinkedDelete(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	b := x.root()
+	d := x.app.DB
+	d.Create("oauth_identities", body{"user_id": 0, "provider": "github", "provider_user_id": "123", "issuer": "github", "email": "root@example.com"})
+	r := d.One("applications", "1")
+	b.sees(pages["application"]+"/danger", "Resource Name", "delete_backups")
+	b.must("DELETE", "/v1/applications/"+r.UUID(), body{"delete_backups": false})
+	if d.Find("applications", r.ID()) != nil || d.Value("SELECT json_extract(args,'$.delete_backups') FROM jobs WHERE kind='delete_resource'") != int64(0) {
+		t.Error("expected deferred deletion with retained backups")
+	}
+}

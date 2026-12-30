@@ -442,6 +442,21 @@ func TestPrepareScanner(t *testing.T) {
 	}
 	got := ScannerOf(k.App, s)
 	k.same("ready", []any{got.State, got.Disk, got.Built.IsZero(), k.ran()}, []any{"ready", 3020, false, "prepare db-update db-status scanner-images disk-db"})
+	k.answers["db-status"] = "coolify-scan-exit db-status 1"
+	if err := run(1); err != nil || state() != "ready" || ScannerOf(k.App, s).Disk != 3020 {
+		t.Fatal("preparation did not complete without optional metadata", err, ScannerOf(k.App, s))
+	}
+	delete(k.answers, "db-status")
+	for _, previous := range []Scanner{{State: "pulling"}, {State: "updating_database"}, {State: "failed", Failed: "pulling"}} {
+		setScanner(k.App, s, previous)
+		k.answers["scanner-images"] = "coolify-scan-exit scanner-images 1"
+		newScanner(t.Context(), k.App, s).ready(false)
+		got := ScannerOf(k.App, s)
+		if got.State != previous.State || got.Failed != previous.Failed || got.Built.IsZero() || got.Disk != 3020 {
+			t.Fatal(previous, got)
+		}
+	}
+	delete(k.answers, "scanner-images")
 	for _, tc := range []struct{ step, output, want string }{
 		{"prepare", "", "failed connection"},
 		{"prepare", "coolify-scan-exit pull-syft 0\ncoolify-scan-exit pull-grype 1\ncoolify-scan-exit pull-regctl 0\ncoolify-scan-exit pull-init 0\ncoolify-scan-exit db-volume 1", "failed pulling"},

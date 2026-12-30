@@ -1531,6 +1531,7 @@ async function graph(root) {
     const href = row.link?.replace(/^\/project\/([^/]+)\/([^/]+)\//, '/project/$1/environment/$2/')
     box.append(href?.startsWith('/') ? el('a', { href, textContent: name }) : el('strong', { textContent: name }))
     if (!group) box.append(el('small', { textContent: [row.context, row.subtitle || row.type, row.status?.split(':')[0]].filter(Boolean).join(' · ') }))
+    if (row.deployment) box.append(el('span', { className: 'badge', textContent: row.deployment.status }))
     if (row.security) box.append(el('span', { className: 'badge' + (row.security.status === 'update_now' ? ' bad' : ''), textContent: row.security.text, title: row.security.tooltip || '', ariaLabel: row.security.label }))
     box.title = [name, row.status, ...(row.children || []).map(c => c.name + ' ' + c.status)].filter(Boolean).join('\n')
     if (row.details) {

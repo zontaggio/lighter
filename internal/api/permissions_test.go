@@ -443,6 +443,21 @@ func TestFileDeployPermission(t *testing.T) {
 	f.call("POST", "/storages", `{"type":"file","mount_path":"/mnt/data","is_directory":true,"fs_path":"./sub"}`, 201)
 	f.token, _ = CreateToken(d, 0, 0, "deployer", []string{"write", "deploy"}, nil)
 	f.call("POST", "/storages", `{"type":"file","mount_path":"/app/conf","content":"hello"}`, 201)
+	file := d.One("local_file_volumes", "mount_path='/app/conf'")
+	before := store.ToInt(d.Value("SELECT count(*) FROM jobs WHERE kind='server_storage_save'"))
+	deployer := f.token
+	f.token, _ = CreateToken(d, 0, 0, "editor", []string{"write"}, nil)
+	patch := `{"uuid":"` + file.UUID() + `","type":"file","content":"`
+	f.call("PATCH", "/storages", patch+`hello"}`, 200)
+	f.call("PATCH", "/storages", patch+`new"}`, 403)
+	if d.Value("SELECT count(*) FROM jobs WHERE kind='server_storage_save'") != before {
+		t.Fatal("unchanged or refused content queued a write")
+	}
+	f.token = deployer
+	f.call("PATCH", "/storages", patch+`new"}`, 200)
+	if d.Value("SELECT count(*) FROM jobs WHERE kind='server_storage_save'") != before+1 {
+		t.Fatal("missing file write")
+	}
 	f.call("PATCH", "", `{"instant_deploy":true}`, 200)
 	if d.Count("application_deployment_queues", "") != 1 {
 		t.Fatal("missing deployment")
@@ -500,6 +515,33 @@ func TestActionMethods(t *testing.T) {
 		if !strings.Contains(string(store.AppendJSON(nil, got)), "POST") {
 			t.Error(path, got)
 		}
+	}
+}
+
+func TestScopedVariableReferences(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	e := d.Find("environments", f.row.Get("environment_id"))
+	p := d.Find("projects", e.Get("project_id"))
+	d.Create("environments", card{"project_id": p.ID(), "name": e.UUID()})
+	resource := f.path
+	f.path = "/api/v1/projects/" + p.UUID() + "/environments/" + e.UUID() + "/envs"
+	f.call("POST", "", `{"key":"LOCAL","value":"local-value"}`, 201)
+	if d.One("shared_environment_variables", "key='LOCAL'").Int("environment_id") != e.ID() {
+		t.Fatal("environment name shadowed UUID")
+	}
+	f.path = resource
+	d.Create("shared_environment_variables", card{"team_id": 0, "type": "team", "key": "PRIVATE", "value": "secret-example"})
+	f.call("POST", "/envs", `{"key":"FROM_TEAM","value":"{{team.PRIVATE}}"}`, 201)
+	f.call("POST", "/envs", `{"key":"WITH_NUL","value":"a\u0000b"}`, 422)
+	f.token, _ = CreateToken(d, 0, 0, "scoped", []string{"write", "read", "read:sensitive"}, card{"scopes": []card{{"scope": "environment", "uuid": e.UUID()}}})
+	for _, scope := range []string{"team", "server"} {
+		f.call("POST", "/envs", `{"key":"DENIED","value":"{{`+scope+`.PRIVATE}}"}`, 422)
+	}
+	f.call("POST", "/envs", `{"key":"FROM_ENV","value":"{{environment.LOCAL}}"}`, 201)
+	out := string(store.AppendJSON(nil, f.call("GET", "/envs", "", 200)))
+	if strings.Contains(out, "secret-example") || !strings.Contains(out, `"real_value":"{{team.PRIVATE}}"`) || !strings.Contains(out, `"real_value":"local-value"`) {
+		t.Fatal(out)
 	}
 }
 

@@ -632,3 +632,8 @@ func compressor(d *store.DB, server *store.Row) string {
 	}
 	return fmt.Sprintf(`(if command -v pigz >/dev/null 2>&1; then pigz -3 -p "$(( ($(nproc) * %d + 99) / 100 ))"; else gzip -3; fi)`, percent)
 }
+
+// Odoo can create additional databases after a schedule is saved.
+func DefaultDumpAll(db *store.DB, r *store.Row) bool {
+	return r.T.Name == "service_databases" && db.Exists("services", "id=? AND service_type='odoo'", r.Int("service_id"))
+}

@@ -202,6 +202,9 @@ func send(a *app.App, j app.Job) error {
 			track(a, r, ch, err)
 		}
 		if err != nil {
+			if _, ok := err.(resendError); ok && n.event == "test" {
+				return err
+			}
 			failures = append(failures, fmt.Errorf("%s delivery failed", ch))
 		} else if delivered != nil {
 			delivered[ch] = true
@@ -222,23 +225,57 @@ func send(a *app.App, j app.Job) error {
 type status int
 
 func (s status) Error() string { return fmt.Sprintf("provider returned HTTP %d", s) }
+
+type resendError struct {
+	code    status
+	message string
+}
+
+func (e resendError) Error() string { return e.message }
+func (e resendError) Unwrap() error { return e.code }
+
 func deliver(a *app.App, r *http.Request) error {
 	res, err := Do(a, r)
 	if err != nil {
-		return errors.New("provider request failed")
+		return resendError{503, "Unable to connect to Resend API. Please check your internet connection and try again."}
 	}
 	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return status(res.StatusCode)
+	var reply struct {
+		ID, Name, Message string
+		Error             struct{ Message string }
 	}
-	return nil
+	err = json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&reply)
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		if err == nil && strings.TrimSpace(reply.ID) != "" {
+			return nil
+		}
+		return resendError{0, "Failed to send email via Resend: missing email ID."}
+	}
+	if reply.Message == "" {
+		reply.Message = reply.Error.Message
+	}
+	code := status(res.StatusCode)
+	message := "Failed to send email via Resend."
+	switch {
+	case code == 429:
+		message = "Resend rate limit exceeded. Please try again in a few minutes."
+	case code == 401 && strings.Contains(strings.ToLower(reply.Message), "restricted"):
+		message = "Your Resend API key has restricted permissions. Please use an API key with Full Access permissions."
+	case code == 401 || code == 403 && (reply.Name != "validation_error" || strings.Contains(strings.ToLower(reply.Message), "api key")):
+		message = "Invalid Resend API key. Please verify your API key in the Resend dashboard and update it in settings."
+	case code == 400 || code == 422 || reply.Name == "validation_error":
+		message = "Email validation failed. Check your sending domain and recipient addresses."
+		code = 422
+	}
+	return resendError{code, message}
 }
 func track(a *app.App, r *store.Row, ch string, err error) {
 	if err == nil {
 		a.DB.Exec("UPDATE "+r.T.Name+" SET failure_count = 0 WHERE id = ? AND failure_count > 0", r.ID())
 		return
 	}
-	code, ok := err.(status)
+	var code status
+	ok := errors.As(err, &code)
 	if config, yes := err.(badSettings); yes {
 		code, ok = status(config), true
 	}
@@ -491,7 +528,10 @@ func (n notice) claim(d *store.DB, j app.Job, now time.Time) bool {
  DO UPDATE SET sent_at=excluded.sent_at WHERE sent_at<=?`, app.Class(subject.T.Name), subject.ID(), key, now, now.Add(-interval)) > 0
 }
 
-// TryTelegram reports the test result to the person editing the channel.
+func TryResend(ctx context.Context, a *app.App, r *store.Row, to string) error {
+	return sendOnce(ctx, a, r, []string{to}, email("Test Success", "This is a test email notification from Jangada."), true)
+}
+
 func TryTelegram(ctx context.Context, a *app.App, r *store.Row) error {
 	n, err := render(a, app.Job{Context: ctx, Args: data{"event": "test", "team": r.Int("team_id")}})
 	if err != nil {

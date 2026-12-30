@@ -71,6 +71,31 @@ func TestCanvas(t *testing.T) {
 	if usage["cpu"] != 1.2 || usage["disk"] != float64(45) {
 		t.Fatal(usage)
 	}
+	for i, status := range []string{"queued", "in_progress", "finished", "finished"} {
+		id := d.ByUUID("applications", x).ID()
+		if i == 2 {
+			id = d.ByUUID("applications", y).ID()
+		} else if i == 3 {
+			id = 9999
+		}
+		d.Create("application_deployment_queues", card{"application_id": id, "server_id": 0, "deployment_uuid": fmt.Sprint(i), "status": status, "deployment_url": "/deployment/" + status})
+	}
+	dashboard := request("GET", "/dashboard/canvas", "", 200)
+	runs := dashboard["deployments"].([]any)
+	if dashboard["title"] != "Dashboard" || len(runs) != 3 || runs[0].(card)["status"] != "in_progress" || runs[1].(card)["status"] != "queued" || runs[2].(card)["application"] != y {
+		t.Fatal(dashboard)
+	}
+	for _, raw := range dashboard["nodes"].([]any) {
+		n := raw.(card)
+		if n["id"] == x {
+			run := n["deployment"].(card)
+			if run["link"] != "/deployment/in_progress" || run["pull_request_id"] != nil {
+				t.Fatal(run)
+			}
+		} else if n["deployment"] != nil {
+			t.Fatal(n)
+		}
+	}
 	request("GET", "/projects/canvas?team=7", "", 403)
 	request("PATCH", "/projects/canvas/positions?team=0", `{"positions":{"`+p.UUID()+`":{"x":15,"y":20}}}`, 200)
 	foreign := d.Create("servers", card{"name": "hidden-value", "team_id": d.Create("teams", card{"name": "other"}).ID(), "private_key_id": 0, "ip": "192.0.2.41"})
@@ -113,7 +138,13 @@ func TestCanvas(t *testing.T) {
 		t.Fatal(one)
 	}
 	input := `{"source":"` + x + `","target":"` + y + `"}`
+	request("POST", path+"/links", `{"source":"`+x+`","target":"`+x+`"}`, 422)
+	other := "/projects/" + p.UUID() + "/environments/empty/canvas"
+	request("POST", other+"/links", input, 422)
 	link := request("POST", path+"/links", input, 201)["id"].(string)
+	request("DELETE", other+"/links/"+link, "", 404)
+	reverse := request("POST", path+"/links", `{"source":"`+y+`","target":"`+x+`"}`, 201)["id"].(string)
+	request("DELETE", path+"/links/"+reverse, "", 200)
 	request("POST", path+"/links", input, 422)
 	request("PATCH", path+"/links/"+link, `{"label":"queue"}`, 200)
 	g := request("GET", path, "", 200)

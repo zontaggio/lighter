@@ -437,6 +437,7 @@ func TestRedisPasswordArguments(t *testing.T) {
 		a, r, f := fixture(t, tc.table, fields)
 		d := a.DB
 		v := d.Create("environment_variables", map[string]any{"resourceable_type": app.Class(tc.table), "resourceable_id": r.ID(), "key": "REDIS_PASSWORD", "value": tc.pass, "uses_legacy_escaping": false})
+		var service *doc.Map
 		check := func(want string) {
 			t.Helper()
 			if err := Start(t.Context(), a, r); err != nil {
@@ -454,14 +455,60 @@ func TestRedisPasswordArguments(t *testing.T) {
 					if err != nil || root.Map("services").Map(r.UUID()).Str("command") != want {
 						t.Fatalf("%s command differs for %q", tc.engine, want)
 					}
+					service = root.Map("services").Map(r.UUID())
 					return
 				}
 			}
 			t.Fatal("no generated compose")
 		}
 		check(tc.want)
-		if tc.engine == "keydb" {
+		if tc.engine != "redis" {
+			field := tc.engine + "_password"
+			verify := func(arg, pass, value string) {
+				t.Helper()
+				check(strings.Replace(tc.want, "'p4$$$$word'", arg, 1))
+				health := service.Map("healthcheck").List("test")
+				if len(health) < 4 || health[3] != pass || !slices.Contains(service.List("environment"), any("REDIS_PASSWORD="+value)) {
+					t.Fatal("wrong health check or environment", tc.engine)
+				}
+				url, _ := URLs(d, r, nil, &access.Actor{DB: d, User: d.Find("users", 0)})
+				if !strings.Contains(store.String(url), ":"+strings.ReplaceAll(pass, ";", "%3B")+"@") {
+					t.Fatal("wrong connection password", url)
+				}
+			}
+			d.Update(v, map[string]any{"value": ""})
+			verify("'column'", "column", "column")
+			d.Update(v, map[string]any{"value": "override"})
+			verify("'override'", "override", "override")
+			d.Update(r, map[string]any{field: "stored;pass"})
+			d.Update(r, map[string]any{"legacy_password_quoting": true})
+			verify("stored;pass", "stored;pass", "override")
+			d.Create("shared_environment_variables", map[string]any{"team_id": 0, "type": "environment", "environment_id": r.Int("environment_id"), "key": "PASS", "value": "shared"})
+			d.Update(v, map[string]any{"value": "{{environment.PASS}}"})
+			verify("stored;pass", "stored;pass", "shared")
+			d.Update(r, map[string]any{field: "changed"})
+			if r.Bool("legacy_password_quoting") {
+				t.Fatal("legacy quoting after password change")
+			}
+			verify("'shared'", "shared", "shared")
+			token := d.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "vault", "name": "vault", "token": "fixture", "capabilities": []string{"secrets"}, "metadata": map[string]any{"base_url": "https://example.com"}})
+			d.Create("secret_manager_links", map[string]any{"resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID(), "integration_token_id": token.ID(), "settings": map[string]any{"mount": "kv", "path": "demo"}})
+			d.Update(v, map[string]any{"value": "{{vault.PASS}}"})
+			d.Update(r, map[string]any{"legacy_password_quoting": true})
+			calls := 0
+			a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { calls++; return 200, `{"data":{"data":{"PASS":"remote;pass"}}}` })
+			url, _ := URLs(d, r, nil, &access.Actor{DB: d, User: d.Find("users", 0)})
+			if calls != 0 || !strings.Contains(store.String(url), "%7B%7Bvault.PASS%7D%7D@") {
+				t.Fatal("resolved secret while rendering URL", url)
+			}
+			check(strings.Replace(tc.want, "'p4$$$$word'", "'remote;pass'", 1))
+			if calls == 0 || d.Find(tc.table, r.ID()).Str(field) != "changed" || d.Find("environment_variables", v.ID()).Str("value") != "{{vault.PASS}}" {
+				t.Fatal("remote secret was not used transiently")
+			}
 			d.Delete(v)
+			verify("'changed'", "changed", "changed")
+		}
+		if tc.engine == "keydb" {
 			d.Update(r, map[string]any{"keydb_password": "p4$$word"})
 			check("keydb-server --requirepass 'p4$$word' --appendonly yes")
 		}

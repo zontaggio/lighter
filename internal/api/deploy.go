@@ -173,6 +173,12 @@ func requestDeployment(c *Ctx) (int, any) {
 	for _, uuid := range targets {
 		r := c.find(uuid, access.ResourceTables...)
 		if r == nil {
+			// A service database cannot be started as a standalone database.
+			if child := c.DB.ByUUID("service_databases", uuid); child != nil {
+				if parent := c.DB.Find("services", child.Get("service_id")); parent != nil && c.find(parent.UUID(), "services") != nil {
+					out = append(out, map[string]any{"resource_uuid": uuid, "message": "Unauthorized to start this database."})
+				}
+			}
 			continue
 		}
 		text, id := deployResource(c, r, o)

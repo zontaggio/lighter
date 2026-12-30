@@ -113,8 +113,12 @@ func TestTask(t *testing.T) {
 	if err := task(a, queued); err != nil || queued.Str("task_result") != "skipped" || d.Count("scheduled_task_executions", "") != 2 {
 		t.Fatal("ran disabled task", err)
 	}
-	fake.Reply = nil
+	fake.Reply = func(string) remote.Result { return remote.Result{Stdout: "null\n"} }
 	run("success")
+	if d.One("scheduled_task_executions", "status='success'").Str("message") != "" || d.Value("SELECT json_extract(args,'$.output') FROM jobs WHERE json_extract(args,'$.event')='task_success'") != "" {
+		t.Fatal("literal null in task output")
+	}
+	fake.Reply = nil
 	if d.Find("scheduled_tasks", row.ID()).Int("consecutive_failures") != 0 || !strings.Contains(fake.Calls()[0], "docker exec 'api-") {
 		t.Fatal("recovery")
 	}
@@ -409,4 +413,48 @@ func TestImageDigestSlot(t *testing.T) {
 		return
 	}
 	t.Fatal("missing digest schedule")
+}
+
+func TestPeriodicRestart(t *testing.T) {
+	a := apptest.New(t)
+	started := make(chan struct{})
+	a.Jobs.Register("periodic", app.Kind{Run: func(j app.Job) error { close(started); <-j.Context.Done(); return j.Context.Err() }})
+	a.Jobs.PushOnce("hourly", "periodic", nil)
+	a.Jobs.Start()
+	<-started
+	a.Jobs.Stop()
+	q := app.NewJobs(a)
+	defer q.Stop()
+	runs := make(chan struct{}, 2)
+	q.Register("periodic", app.Kind{Run: func(j app.Job) error { runs <- struct{}{}; return nil }})
+	q.PushOnce("hourly", "periodic", nil)
+	if a.DB.Value("SELECT count(*) FROM jobs WHERE key='hourly'") != int64(1) {
+		t.Fatal("lost or duplicated interrupted job")
+	}
+	q.Drain()
+	q.PushOnce("hourly", "periodic", nil)
+	q.Drain()
+	if len(runs) != 2 {
+		t.Fatal("worker restart left a stale lock")
+	}
+}
+
+func TestMinuteOccurrences(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	now := time.Date(2026, 2, 10, 11, 5, 0, 0, time.UTC)
+	cron, _ := Parse("every_minute")
+	e := entry{"periodic", "prune_audit", -1, cron, time.UTC, now}
+	for i := range 3 {
+		at := now.Add(time.Duration(i) * time.Minute)
+		e.run(a, at)
+		if a.DB.Value("SELECT count(*) FROM jobs WHERE key='periodic'") != int64(1) {
+			t.Fatal("missing", at)
+		}
+		a.DB.Exec("DELETE FROM jobs")
+		e.run(a, at.Add(59*time.Second))
+		if a.DB.Value("SELECT count(*) FROM jobs") != int64(0) {
+			t.Fatal("duplicate", at)
+		}
+	}
 }

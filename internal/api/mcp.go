@@ -225,7 +225,11 @@ func mcpRequest(c *Ctx) (int, any) {
 		} else if strings.HasPrefix(err, "Missing required permissions:") {
 			outcome = "denied"
 		}
-		c.Audit("mcp.tool.called", card{"team_id": c.Team, "tool": name, "outcome": outcome})
+		audit := card{"team_id": c.Team, "tool": name, "outcome": outcome}
+		if uuid, ok := args["uuid"].(string); ok && segment.MatchString(uuid) {
+			audit["resource_uuid"] = uuid
+		}
+		c.Audit("mcp.tool.called", audit)
 		result = card{"isError": err != "", "content": []card{{"type": "text", "text": text}}}
 	default:
 		return fail(-32601, "The method ["+method+"] was not found.")

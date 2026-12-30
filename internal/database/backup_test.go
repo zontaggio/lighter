@@ -440,7 +440,7 @@ func TestStorageFailureMail(t *testing.T) {
 	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
 		if r.Method == "POST" {
 			mails++
-			return 200, "{}"
+			return 200, `{"id":"sent"}`
 		}
 		return code, ""
 	})

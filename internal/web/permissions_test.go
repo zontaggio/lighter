@@ -245,6 +245,18 @@ func TestRevokedPageAccess(t *testing.T) {
 		}
 	}
 	b.sees(history+"/before-removal", "initial deploy")
+	d.Exec("UPDATE team_user SET role='admin' WHERE user_id=? AND team_id=0", u.ID())
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	b.sees("/terminal", "Terminal")
+	d.Exec("UPDATE team_user SET role='member',access='[]' WHERE user_id=? AND team_id=0", u.ID())
+	if code, _ := b.open("/terminal"); code != 403 {
+		t.Error("terminal after demotion", code)
+	}
+	b.must("POST", "/ui/team/switch", body{"team": own})
+	if code, _ := b.open(paths["server"]); code != 403 && code != 404 {
+		t.Error("server after grant change", code)
+	}
+
 	d.Exec("DELETE FROM team_user WHERE user_id=? AND team_id=0", u.ID())
 	d.Update(r, body{"name": "confidential-after-removal"})
 	d.Create(deploymentTable, body{"application_id": r.ID(), "server_id": 0, "commit_message": "confidential-after-removal", "status": "finished", "deployment_uuid": "after-removal"})
@@ -302,5 +314,44 @@ func TestProjectCredentials(t *testing.T) {
 				t.Error(provider, scope, code)
 			}
 		}
+	}
+}
+
+func TestProjectBuildGrant(t *testing.T) {
+	x := start(t)
+	x.resources()
+	d := x.app.DB
+	r := d.One("applications", "name='web'")
+	e := d.Find("environments", r.Get("environment_id"))
+	p := d.Find("projects", e.Get("project_id"))
+	u := x.user("developer@example.org")
+	d.Create("team_user", body{"team_id": 0, "user_id": u.ID(), "role": "member", "access": []body{{"scope": "project", "uuid": p.UUID(), "levels": []string{"write"}}}})
+	b := x.login(u.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	outside := d.Create("projects", body{"team_id": 0, "name": "outside"})
+	for image, env := range map[string]int64{"org/inside": e.ID(), "org/outside": d.One("environments", "project_id=?", outside.ID()).ID()} {
+		d.Create("applications", body{"name": "consumer", "build_pack": "dockerimage", "docker_registry_image_name": image, "git_repository": "", "git_branch": "", "destination_id": 0, "destination_type": r.Get("destination_type"), "environment_id": env})
+	}
+	path := "/v1/applications/" + r.UUID()
+	d.Update(r, body{"build_pack": "dockerimage", "docker_registry_image_name": "org/outside"})
+	b.refused(403, "", "PATCH", path, body{"build_pack": "dockerfile"})
+	b.must("PATCH", path, body{"description": "saved"})
+	if d.Find("applications", r.ID()).Str("build_pack") != "dockerimage" {
+		t.Fatal("rejected build pack persisted")
+	}
+	d.Update(r, body{"build_pack": "dockerfile", "docker_registry_image_name": "org/original"})
+	b.refused(403, "", "PATCH", path, body{"docker_registry_image_name": "docker.io/org/outside"})
+	b.refused(403, "", "PATCH", path, body{"use_build_server": true})
+	b.must("PATCH", path, body{"description": "saved again"})
+	if d.Find("applications", r.ID()).Str("docker_registry_image_name") != "org/original" || d.One("application_settings", "application_id=?", r.ID()).Bool("is_build_server_enabled") {
+		t.Fatal("rejected settings persisted")
+	}
+	b.must("PATCH", path, body{"docker_registry_image_name": "org/inside"})
+	for _, field := range []body{{"use_build_server": true}, {"docker_registry_image_name": "org/outside"}} {
+		field["project_uuid"], field["environment_uuid"], field["server_uuid"], field["dockerfile"] = p.UUID(), e.UUID(), d.Find("servers", 0).UUID(), "RlJPTSBuZ2lueAo="
+		b.refused(403, "", "POST", "/v1/applications/dockerfile", field)
+	}
+	if d.Count("applications", "environment_id=?", e.ID()) != 2 {
+		t.Fatal("unauthorized create")
 	}
 }

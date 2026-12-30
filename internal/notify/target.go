@@ -62,10 +62,17 @@ func smtpHost(raw string) string {
 }
 
 func resolve(ctx context.Context, a *app.App, host string, private bool) ([]netip.Addr, string) {
-	if private || net.ParseIP(host) != nil {
-		return resolveHost(ctx, a, host, private, net.DefaultResolver.LookupNetIP)
+	if private {
+		return resolveHost(ctx, a, host, private, "", net.DefaultResolver.LookupNetIP)
 	}
-	return resolveHost(ctx, a, host, false, func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	return resolveHTTP(ctx, a, host, "")
+}
+
+func resolveHTTP(ctx context.Context, a *app.App, host, endpoint string) ([]netip.Addr, string) {
+	if net.ParseIP(host) != nil {
+		return resolveHost(ctx, a, host, false, "", net.DefaultResolver.LookupNetIP)
+	}
+	return resolveHost(ctx, a, host, false, endpoint, func(ctx context.Context, network, host string) ([]netip.Addr, error) {
 		return webhookIPs(ctx, host, a.Settings().Str("custom_dns_servers"), dns.LookupIP), nil
 	})
 }
@@ -87,7 +94,7 @@ func webhookIPs(ctx context.Context, host, servers string, lookup func(context.C
 	return ips
 }
 
-func resolveHost(ctx context.Context, a *app.App, host string, private bool, lookup func(context.Context, string, string) ([]netip.Addr, error)) ([]netip.Addr, string) {
+func resolveHost(ctx context.Context, a *app.App, host string, private bool, endpoint string, lookup func(context.Context, string, string) ([]netip.Addr, error)) ([]netip.Addr, string) {
 	host = strings.ToLower(host)
 	checked := host
 	if private {
@@ -104,7 +111,7 @@ func resolveHost(ctx context.Context, a *app.App, host string, private bool, loo
 	for _, v := range settings.List("webhook_allowed_internal_hosts") {
 		s, _ := v.(string)
 		s = strings.TrimSuffix(strings.TrimSpace(strings.ToLower(s)), ".")
-		trusted = trusted || s == host
+		trusted = trusted || s == host || endpoint != "" && s == endpoint
 		if p, e := netip.ParsePrefix(s); e == nil {
 			allowed = append(allowed, p)
 		} else if ip, e := netip.ParseAddr(s); e == nil {
@@ -208,6 +215,23 @@ func Do(a *app.App, r *http.Request) (*http.Response, error) {
 
 // DoWithTimeout applies a provider deadline without changing the shared client.
 func DoWithTimeout(a *app.App, r *http.Request, timeout time.Duration) (*http.Response, error) {
+	return doRequest(a, r, timeout, "")
+}
+
+// DoBucket extends an explicit endpoint name entry only to its exact virtual-hosted bucket.
+func DoBucket(a *app.App, r *http.Request, endpoint, bucket string) (*http.Response, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return nil, invalidTarget("invalid endpoint")
+	}
+	alias := ""
+	if bucket != "" && net.ParseIP(u.Hostname()) == nil && strings.EqualFold(r.URL.Host, bucket+"."+u.Host) && u.Scheme == r.URL.Scheme {
+		alias = strings.ToLower(u.Hostname())
+	}
+	return doRequest(a, r, a.HTTP.Timeout, alias)
+}
+
+func doRequest(a *app.App, r *http.Request, timeout time.Duration, endpoint string) (*http.Response, error) {
 	if r.URL.User != nil || r.URL.Scheme != "https" && r.URL.Scheme != "http" {
 		return nil, invalidTarget("invalid endpoint")
 	}
@@ -234,7 +258,7 @@ func DoWithTimeout(a *app.App, r *http.Request, timeout time.Duration) (*http.Re
 			if err != nil {
 				return nil, err
 			}
-			ips, why := resolve(ctx, a, host, false)
+			ips, why := resolveHTTP(ctx, a, host, endpoint)
 			if why != "" {
 				return nil, invalidTarget(why)
 			}

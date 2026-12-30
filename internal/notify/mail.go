@@ -97,7 +97,8 @@ func retryMail(ctx context.Context, send func() error) error {
 		if errors.As(err, &reply) && (reply.Code == 530 || reply.Code == 535) {
 			return errSMTPAuth
 		}
-		code, httpFailure := err.(status)
+		var code status
+		httpFailure := errors.As(err, &code)
 		if !errors.Is(err, errSMTPTemporary) && !(httpFailure && (code == 429 || code >= 500)) {
 			return err
 		}
@@ -238,6 +239,7 @@ func sendOnce(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 	if e != nil {
 		return e
 	}
+	sender = smtpSender(host, sender)
 	parts := multipart.NewWriter(w)
 	fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=%q\r\n\r\n", sender, strings.Join(to, ", "), mime.QEncoding.Encode("utf-8", m.subject), store.Now().Format(time.RFC1123Z), parts.Boundary())
 	for _, p := range [][2]string{{"plain", m.text}, {"html", m.html}} {
@@ -263,6 +265,16 @@ func sendOnce(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 	// The server accepted DATA. A lost QUIT reply must not duplicate the message.
 	client.Quit()
 	return nil
+}
+
+// Proton Mail expects the name and address on the same line.
+func smtpSender(host, sender string) string {
+	if len("From: ")+len(sender) > 78 && host != "smtp.protonmail.ch" {
+		if i := strings.LastIndex(sender, " <"); i > 0 {
+			return sender[:i] + "\r\n" + sender[i:]
+		}
+	}
+	return sender
 }
 
 func smtpModes(mode, port string) (implicit, startTLS bool) {

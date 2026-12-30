@@ -108,7 +108,7 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 		}
 	}
 	if e := checkConnection(ctx, a, s); e != nil {
-		return errors.New(`Server is not reachable. Please validate your configuration and connection.<br>Check this <a target="_blank" class="text-black underline dark:text-white" href="https://coolify.io/docs/knowledge-base/server/openssh">documentation</a> for further help. <br><br><div class="text-error">Error: ` + html.EscapeString(e.Error()) + "</div>")
+		return errors.New(`Server is not reachable. Please validate your configuration and connection.<br>Check this <a target="_blank" class="text-black underline dark:text-white" href="https://coolify.io/docs/knowledge-base/server/openssh">documentation</a> for further help. <br><br><div class="text-error">Error: ` + html.EscapeString(app.RedactText(e.Error(), nil, nil)) + "</div>")
 	}
 	step(1)
 	os := supportedOS(remote.Try(ctx, a.Remote, s, "cat /etc/os-release"))
@@ -117,7 +117,7 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 	}
 	installAndRetry := func(command string) error {
 		if _, e := remote.Run(ctx, a.Remote, s, "sh -c "+remote.Quote(command)); e != nil {
-			return errors.New("An error occurred during validation: " + html.EscapeString(e.Error()))
+			return errors.New("An error occurred during validation: " + html.EscapeString(app.RedactText(e.Error(), nil, nil)))
 		}
 		a.Jobs.PushAt(store.Now().Add(30*time.Second), "", "validate_and_install_server", map[string]any{"server": s.ID(), "tries": attempt + 1})
 		retry = true

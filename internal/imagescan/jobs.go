@@ -138,6 +138,9 @@ func prepareJob(a *app.App) func(app.Job) error {
 			return nil
 		}
 		defer release()
+		if on() == nil {
+			return nil
+		}
 		r := newScanner(j.Context, a, s)
 		setScanner(a, s, Scanner{State: "pulling"})
 		o := r.try(1900, r.prepare())
@@ -165,19 +168,23 @@ func prepareJob(a *app.App) func(app.Job) error {
 			return nil
 		}
 		if on() != nil {
-			r.ready()
+			r.ready(true)
 		}
 		return nil
 	}
 }
 
 // ready reads what the page of the server shows. A valid database and all images prove that the scanner works.
-func (s *scanner) ready() {
+func (s *scanner) ready(prepared bool) {
+	state := ScannerOf(s.a, s.server)
 	built, err := s.built()
-	if err != nil || built.IsZero() || s.try(120, s.scannerImages()).check("scanner-images") != nil {
-		return
+	state.Built, state.Disk = built, nil
+	if prepared {
+		state.State, state.Failed = "ready", ""
 	}
-	state := Scanner{State: "ready", Built: built}
+	if err == nil && !built.IsZero() && state.State != "pulling" && state.State != "updating_database" && s.try(120, s.scannerImages()).check("scanner-images") == nil {
+		state.State, state.Failed = "ready", ""
+	}
 	if usage := s.try(120, s.diskUsage()).sizes; len(usage) > 0 {
 		state.Disk = usage["disk-db"] + usage["disk-sboms"]
 	}
@@ -410,7 +417,7 @@ func rescanJob(a *app.App) func(app.Job) error {
 			}
 			if ok {
 				if r.try(960, r.updateDatabase()).check("db-update") == nil {
-					r.ready()
+					r.ready(false)
 				}
 				release()
 			}

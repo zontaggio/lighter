@@ -155,7 +155,7 @@ func listBucket(ctx context.Context, a *app.App, s *store.Row, pathStyle bool) e
 		return err
 	}
 	signBucket(s, req, "")
-	res, err := notify.Do(a, req)
+	res, err := notify.DoBucket(a, req, s.Str("endpoint"), s.Str("bucket"))
 	if err != nil {
 		return errors.New("Could not reach the storage endpoint.")
 	}
@@ -520,7 +520,7 @@ func PictureS3(a *app.App, s *store.Row, method, path string, data []byte) ([]by
 	if method == "PUT" {
 		req.Header.Set("Content-Type", http.DetectContentType(data))
 	}
-	res, err := notify.Do(a, req)
+	res, err := notify.DoBucket(a, req, s.Str("endpoint"), s.Str("bucket"))
 	if err != nil {
 		return nil, errors.New("Cannot reach image storage.")
 	}
@@ -571,7 +571,7 @@ func s3Object(ctx context.Context, a *app.App, s *store.Row, method, key, file s
 		req.Body = f
 		req.ContentLength = info.Size()
 	}
-	res, e := notify.Do(a, req)
+	res, e := notify.DoBucket(a, req, s.Str("endpoint"), s.Str("bucket"))
 	if e != nil {
 		return errors.New("Cannot reach backup storage.")
 	}

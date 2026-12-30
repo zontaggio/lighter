@@ -665,6 +665,30 @@ func canvasPayload(c *Ctx, section, scope string, edit bool, project, environmen
 			}
 		}
 	}
+	if section == "dashboard" {
+		out["title"], out["title_link"] = "Dashboard", "/"
+		apps := map[int64]card{}
+		var ids []int64
+		for i, r := range resources {
+			if r.T.Name == "applications" {
+				ids = append(ids, r.ID())
+				apps[r.ID()] = nodes[i]
+			}
+		}
+		deployments := []card{}
+		const query = `SELECT application_id, deployment_uuid, application_name, server_name, created_at, finished_at, status, deployment_url, NULLIF(pull_request_id,0)
+			FROM application_deployment_queues WHERE application_id IN (?) AND server_id IN (SELECT id FROM servers WHERE team_id=? AND deleted_at IS NULL) AND status `
+		for i, filter := range []string{"IN ('in_progress','queued') ORDER BY status,id", "NOT IN ('in_progress','queued') ORDER BY id DESC LIMIT 8"} {
+			for _, q := range c.DB.Rows(query+filter, ids, c.Team) {
+				node := apps[store.ToInt(q[0])]
+				if i == 0 && node["deployment"] == nil {
+					node["deployment"] = card{"status": q[6], "link": q[7], "pull_request_id": q[8]}
+				}
+				deployments = append(deployments, card{"application": node["id"], "id": q[1], "name": q[2], "server": q[3], "created_at": q[4], "finished_at": q[5], "status": q[6], "link": q[7], "pull_request_id": q[8]})
+			}
+		}
+		out["deployments"] = deployments
+	}
 	out["nodes"] = nodes
 	out["links"] = links
 	out["zones"] = zones

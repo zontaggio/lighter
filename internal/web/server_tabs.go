@@ -703,7 +703,7 @@ func containerLabels(c *api.Ctx, table Table, values [][]string) {
 }
 
 func (s *Server) fleet(c *api.Ctx) *Page {
-	if !c.Actor.WholeTeam(c.Team) {
+	if team := c.R.Header.Get("X-Page-Team"); !c.Actor.WholeTeam(c.Team) || team != "" && team != strconv.FormatInt(c.Team, 10) {
 		c.Fail(403, "Access denied.")
 	}
 	q := c.R.URL.Query()

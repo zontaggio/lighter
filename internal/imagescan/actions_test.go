@@ -223,6 +223,21 @@ func TestCandidateRegistry(t *testing.T) {
 	k.same("last try", k.DB.Find("image_scans", scan.ID()).Map("candidates")["error"], "lock_busy")
 }
 
+func TestCandidateQueue(t *testing.T) {
+	k := newKit(t)
+	r := k.application("dockerfile", Fields{"dockerfile": "FROM alpine:3"})
+	row := k.scanOf(r, 1, find("Ka"), Fields{"builds_image": true})
+	checkCandidates(k.App, row)
+	k.same("built locally", k.queued("refresh_candidates"), 0)
+	k.DB.Update(row, Fields{"base_image_ref": "alpine:3"})
+	checkCandidates(k.App, k.DB.Find("image_scans", row.ID()))
+	k.same("check base", k.queued("refresh_candidates"), 1)
+	k.DB.Update(row, Fields{"candidates": Fields{"status": "ok", "checked_at": store.Now().Format(time.RFC3339), "base": Fields{"status": "ok"}}})
+	if err := k.job(candidatesJob, Fields{"scan": row.ID()}, 1); err != nil || k.ran() != "" {
+		t.Fatal("repeated recent check", err, k.ran())
+	}
+}
+
 func TestBaseCandidates(t *testing.T) {
 	k := newKit(t)
 	r := k.application("dockerfile", Fields{"dockerfile": "FROM node:20.1-alpine"})

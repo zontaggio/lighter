@@ -15,6 +15,26 @@ import (
 
 func (s *Server) securityPages() {
 	s.api.UI("POST /security/keys/{uuid}/rotate", api.Ready, rotateKey)
+	s.api.UI("POST /security/keys/cleanup", api.Ready, func(c *api.Ctx) (int, any) {
+		wholeTeam(c)
+		if !admin(c) {
+			c.Fail(403, "Only team administrators can clean up keys.")
+		}
+		c.NeedPassword()
+		if err := c.DB.Tx(func(db *store.DB) error {
+			for _, key := range db.All("private_keys", "team_id=?", c.Team) {
+				if server.KeyInUse(db, key) || db.Value("SELECT 1 FROM jobs WHERE kind='rotate_private_key' AND ? IN (json_extract(args,'$.new_private_key_id'),json_extract(args,'$.old_private_key_id')) LIMIT 1", key.ID()) != nil {
+					continue
+				}
+				c.Authorize("delete", key)
+				db.Delete(key)
+			}
+			return nil
+		}); err != nil {
+			panic(err)
+		}
+		return 200, body{"toast": "Unused private keys removed."}
+	})
 	s.page(integrationPath, s.integrationPage)
 	s.page(integrationPath+"/{uuid}", s.integrationPage)
 	s.page("/security/cloud-init-scripts", s.scriptPage)
@@ -56,6 +76,7 @@ func (s *Server) securityPage(c *api.Ctx, title string) *Page {
 func (s *Server) keysPage(c *api.Ctx) *Page {
 	p := s.securityPage(c, "Private keys")
 	p.Actions = []any{Menu{Label: "New key", Items: []Button{{Label: "Add manually", Opens: "manual-key"}, {Label: "Generate key", Opens: "generate-key"}}}}
+	p.Actions = append(p.Actions, Button{Label: "Clean up unused keys", Action: "POST /ui/security/keys/cleanup", Kind: "danger", Confirm: &Confirm{Title: "Delete unused private keys?", Text: "This permanently deletes all private keys that this team is not using in Jangada.", Button: "Delete unused keys", Password: true}})
 	fields := []any{Field{Name: "name", Label: "Name", Required: true}, Field{Name: "description", Label: "Description"}}
 	p.Body = []any{
 		Dialog{ID: "manual-key", Title: "Add Private Key Manually", Wide: true, Body: []any{Form{Action: "POST /security/keys", Submit: "Continue", Done: "Private key created successfully.", Then: "/security/private-key", Fields: append(fields, Field{Name: "private_key", Label: "Private key", Type: "code", Required: true})}}},
