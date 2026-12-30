@@ -7,6 +7,6 @@ export BASE_URL="$1"; net="$2"; shift 2
 set -a; . "$root/bench/baseline/.env"; set +a
 cd "$root/upstream/e2e"
 [ -d node_modules ] || npm ci --silent
-trap './ssh-target.sh stop; rm -rf test-results playwright-report' EXIT
+trap 'docker rm -fv coolify-e2e-ssh-target >/dev/null 2>&1; rm -rf test-results playwright-report' EXIT
 eval "$(./ssh-target.sh start "$net" | sed 's/^/export /')"
 npx playwright test --reporter=list "$@"
