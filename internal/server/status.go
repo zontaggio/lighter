@@ -171,7 +171,14 @@ func inspect(ctx context.Context, a *app.App, s *store.Row) ([]Container, error)
 	if swarm(app.SettingsOf(a.DB, s)) {
 		kind, arg = "service", "-q"
 	}
-	out, e := remote.Run(ctx, a.Remote, s, "ids=$(docker "+kind+" ls "+arg+") && [ -z \"$ids\" ] || docker "+kind+" inspect $ids --format '{{json .}}'")
+	command := "ids=$(docker " + kind + " ls " + arg + ") && [ -z \"$ids\" ] || docker " + kind + " inspect $ids --format '{{json .}}'"
+	out, e := remote.Run(ctx, a.Remote, s, command)
+	for range 3 { // a container can go away between the two commands
+		if e == nil || !strings.Contains(e.Error(), "No such container") {
+			break
+		}
+		out, e = remote.Run(ctx, a.Remote, s, command)
+	}
 	if e != nil || out == "" {
 		return nil, e
 	}
