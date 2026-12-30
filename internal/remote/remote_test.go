@@ -445,3 +445,99 @@ func TestRefusedKey(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPooledSessions(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "pool.db"), "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	key, _, _ := sshkey.Generate(0)
+	team := db.Create("teams", map[string]any{"name": "Team"})
+	k := db.Create("private_keys", map[string]any{"name": "key", "team_id": team.ID(), "private_key": key})
+	wedge := make(chan bool, 1)
+	wait := make(chan struct{})
+	defer close(wait)
+	port := serve(t, false, func(n ssh.NewChannel) {
+		select {
+		case <-wedge:
+			<-wait
+			return
+		default:
+		}
+		ch, reqs, e := n.Accept()
+		if e != nil {
+			return
+		}
+		go func() {
+			defer ch.Close()
+			for r := range reqs {
+				r.Reply(true, nil)
+				if r.Type == "exec" {
+					var buf [256]byte
+					for {
+						if _, e := ch.Read(buf[:]); e != nil {
+							break
+						}
+					}
+					_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{0}))
+					return
+				}
+			}
+		}()
+	})
+	h := db.Create("servers", map[string]any{"name": "test", "ip": "127.0.0.1", "port": port, "user": "root", "team_id": team.ID(), "private_key_id": k.ID()})
+	db.Create("server_settings", map[string]any{"server_id": h.ID(), "connection_timeout": 1})
+	r := &SSH{DB: db, HostKeys: "off"}
+	defer r.Drop(h.ID())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	opened := make(chan *conn, 4)
+	for range cap(opened) {
+		go func() {
+			c, e := r.acquire(ctx, h)
+			if e != nil {
+				t.Error(e)
+			}
+			opened <- c
+		}()
+	}
+	first := <-opened
+	for range cap(opened) - 1 {
+		c := <-opened
+		if first == nil || c != first {
+			t.Fatal("parallel handshakes")
+		}
+		r.release(c)
+	}
+	r.Drop(h.ID())
+	session, e := first.newSession(ctx)
+	if e != nil {
+		t.Fatal("active connection closed", e)
+	}
+	session.Close()
+	r.release(first)
+	wedge <- true
+	if _, e := r.Do(ctx, Call{Server: h, Command: "true"}); e != nil || ctx.Err() != nil {
+		t.Fatal("wedged session", e)
+	}
+	if _, e := r.Do(ctx, Call{Server: h, Command: "true"}); e != nil {
+		t.Fatal("replacement", e)
+	}
+	for _, name := range []string{"MUX_ENABLED", "SSH_MUX_ENABLED"} {
+		t.Setenv(name, "false")
+		c, err := r.acquire(ctx, h)
+		if err != nil || !c.dead || c == first {
+			t.Fatal("disabled pooling", name, err)
+		}
+		r.release(c)
+		t.Setenv(name, "")
+	}
+	db.Update(h, map[string]any{"server_metadata": map[string]any{"transfer": map[string]any{"status": "transferred"}}})
+	if err := WriteOwnership(ctx, r, h, "{}"); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := r.acquire(ctx, h); !errors.Is(e, errTransferred) {
+		t.Fatal("ordinary SSH allowed", e)
+	}
+}

@@ -10,7 +10,7 @@ Made by `go run ./tools/parity upstream`. A part counts only when a passing test
 | Notifications | 53 | 0 | 0 | 2 |
 | Commands | 24 | 0 | 0 | 19 |
 | MCP tools | 84 | 0 | 0 | 0 |
-| Files with tests | 1410 | 88 | 3 | 112 |
+| Files with tests | 1418 | 83 | 0 | 112 |
 
 ## Pages and their parts: left out (7)
 
@@ -63,13 +63,7 @@ Made by `go run ./tools/parity upstream`. A part counts only when a passing test
 - `Console/Commands/SeedDevelopmentTraefikCertificatesCommand.php`: seeds development certificates
 - `Console/Commands/UpdateServiceVersions.php`: the maintainers of Coolify update their templates with it
 
-## Files with tests: not covered (3)
-
-- `tests/Feature/SshMultiplexingLockTest.php` TestSSH TestPooledSessions
-- `tests/Feature/StandaloneSqliteTest.php` TestSQLite TestEnginePages TestRestoreScripts TestSQLiteDump TestDatabaseDefaults TestLiveEngines
-- `tests/Feature/StartClickhouseVolumesTest.php` TestClickhouseVolume TestClickhouseDataVolume TestLiveStorages
-
-## Files with tests: partly covered, and what no test here shows (88)
+## Files with tests: partly covered, and what no test here shows (83)
 
 - `tests/Feature/Access/AccessPoliciesTest.php`: one policy that combines a hidden domain conflict with a grant on a tag
 - `tests/Feature/AdvisorySecurityRegressionTest.php`: the number of answers when one delivery matches applications of several teams
@@ -78,7 +72,6 @@ Made by `go run ./tools/parity upstream`. A part counts only when a passing test
 - `tests/Feature/ApiTokenTeamLifecycleSecurityTest.php`: that tokens survive a new owner and a password change
 - `tests/Feature/ApplicationComposeInjectionValidationTest.php`: that the log of a refused deployment has the reason only once
 - `tests/Feature/ApplicationDomainsTest.php`: drafts of a domain dialog, which here saves one form; an unknown port gives a note, not a question
-- `tests/Feature/ApplicationParserDockerComposeDomainsTest.php`: removal of the magic variable of a port when its domain goes
 - `tests/Feature/ApplicationPreviewApiTest.php`: every domain conflict between previews
 - `tests/Feature/ApplicationPreviewSettingsTest.php`: the tag of a preview after another one is deleted
 - `tests/Feature/ApplicationSettingsAuditTest.php`: the event of each single switch, and none for a refused one
@@ -103,11 +96,9 @@ Made by `go run ./tools/parity upstream`. A part counts only when a passing test
 - `tests/Feature/ImageScan/DeploymentSurfacesTest.php`: the scan line in the comment of a pull request
 - `tests/Feature/ImageScan/FleetVulnerabilitiesTest.php`: the number of queries
 - `tests/Feature/ImageScan/ScanSettingsTest.php`: the name of the level that a value comes from
-- `tests/Feature/ImageScan/SecurityPageTest.php`: that a failed update of a service puts every image back
 - `tests/Feature/ImageScan/ServerImageScanningTest.php`: the message of each failure
 - `tests/Feature/ImageScan/VulnerabilitiesPageTest.php`: the filters of the package list
 - `tests/Feature/Livewire/ConfigurationCheckerTest.php`: a dialog that was open during another change
-- `tests/Feature/Livewire/Project/Application/AdvancedCertificateResolverTest.php`: new labels right after a change of the resolver
 - `tests/Feature/Livewire/Project/Application/AdvancedContainerNamingTest.php`: a used prefix from each form
 - `tests/Feature/ManagedDnsRecordEditReleaseTest.php`: a release and a new use of the same name at once
 - `tests/Feature/Mcp/McpDataToolsTest.php`: another team for each tool
@@ -120,7 +111,6 @@ Made by `go run ./tools/parity upstream`. A part counts only when a passing test
 - `tests/Feature/PendingResourceCreationAuthorizationTest.php`: a grant that ends while the form is open
 - `tests/Feature/PersistentStorageVolumesLayoutTest.php`: the form on Swarm
 - `tests/Feature/PreviewDomainPortOverridesTest.php`: drafts of the dialog, which here saves one form
-- `tests/Feature/ProcessGithubPullRequestWebhookTest.php`: changed files after the first 100
 - `tests/Feature/PushServerUpdateJobLastOnlineTest.php`: a partial report together with a missing database proxy
 - `tests/Feature/QueueApplicationDeploymentCommitTest.php`: that a rollback makes one event only
 - `tests/Feature/S3StorageMinioClientResolveTest.php`: the choice between IPv4 and IPv6, which rclone makes here
@@ -130,7 +120,6 @@ Made by `go run ./tools/parity upstream`. A part counts only when a passing test
 - `tests/Feature/Security/AuditLogTest.php`: a failure of each provider
 - `tests/Feature/Security/CommandInjectionSecurityTest.php`: each command field alone
 - `tests/Feature/ServerDeleteAdditionalDestinationTest.php`: the text of the dialog
-- `tests/Feature/ServerDeleteResourcesTest.php`: the 24 hours before the cleanup takes a server that stays deleted
 - `tests/Feature/ServerDockerRegistriesTest.php`: a form that a provider or a saved login fills in
 - `tests/Feature/ServerManagementOwnershipTest.php`: each conflict of two owners
 - `tests/Feature/ServerSettingsAuditTest.php`: the event of each setting
