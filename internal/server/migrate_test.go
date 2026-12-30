@@ -321,3 +321,71 @@ func TestMigrationTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestClaim(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	a.URL = "https://here.test"
+	code := 1
+	fake := &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Code: code, Stderr: "Read-only file system"} }}
+	a.Remote = fake
+	h := a.DB.Create("servers", payload{"name": "claimed", "ip": "192.0.2.77", "team_id": 0, "user": "root", "port": 22, "private_key_id": 0, "server_metadata": payload{"transfer": payload{"status": "transferred", "transfer_back": payload{"from": "x"}}}})
+	a.DB.Update(app.SettingsOf(a.DB, h), payload{"force_disabled": true, "sentinel_token": "before"})
+	fresh := func() (payload, *store.Row) {
+		h = a.DB.Find("servers", h.ID())
+		return object(h.Map("server_metadata")["transfer"]), app.SettingsOf(a.DB, h)
+	}
+	if _, err := Claim(t.Context(), a, h); err == nil {
+		t.Fatal("claimed without an owner file")
+	}
+	if tr, st := fresh(); tr["status"] != "transferred" || !st.Bool("force_disabled") || st.Str("sentinel_token") != "before" {
+		t.Error("a failed claim changed the server", tr)
+	}
+	code = 0
+	fake.Calls()
+	if _, err := Claim(t.Context(), a, h); err != nil {
+		t.Fatal(err)
+	}
+	tr, st := fresh()
+	claim := object(tr["claim"])
+	id := store.String(claim["claim_id"])
+	if tr["status"] != "claimed" || tr["transfer_back"] != nil || st.Bool("force_disabled") || !st.Bool("is_sentinel_enabled") || st.Str("sentinel_custom_url") != "https://here.test" || st.Str("sentinel_token") == "before" || claim["instance_url"] != "https://here.test" || !strings.Contains(strings.Join(fake.Calls(), "\n"), id) {
+		t.Error("claim", tr, st)
+	}
+	if len(list(object(tr["finish"])["items"])) == 0 {
+		t.Error("no finish list")
+	}
+	later, earlier := time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "2020-01-01T00:00:00Z"
+	marker := func(id, at, address string) string {
+		raw, _ := json.Marshal(payload{"claim_id": id, "claimed_at": at, "instance_url": address})
+		return string(raw)
+	}
+	for _, tc := range []struct {
+		raw      string
+		conflict bool
+	}{
+		{"", false}, {"not json", false}, {`{"claim_id":7}`, false}, {marker("", later, "https://x.test"), false}, {marker("x", earlier, "https://x.test"), true}, {marker("x", store.String(claim["claimed_at"]), "https://x.test"), true},
+		{marker("x", later, "ftp://x.test"), true}, {marker("x", later, "javascript:alert(1)"), true}, {marker("x", "soon", "https://x.test"), true}, {marker("x", later, ""), true},
+	} {
+		if released(a, h, tc.raw) {
+			t.Error("released by", tc.raw)
+		}
+		if tr, _ := fresh(); (tr["owner_marker_conflict"] != nil) != tc.conflict {
+			t.Error("conflict", tc.raw, tr["owner_marker_conflict"])
+		}
+		released(a, h, marker(id, earlier, "https://here.test")) // the file is ours again
+		if tr, _ := fresh(); tr["owner_marker_conflict"] != nil {
+			t.Error("the conflict stays")
+		}
+	}
+	never := a.DB.Create("servers", payload{"name": "own", "ip": "192.0.2.78", "team_id": 0, "user": "root", "port": 22, "private_key_id": 0})
+	if released(a, never, marker("x", later, "https://x.test")) {
+		t.Error("released a server that was never claimed")
+	}
+	if !released(a, h, marker("x", later, "http://192.0.2.9:8000/")) {
+		t.Fatal("not released")
+	}
+	if tr, st := fresh(); tr["status"] != "transferred" || tr["target_instance_url"] != "http://192.0.2.9:8000" || tr["claimed_by_marker"] != true || !st.Bool("force_disabled") || st.Bool("is_sentinel_enabled") {
+		t.Error("release", tr)
+	}
+}

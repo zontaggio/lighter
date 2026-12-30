@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -165,4 +166,73 @@ func TestTransferPage(t *testing.T) {
 	if html := show(nil, body{"status": "failed", "target_url": "https://t.example.test", "error": "No route."}); !strings.Contains(html, "Transfer failed. No route.") {
 		t.Error("failure")
 	}
+}
+
+// The other instance manages the machine, its DNS records and its backups now.
+func TestArchiveIsLeftAlone(t *testing.T) {
+	x := start(t)
+	b, d := x.root(), x.app.DB
+	var asked []string
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		asked = append(asked, r.Method+" "+r.URL.String())
+		return 200, `{"success":true,"result":[]}`
+	})
+	fake := &apptest.Remote{}
+	x.app.Remote = fake
+	token := d.Create("cloud_provider_tokens", body{"team_id": 0, "name": "cloud", "provider": "hetzner", "token": "x"})
+	dns := d.Create("integration_tokens", body{"team_id": 0, "name": "dns", "provider": "cloudflare", "token": "x", "capabilities": []any{"dns", "tunnel"}})
+	h := d.Create("servers", body{"name": "Archive", "team_id": 0, "private_key_id": 0, "ip": "192.0.2.155", "user": "root", "port": 22, "cloud_provider_token_id": token.ID(), "hetzner_server_id": 77, "hetzner_server_status": "off",
+		"server_metadata": body{"transfer": body{"status": "transferred", "target_instance_url": "https://target.example.test"}}})
+	d.Update(app.SettingsOf(d, h), body{"cloudflare_tunnel_integration_token_id": dns.ID(), "cloudflare_tunnel_id": "tunnel", "is_cloudflare_tunnel": true, "is_reachable": true, "is_usable": true})
+	env := d.One("environments", "project_id=?", d.Create("projects", body{"name": "sea", "team_id": 0}).ID())
+	at := body{"environment_id": env.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": d.One("standalone_dockers", "server_id=?", h.ID()).ID()}
+	pg := d.Create("standalone_postgresqls", with(at, body{"name": "pg", "postgres_password": "x"}))
+	volume := d.Create("local_persistent_volumes", body{"name": "data", "mount_path": "/data", "resource_type": app.Class("standalone_postgresqls"), "resource_id": pg.ID()})
+	plan := body{"team_id": 0, "frequency": "* * * * *", "enabled": true, "missing_backup_notification_days": 1}
+	d.Create("scheduled_database_backups", with(plan, body{"database_type": app.Class("standalone_postgresqls"), "database_id": pg.ID()}))
+	d.Create("scheduled_volume_backups", with(plan, body{"backupable_type": app.Class("local_persistent_volumes"), "backupable_id": volume.ID()}))
+	zone := d.Create("dns_provider_zones", body{"integration_token_id": dns.ID(), "name": "example.test", "provider_zone_id": "z"})
+	record := d.Create("managed_dns_records", body{"team_id": 0, "integration_token_id": dns.ID(), "dns_provider_zone_id": zone.ID(), "provider_record_id": "r", "type": "A", "name": "db.example.test", "content": "192.0.2.155", "owned": true})
+	d.Create("managed_dns_record_references", body{"managed_dns_record_id": record.ID(), "resource_type": app.Class("servers"), "resource_id": h.ID()})
+	for _, table := range []string{"scheduled_database_backups", "scheduled_volume_backups"} {
+		d.Exec("UPDATE "+table+" SET created_at=?", store.Now().AddDate(0, 0, -9))
+	}
+	d.Exec("UPDATE email_notification_settings SET smtp_enabled=1")
+	d.Exec("DELETE FROM jobs")
+	for _, kind := range []string{"check_missing_database_backups", "check_missing_volume_backups", "server_manager", "server_cloud_provider_status_check"} {
+		x.app.Jobs.Push(kind, body{"server": h.ID()})
+	}
+	x.app.Jobs.Drain()
+	for _, call := range asked {
+		if strings.Contains(call, "hetzner") || strings.Contains(call, "cloudflare") {
+			t.Error("asked", call)
+		}
+	}
+	if d.Exists("notification_throttles", "notification LIKE '%backup_missing'") || d.Find("servers", h.ID()).Str("hetzner_server_status") != "off" {
+		t.Error("reported the backups or the cloud state of an archive")
+	}
+	asked = nil
+	b.sees("/server/"+h.UUID(), "Take management")
+	b.must("DELETE", "/servers/"+h.UUID()+"?force=true&delete_from_hetzner=true", nil)
+	x.app.Jobs.Drain()
+	if err := x.app.Jobs.Kind("delete_server").Run(app.Job{Context: t.Context(), Args: body{"server": h.ID(), "delete_from_provider": true}}); err != nil {
+		t.Fatal(err)
+	}
+	if d.Value("SELECT 1 FROM servers WHERE id=?", h.ID()) != nil || d.Value("SELECT 1 FROM standalone_postgresqls WHERE id=?", pg.ID()) != nil {
+		t.Error("the records stayed")
+	}
+	if len(asked) != 0 {
+		t.Error("asked", asked)
+	}
+	for _, call := range fake.Calls() {
+		if strings.Contains(call, "192.0.2.155") {
+			t.Error("ran on the archive:", call)
+		}
+	}
+}
+
+func with(base, more body) body {
+	out := maps.Clone(base)
+	maps.Copy(out, more)
+	return out
 }

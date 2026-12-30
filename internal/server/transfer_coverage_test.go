@@ -370,4 +370,14 @@ func TestTransferCoverage(t *testing.T) {
 	if base64.StdEncoding.EncodeToString(jpeg) != object(object(list(b["projects"])[0])["icon"])["content_base64"] {
 		t.Error("icon content")
 	}
+	steps := map[string]bool{}
+	for _, step := range list(FinishState(moved)["items"]) {
+		kind, _, _ := strings.Cut(store.String(object(step)["key"]), ":")
+		steps[kind] = true
+	}
+	for _, kind := range strings.Fields("server_connection sentinel previous_ssh_key github_app_webhook github_app_urls gitlab_webhook dns_record domain s3_storage github_runners") {
+		if !steps[kind] {
+			t.Error("no step to finish for", kind)
+		}
+	}
 }
