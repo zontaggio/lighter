@@ -253,7 +253,7 @@ func resourceURL(p, e, r *store.Row) string {
 func statusBadge(status string) Badge {
 	state, health, _ := strings.Cut(status, ":")
 	state = strings.TrimSuffix(state, "(excluded)")
-	label := app.Headline(strings.NewReplacer("-", " ", "_", " ").Replace(state))
+	label := headline(strings.NewReplacer("-", " ", "_", " ").Replace(state))
 	switch {
 	case state == "running" && health == "unhealthy":
 		return Badge{"Running (unhealthy)", "warn"}
@@ -466,7 +466,7 @@ func (s *Server) search(c *api.Ctx) (int, any) {
 				if count > 8 {
 					break
 				}
-				add("New "+app.Headline(key), note, link+"?type=service&template="+url.QueryEscape(key))
+				add("New "+headline(key), note, link+"?type=service&template="+url.QueryEscape(key))
 			}
 		}
 	}

@@ -101,7 +101,7 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 	action := "/ui/sources/" + provider + "/" + r.UUID()
 	p := &Page{Title: r.Str("name"), Note: gitNames[provider] + " · " + r.Str("html_url"), Crumbs: []Link{{Label: "Sources", URL: "/sources"}}}
 	for _, item := range []string{"", "/permissions", "/resources", "/danger"} {
-		label := app.Headline(strings.TrimPrefix(item, "/"))
+		label := headline(strings.TrimPrefix(item, "/"))
 		if item == "" {
 			label = "General"
 		}
@@ -128,7 +128,7 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 		facts := Facts{}
 		if provider == "github" {
 			for _, k := range strings.Fields("contents metadata pull_requests administration deployments actions organization_self_hosted_runners") {
-				facts = append(facts, Fact{app.Headline(k), r.Str(k)})
+				facts = append(facts, Fact{headline(k), r.Str(k)})
 			}
 			if edit && !r.Blank("app_id") {
 				p.Actions = append(p.Actions, Button{Label: "Refresh permissions", Action: "POST " + action + "/refresh-permissions", Done: "Refresh queued."})

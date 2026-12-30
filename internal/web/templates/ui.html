@@ -6,7 +6,7 @@
 
 {{define "Alert"}}<div class="note {{.Kind}}" role="note">{{.Text}}</div>{{end}}
 
-{{define "Section"}}<section class="{{.Kind}}">{{if .Title}}<h2>{{.Title}}</h2>{{end}}{{with .Note}}<div class="muted">{{render .}}</div>{{end}}{{range .Body}}{{render .}}{{end}}</section>{{end}}
+{{define "Section"}}<section class="{{.Kind}}">{{if .Title}}<h2>{{.Title}}</h2>{{end}}{{with .Note}}<div class="muted">{{render .}}</div>{{end}}{{render .Body}}</section>{{end}}
 
 {{define "Facts"}}<dl>{{range .}}<div><dt>{{.Name}}</dt><dd>{{render .Value}}</dd></div>{{end}}</dl>{{end}}
 
@@ -21,7 +21,7 @@
 {{define "Menu"}}<div class="menu"><button type="button" aria-haspopup="menu" aria-expanded="false"{{with .Name}} aria-label="{{.}}"{{end}}>{{.Label}}</button>
 <div role="menu" hidden>{{range .Items}}{{if .URL}}<a role="menuitem" href="{{.URL}}">{{.Label}}</a>{{else}}<button type="button" role="menuitem" class="{{.Kind}}"{{template "act" .}}>{{.Label}}</button>{{end}}{{end}}</div></div>{{end}}
 
-{{define "Dialog"}}<template id="{{.ID}}"><dialog aria-labelledby="{{.ID}}-title"{{if .Wide}} class="wide"{{end}}><header><h2 id="{{.ID}}-title">{{.Title}}</h2><button type="button" class="plain" data-close aria-label="Close">×</button></header>{{range .Body}}{{render .}}{{end}}</dialog></template>{{end}}
+{{define "Dialog"}}<template id="{{.ID}}"><dialog aria-labelledby="{{.ID}}-title"{{if .Wide}} class="wide"{{end}}><header><h2 id="{{.ID}}-title">{{.Title}}</h2><button type="button" class="plain" data-close aria-label="Close">×</button></header>{{render .Body}}</dialog></template>{{end}}
 
 {{define "Form"}}<form {{with .Upload}}data-upload="{{.}}" {{end}}data-method="{{method .Action}}" data-action="{{path .Action}}"{{with .Done}} data-done="{{.}}"{{end}}{{with .Then}} data-then="{{.}}"{{end}}{{with .Pick}} data-pick="{{.}}"{{end}}{{if .All}} data-all{{end}}{{if .Auto}} data-auto{{end}}{{with .Extra}} data-body="{{json .}}"{{end}} novalidate>
 {{with .Title}}<h2>{{.}}</h2>{{end}}{{with .Note}}<p class="muted">{{.}}</p>{{end}}{{range .Fields}}{{render .}}{{end}}{{if .Submit}}<div class="end"><button class="primary">{{.Submit}}</button></div>{{end}}</form>{{end}}
@@ -51,7 +51,7 @@
 {{define "Table"}}{{$id := id}}{{if .Search}}<div class="field search"><input type="search" id="{{$id}}" aria-label="{{.Search}}" placeholder="{{.Search}}" data-filter></div>{{end}}
 {{- if .Rows}}<div class="scroll"><table>{{if .Head}}<thead><tr>{{range .Head}}<th scope="col">{{.}}</th>{{end}}</tr></thead>{{end}}<tbody>{{range .Rows}}<tr{{with .Find}} data-find="{{.}}"{{end}}>{{range .Cells}}<td>{{render .}}</td>{{end}}</tr>{{end}}</tbody></table></div><p class="empty" hidden data-text="{{or .Empty "Nothing found"}}"></p>{{else}}<p class="empty">{{.Empty}}</p>{{end}}{{end}}
 
-{{define "Cards"}}{{if .Items}}<ul class="cards">{{range .Items}}<li><a href="{{.URL}}"{{with .Name}} aria-label="{{.}}"{{end}}>{{template "Picture" .Image}}<strong>{{.Title}}</strong>{{with .Note}}<span class="muted">{{render .}}</span>{{end}}</a>{{range .Badges}}{{render .}}{{end}}</li>{{end}}</ul>{{else}}<p class="empty">{{.Empty}}</p>{{end}}{{end}}
+{{define "Cards"}}{{if .Items}}<ul class="cards">{{range .Items}}<li><a href="{{.URL}}"{{with .Name}} aria-label="{{.}}"{{end}}>{{template "Picture" .Image}}<strong>{{.Title}}</strong>{{with .Note}}<span class="muted">{{render .}}</span>{{end}}</a>{{render .Badges}}</li>{{end}}</ul>{{else}}<p class="empty">{{.Empty}}</p>{{end}}{{end}}
 
 {{define "Picture"}}{{if .}}<img class="picture" src="{{.}}" width="28" height="28" alt="">{{end}}{{end}}
 

@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"jangada/internal/api"
-	"jangada/internal/app"
 	"jangada/internal/server"
 	"jangada/internal/store"
 )
@@ -46,7 +45,7 @@ func (s *Server) cloudForm(c *api.Ctx, page *Page, provider string, form *Form) 
 func cloudFields(c *api.Ctx, page *Page, provider string, selected *store.Row, form *Form) {
 	var extra []any
 	for _, def := range providerFields[provider] {
-		f := Field{Name: def.name, Label: app.Headline(def.name)}
+		f := Field{Name: def.name, Label: headline(def.name)}
 		multi := strings.HasSuffix(def.name, "_ids")
 		if selected != nil {
 			rows, err := server.CloudList(c.R.Context(), c.App, selected, def.collection, "")
@@ -97,7 +96,7 @@ func cloudFields(c *api.Ctx, page *Page, provider string, selected *store.Row, f
 		}
 	}
 	for _, key := range strings.Fields(map[string]string{"hetzner": "enable_ipv4 enable_ipv6 enable_backups", "digitalocean": "enable_ipv6 monitoring", "vultr": "enable_ipv6 disable_public_ipv4", "hostinger": "enable_backups"}[provider] + " instant_validate") {
-		extra = append(extra, Field{Name: key, Label: app.Headline(key), Type: "check", Value: key == "instant_validate" || key == "enable_ipv6" || key == "enable_ipv4"})
+		extra = append(extra, Field{Name: key, Label: headline(key), Type: "check", Value: key == "instant_validate" || key == "enable_ipv6" || key == "enable_ipv4"})
 	}
 	if provider != "hostinger" {
 		extra = append(extra, Field{Name: "cloud_init_script", Label: "Cloud-init script", Type: "code"})

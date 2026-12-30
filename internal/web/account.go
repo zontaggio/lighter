@@ -205,7 +205,7 @@ func providerName(p string) string {
 	if n := providerNames[p]; n != "" {
 		return n
 	}
-	return app.Headline(p)
+	return headline(p)
 }
 
 const wrongLogin = "These credentials do not match our records."
@@ -693,7 +693,7 @@ func (s *Server) emailSection(c *api.Ctx) Section {
 	switch {
 	case account.SSO(s.DB, u):
 		provider := store.String(s.DB.Value("SELECT provider FROM oauth_identities WHERE user_id = ?", u.ID()))
-		label := app.Headline(provider)
+		label := headline(provider)
 		if provider == "oidc" {
 			label = "OIDC"
 		}
@@ -742,7 +742,7 @@ func (s *Server) changePassword(c *api.Ctx) (int, any) {
 
 func (s *Server) needOwnEmail(c *api.Ctx) {
 	if account.SSO(s.DB, c.Actor.User) {
-		c.Fail(400, "Email addresses managed by SSO cannot be changed in Coolify.")
+		c.Fail(400, "Email addresses managed by SSO cannot be changed here.")
 	}
 }
 

@@ -92,7 +92,7 @@ func (s *Server) appearancePage(c *api.Ctx) *Page {
 	code := []string{}
 	for _, k := range palette {
 		code = append(code, values[k])
-		f.Fields = append(f.Fields, Field{Name: k, Label: app.Headline(k), Type: "color", Value: values[k], When: "theme=custom"})
+		f.Fields = append(f.Fields, Field{Name: k, Label: headline(k), Type: "color", Value: values[k], When: "theme=custom"})
 	}
 	f.Fields = append(f.Fields, Field{Name: "preset", Label: "Presets", Type: "select", Options: append([]Option{{Label: "Choose a preset"}}, presets...), When: "theme=custom"}, Field{Name: "share", Label: "Share code", Value: strings.Join(code, ","), When: "theme=custom"})
 	return &Page{Title: "Appearance", Tabs: profileTabs(c), Body: []any{f}}

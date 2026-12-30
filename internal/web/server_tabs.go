@@ -20,8 +20,8 @@ func (s *Server) serverTabs() {
 	s.api.UI("PATCH /server/{uuid}/cloud-token", api.Ready, s.assignCloudToken)
 	s.api.UI("PATCH /server/{uuid}/traffic", api.Ready, s.changeTraffic)
 	for _, name := range []string{"proxy", "sentinel"} {
-		label := app.Headline(name) + " logs"
-		s.tab("server", app.Headline(name), label, name+"/logs", serverAdmin, func(x *place) []any {
+		label := headline(name) + " logs"
+		s.tab("server", headline(name), label, name+"/logs", serverAdmin, func(x *place) []any {
 			if !app.Functional(x.DB, x.Row) {
 				return []any{Alert{"warn", "Validate the server first."}}
 			}
@@ -223,7 +223,7 @@ func (s *Server) managedResources(x *place, d *store.Row) Table {
 			if p == nil {
 				continue
 			}
-			managed.Rows = append(managed.Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}, app.Headline(t), statusBadge(s.status(r))}})
+			managed.Rows = append(managed.Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}, headline(t), statusBadge(s.status(r))}})
 		}
 	}
 	return managed
@@ -274,7 +274,7 @@ func (s *Server) hostTransfer(x *place) []any {
 	out := transferSteps(x)
 	for _, key := range []string{"migration", "transfer"} {
 		if state, ok := meta[key].(map[string]any); ok {
-			out = append(out, Facts{{app.Headline(key), state["status"]}, {"Target", state["target_instance_url"]}, {"Last error", state["error"]}})
+			out = append(out, Facts{{headline(key), state["status"]}, {"Target", state["target_instance_url"]}, {"Last error", state["error"]}})
 		}
 	}
 	if server.Transferred(x.Row) {
@@ -289,7 +289,7 @@ func (s *Server) hostCloud(x *place) []any {
 	var details Facts
 	for _, p := range strings.Fields("hetzner_server digitalocean_droplet hostinger_virtual_machine vultr_instance") {
 		if !x.Row.Blank(p + "_id") {
-			details = append(details, Fact{app.Headline(p), x.Row.Str(p + "_id")}, Fact{"Status", x.Row.Str(p + "_status")})
+			details = append(details, Fact{headline(p), x.Row.Str(p + "_id")}, Fact{"Status", x.Row.Str(p + "_status")})
 		}
 	}
 	field := Field{Name: "cloud_provider_token_uuid", Type: "select", Label: "Cloud token", Required: true}

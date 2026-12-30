@@ -160,7 +160,7 @@ func (s *Server) membersPage(c *api.Ctx) *Page {
 		if store.ToInt(r[0]) == c.Actor.User.ID() {
 			name += " (You)"
 		}
-		cells := []any{name, r[2], app.Headline(role)}
+		cells := []any{name, r[2], headline(role)}
 		if manage {
 			cells = append(cells, second, "")
 		}
@@ -190,7 +190,7 @@ func (s *Server) membersPage(c *api.Ctx) *Page {
 		if account.Expired(i) {
 			state = Badge{"Expired", "warn"}
 		}
-		pending.Rows = append(pending.Rows, Row{Cells: []any{i.Str("email"), app.Headline(i.Str("role")), i.Str("via"), state,
+		pending.Rows = append(pending.Rows, Row{Cells: []any{i.Str("email"), headline(i.Str("role")), i.Str("via"), state,
 			Button{Label: "Revoke", Name: "Revoke the invitation for " + i.Str("email"), Kind: "danger", Action: "DELETE /ui/team/invitations/" + i.Str("uuid"), Done: "Invitation revoked.", Confirm: &Confirm{Title: "Revoke invitation?", Text: "The link stops working."}}}})
 	}
 	allowed := roles[:2]
@@ -217,7 +217,7 @@ func (s *Server) invite(c *api.Ctx) (int, any) {
 	c.Check(nil, valid.Rules{"email": {"required", "email"}, "role": {"required", "in:member,admin,owner"}})
 	role, mine := c.Str("role"), c.Actor.Role(c.Team)
 	if account.Outranks(role, mine) {
-		c.Fail(400, app.Headline(mine)+"s cannot invite "+role+"s.")
+		c.Fail(400, headline(mine)+"s cannot invite "+role+"s.")
 	}
 	via := "link"
 	if c.Str("via") == "email" {
@@ -329,7 +329,7 @@ func (s *Server) auditPage(c *api.Ctx) *Page {
 	}
 	actions := []Option{{Value: "", Label: "All actions"}}
 	for _, r := range s.DB.Rows("SELECT DISTINCT action FROM audit_events WHERE "+where+" ORDER BY action", args...) {
-		actions = append(actions, Option{Value: store.String(r[0]), Label: app.Headline(store.String(r[0]))})
+		actions = append(actions, Option{Value: store.String(r[0]), Label: headline(store.String(r[0]))})
 	}
 	for _, f := range []string{"action", "source"} {
 		if v := q.Get(f); v != "" {
@@ -349,7 +349,7 @@ func (s *Server) auditPage(c *api.Ctx) *Page {
 	for _, r := range rows[:min(len(rows), auditPageSize)] {
 		who := r.Str("actor_name")
 		if who == "" {
-			who = app.Headline(r.Str("actor_type"))
+			who = headline(r.Str("actor_type"))
 		}
 		if v := r.Str("actor_token_name"); v != "" {
 			who += " (token " + v + ")"

@@ -152,7 +152,7 @@ func (s *Server) lifecycle(x *place) []any {
 	if !stopped {
 		first = action("Restart", "restart", nil)
 		stop := action("Stop", "stop", nil)
-		stop.Confirm = &Confirm{Title: "Confirm " + app.Headline(x.Kind) + " Stopping?", Text: "The " + x.Kind + " will not be reachable until you start it again.",
+		stop.Confirm = &Confirm{Title: "Confirm " + headline(x.Kind) + " Stopping?", Text: "The " + x.Kind + " will not be reachable until you start it again.",
 			Points: []string{"All data that is not in a persistent storage will be deleted."}, Button: "Stop"}
 		if x.Kind == "service" {
 			more = append(more, action("Pull latest images and restart", "restart", map[string]any{"latest": true}))

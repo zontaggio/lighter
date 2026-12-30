@@ -53,7 +53,7 @@ func deploymentList(x *place) []any {
 	where, args := "application_id=?", []any{x.Row.ID()}
 	filters := Query{Fields: []any{Field{Name: "search", Label: "Search deployments", Value: q.Get("search")}}}
 	for _, key := range []string{"status", "server_name", "pull_request_id"} {
-		f := Field{Name: key, Label: app.Headline(key), Type: "select", Value: q.Get(key), Options: []Option{{Label: "All"}}}
+		f := Field{Name: key, Label: headline(key), Type: "select", Value: q.Get(key), Options: []Option{{Label: "All"}}}
 		for _, v := range x.DB.Rows("SELECT DISTINCT "+key+" FROM "+deploymentTable+" WHERE application_id=? ORDER BY 1", x.Row.ID()) {
 			if text(v[0]) != "" {
 				f.Options = append(f.Options, Option{Value: text(v[0]), Label: text(v[0])})

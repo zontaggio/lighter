@@ -98,7 +98,7 @@ func sharedTabs(c *api.Ctx) []Link {
 			continue
 		}
 		path := "/shared-variables/" + k
-		links = append(links, Link{app.Headline(k), path, c.R.URL.Path == path})
+		links = append(links, Link{headline(k), path, c.R.URL.Path == path})
 	}
 	return links
 }
@@ -550,7 +550,7 @@ func secretPanel(x *place) Section {
 			}
 			keys := map[string]string{"vault": "mount path", "infisical": "project_id environment secret_path", "doppler": "project config"}
 			for _, key := range strings.Fields(keys[token.Str("provider")]) {
-				f.Fields = append(f.Fields, Field{Name: key, Label: app.Headline(key), Value: settings[key]})
+				f.Fields = append(f.Fields, Field{Name: key, Label: headline(key), Value: settings[key]})
 			}
 			s.Body = append(s.Body, f)
 		}

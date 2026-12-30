@@ -84,7 +84,7 @@ func databaseGeneral(x *place) []any {
 		}
 	}
 	fields := dbFields(r, main)
-	form := Form{Title: app.Headline(k), Fields: fields, Action: "PATCH " + x.API, Locked: !x.can("update")}
+	form := Form{Title: headline(k), Fields: fields, Action: "PATCH " + x.API, Locked: !x.can("update")}
 	parts := []any{form}
 	if !sensitive {
 		return parts

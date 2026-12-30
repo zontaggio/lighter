@@ -273,9 +273,32 @@ func wordsFor(name string) (label, help string) {
 		label, help, _ = strings.Cut(text, " | ")
 		return label, help
 	}
-	label = strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(name, "is_"), "_enabled"), "_", " ")
-	return strings.ToUpper(label[:1]) + label[1:], ""
+	return spelled(strings.TrimSuffix(strings.TrimPrefix(name, "is_"), "_enabled"), false), ""
 }
+
+// proper has the names that are not written like other words.
+var proper = map[string]string{}
+
+func init() {
+	for _, name := range strings.Fields("PostgreSQL MySQL MariaDB MongoDB KeyDB ClickHouse SQLite GitHub GitLab DigitalOcean WorkOS SMTP DNS IP URL ID API SSH SSL S3 CPU OIDC MCP") {
+		proper[strings.ToLower(name)] = name
+	}
+}
+
+// spelled makes a label from a key; title starts each word with a capital.
+func spelled(key string, title bool) string {
+	words := strings.FieldsFunc(key, func(r rune) bool { return r == '_' || r == '-' || r == ' ' })
+	for i, w := range words {
+		if name := proper[strings.ToLower(w)]; name != "" {
+			words[i] = name
+		} else if title || i == 0 {
+			words[i] = strings.ToUpper(w[:1]) + w[1:]
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+func headline(key string) string { return spelled(key, true) }
 
 // moment shows a time, which app.js moves to the zone of the browser.
 func moment(t time.Time) template.HTML {
@@ -320,12 +343,29 @@ func render(part any) (template.HTML, error) {
 		return template.HTML(template.HTMLEscapeString(p)), nil
 	case []any:
 		var all strings.Builder
+		row := false // consecutive buttons and links share a row
 		for _, item := range p {
+			switch item.(type) {
+			case Button, Link, Menu, Badge:
+				if !row {
+					all.WriteString(`<div class="row">`)
+				}
+				row = true
+			case Dialog: // is not visible
+			default:
+				if row {
+					all.WriteString("</div>")
+				}
+				row = false
+			}
 			h, err := render(item)
 			if err != nil {
 				return "", err
 			}
 			all.WriteString(string(h))
+		}
+		if row {
+			all.WriteString("</div>")
 		}
 		return template.HTML(all.String()), nil
 	}

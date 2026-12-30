@@ -71,10 +71,10 @@ func (s *Server) onboardingPage(c *api.Ctx) *Page {
 	}
 	var providers []Option
 	for _, provider := range []string{"hetzner", "digitalocean", "vultr", "hostinger"} {
-		providers = append(providers, Option{Value: provider, Label: app.Headline(provider)})
+		providers = append(providers, Option{Value: provider, Label: headline(provider)})
 		for _, t := range s.visible(c, "cloud_provider_tokens", "team_id=? AND provider=?", c.Team, provider) {
 			if q.Get("token") == t.UUID() {
-				server.Title = app.Headline(provider) + " · " + t.Str("name")
+				server.Title = headline(provider) + " · " + t.Str("name")
 				server.Action += "/" + provider
 				server.Extra = body{"cloud_provider_token_uuid": t.UUID()}
 				server.Submit = "Provision server"
@@ -83,7 +83,7 @@ func (s *Server) onboardingPage(c *api.Ctx) *Page {
 			} else {
 				next := c.R.URL.Query()
 				next.Set("token", t.UUID())
-				page.Body = append(page.Body, Button{Label: app.Headline(provider) + " · " + t.Str("name"), URL: "?" + next.Encode()})
+				page.Body = append(page.Body, Button{Label: headline(provider) + " · " + t.Str("name"), URL: "?" + next.Encode()})
 			}
 		}
 	}

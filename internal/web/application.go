@@ -207,7 +207,7 @@ func sourceApp(x *place) []any {
 	if x.can("update") && x.Row.Null("private_key_id") && x.Actor.DenyCreate("credentials", x.Team, x.Row) == "" {
 		for _, provider := range []string{"github_app", "gitea_app"} {
 			if keys := sourceOptions(x.Ctx, provider); len(keys) > 0 {
-				f.Fields = append(f.Fields, Field{Name: provider + "_uuid", Label: app.Headline(provider), Type: "select", Options: keys})
+				f.Fields = append(f.Fields, Field{Name: provider + "_uuid", Label: headline(provider), Type: "select", Options: keys})
 			}
 		}
 	}

@@ -2,7 +2,6 @@ package web
 
 import (
 	"jangada/internal/api"
-	"jangada/internal/app"
 	"jangada/internal/store"
 )
 
@@ -58,7 +57,7 @@ func (s *Server) integrationPage(c *api.Ctx) *Page {
 	p.Body = []any{cards}
 	menu := Menu{Label: "New integration token"}
 	for _, provider := range []string{"cloudflare", "doppler", "vault", "infisical"} {
-		name := app.Headline(provider)
+		name := headline(provider)
 		menu.Items = append(menu.Items, Button{Label: name, Opens: provider})
 		p.Body = append(p.Body, Dialog{ID: provider, Title: "Connect " + name, Body: []any{integrationForm(c.DB.New("integration_tokens", body{"provider": provider}))}})
 	}
@@ -70,7 +69,7 @@ func integrationForm(t *store.Row) Form {
 	provider := t.Str("provider")
 	f := Form{Action: "POST " + integrationPath, Extra: body{"provider": provider}, Submit: "Validate and save", Then: integrationPath + "/{uuid}"}
 	if t.Stored {
-		f = Form{Title: app.Headline(provider), Action: "PATCH " + integrationPath + "/" + t.UUID(), Submit: "Save", Done: "Integration token saved."}
+		f = Form{Title: headline(provider), Action: "PATCH " + integrationPath + "/" + t.UUID(), Submit: "Save", Done: "Integration token saved."}
 	}
 	meta := t.Map("metadata")
 	secret := "Token"

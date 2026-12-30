@@ -221,9 +221,9 @@ func changePart(c *api.Ctx) (int, any) {
 			info["container_removed"] = err == nil
 			c.DB.Delete(p)
 			c.Audit("ui.service_"+kind+".deleted", info)
-			text := app.Headline(kind) + " deleted."
+			text := headline(kind) + " deleted."
 			if err != nil {
-				text = app.Headline(kind) + " deleted from Coolify. The server does not respond, so its container is removed when the service starts again."
+				text = headline(kind) + " deleted. The server does not respond, so its container is removed when the service starts again."
 			}
 			return 200, body{"toast": text}
 		}

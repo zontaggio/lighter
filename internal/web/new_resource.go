@@ -49,9 +49,16 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 	}
 	kinds := resourceKinds(c, e)
 	if kind == "" {
+		apps, databases := []any{}, []any{}
 		for _, o := range kinds {
-			page.Body = append(page.Body, Button{Label: o.Label, Name: "Configure " + o.Label, Then: "?type=" + o.Value})
+			b := Button{Label: o.Label, Name: "Configure " + o.Label, Then: "?type=" + o.Value}
+			if slices.Contains(databaseNames, o.Label) {
+				databases = append(databases, b)
+			} else {
+				apps = append(apps, b)
+			}
 		}
+		page.Body = append(page.Body, Section{Title: "Applications", Body: apps}, Section{Title: "Databases", Body: databases})
 		categories := map[string]bool{}
 		t := Table{Search: "Search services", Empty: "No services found."}
 		for _, key := range service.Templates() {
@@ -62,7 +69,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 			if v := q.Get("category"); v != "" && item.Category != v {
 				continue
 			}
-			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Label: app.Headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan}})
+			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Label: headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan}})
 		}
 		options := []Option{{Label: "All categories"}}
 		for _, name := range slices.Sorted(maps.Keys(categories)) {
@@ -114,7 +121,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 		f.Action = "POST /services"
 		f.Then = base + "/service/{uuid}"
 		if kind == "service" {
-			f.Title = app.Headline(key)
+			f.Title = headline(key)
 			f.Note += " · " + item.Slogan
 			f.Extra["type"] = key
 		} else {
@@ -123,7 +130,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 	case slices.ContainsFunc(databaseNames, func(n string) bool { return strings.ToLower(n) == kind }):
 		f.Action = "POST /databases/" + kind
 		f.Then = base + "/database/{uuid}"
-		f.Title = app.Headline(kind)
+		f.Title = headline(kind)
 	case kind == "dockerimage":
 		f.Fields = []any{Field{Name: "docker_registry_image_name", Label: "Image name", Required: true, Placeholder: "nginx:alpine"}, Field{Name: "docker_registry_image_tag", Label: "Tag / Digest"}, Field{Name: "ports_exposes", Label: "Ports Exposes", Value: "80"}}
 	case kind == "dockerfile":
@@ -154,7 +161,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 					}
 				}
 			}
-			f.Fields = append(f.Fields, Field{Name: provider + "_uuid", Label: app.Headline(provider), Type: "select", Options: keys, Value: source})
+			f.Fields = append(f.Fields, Field{Name: provider + "_uuid", Label: headline(provider), Type: "select", Options: keys, Value: source})
 			if provider == "gitlab_app" {
 				f.Action = "POST /ui/applications/" + kind
 			}

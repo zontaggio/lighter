@@ -69,7 +69,7 @@ func (a *App) seedLocalhost(d *store.DB) {
 		d.Save(row.With("legacy", true))
 	}
 	if d.Find("servers", 0) == nil {
-		d.Create("servers", map[string]any{"id": 0, "name": "localhost", "description": "This is the server where Coolify is running on. Don't delete this!", "user": user,
+		d.Create("servers", map[string]any{"id": 0, "name": "localhost", "description": "This program runs on this server. Do not delete it.", "user": user,
 			"ip": "host.docker.internal", "team_id": 0, "private_key_id": 0, "proxy": map[string]any{"type": "TRAEFIK", "status": "exited"}})
 	}
 	d.Update(d.One("server_settings", "server_id = 0"), map[string]any{"is_reachable": true, "is_usable": true})
