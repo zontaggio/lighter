@@ -34,7 +34,7 @@ func (s *Server) applicationActionRoutes() {
 	s.on("GET "+base+"/rollback-images", "read", func(c *Ctx) (int, any) {
 		r := c.Application(c.Param("uuid"))
 		c.Authorize("view", r)
-		current, images := rollbackImages(c, r)
+		current, images := RollbackImages(c, r)
 		return 200, map[string]any{"current": current, "images": images}
 	})
 	s.on("POST "+base+"/rollback", "deploy", func(c *Ctx) (int, any) { return applicationAction(c, "rollback") })
@@ -76,7 +76,7 @@ func applicationAction(c *Ctx, action string) (int, any) {
 			panic(app.Invalid("commit", "Invalid rollback commit: contains disallowed characters. Only alphanumeric characters, dots, hyphens, underscores, and slashes are allowed."))
 		}
 		if !c.DB.Exists("application_deployment_queues", `application_id=? AND status='finished' AND pull_request_id=0 AND rollback=0 AND "commit"=?`, r.ID(), commit) {
-			_, images := rollbackImages(c, r)
+			_, images := RollbackImages(c, r)
 			if !slices.ContainsFunc(images, func(m map[string]any) bool { return m["tag"] == commit }) {
 				panic(app.Invalid("commit", "The commit is not a rollback image or a successful deployment of this application."))
 			}
@@ -307,7 +307,7 @@ func stopApplication(a *app.App, j app.Job) error {
 
 var previewTag = regexp.MustCompile(`^pr-\d+(-|$)`)
 
-func rollbackImages(c *Ctx, r *store.Row) (any, []map[string]any) {
+func RollbackImages(c *Ctx, r *store.Row) (any, []map[string]any) {
 	server := app.ServerOf(c.DB, r)
 	ctx := c.R.Context()
 	repositories := map[string]bool{}

@@ -1,0 +1,334 @@
+package web
+
+import (
+	"encoding/base64"
+	"strings"
+
+	"jangada/internal/api"
+	"jangada/internal/app"
+	"jangada/internal/compose"
+	"jangada/internal/deploy"
+	"jangada/internal/doc"
+	"jangada/internal/env"
+	"jangada/internal/server"
+	"jangada/internal/store"
+	"jangada/internal/valid"
+)
+
+func swarmApp(x *place) bool { return x.Row.Str("destination_type") == app.Class("swarm_dockers") }
+func gitApp(x *place) bool {
+	return x.Row.Str("build_pack") != "dockerimage" && x.Row.Blank("dockerfile")
+}
+
+func (s *Server) applicationPages() {
+	const a = "application"
+	s.tab(a, "", "Deployments", "deployment", nil, deploymentList)
+	s.tab(a, "", "", "deployment/{deployment}", nil, deploymentDetail)
+	s.page("/deployment-log/{uuid}/{deployment}", deploymentLog)
+	s.api.UI("POST /applications/{uuid}/deployment/{deployment}/retry", api.Ready, retryBlocked)
+	s.tab(a, config, "General", "", nil, generalApp)
+	s.tab(a, config, "Domains", "domains", nil, appDomains)
+	s.tab(a, config, "Maintenance", "maintenance", nil, maintenanceApp)
+	s.tab(a, config, "Swarm", "swarm", swarmApp, swarmSettings)
+	s.tab(a, config, "Advanced", "advanced", nil, advancedApp)
+	s.tab(a, config, "Git Source", "source", gitApp, sourceApp)
+	s.tab(a, config, "Servers", "servers", nil, serversApp)
+	s.tab(a, config, "Healthcheck", "healthcheck", func(x *place) bool { return x.Row.Str("build_pack") != "dockercompose" }, healthApp)
+	s.tab(a, config, "Rollback", "rollback", nil, rollbackApp)
+	s.tab(a, config, "Preview Deployments", "preview-deployments", func(x *place) bool { return x.Row.Blank("dockerfile") }, previewApp)
+	s.api.UI("PATCH /applications/{uuid}/swarm", api.Ready, saveSwarm)
+	s.api.UI("PATCH /applications/{uuid}/maintenance", api.Ready, saveMaintenance)
+	s.api.UI("POST /applications/{uuid}/compose", api.Ready, saveCompose)
+	s.api.UI("PATCH /applications/{uuid}/compose", api.Ready, saveCompose)
+	s.api.UI("POST /applications/{uuid}/dns", api.Ready, checkAppDNS)
+}
+
+func appSelect(name, label, value, options string) Field {
+	f := Field{Name: name, Label: label, Type: "select", Value: value}
+	for _, v := range strings.Fields(options) {
+		f.Options = append(f.Options, Option{Value: v, Label: v})
+	}
+	return f
+}
+
+func appForm(x *place, title, names string) Form {
+	f := Form{Title: title, Action: "PATCH " + x.API, Done: title + " updated."}
+	write, secret := x.can("update"), x.can("viewSensitive")
+	if write {
+		f.Submit = "Save"
+	}
+	settings := x.DB.One("application_settings", "application_id=?", x.Row.ID())
+	for _, key := range strings.Fields(names) {
+		row := x.Row
+		if !row.Has(key) {
+			row = settings
+		}
+		for _, col := range row.T.Cols {
+			if col.Name != key {
+				continue
+			}
+			if !secret && (col.Hidden || key == "git_repository" || key == "maintenance_page" || key == "git_https_username" || key == "http_basic_auth_username") {
+				break
+			}
+			field := Field{Name: key, Label: app.Headline(strings.TrimPrefix(strings.TrimSuffix(key, "_enabled"), "is_")), Value: row.Get(key), Disabled: !write}
+			switch col.Kind {
+			case store.Bool:
+				field.Type = "check"
+			case store.Int:
+				field.Type = "number"
+			case store.Encrypted:
+				field.Type = "password"
+				field.Value = nil
+			}
+			switch key {
+			case "build_pack":
+				field.Type = "select"
+				field.Options = buildPacks
+			case "is_build_server_enabled":
+				field.Name = "use_build_server"
+				field.Disabled = !write || x.Actor.DenyCreate("build_servers", x.Team, x.Row) != ""
+			case "dockerfile", "custom_labels", "custom_nginx_configuration":
+				field.Type = "code"
+				field.Base64 = true
+			case "docker_compose_raw", "maintenance_page":
+				field.Type = "code"
+			case "docker_registry_image_name":
+				field.Label = "Image name"
+			case "git_repository":
+				field.Label = "Repository"
+			case "git_branch":
+				field.Label = "Branch"
+			case "swarm_placement_constraints":
+				v, _ := base64.StdEncoding.DecodeString(row.Str(key))
+				field.Value = string(v)
+				field.Type = "area"
+			case "health_check_type", "health_check_method", "health_check_scheme", "redirect", "http_basic_auth_hash_algorithm":
+				opts := map[string]string{"health_check_type": "http cmd", "health_check_method": "GET HEAD POST OPTIONS", "health_check_scheme": "http https", "redirect": "both www non-www", "http_basic_auth_hash_algorithm": "bcrypt argon2id"}
+				field.Options = appSelect(key, "", "", opts[key]).Options
+				field.Type = "select"
+			}
+			f.Fields = append(f.Fields, field)
+			break
+		}
+	}
+	return f
+}
+
+func generalApp(x *place) []any {
+	r := x.Row
+	names := "name description"
+	if gitApp(x) {
+		names += " build_pack base_directory watch_paths"
+	}
+	switch r.Str("build_pack") {
+	case "nixpacks", "railpack":
+		names += " install_command build_command start_command is_static is_spa publish_directory static_image custom_nginx_configuration"
+	case "static":
+		names += " is_spa publish_directory static_image custom_nginx_configuration"
+	case "dockerfile":
+		if gitApp(x) {
+			names += " dockerfile_location"
+		} else {
+			names += " dockerfile"
+		}
+		names += " dockerfile_target_build"
+	case "dockercompose":
+		names += " docker_compose_location docker_compose_custom_build_command docker_compose_custom_start_command connect_to_docker_network is_raw_compose_deployment_enabled"
+	}
+	if r.Str("build_pack") != "dockercompose" {
+		names += " docker_registry_image_name docker_registry_image_tag ports_exposes ports_mappings custom_network_aliases custom_docker_run_options custom_labels is_container_label_escape_enabled"
+	}
+	if r.Str("build_pack") != "dockerimage" {
+		names += " is_build_server_enabled"
+	}
+	names += " pre_deployment_command pre_deployment_command_container post_deployment_command post_deployment_command_container"
+	out := []any{appForm(x, "General", names)}
+	if r.Str("build_pack") == "dockercompose" && x.can("viewSensitive") {
+		f := appForm(x, "Docker Compose", "docker_compose_raw")
+		f.Action = "PATCH /ui" + x.API + "/compose"
+		f.Note = "A deployment checks out the Compose file from Git again."
+		out = append(out, f)
+		if x.can("update") {
+			out = append(out, loadCompose(x))
+		}
+	}
+	return out
+}
+
+func loadCompose(x *place) Button {
+	return Button{Label: "Load compose", Action: "POST /ui" + x.API + "/compose", Done: "Compose file loaded."}
+}
+
+func saveCompose(c *api.Ctx) (int, any) {
+	r := c.Application(c.Param("uuid"))
+	c.Authorize("update", r)
+	c.Authorize("viewSensitive", r)
+	if r.Str("build_pack") != "dockercompose" {
+		c.Fail(422, "Select Docker Compose first.")
+	}
+	raw := c.Str("docker_compose_raw")
+	if c.R.Method == "POST" {
+		var err error
+		raw, err = deploy.LoadCompose(c.R.Context(), c.App, r)
+		if err != nil {
+			c.Fail(422, "Could not load Compose from Git. Check the branch and file location.")
+		}
+	}
+	m, err := doc.ParseMap(raw)
+	if len(raw) > 5<<20 || err != nil || m.Map("services").Len() == 0 {
+		c.Fail(422, "Invalid Docker Compose file.")
+	}
+	err = c.DB.Tx(func(d *store.DB) error {
+		env.Authorize(d, r, r.Str("docker_compose_raw"), raw, "docker_compose_raw")
+		d.Update(r, body{"docker_compose_raw": raw})
+		_, err := compose.Parse(d, r, 0)
+		return err
+	})
+	if err != nil {
+		c.Fail(422, err.Error())
+	}
+	return 200, body{}
+}
+
+func advancedApp(x *place) []any {
+	names := "is_auto_deploy_enabled is_auto_cancel_queued_deployments_enabled is_auto_cancel_building_deployments_enabled is_log_drain_enabled is_consistent_container_name_enabled custom_internal_name custom_container_name_prefix is_container_label_readonly_enabled is_preserve_repository_enabled is_env_sorting_enabled max_restart_count stop_grace_period rolling_update_drain_seconds docker_images_to_keep is_gpu_enabled gpu_driver gpu_count gpu_device_ids gpu_options is_image_scan_enabled"
+	if x.Row.Str("build_pack") != "dockerimage" {
+		names += " disable_build_cache inject_build_args_to_dockerfile use_build_secrets include_source_commit_in_build include_network_hosts_in_build"
+	}
+	if x.can("manageEnvironment") {
+		names += " redact_all_env_values_in_logs include_coolify_default_variables"
+	}
+	return []any{appForm(x, "Advanced", names)}
+}
+
+func healthApp(x *place) []any {
+	return []any{appForm(x, "Healthcheck", "health_check_enabled health_check_type health_check_command health_check_method health_check_scheme health_check_host health_check_port health_check_path health_check_return_code health_check_response_text health_check_interval health_check_timeout health_check_retries health_check_start_period")}
+}
+
+func sourceApp(x *place) []any {
+	names := "git_repository git_branch git_commit_sha is_git_submodules_enabled is_git_lfs_enabled is_git_shallow_clone_enabled"
+	if x.Row.Null("source_id") && x.Row.Null("private_key_id") {
+		names += " git_https_username git_https_password"
+	}
+	f := appForm(x, "Git Source", names)
+	if src := app.Morph(x.DB, x.Row, "source"); src != nil {
+		f.Note = src.Str("name")
+	}
+	if x.can("update") && x.Row.Null("private_key_id") && x.Actor.DenyCreate("credentials", x.Team, x.Row) == "" {
+		for _, provider := range []string{"github_app", "gitea_app"} {
+			if keys := sourceOptions(x.Ctx, provider); len(keys) > 0 {
+				f.Fields = append(f.Fields, Field{Name: provider + "_uuid", Label: app.Headline(provider), Type: "select", Options: keys})
+			}
+		}
+	}
+	return []any{f}
+}
+
+func swarmSettings(x *place) []any {
+	f := appForm(x, "Swarm", "swarm_replicas swarm_placement_constraints is_swarm_only_worker_nodes")
+	f.Action = "PATCH /ui" + x.API + "/swarm"
+	return []any{f}
+}
+func saveSwarm(c *api.Ctx) (int, any) {
+	r := c.Application(c.Param("uuid"))
+	c.Authorize("update", r)
+	if r.Str("destination_type") != app.Class("swarm_dockers") {
+		c.Fail(422, "Not a Swarm application.")
+	}
+	c.Check([]string{"swarm_replicas", "swarm_placement_constraints", "is_swarm_only_worker_nodes"}, valid.Rules{"swarm_replicas": {"integer|min:0"}, "swarm_placement_constraints": {"nullable|string"}, "is_swarm_only_worker_nodes": {"boolean"}})
+	v := c.Only("swarm_replicas", "swarm_placement_constraints")
+	if c.Filled("swarm_placement_constraints") {
+		v["swarm_placement_constraints"] = base64.StdEncoding.EncodeToString([]byte(c.Str("swarm_placement_constraints")))
+	}
+	c.DB.Tx(func(d *store.DB) error {
+		d.Update(r, v)
+		if c.Has("is_swarm_only_worker_nodes") {
+			d.Update(d.One("application_settings", "application_id=?", r.ID()), c.Only("is_swarm_only_worker_nodes"))
+		}
+		return nil
+	})
+	return 200, body{}
+}
+
+func maintenanceApp(x *place) []any {
+	f := appForm(x, "Maintenance", "is_maintenance_enabled maintenance_page")
+	f.Action = "PATCH /ui" + x.API + "/maintenance"
+	out := []any{f}
+	if x.can("update") {
+		out = append(out, Button{Label: "Reset to default", Action: f.Action, Body: body{"maintenance_page": nil}})
+	}
+	return out
+}
+func saveMaintenance(c *api.Ctx) (int, any) {
+	r := c.Application(c.Param("uuid"))
+	c.Authorize("update", r)
+	fields := []string{"maintenance_page", "is_maintenance_enabled"}
+	c.Check(fields, valid.Rules{"maintenance_page": {"nullable|string"}, "is_maintenance_enabled": {"boolean"}})
+	if len(c.Str("maintenance_page")) > 1<<20 {
+		c.Fail(422, "The maintenance page must not be larger than 1024 KB.")
+	}
+	c.DB.Update(r, c.Only(fields...))
+	if c.Has("is_maintenance_enabled") || r.Bool("is_maintenance_enabled") {
+		hosts := c.DB.All("servers", "team_id=? AND id IN (SELECT server_id FROM additional_destinations WHERE application_id=?)", c.Team, r.ID())
+		for _, h := range append(hosts, app.ServerOf(c.DB, r)) {
+			if h != nil && app.Functional(c.DB, h) {
+				if err := server.SetupRedirect(c.R.Context(), c.App, h); err != nil {
+					c.Fail(502, "Saved maintenance settings, but could not update the proxy on "+h.Str("name")+".")
+				}
+			}
+		}
+	}
+	return 200, body{}
+}
+
+func serversApp(x *place) []any {
+	t := Table{Head: []string{"Server", "Network", "Status", ""}}
+	attached := map[int64]bool{}
+	primary := app.Morph(x.DB, x.Row, "destination")
+	dests := x.DB.All("standalone_dockers", "id IN (SELECT standalone_docker_id FROM additional_destinations WHERE application_id=?)", x.Row.ID())
+	for _, d := range append([]*store.Row{primary}, dests...) {
+		if d == nil {
+			continue
+		}
+		server := x.DB.Find("servers", d.Int("server_id"))
+		if server == nil {
+			continue
+		}
+		attached[server.ID()] = true
+		var action any = "Primary"
+		if d != primary {
+			action = ""
+			if x.can("update") {
+				action = Button{Label: "Remove", Action: "DELETE " + x.API + "/destinations/" + d.UUID(), Confirm: &Confirm{Title: "Remove destination?"}}
+			}
+		}
+		t.Rows = append(t.Rows, Row{Cells: []any{server.Str("name"), d.Str("network"), serverBadge(x.DB, server), action}})
+	}
+	out := []any{t}
+	if x.can("update") && !swarmApp(x) && x.Row.Str("build_pack") != "dockercompose" {
+		for _, server := range targets(x.Ctx) {
+			if attached[server.ID()] {
+				continue
+			}
+			for _, d := range x.DB.All("standalone_dockers", "server_id=?", server.ID()) {
+				out = append(out, Button{Label: "Add " + server.Str("name") + " / " + d.Str("network"), Action: "POST " + x.API + "/destinations", Body: body{"destination_uuid": d.UUID()}})
+			}
+		}
+	}
+	return out
+}
+
+func rollbackApp(x *place) []any {
+	_, images := api.RollbackImages(x.Ctx, x.Row)
+	t := Table{Head: []string{"Image", "Created", "Source", ""}, Empty: "No rollback images available."}
+	for _, img := range images {
+		var action any
+		if img["is_current"] == true {
+			action = Badge{"Current", "ok"}
+		} else if x.can("deploy") {
+			action = Button{Label: "Rollback", Action: "POST " + x.API + "/rollback", Body: body{"commit": img["tag"]}, Then: x.URL + "/deployment/{deployment_uuid}", Confirm: &Confirm{Title: "Rollback to " + text(img["tag"]) + "?"}}
+		}
+		t.Rows = append(t.Rows, Row{Cells: []any{img["tag"], img["created_at"], img["source"], action}})
+	}
+	return []any{t}
+}

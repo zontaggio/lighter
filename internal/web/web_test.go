@@ -149,6 +149,7 @@ func TestPages(t *testing.T) {
 	x := start(t)
 	root, guest := x.root(), x.browser()
 	paths := []string{"/", "/projects", "/profile", "/profile/appearance", "/user/confirm-password", "/team", "/team/members", "/team/admin", "/team/audit", "/security/api-tokens", "/settings", "/settings/advanced", "/settings/oauth", "/settings/oauth/oidc"}
+	paths = append(paths, strings.Split(x.resources()["application"], "/application/")[0]+"/new")
 	for _, p := range paths {
 		root.sees(p, "<h1>")
 		guest.redirects(p, "/login")

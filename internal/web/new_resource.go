@@ -1,0 +1,220 @@
+package web
+
+import (
+	"cmp"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+
+	"jangada/internal/api"
+	"jangada/internal/app"
+	"jangada/internal/git"
+	"jangada/internal/service"
+	"jangada/internal/store"
+)
+
+var databaseNames = []string{"PostgreSQL", "MySQL", "MariaDB", "MongoDB", "Redis", "KeyDB", "Dragonfly", "ClickHouse", "SQLite"}
+var buildPacks = []Option{{Value: "railpack", Label: "Railpack"}, {Value: "nixpacks", Label: "Nixpacks"}, {Value: "static", Label: "Static"}, {Value: "dockerfile", Label: "Dockerfile"}, {Value: "dockercompose", Label: "Docker Compose"}}
+
+func targets(c *api.Ctx) []*store.Row {
+	return slices.DeleteFunc(c.DB.All("servers", "team_id=? ORDER BY name", c.Team), func(r *store.Row) bool {
+		return !c.Actor.Allow("placeResource", r) || !app.Functional(c.DB, r) || app.SettingsOf(c.DB, r).Str("server_role") == "build"
+	})
+}
+
+func (s *Server) newResource(c *api.Ctx) *Page {
+	p, e := s.environment(c)
+	c.AuthorizeCreate("applications", e)
+	page := &Page{Title: "New Resource", Crumbs: projectCrumbs(p, e)}
+	q := c.R.URL.Query()
+	kind := q.Get("type")
+	credentials := c.Actor.DenyCreate("credentials", c.Team, e) == ""
+	kinds := []Option{{Value: "public", Label: "Public Repository"}, {Value: "dockerfile", Label: "Dockerfile"}, {Value: "dockerimage", Label: "Docker Image"}, {Value: "compose", Label: "Docker Compose Empty"}}
+	if credentials {
+		for _, name := range []string{"GitHub", "GitLab", "Gitea"} {
+			kinds = append(kinds, Option{Value: "private-" + strings.ToLower(name) + "-app", Label: "Private Repository (with " + name + " App)"})
+		}
+		kinds = append(kinds, Option{Value: "private-deploy-key", Label: "Private Repository (with deploy key)"})
+	}
+	for _, name := range databaseNames {
+		kinds = append(kinds, Option{Value: strings.ToLower(name), Label: name})
+	}
+	if kind == "" {
+		for _, o := range kinds {
+			page.Body = append(page.Body, Button{Label: o.Label, Name: "Configure " + o.Label, Then: "?type=" + o.Value})
+		}
+		categories := map[string]bool{}
+		t := Table{Search: "Search services", Empty: "No services found."}
+		for _, key := range service.Templates() {
+			_, item, _ := service.Lookup(key)
+			if item.Category != "" {
+				categories[item.Category] = true
+			}
+			if v := q.Get("category"); v != "" && item.Category != v {
+				continue
+			}
+			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Label: app.Headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan}})
+		}
+		options := []Option{{Label: "All categories"}}
+		for _, name := range slices.Sorted(maps.Keys(categories)) {
+			options = append(options, Option{Value: name, Label: name})
+		}
+		page.Body = append(page.Body, Section{Title: "One-click Services", Body: []any{Query{Fields: []any{Field{Name: "category", Label: "Category", Type: "select", Options: options, Value: q.Get("category")}}}, t}})
+		return page
+	}
+	key, item, ok := service.Lookup(q.Get("template"))
+	if kind == "service" && !ok || kind != "service" && !slices.ContainsFunc(kinds, func(o Option) bool { return o.Value == kind }) {
+		c.Fail(404, "Unknown resource type.")
+	}
+	choose := func(title, field string, rows []*store.Row) *store.Row {
+		if len(rows) == 1 {
+			return rows[0]
+		}
+		page.Heading = title
+		if len(rows) == 0 {
+			page.Body = []any{Alert{"warn", "No usable " + field + " found."}}
+		}
+		for _, r := range rows {
+			if q.Get(field) == r.UUID() {
+				page.Body = nil
+				page.Heading = ""
+				return r
+			}
+			next := c.R.URL.Query()
+			next.Set(field, r.UUID())
+			page.Body = append(page.Body, Button{Label: r.Str("name"), Then: "?" + next.Encode()})
+		}
+		return nil
+	}
+	server := choose("Select a server", "server", targets(c))
+	if server == nil {
+		return page
+	}
+	table := "standalone_dockers"
+	if app.SettingsOf(c.DB, server).Bool("is_swarm_manager") {
+		table = "swarm_dockers"
+	}
+	dest := choose("Select a destination", "destination", c.DB.All(table, "server_id=? ORDER BY name", server.ID()))
+	if dest == nil {
+		return page
+	}
+	base := environmentURL(p, e)
+	f := Form{Action: "POST /applications/" + kind, Submit: "Create", Then: base + "/application/{uuid}", Extra: body{"project_uuid": p.UUID(), "environment_uuid": e.UUID(), "server_uuid": server.UUID(), "destination_uuid": dest.UUID()}, Note: server.Str("name") + " / " + dest.Str("name")}
+	switch {
+	case kind == "service" || kind == "compose":
+		f.Action = "POST /services"
+		f.Then = base + "/service/{uuid}"
+		if kind == "service" {
+			f.Title = app.Headline(key)
+			f.Note += " · " + item.Slogan
+			f.Extra["type"] = key
+		} else {
+			f.Fields = []any{Field{Name: "docker_compose_raw", Type: "code", Label: "Docker Compose", Required: true, Base64: true}}
+		}
+	case slices.ContainsFunc(databaseNames, func(n string) bool { return strings.ToLower(n) == kind }):
+		f.Action = "POST /databases/" + kind
+		f.Then = base + "/database/{uuid}"
+		f.Title = app.Headline(kind)
+	case kind == "dockerimage":
+		f.Fields = []any{Field{Name: "docker_registry_image_name", Label: "Image name", Required: true, Placeholder: "nginx:alpine"}, Field{Name: "docker_registry_image_tag", Label: "Tag / Digest"}, Field{Name: "ports_exposes", Label: "Ports Exposes", Value: "80"}}
+	case kind == "dockerfile":
+		f.Fields = []any{Field{Name: "dockerfile", Label: "Dockerfile", Type: "code", Required: true, Base64: true}}
+	default:
+		repo, branch := Field{Name: "git_repository", Label: "Repository", Required: true}, Field{Name: "git_branch", Label: "Branch", Value: "main", Required: true}
+		if kind != "public" {
+			provider := strings.ReplaceAll(strings.TrimPrefix(kind, "private-"), "-", "_")
+			if provider == "deploy_key" {
+				provider = "private_key"
+			}
+			keys := sourceOptions(c, provider)
+			if len(keys) == 0 {
+				page.Body = []any{Text("No credentials available."), Button{Label: "Sources", URL: "/sources"}}
+				return page
+			}
+			source := keys[0].Value
+			if provider != "private_key" {
+				for _, key := range keys {
+					next := c.R.URL.Query()
+					next.Set("source", key.Value)
+					next.Del("repository")
+					next.Del("page")
+					page.Body = append(page.Body, Button{Label: "Browse " + key.Label, URL: "?" + next.Encode()})
+					if q.Get("source") == key.Value {
+						source = key.Value
+						page.Body = append(page.Body, repositoryList(c, provider, source, &repo, &branch)...)
+					}
+				}
+			}
+			f.Fields = append(f.Fields, Field{Name: provider + "_uuid", Label: app.Headline(provider), Type: "select", Options: keys, Value: source})
+			if provider == "gitlab_app" {
+				f.Action = "POST /ui/applications/" + kind
+			}
+		}
+		f.Fields = append(f.Fields, repo, branch, Field{Name: "build_pack", Label: "Build Pack", Type: "select", Options: buildPacks, Value: "railpack"}, Field{Name: "base_directory", Label: "Base Directory", Value: "/"}, Field{Name: "ports_exposes", Label: "Port", Value: "3000"})
+		if kind == "public" {
+			f.Fields = append(f.Fields, Fold{Label: "HTTPS credentials", Fields: []any{Field{Name: "git_https_username", Label: "Username"}, Field{Name: "git_https_password", Label: "Password", Type: "password"}}})
+		}
+	}
+	if strings.HasPrefix(f.Action, "POST /applications/") || strings.HasPrefix(f.Action, "POST /ui/applications/") {
+		f.Fields = append(f.Fields, Field{Name: "name", Label: "Name"}, Field{Name: "description", Label: "Description"})
+	}
+	page.Body = append(page.Body, f)
+	return page
+}
+
+func sourceOptions(c *api.Ctx, provider string) []Option {
+	where := "team_id=?"
+	if provider != "private_key" {
+		where = "(team_id=? OR is_system_wide=1) AND is_public=0"
+	}
+	var out []Option
+	for _, r := range c.DB.All(provider+"s", where+" ORDER BY name", c.Team) {
+		if provider == "private_key" && !c.Actor.Allow("useAsDeployKey", r) {
+			continue
+		}
+		out = append(out, Option{Value: r.UUID(), Label: r.Str("name")})
+	}
+	return out
+}
+
+// Only offer branches of a repository returned by this credential.
+func repositoryList(c *api.Ctx, provider, uuid string, repo, branch *Field) []any {
+	c.AuthorizeCreate("credentials", nil)
+	src := c.DB.One(provider+"s", "uuid=? AND (team_id=? OR is_system_wide=1)", uuid, c.Team)
+	if src == nil {
+		c.Fail(404, "Source not found.")
+	}
+	q := c.R.URL.Query()
+	page := within(q.Get("page"), 1, 1000, 1)
+	rows, _, more, err := git.Repositories(c.R.Context(), c.App, src, page)
+	if err != nil {
+		return []any{Alert{"warn", "Unable to load repositories. Enter the repository path below."}}
+	}
+	t := Table{Search: "Search repositories", Empty: "No repositories found."}
+	for _, row := range rows {
+		m, _ := row.(body)
+		name := cmp.Or(text(m["full_name"]), text(m["path_with_namespace"]))
+		if name == "" {
+			continue
+		}
+		if name == q.Get("repository") {
+			repo.Value = name
+			branch.Value = cmp.Or(text(m["default_branch"]), "main")
+			branches, err := git.Branches(c.R.Context(), c.App, src, name, 1)
+			if err == nil && len(branches) > 0 {
+				branch.Type = "select"
+				for _, raw := range branches {
+					entry, _ := raw.(body)
+					v := text(entry["name"])
+					branch.Options = append(branch.Options, Option{Value: v, Label: v})
+				}
+			}
+			return []any{Text(name)}
+		}
+		next := c.R.URL.Query()
+		next.Set("repository", name)
+		t.Rows = append(t.Rows, Row{Cells: []any{Link{Label: name, URL: "?" + next.Encode()}}})
+	}
+	return []any{t, pager(c, page, more)}
+}

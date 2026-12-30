@@ -22,6 +22,7 @@ import (
 
 func (s *Server) applicationRoutes() {
 	s.applicationActionRoutes()
+	s.UI("POST /applications/private-gitlab-app", Ready, func(c *Ctx) (int, any) { return saveApplication(c, "private-gitlab-app") })
 	s.webhookJobs()
 	s.on("GET /applications", "read", listApplications)
 	for _, kind := range strings.Fields("public private-github-app private-gitea-app private-deploy-key dockerfile dockerimage") {
@@ -147,6 +148,17 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 	c.NeedJSON()
 	var r, server *store.Row
 	rules := applicationRules()
+	if c.Session != nil {
+		if c.Has("preview_url_template") {
+			c.In["preview_url_template"] = strings.ReplaceAll(c.Str("preview_url_template"), " ", "")
+			rules["preview_url_template"] = []any{"required|string"}
+		}
+		rules["health_check_host"] = []any{"string", valid.HealthCheckHost}
+		rules["health_check_response_text"] = []any{"nullable|string|max:255", regexp.MustCompile(`^[^\x00-\x1f\x7f]*$`)}
+		for _, k := range []string{"health_check_interval", "health_check_timeout", "health_check_retries"} {
+			rules[k] = []any{"integer|min:1"}
+		}
+	}
 	for _, provider := range strings.Fields("github gitlab gitea bitbucket") {
 		field := "manual_webhook_secret_" + provider
 		rules[field] = []any{"nullable|string", func(v any) []string {
@@ -160,7 +172,11 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		}}
 	}
 	if create {
-		checkApplication(c, slices.Concat(applicationFields, applicationCreateFields), valid.Rules{"project_uuid": {"required|string"}, "server_uuid": {"required|string"}, "name": valid.OptionalName, "description": valid.Description, "environment_name": {"nullable|string"}, "environment_uuid": {"nullable|string"}, "destination_uuid": {"string"}, "autogenerate_domain": {"boolean"}, "tags": {"nullable|array"}, "tags.*": {"string|min:2"}}, true)
+		allowed := slices.Concat(applicationFields, applicationCreateFields)
+		if kind == "private-gitlab-app" {
+			allowed = append(allowed, "gitlab_app_uuid")
+		}
+		checkApplication(c, allowed, valid.Rules{"project_uuid": {"required|string"}, "server_uuid": {"required|string"}, "name": valid.OptionalName, "description": valid.Description, "environment_name": {"nullable|string"}, "environment_uuid": {"nullable|string"}, "destination_uuid": {"string"}, "autogenerate_domain": {"boolean"}, "tags": {"nullable|array"}, "tags.*": {"string|min:2"}}, true)
 		if kind != "public" && (c.Has("git_https_username") || c.Has("git_https_password")) {
 			panic(app.Invalid("git_https_password", "HTTPS credentials can only be used with a public or custom Git host repository (POST /applications/public)."))
 		}
@@ -181,7 +197,7 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 			for _, k := range []string{"git_branch", "build_pack"} {
 				rules[k] = append([]any{"required"}, rules[k]...)
 			}
-			if field := map[string]string{"private-github-app": "github_app_uuid", "private-gitea-app": "gitea_app_uuid", "private-deploy-key": "private_key_uuid"}[kind]; field != "" {
+			if field := map[string]string{"private-github-app": "github_app_uuid", "private-gitea-app": "gitea_app_uuid", "private-gitlab-app": "gitlab_app_uuid", "private-deploy-key": "private_key_uuid"}[kind]; field != "" {
 				rules[field] = []any{"required|string"}
 			}
 		}
@@ -238,6 +254,9 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		}
 		switch {
 		case k == "domains":
+			if c.Session != nil {
+				r.Set("domain_port_overrides", nil)
+			}
 			r.Set("fqdn", valid.NormalizeDomains(c.Str(k)))
 		case k == "docker_compose_domains":
 			var services *doc.Map
@@ -338,20 +357,7 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		panic(app.Invalid("is_raw_compose_deployment_enabled", "Raw compose deployment can only be enabled for Docker Compose applications."))
 	}
 	if create && r.Blank("fqdn") && c.Bool("autogenerate_domain", true) && r.Str("build_pack") != "dockercompose" {
-		wildcard := app.SettingsOf(c.DB, server).Str("wildcard_domain")
-		if wildcard == "" {
-			ip := server.Str("ip")
-			if ip == "host.docker.internal" {
-				ip = c.Settings().Str("public_ipv4")
-				if ip == "" {
-					ip = "127.0.0.1"
-				}
-			}
-			wildcard = "http://" + strings.ReplaceAll(ip, ":", "-") + ".sslip.io"
-		}
-		u := valid.SplitURL(wildcard)
-		u.Host = r.UUID() + "." + u.Host
-		r.Set("fqdn", u.String())
+		r.Set("fqdn", GeneratedDomain(c, server, r.UUID()))
 	}
 	if create && r.Null("custom_labels") {
 		r.Set("custom_labels", "")
@@ -432,8 +438,11 @@ func applicationSource(c *Ctx, r *store.Row, kind string) {
 		c.AuthorizeCreate("credentials", r)
 		c.Authorize("useAsDeployKey", k)
 		r.Set("private_key_id", k.ID())
-	case kind == "private-github-app" || kind == "private-gitea-app" || kind == "" && (c.Filled("github_app_uuid") || c.Filled("gitea_app_uuid")):
+	case kind == "private-gitlab-app" || kind == "private-github-app" || kind == "private-gitea-app" || kind == "" && (c.Filled("github_app_uuid") || c.Filled("gitea_app_uuid")):
 		table, field, missing := "github_apps", "github_app_uuid", "Github App not found."
+		if kind == "private-gitlab-app" {
+			table, field, missing = "gitlab_apps", "gitlab_app_uuid", "GitLab App not found."
+		}
 		if kind == "private-gitea-app" || kind == "" && c.Filled("gitea_app_uuid") {
 			table, field, missing = "gitea_apps", "gitea_app_uuid", "Gitea App not found."
 		}
@@ -512,7 +521,7 @@ func verifySourceRepository(c *Ctx, r, s *store.Row) {
 	if res.Status == 429 || err != nil && strings.Contains(err.Error(), "rate limit exceeded") {
 		c.Fail(429, err.Error())
 	}
-	if res.Status == 403 || res.Status == 404 || table == "gitea_apps" && err == nil && !git.Allows(s, store.String(res.Get("owner.login"))) {
+	if res.Status == 403 || res.Status == 404 || table == "gitlab_apps" && err == nil && !git.Allows(s, store.String(res.Get("namespace.full_path"))) || table == "gitea_apps" && err == nil && !git.Allows(s, store.String(res.Get("owner.login"))) {
 		c.Fail(404, "Repository not found or not accessible by the "+sourceNames[table]+" App.")
 	}
 	if err != nil {
@@ -536,4 +545,21 @@ func deleteApplication(c *Ctx) (int, any) {
 	c.Jobs.Push("delete_resource", args)
 	c.Audit("api.application.deleted", map[string]any{"team_id": c.Team, "application_uuid": r.UUID(), "application_name": r.Str("name")})
 	return 200, msg("Application deletion request queued.")
+}
+
+func GeneratedDomain(c *Ctx, server *store.Row, prefix string) string {
+	wildcard := app.SettingsOf(c.DB, server).Str("wildcard_domain")
+	if wildcard == "" {
+		ip := server.Str("ip")
+		if ip == "host.docker.internal" {
+			ip = c.Settings().Str("public_ipv4")
+			if ip == "" {
+				ip = "127.0.0.1"
+			}
+		}
+		wildcard = "http://" + strings.ReplaceAll(ip, ":", "-") + ".sslip.io"
+	}
+	u := valid.SplitURL(wildcard)
+	u.Host = prefix + "." + u.Host
+	return u.String()
 }

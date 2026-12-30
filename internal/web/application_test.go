@@ -1,0 +1,270 @@
+package web
+
+import (
+	"encoding/base64"
+	"net/http"
+	"strings"
+	"testing"
+
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/remote"
+	"jangada/internal/sshkey"
+	"jangada/internal/store"
+)
+
+func TestNewResource(t *testing.T) {
+	x := start(t)
+	x.app.Remote = &apptest.Remote{}
+	b := x.root()
+	path := strings.Split(x.resources()["application"], "/application/")[0] + "/new"
+	db := x.app.DB
+	db.Exec("UPDATE server_settings SET is_usable=1,is_reachable=1")
+	db.Exec("UPDATE servers SET ip='10.1.1.1'")
+	b.sees(path, "Configure Docker Image", "Search services", "Configure PostgreSQL", "Configure SQLite")
+	for kind, label := range map[string]string{"dockerimage": "Image name", "dockerfile": "Dockerfile", "public": "Repository", "compose": "Docker Compose", "service&template=wordpress-with-mysql": "Wordpress", "private-gitlab-app": "No credentials"} {
+		b.sees(path+"?type="+kind, label)
+	}
+	for _, name := range databaseNames {
+		b.sees(path+"?type="+strings.ToLower(name), "/api/v1/databases/"+strings.ToLower(name))
+	}
+	srv := db.Create("servers", body{"team_id": 0, "name": "second", "ip": "10.1.1.2", "private_key_id": 0})
+	db.Update(app.SettingsOf(db, srv), body{"is_reachable": true, "is_usable": true})
+	b.sees(path+"?type=dockerimage", "Select a server", ">second</button>")
+}
+
+func TestApplicationConfiguration(t *testing.T) {
+	x := start(t)
+	x.app.Remote = &apptest.Remote{}
+	b := x.root()
+	path := x.resources()["application"]
+	db := x.app.DB
+	r := db.One("applications", "1")
+	apiPath := "/v1/applications/" + r.UUID()
+	ui := "/ui/applications/" + r.UUID()
+	for _, tc := range []struct{ pack, field string }{{"nixpacks", "Install Command"}, {"railpack", "Build Command"}, {"static", "Publish Directory"}, {"dockerfile", "Dockerfile Location"}, {"dockercompose", "Load compose"}} {
+		b.must("PATCH", apiPath, body{"build_pack": tc.pack})
+		b.sees(path, tc.field)
+	}
+	b.refused(422, "Invalid Docker Compose", "PATCH", ui+"/compose", body{"docker_compose_raw": "foo: bar"})
+	b.must("PATCH", ui+"/compose", body{"docker_compose_raw": "services:\n  api.test:\n    image: nginx\n  db:\n    image: postgres"})
+	b.sees(path+"/domains", "api.test redirect")
+	b.must("PATCH", apiPath, body{"docker_compose_domains": []any{body{"name": "api.test", "domain": "https://app.example.org", "redirect": "www"}}})
+	b.sees(path+"/domains", "https://app.example.org")
+	b.must("PATCH", apiPath, body{"build_pack": "railpack"})
+	b.must("PATCH", apiPath, body{"domains": "https://sea.example.org:6789/path"})
+	b.sees(path+"/domains", "https://sea.example.org:6789/path,", "Generate Domain")
+	b.must("PATCH", apiPath, body{"domains": "https://sea.example.org/path"})
+	if len(db.Find("applications", r.ID()).Map("domain_port_overrides")) != 0 {
+		t.Fatal("port override remained")
+	}
+	b.must("POST", ui+"/dns", nil)
+	b.must("PATCH", ui+"/maintenance", body{"maintenance_page": "custom503"})
+	b.sees(path+"/maintenance", "custom503")
+	b.refused(422, "1024 KB", "PATCH", ui+"/maintenance", body{"maintenance_page": strings.Repeat("x", 1048577)})
+	b.refused(422, "Swarm", "PATCH", ui+"/swarm", body{"swarm_replicas": 3})
+	b.sees(path+"/preview-deployments", "Reset to default")
+	b.must("PATCH", apiPath, body{"preview_url_template": " pr-{{pr_id}}. {{domain}}"})
+	b.sees(path+"/preview-deployments", "pr-{{pr_id}}.{{domain}}")
+	b.must("POST", apiPath+"/previews", body{"pull_request_id": 17, "git_type": "github", "instant_deploy": false})
+	b.must("PATCH", apiPath+"/previews/17", body{"domains": "https://pr.example.org:8000"})
+	b.sees(path+"/preview-deployments", "Preview #17", "https://pr.example.org:8000,")
+	b.must("DELETE", apiPath+"/previews/17", nil)
+	db.Exec("UPDATE applications SET restart_limit_reached=1,status='exited'")
+	b.sees(path, "Retry deployment", "Restart limit reached")
+}
+
+func TestApplicationReaders(t *testing.T) {
+	x := start(t)
+	x.app.Remote = &apptest.Remote{}
+	root := x.root()
+	path := x.resources()["application"]
+	db := x.app.DB
+	r := db.One("applications", "1")
+	db.Update(r, body{"build_pack": "railpack", "git_repository": "https://a:secret-value@example.org/repo", "git_https_password": "secret-value", "custom_labels": "secret-value", "build_command": "secret-value", "maintenance_page": "secret-value", "health_check_command": "secret-value"})
+	u := x.user("viewer@example.org")
+	db.Exec("INSERT INTO team_user(team_id,user_id,role,access) VALUES(0,?,'member',?)", u.ID(), `[{"scope":"team","levels":["read"]}]`)
+	reader := x.login(u.Str("email"), rootPassword)
+	reader.must("POST", "/ui/team/switch", body{"team": 0})
+	ui := "/ui/applications/" + r.UUID()
+	for _, suffix := range []string{"", "/source", "/domains", "/healthcheck", "/advanced", "/maintenance", "/preview-deployments", "/deployment"} {
+		if status, page := reader.open(path + suffix); status != 200 || strings.Contains(page, "secret-value") || strings.Contains(page, "/start\"") {
+			t.Errorf("reader on %s: %d or private data", suffix, status)
+		}
+	}
+	for _, action := range []string{"maintenance", "swarm", "compose"} {
+		reader.refused(403, "", "PATCH", ui+"/"+action, body{})
+	}
+	reader.refused(403, "", "POST", ui+"/dns", nil)
+	job := root.must("POST", "/v1/applications/"+r.UUID()+"/start", body{})
+	id := text(job["deployment_uuid"])
+	q := db.One(deploymentTable, "deployment_uuid=?", id)
+	reader.refused(403, "", "POST", "/v1/deployments/"+id+"/cancel", nil)
+	db.Update(q, body{"status": "finished", "logs": `[{"output":"ordinary line"},{"output":"secret-value","hidden":true}]`, "configuration_diff": body{"changes": []any{body{"label": "secret-value"}}}, "scan_gate_result": body{"blocked": true}})
+	stream := "/deployment-log/" + r.UUID() + "/" + id
+	if status, page := reader.open(stream); status != 403 || strings.Contains(page, "secret-value") {
+		t.Fatal(status)
+	}
+	if status, page := reader.open(path + "/deployment/" + id); status != 200 || strings.Contains(page, "secret-value") {
+		t.Fatal(status)
+	}
+	root.sees(path+"/deployment/"+id, "Configuration changes", "Blocked", "Show hidden lines")
+	root.sees(path+"/deployment?status=finished", id)
+	if status, page := root.open(stream); status != 200 || !strings.Contains(page, "ordinary line") || strings.Contains(page, "secret-value") {
+		t.Fatal(status, page)
+	}
+	root.sees(stream+"?debug=true", "secret-value", "event: complete")
+	retry := ui + "/deployment/" + id + "/retry"
+	reader.refused(403, "", "POST", retry, nil)
+	db.Update(q, body{"status": "failed", "scan_gate_result": body{"blocked": true, "headline_plain": "blocked image"}})
+	root.sees(path+"/deployment/"+id, "Deploy anyway", "blocked image")
+	out := root.must("POST", retry, nil)
+	root.sees(path+"/deployment/"+text(out["deployment_uuid"]), "Bypassed")
+	root.refused(409, "newer deployment", "POST", retry, nil)
+}
+
+func TestCreateFromNewResource(t *testing.T) {
+	x := start(t)
+	x.app.Remote = &apptest.Remote{}
+	b := x.root()
+	d := x.app.DB
+	base := strings.Split(x.resources()["application"], "/application/")[0]
+	d.Exec("UPDATE server_settings SET is_usable=1,is_reachable=1")
+	d.Exec("UPDATE servers SET ip='10.1.1.1'")
+	b.sees(base, "New resource")
+	b.sees(base+"/new", "Configure Docker Image")
+	enc := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	key, _, err := sshkey.Generate(2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := d.Create("private_keys", body{"name": "deploy", "team_id": 0, "private_key": key})
+	hub := d.Create("github_apps", body{"name": "hub", "team_id": 0, "html_url": "https://github.com", "api_url": "https://api.github.com", "app_id": 5, "installation_id": 123, "private_key_id": private.ID(), "webhook_secret": "fixture"})
+	tea := d.Create("gitea_apps", body{"name": "tea", "team_id": 0, "organization": "org", "html_url": "https://tea.example.org", "api_url": "https://tea.example.org", "access_token": "token", "refresh_token": "refresh", "expires_at": store.Now().Unix() + 3600})
+	lab := d.Create("gitlab_apps", body{"name": "lab", "team_id": 0, "group_name": "org", "html_url": "https://git.example.org", "api_url": "https://git.example.org/api/v4", "access_token": "token", "refresh_token": "refresh", "expires_at": store.Now().Unix() + 3600})
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case "/app/installations/123/access_tokens":
+			return 201, `{"token":"fixture"}`
+		case "/repos/org/demo", "/api/v1/repos/org/demo":
+			return 200, `{"id":108,"owner":{"login":"org"}}`
+		}
+		if r.URL.Path == "/api/v4/projects" {
+			return 200, `[{"path_with_namespace":"org/demo","namespace":{"full_path":"org"}}]`
+		}
+		if strings.HasSuffix(r.URL.Path, "/repository/branches") {
+			return 200, `[{"name":"staging"}]`
+		}
+		if r.URL.Path == "/api/v4/projects/org/demo" {
+			return 200, `{"id":105,"namespace":{"full_path":"org"}}`
+		}
+		return 404, ""
+	})
+	browse := base + "/new?type=private-gitlab-app&source=" + lab.UUID()
+	b.sees(browse, "org/demo")
+	b.sees(browse+"&repository=org/demo", "staging")
+	for _, tc := range []struct {
+		kind, endpoint string
+		input          body
+	}{
+		{"public", "/v1/applications/public", body{"git_repository": "https://github.com/org/demo", "git_branch": "main", "build_pack": "railpack", "ports_exposes": "3000"}},
+		{"private-github-app", "/v1/applications/private-github-app", body{"github_app_uuid": hub.UUID(), "git_repository": "org/demo", "git_branch": "main", "build_pack": "railpack", "ports_exposes": "3000"}},
+		{"private-gitea-app", "/v1/applications/private-gitea-app", body{"gitea_app_uuid": tea.UUID(), "git_repository": "org/demo", "git_branch": "main", "build_pack": "railpack", "ports_exposes": "3000"}},
+		{"private-deploy-key", "/v1/applications/private-deploy-key", body{"private_key_uuid": private.UUID(), "git_repository": "git@example.org:org/demo", "git_branch": "main", "build_pack": "railpack", "ports_exposes": "3000"}},
+		{"private-gitlab-app", "/ui/applications/private-gitlab-app", body{"gitlab_app_uuid": lab.UUID(), "git_repository": "org/demo", "git_branch": "main", "build_pack": "dockerfile", "ports_exposes": "3000"}},
+		{"dockerimage", "/v1/applications/dockerimage", body{"docker_registry_image_name": "nginx:alpine", "ports_exposes": "80"}},
+		{"dockerfile", "/v1/applications/dockerfile", body{"dockerfile": enc("FROM nginx\nEXPOSE 9876")}},
+		{"compose", "/v1/services", body{"docker_compose_raw": enc("services:\n  web:\n    image: nginx")}},
+		{"service&template=wordpress-with-mysql", "/v1/services", body{"type": "wordpress-with-mysql"}},
+	} {
+		b.sees(base+"/new?type="+tc.kind, "/api"+tc.endpoint)
+		tc.input["project_uuid"] = d.One("projects", "name='sea'").UUID()
+		tc.input["environment_uuid"] = d.One("environments", "1").UUID()
+		tc.input["server_uuid"] = d.Find("servers", 0).UUID()
+		out := b.must("POST", tc.endpoint, tc.input)
+		if strings.Contains(tc.endpoint, "applications") {
+			r := d.ByUUID("applications", out["uuid"].(string))
+			b.sees(base+"/application/"+r.UUID(), "General")
+			if tc.kind == "dockerfile" && r.Str("ports_exposes") != "9876" {
+				t.Fatal("EXPOSE was ignored")
+			}
+			if tc.kind == "private-gitlab-app" && r.Int("repository_project_id") != 105 {
+				t.Fatal("GitLab project not saved")
+			}
+		}
+	}
+	for _, name := range databaseNames {
+		kind := strings.ToLower(name)
+		b.sees(base+"/new?type="+kind, "/api/v1/databases/"+kind)
+		b.must("POST", "/v1/databases/"+kind, body{"project_uuid": d.One("projects", "name='sea'").UUID(), "environment_uuid": d.One("environments", "1").UUID(), "server_uuid": d.Find("servers", 0).UUID()})
+	}
+}
+
+func TestApplicationControls(t *testing.T) {
+	x := start(t)
+	x.app.Remote = &apptest.Remote{}
+	b := x.root()
+	d := x.app.DB
+	path := x.resources()["application"]
+	r := d.One("applications", "1")
+	endpoint := "/v1/applications/" + r.UUID()
+	b.must("PATCH", endpoint, body{"build_pack": "railpack"})
+	for _, tc := range []struct {
+		tab, key string
+		value    any
+	}{{"source", "git_branch", "staging"}, {"advanced", "max_restart_count", 12}, {"healthcheck", "health_check_path", "/ready"}} {
+		b.sees(path+"/"+tc.tab, tc.key)
+		b.must("PATCH", endpoint, body{tc.key: tc.value})
+		if d.Find("applications", r.ID()).Str(tc.key) != text(tc.value) {
+			t.Fatal(tc.key)
+		}
+	}
+	for key, value := range (body{"health_check_host": "host;bad", "health_check_response_text": "one\ntwo", "health_check_timeout": 0, "health_check_interval": 0, "health_check_retries": 0}) {
+		b.refused(422, key, "PATCH", endpoint, body{key: value})
+	}
+	job := b.must("POST", endpoint+"/start", body{})
+	id := text(job["deployment_uuid"])
+	b.sees(path+"/deployment/"+id, "Cancel")
+	b.must("POST", "/v1/deployments/"+id+"/cancel", nil)
+	b.sees(path+"/deployment?status=cancelled-by-user", id)
+	d.Exec("UPDATE server_settings SET is_swarm_manager=1")
+	dest := d.Create("swarm_dockers", body{"name": "cluster", "network": "cluster", "server_id": 0})
+	d.Update(r, body{"destination_type": app.Class("swarm_dockers"), "destination_id": dest.ID()})
+	b.sees(path+"/swarm", "Swarm Replicas", "Update Service")
+	b.must("PATCH", "/ui/applications/"+r.UUID()+"/swarm", body{"swarm_replicas": 3, "swarm_placement_constraints": "node.role == worker", "is_swarm_only_worker_nodes": true})
+	b.sees(path+"/swarm", "node.role == worker")
+}
+
+func TestApplicationDestinationsAndRollback(t *testing.T) {
+	x := start(t)
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "docker images") {
+			return remote.Result{Stdout: "nginx#alpine#today\nnginx#release#yesterday\nnginx#pr-55#today"}
+		}
+		return remote.Result{}
+	}}
+	b := x.root()
+	d := x.app.DB
+	path := x.resources()["application"]
+	r := d.One("applications", "1")
+	endpoint := "/v1/applications/" + r.UUID()
+	h := d.Create("servers", body{"team_id": 0, "name": "second", "ip": "10.0.0.2", "private_key_id": 0})
+	d.Exec("UPDATE servers SET ip='10.0.0.1' WHERE id=0")
+	d.Exec("UPDATE server_settings SET is_usable=1,is_reachable=1")
+	dest := d.One("standalone_dockers", "server_id=?", h.ID())
+	if dest == nil {
+		dest = d.Create("standalone_dockers", body{"server_id": h.ID(), "network": "test", "name": "test"})
+	}
+	b.sees(path+"/servers", "Add second")
+	b.must("POST", endpoint+"/destinations", body{"destination_uuid": dest.UUID()})
+	b.sees(path+"/servers", "Remove")
+	b.must("DELETE", endpoint+"/destinations/"+dest.UUID(), nil)
+	b.sees(path+"/rollback", "release", "yesterday")
+	b.refused(422, "not a rollback image", "POST", endpoint+"/rollback", body{"commit": "pr-55"})
+	out := b.must("POST", endpoint+"/rollback", body{"commit": "release"})
+	b.sees(path+"/deployment/"+text(out["deployment_uuid"]), "release")
+	b.must("PATCH", "/ui/applications/"+r.UUID()+"/maintenance", body{"is_maintenance_enabled": true, "maintenance_page": "down for maintenance"})
+	if calls := strings.Join(x.app.Remote.(*apptest.Remote).Calls(), "\n"); !strings.Contains(calls, "down for maintenance") || !strings.Contains(calls, "coolify-maintenance.yaml") {
+		t.Fatal("no proxy configuration")
+	}
+}

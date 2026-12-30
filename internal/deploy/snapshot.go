@@ -218,3 +218,16 @@ func saveConfiguration(db *store.DB, r, q *store.Row, current map[string]any) {
 	db.Update(q, map[string]any{"configuration_hash": hash, "configuration_snapshot": current, "configuration_diff": changes})
 	db.Update(r, map[string]any{"config_hash": hash})
 }
+
+// RestartReasons describes the build changes used by cached to decide image reuse.
+func RestartReasons(a *app.App, db *store.DB, r *store.Row) []string {
+	if r.Str("build_pack") == "dockerimage" {
+		return nil
+	}
+	last := db.One(queues, "application_id=? AND status='finished' AND pull_request_id=0 ORDER BY id DESC", r.ID())
+	if last == nil || last.Map("configuration_snapshot") == nil {
+		return []string{"no previous build configuration"}
+	}
+	changes := diff(last.Map("configuration_snapshot"), snapshot(a, db, r))
+	return changes["build_reasons"].([]string)
+}

@@ -70,7 +70,7 @@ func getDeployment(c *Ctx) (int, any) {
 
 func cancelDeployment(c *Ctx) (int, any) {
 	q, r := c.deployment(true)
-	if !c.Actor.WholeTeam(c.Team) {
+	if c.Session != nil || !c.Actor.WholeTeam(c.Team) {
 		c.Authorize("deploy", r)
 	}
 	if !deploy.Cancel(c.R.Context(), c.App, q) {

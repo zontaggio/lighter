@@ -252,6 +252,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 		fail(e.Error())
 	}
 
+	d.log("Starting deployment of "+r.Str("name")+" to "+server.Str("name")+".", "stdout", "")
 	d.prepare()
 	d.command("pre_deployment_command")
 	if d.pack == "dockercompose" {
@@ -426,6 +427,9 @@ func (d *deployment) workdir() {
 var CheckImageGate func(context.Context, *app.App, *store.Row, []string) error
 
 func (d *deployment) checkGate(images []string) {
+	if !d.q.Null("scan_gate_bypassed_by") {
+		return
+	}
 	if CheckImageGate != nil {
 		if err := CheckImageGate(d.ctx, d.a, d.q, images); err != nil {
 			fail(err.Error())

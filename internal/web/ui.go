@@ -72,6 +72,7 @@ type Field struct {
 	Required    bool
 	Disabled    bool
 	ReadOnly    bool
+	Base64      bool   // encode code fields for APIs that accept base64
 	Complete    string // autocomplete
 	Max         int
 	Mode        string // inputmode

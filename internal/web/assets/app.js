@@ -56,7 +56,7 @@ async function send(method, url, body) {
 
 function explain(data, form) {
   const errors = data.errors && typeof data.errors === 'object' ? data.errors : {}
-  const texts = []
+  const texts = (data.conflicts || []).map(c => c.message)
   for (const [name, list] of Object.entries(errors)) {
     const text = [].concat(list).join(' ')
     texts.push(text)
@@ -150,6 +150,16 @@ function values(form) {
   }
   for (const group of $$('[data-many]', form)) out[group.dataset.many] = $$('input:checked', group).map(i => i.value)
   for (const list of $$('[data-list]', form)) out[list.dataset.list] = $$('[aria-selected=true]', list).map(o => o.dataset.value)
+  // Indexed controls submit one array of objects, including unchanged siblings.
+  for (const [key, value] of Object.entries(out)) {
+    const match = /^(\w+)\[(\d+)\]\.(\w+)$/.exec(key)
+    if (!match) continue
+    const [, name, index, field] = match
+    const list = out[name] ??= []
+    const item = list[index] ??= {}
+    item[field] = value
+    delete out[key]
+  }
   return out
 }
 
@@ -185,6 +195,9 @@ async function submit(form) {
       const before = initial.get(form) || {}
       body = Object.fromEntries(Object.entries(body).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k])))
       if (!Object.keys(body).length) return void (form.dataset.done && toast(form.dataset.done))
+    }
+    for (const field of $$('[data-base64]', form)) {
+      if (body[field.name]) body[field.name] = new TextEncoder().encode(body[field.name]).toBase64()
     }
     if (form.dataset.body) Object.assign(body, JSON.parse(form.dataset.body))
   }
@@ -357,6 +370,7 @@ document.addEventListener('click', e => {
     start(dialog)
     dialog.showModal()
   }
+  if (d.then && !d.action && t.type === 'button') location.href = d.then
   if (d.confirm) confirm(t, JSON.parse(d.confirm))
   else if (d.action && t.type === 'button') act(t)
 })
@@ -457,6 +471,16 @@ function follow(log) {
   if (tools) {
     $('input', tools).oninput = () => [...log.children].forEach(matches)
     $('[data-logstop]', tools).onclick = e => { following = !following; e.target.setAttribute('aria-pressed', following); if (following) log.scrollTop = log.scrollHeight }
+    $('[data-logcopy]', tools).onclick = async () => {
+      try {
+        if (navigator.clipboard) await navigator.clipboard.writeText(log.textContent)
+        else {
+          window.getSelection().selectAllChildren(log)
+          if (!document.execCommand('copy')) throw new Error()
+        }
+        toast('Log copied.')
+      } catch { toast('Select and copy the log manually.', true) }
+    }
     $('[data-logsave]', tools).onclick = () => {
       const link = el('a', { href: URL.createObjectURL(new Blob([log.textContent])), download: log.getAttribute('aria-label').replace(/\W+/g, '-') + '.txt' })
       link.click()
@@ -475,6 +499,7 @@ function follow(log) {
     while (log.childElementCount > 50000) log.firstChild.remove()
     if (atEnd) log.scrollTop = log.scrollHeight
   }
+  source.addEventListener('complete', () => { source.close(); log.removeAttribute('data-source') })
   source.addEventListener('end', () => { source.close(); log.removeAttribute('data-source'); refresh() })
 }
 

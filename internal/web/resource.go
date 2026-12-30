@@ -6,6 +6,7 @@ import (
 
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/deploy"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 	"jangada/internal/terminal"
@@ -110,6 +111,9 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 	}
 	page.Crumbs = append(projectCrumbs(x.P, x.E), Link{Label: page.Heading, URL: x.URL})
 	page.Note = []any{statusBadge(s.status(x.Row)), HTML(" "), addresses(s.DB, x.Row)}
+	if kind == "application" && x.Row.Bool("restart_limit_reached") {
+		page.Body = append([]any{Alert{"warn", "Restart limit reached. Check the application logs before retrying."}}, page.Body...)
+	}
 	if x.can("deploy") {
 		page.Actions = s.lifecycle(x)
 	}
@@ -137,14 +141,51 @@ func (s *Server) lifecycle(x *place) []any {
 		more = append(more, stop)
 	}
 	if x.Kind == "application" {
+		compose := x.Row.Str("build_pack") == "dockercompose"
+		if compose && x.Row.Blank("docker_compose_raw") {
+			first.Off = "Load the Compose file before you deploy."
+			if x.can("update") && x.can("viewSensitive") {
+				return []any{loadCompose(x), first}
+			}
+			return []any{first}
+		}
 		if !stopped {
+			stop := more[0]
 			first = action("Redeploy", "start", nil)
-			more = append([]Button{action("Restart", "restart", nil)}, more...)
+			switch {
+			case swarmApp(x) && compose:
+				return []any{stop}
+			case swarmApp(x):
+				first.Label = "Update Service"
+			case !compose:
+				restart := action("Restart", "restart", nil)
+				restart.Then = x.URL + "/deployment/{deployment_uuid}"
+				message := "Recreate the container with the current image and runtime settings."
+				if reasons := deploy.RestartReasons(s.App, x.DB, x.Row); len(reasons) > 0 {
+					message = "This restart builds a new image."
+					if x.can("viewSensitive") {
+						message += " Reasons include " + strings.Join(reasons[:min(3, len(reasons))], ", ") + "."
+					}
+				}
+				restart.Confirm = &Confirm{Title: "Restart application?", Text: message, Button: "Restart"}
+				more = []Button{restart, stop}
+			}
+		} else {
+			if x.Row.Bool("restart_limit_reached") {
+				first.Label = "Retry deployment"
+			}
+			if x.Row.Null("container_present") || x.Row.Bool("container_present") {
+				remove := action("Remove container", "stop", nil)
+				remove.Confirm = &Confirm{Title: "Remove container?", Text: "Data outside persistent storage will be deleted."}
+				more = append(more, remove)
+			}
 		}
 		first.Kind, first.Then = "primary", x.URL+"/deployment/{deployment_uuid}"
-		force := action(first.Label+" without cache", "start", map[string]any{"force": true})
-		force.Then = first.Then
-		more = append([]Button{force}, more...)
+		if !swarmApp(x) {
+			force := action(first.Label+" (without cache)", "start", body{"force": true})
+			force.Then = first.Then
+			more = append([]Button{force}, more...)
+		}
 	}
 	if more == nil {
 		return []any{first}

@@ -80,14 +80,8 @@ func SetupRedirect(ctx context.Context, a *app.App, h *store.Row) error {
 		return err
 	}
 	if !swarm(st) {
-		use := enabled && redirect == ""
-		for _, table := range []string{"applications", "services"} {
-			for _, r := range Resources(a.DB, h, table) {
-				if r.Bool("is_maintenance_enabled") {
-					use = true
-				}
-			}
-		}
+		resources := maintenanceResources(a.DB, h)
+		use := enabled && redirect == "" || len(resources) > 0
 		if use {
 			path := a.BasePath + "/proxy/error-pages"
 			html := h.Str("proxy_error_page")
@@ -105,6 +99,9 @@ func SetupRedirect(ctx context.Context, a *app.App, h *store.Row) error {
 			}
 		} else if e := run("docker rm -f coolify-proxy-error-pages >/dev/null 2>&1 || true"); e != nil {
 			return e
+		}
+		if err := syncMaintenance(ctx, a, h, resources, dir); err != nil {
+			return err
 		}
 	}
 	if !enabled {
