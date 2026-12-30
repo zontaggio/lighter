@@ -1,0 +1,27 @@
+name: coolify-baseline
+services:
+  coolify:
+    image: coollabsio/coolify:4.7.13
+    env_file: .env
+    environment: {API_RATE_LIMIT: "${API_RATE_LIMIT:-200}", PHP_MEMORY_LIMIT: 256M, PHP_FPM_PM_CONTROL: dynamic, PHP_FPM_PM_START_SERVERS: "1", PHP_FPM_PM_MIN_SPARE_SERVERS: "1", PHP_FPM_PM_MAX_SPARE_SERVERS: "10"}
+    volumes: ["./.env:/var/www/html/.env:ro", "ssh:/var/www/html/storage/app/ssh"]
+    ports: ["127.0.0.1:18000:8080"]
+    depends_on: {postgres: {condition: service_healthy}, redis: {condition: service_healthy}}
+  postgres:
+    image: postgres:15-alpine
+    environment: {POSTGRES_USER: "${DB_USERNAME}", POSTGRES_PASSWORD: "${DB_PASSWORD}", POSTGRES_DB: "${DB_DATABASE}"}
+    volumes: ["pg:/var/lib/postgresql/data"]
+    healthcheck: {test: ["CMD","pg_isready","-U","${DB_USERNAME}"], interval: 2s, retries: 30}
+  redis:
+    image: redis:7-alpine
+    command: redis-server --save 20 1 --loglevel warning --requirepass ${REDIS_PASSWORD}
+    healthcheck: {test: ["CMD","redis-cli","-a","${REDIS_PASSWORD}","--no-auth-warning","ping"], interval: 2s, retries: 30}
+  # Stands in for the machine that Coolify is installed on (the "localhost" server): Docker-in-Docker plus sshd.
+  host:
+    image: docker:29-dind
+    privileged: true
+    hostname: baseline-host
+    volumes: ["./.keys/host.pub:/host.pub:ro", "hostdocker:/var/lib/docker"]
+    entrypoint: ["sh","-euc","apk add --no-cache openssh-server bash curl jq git >/dev/null; ssh-keygen -A >/dev/null; mkdir -p -m 700 /root/.ssh; cat /host.pub > /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys; /usr/sbin/sshd -o PermitRootLogin=prohibit-password; exec dockerd-entrypoint.sh dockerd"]
+    healthcheck: {test: ["CMD","docker","info"], interval: 2s, retries: 60}
+volumes: {pg: {}, ssh: {}, hostdocker: {}}

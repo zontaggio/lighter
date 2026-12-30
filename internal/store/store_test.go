@@ -1,0 +1,92 @@
+package store
+
+import (
+	"encoding/base64"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+var testKey = "base64:" + base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
+
+func open(t *testing.T) *DB {
+	t.Helper()
+	db, err := Open(filepath.Join(t.TempDir(), "t.db"), testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// The value comes from Illuminate\Encryption\Encrypter with the same key.
+func TestReadsLaravelEncryption(t *testing.T) {
+	c, _ := NewCrypt(testKey)
+	got, err := c.Decrypt("eyJpdiI6InVDOGZCNmVOVDFQWVVjL1RndnhyT0E9PSIsInZhbHVlIjoiM1NuMnpkUEhQclo0djdxSHNmeU5uZz09IiwibWFjIjoiMjdhMWVhOTlkNTg2OTYxYzFiNTcwYzlmZjMwMTg1N2ZmYmFmZmEyZTcwM2IzZTgwNmI1YTIxMjMzMWI3YTk3MiIsInRhZyI6IiJ9")
+	if err != nil || got != "segredo é $1" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if got, err = c.Decrypt(c.Encrypt(strings.Repeat("x", 16))); err != nil || got != strings.Repeat("x", 16) {
+		t.Fatalf("%q %v", got, err)
+	}
+}
+
+func TestRowRoundTrip(t *testing.T) {
+	db := open(t)
+	team := db.Create("teams", map[string]any{"name": "Time"})
+	key := db.Create("private_keys", map[string]any{"name": "k", "private_key": "secret", "team_id": team.ID()})
+	if raw := String(db.Value("SELECT private_key FROM private_keys")); strings.Contains(raw, "secret") {
+		t.Fatal("the private key is in the file in plain text")
+	}
+	got := db.ByUUID("private_keys", key.UUID())
+	if got.Str("private_key") != "secret" || got.Time("created_at").IsZero() {
+		t.Fatal(got.Str("private_key"), got.Str("created_at"))
+	}
+	if json := string(AppendJSON(nil, got)); strings.Contains(json, "secret") || !strings.HasPrefix(json, `{"id":1,"uuid":"`) {
+		t.Fatal(json)
+	}
+	if json := string(AppendJSON(nil, Show{Row: got, Secrets: true})); !strings.Contains(json, `"private_key":"secret"`) {
+		t.Fatal(json)
+	}
+}
+
+func TestSoftDeleteAndLists(t *testing.T) {
+	db := open(t)
+	var ids []int64
+	for _, name := range []string{"a", "b", "c"} {
+		ids = append(ids, db.Create("applications", map[string]any{"name": name, "git_repository": "r", "git_branch": "b", "build_pack": "static", "ports_exposes": "80", "environment_id": 1}).ID())
+	}
+	db.Delete(db.Find("applications", ids[1]))
+	if rows := db.All("applications", "id IN (?) ORDER BY name DESC", ids); len(rows) != 2 || rows[0].Str("name") != "c" {
+		t.Fatal(len(rows))
+	}
+	if db.Count("applications", "deleted_at IS NOT NULL") != 1 || db.Count("applications", "") != 2 || len(db.All("applications", "id IN (?)", []int64{})) != 0 {
+		t.Fatal("counts")
+	}
+}
+
+func TestTransactionRollsBackAndHooksSeeChanges(t *testing.T) {
+	db := open(t)
+	var old, now string
+	db.On("tags", func(tx *DB, e Event, r *Row) {
+		if e == Updated {
+			old, now = String(r.Original("name")), r.Str("name")
+		}
+	})
+	db.Create("teams", map[string]any{"id": 0, "name": "Root"})
+	tag := db.Create("tags", map[string]any{"name": "one", "team_id": 0})
+	db.Update(tag, map[string]any{"name": "two"})
+	if old != "one" || now != "two" || tag.Dirty() {
+		t.Fatal(old, now)
+	}
+	if db.Tx(func(tx *DB) error {
+		tx.Update(tx.Find("tags", tag.ID()), map[string]any{"name": "three"})
+		return errors.New("no")
+	}) == nil {
+		t.Fatal("no error")
+	}
+	if got := db.Find("tags", tag.ID()).Str("name"); got != "two" {
+		t.Fatal(got)
+	}
+}

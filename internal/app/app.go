@@ -1,0 +1,131 @@
+// Package app holds what every part of the product shares: the database, the settings of the instance,
+// background jobs, live events, and the audit log.
+package app
+
+import (
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"jangada/internal/store"
+)
+
+// Version is the Coolify version whose behavior and API this build follows. Build is the version of the fork.
+var (
+	Version = "4.7.13"
+	Build   = "dev"
+)
+
+type Config struct {
+	DataDir       string // the database, SSH keys, and uploads
+	BasePath      string // the directory of Coolify on managed servers
+	AppKey        string
+	URL           string
+	Listen        string
+	RegistryURL   string
+	HelperImage   string
+	HelperVersion string
+	RealtimePort  string
+	RateLimit     int
+	FailedLimit   int
+	SSHTimeout    time.Duration
+}
+
+func env(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func ConfigFromEnv() Config {
+	registry := env("REGISTRY_URL", "docker.io")
+	return Config{
+		DataDir: env("DATA_DIR", "/data/jangada"), BasePath: env("BASE_CONFIG_PATH", "/data/coolify"), AppKey: os.Getenv("APP_KEY"), URL: os.Getenv("APP_URL"),
+		Listen: env("LISTEN", ":8080"), RegistryURL: registry, HelperImage: env("HELPER_IMAGE", registry+"/coollabsio/coolify-helper"), HelperVersion: env("HELPER_VERSION", "1.0.19"),
+		RateLimit: int(store.ToInt(env("API_RATE_LIMIT", "200"))), FailedLimit: int(store.ToInt(env("API_FAILED_REQUEST_RATE_LIMIT", "30"))),
+		SSHTimeout: time.Duration(store.ToInt(env("SSH_COMMAND_TIMEOUT", "3600"))) * time.Second,
+	}
+}
+
+type App struct {
+	Config
+	DB       *store.DB
+	Jobs     *Jobs
+	Events   *Hub
+	Limits   *Limiter
+	settings atomic.Pointer[store.Row]
+
+	// DropConnection closes the open SSH connection of a server after its address or key changed.
+	DropConnection func(server int64)
+}
+
+func New(c Config) (*App, error) {
+	db, err := store.Open(filepath.Join(c.DataDir, "jangada.db"), c.AppKey)
+	if err != nil {
+		return nil, err
+	}
+	a := &App{Config: c, DB: db, Events: NewHub(), Limits: NewLimiter(), DropConnection: func(int64) {}}
+	a.Jobs = NewJobs(a)
+	db.On("instance_settings", func(_ *store.DB, _ store.Event, _ *store.Row) { a.settings.Store(nil) })
+	a.hooks()
+	a.seed()
+	return a, nil
+}
+
+func (a *App) Close() { a.Jobs.Stop(); a.DB.Close() }
+
+// Settings returns the settings of the instance. Do not change the row: use UpdateSettings.
+func (a *App) Settings() *store.Row {
+	if r := a.settings.Load(); r != nil {
+		return r
+	}
+	r := a.DB.Find("instance_settings", 0)
+	for i := range r.T.Cols { // decode once, so that readers in many goroutines change nothing
+		r.Get(r.T.Cols[i].Name)
+	}
+	a.settings.Store(r)
+	return r
+}
+
+func (a *App) UpdateSettings(values map[string]any) {
+	a.DB.Update(a.DB.Find("instance_settings", 0), values)
+	a.settings.Store(nil)
+}
+
+// Go runs f in the background and logs a panic instead of ending the process.
+func Go(name string, f func()) {
+	go func() {
+		defer Recover(name)
+		f()
+	}()
+}
+
+func Recover(name string) {
+	if e := recover(); e != nil {
+		slog.Error("panic", "in", name, "error", e, "stack", stack())
+	}
+}
+
+// StripTags removes HTML tags from names and descriptions.
+func StripTags(s string) string {
+	if !strings.Contains(s, "<") {
+		return s
+	}
+	var b strings.Builder
+	depth := false
+	for i, r := range s {
+		switch {
+		case r == '<' && i+1 < len(s) && !strings.ContainsRune(" \t\n", rune(s[i+1])):
+			depth = true
+		case r == '>' && depth:
+			depth = false
+		case !depth:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}

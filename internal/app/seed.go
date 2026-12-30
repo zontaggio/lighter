@@ -1,0 +1,133 @@
+package app
+
+import (
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"jangada/internal/store"
+	"jangada/internal/valid"
+)
+
+var oauthProviders = []string{"azure", "bitbucket", "clerk", "discord", "github", "gitlab", "google", "oidc", "authentik", "infomaniak", "zitadel"}
+
+// seed creates the rows that every instance has. It runs at each start and only adds what is missing.
+func (a *App) seed() {
+	err := a.DB.Tx(func(d *store.DB) error {
+		if d.Find("instance_settings", 0) == nil {
+			d.Create("instance_settings", map[string]any{"id": 0, "auto_update_frequency": randomMinute()})
+		}
+		if d.Find("teams", 0) == nil {
+			d.Create("teams", map[string]any{"id": 0, "name": "Root Team", "description": "The root team", "personal_team": true, "show_boarding": true})
+		}
+		if d.Find("github_apps", 0) == nil {
+			d.Create("github_apps", map[string]any{"id": 0, "name": "Public GitHub", "api_url": "https://api.github.com", "html_url": "https://github.com", "is_public": true, "team_id": 0})
+		}
+		if d.Find("gitlab_apps", 0) == nil {
+			d.Create("gitlab_apps", map[string]any{"id": 0, "name": "Public GitLab", "api_url": "https://gitlab.com/api/v4", "html_url": "https://gitlab.com", "is_public": true, "team_id": 0})
+		}
+		for _, p := range oauthProviders {
+			if !d.Exists("oauth_settings", "provider = ?", p) {
+				d.Create("oauth_settings", map[string]any{"provider": p, "allow_registration": p == "oidc", "require_email_verified": p != "authentik"})
+			}
+		}
+		a.seedLocalhost(d)
+		a.seedRootUser(d)
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	for _, k := range a.DB.All("private_keys", "1") {
+		if _, err := os.Stat(a.KeyPath(k.UUID())); err != nil {
+			a.StoreKey(k)
+		}
+	}
+}
+
+// seedLocalhost registers the machine of the instance with the key that the install script made.
+func (a *App) seedLocalhost(d *store.DB) {
+	user := "root"
+	if d.Find("private_keys", 0) == nil {
+		found, _ := filepath.Glob(filepath.Join(a.DataDir, "ssh", "keys", "id.*@host.docker.internal"))
+		if len(found) == 0 {
+			slog.Warn("no SSH key for this machine: put it in ssh/keys/id.root@host.docker.internal to manage it as a server")
+			return
+		}
+		key, err := os.ReadFile(found[0])
+		if err != nil {
+			slog.Error("read the SSH key of this machine", "error", err)
+			return
+		}
+		user = strings.TrimSuffix(strings.TrimPrefix(filepath.Base(found[0]), "id."), "@host.docker.internal")
+		row := d.New("private_keys", map[string]any{"id": 0, "team_id": 0, "name": "localhost's key", "description": "The private key for the Coolify host machine (localhost).", "private_key": string(key)})
+		d.Save(row.With("legacy", true))
+	}
+	if d.Find("servers", 0) == nil {
+		d.Create("servers", map[string]any{"id": 0, "name": "localhost", "description": "This is the server where Coolify is running on. Don't delete this!", "user": user,
+			"ip": "host.docker.internal", "team_id": 0, "private_key_id": 0, "proxy": map[string]any{"type": "TRAEFIK", "status": "exited"}})
+	}
+	d.Update(d.One("server_settings", "server_id = 0"), map[string]any{"is_reachable": true, "is_usable": true})
+}
+
+var rootName = regexp.MustCompile(`^[\w\s-]+$`)
+
+func (a *App) seedRootUser(d *store.DB) {
+	email, password := os.Getenv("ROOT_USER_EMAIL"), os.Getenv("ROOT_USER_PASSWORD")
+	if email == "" || password == "" || d.Find("users", 0) != nil {
+		return
+	}
+	data := map[string]any{"email": email, "username": env("ROOT_USERNAME", "Root User"), "password": password}
+	errs := valid.Check(data, valid.Rules{"email": {"required", "email", "max:255"}, "username": {"required", "string", "min:3", "max:255", rootName}, "password": {"required", "string", valid.Func(StrongPassword)}})
+	if len(errs) > 0 {
+		slog.Error("the ROOT_USER_* variables are not valid", "errors", errs)
+		return
+	}
+	d.Create("users", map[string]any{"id": 0, "name": data["username"], "email": email, "password": HashPassword(password)})
+	d.Update(d.Find("instance_settings", 0), map[string]any{"is_registration_enabled": false})
+}
+
+// StrongPassword is the rule for new passwords.
+func StrongPassword(v any) []string {
+	s, _ := v.(string)
+	var errs []string
+	has := func(f func(rune) bool) bool { return slices.ContainsFunc([]rune(s), f) }
+	lower, upper := has(func(r rune) bool { return r >= 'a' && r <= 'z' }), has(func(r rune) bool { return r >= 'A' && r <= 'Z' })
+	if len([]rune(s)) < 8 {
+		errs = append(errs, "The password field must be at least 8 characters.")
+	}
+	if !lower || !upper {
+		errs = append(errs, "The password field must contain at least one uppercase and one lowercase letter.")
+	}
+	if !lower && !upper {
+		errs = append(errs, "The password field must contain at least one letter.")
+	}
+	if !has(func(r rune) bool { return r >= '0' && r <= '9' }) {
+		errs = append(errs, "The password field must contain at least one number.")
+	}
+	if !has(func(r rune) bool { return strings.ContainsRune("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ ", r) || r > 127 }) {
+		errs = append(errs, "The password field must contain at least one symbol.")
+	}
+	return errs
+}
+
+func HashPassword(password string) string {
+	h, err := bcrypt.GenerateFromPassword([]byte(password[:min(len(password), 72)]), 12)
+	if err != nil {
+		panic(err)
+	}
+	return string(h)
+}
+
+// CheckPassword accepts the hashes of Coolify, which start with $2y$.
+func CheckPassword(hash, password string) bool {
+	if rest, ok := strings.CutPrefix(hash, "$2y$"); ok {
+		hash = "$2a$" + rest
+	}
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password[:min(len(password), 72)])) == nil
+}

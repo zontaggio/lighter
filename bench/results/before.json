@@ -1,0 +1,290 @@
+{
+ "base": "http://127.0.0.1:18000",
+ "date": "2026-12-30 00:24",
+ "containers": [
+  "coolify",
+  "postgres",
+  "redis"
+ ],
+ "seed": {
+  "projects": 20,
+  "apps": 100,
+  "envs_per_app": 5
+ },
+ "write_ms_mean": 23.62,
+ "startup_s": {
+  "runs": [
+   0.43,
+   0.37,
+   0.42
+  ],
+  "median": 0.42
+ },
+ "memory_idle_mib": {
+  "coolify": 382.0,
+  "postgres": 28.2,
+  "redis": 9.3,
+  "total": 419.5
+ },
+ "cpu_idle_percent_of_core": {
+  "coolify": 1.376,
+  "postgres": 0.459,
+  "redis": 0.506,
+  "total": 2.341
+ },
+ "http": {
+  "api_version": {
+   "c1": {
+    "rps": 133.1,
+    "p50_ms": 6.99,
+    "p95_ms": 10.47,
+    "p99_ms": 12.93,
+    "status": {
+     "200": 665
+    },
+    "bytes": 26
+   },
+   "c20": {
+    "rps": 741.9,
+    "p50_ms": 26.29,
+    "p95_ms": 37.54,
+    "p99_ms": 46.74,
+    "status": {
+     "200": 5916
+    },
+    "bytes": 26
+   }
+  },
+  "api_projects": {
+   "c1": {
+    "rps": 118.3,
+    "p50_ms": 8.22,
+    "p95_ms": 10.13,
+    "p99_ms": 12.07,
+    "status": {
+     "200": 591
+    },
+    "bytes": 544
+   },
+   "c20": {
+    "rps": 586.7,
+    "p50_ms": 33.09,
+    "p95_ms": 49.02,
+    "p99_ms": 58.05,
+    "status": {
+     "200": 4674
+    },
+    "bytes": 544
+   }
+  },
+  "api_project": {
+   "c1": {
+    "rps": 97.6,
+    "p50_ms": 9.9,
+    "p95_ms": 13.32,
+    "p99_ms": 15.62,
+    "status": {
+     "200": 487
+    },
+    "bytes": 251
+   },
+   "c20": {
+    "rps": 488.7,
+    "p50_ms": 40.93,
+    "p95_ms": 57.68,
+    "p99_ms": 69.76,
+    "status": {
+     "200": 3890
+    },
+    "bytes": 251
+   }
+  },
+  "api_applications_100": {
+   "c1": {
+    "rps": 14.4,
+    "p50_ms": 68.9,
+    "p95_ms": 78.31,
+    "p99_ms": 82.89,
+    "status": {
+     "200": 71
+    },
+    "bytes": 42325
+   },
+   "c20": {
+    "rps": 84.9,
+    "p50_ms": 228.71,
+    "p95_ms": 353.52,
+    "p99_ms": 449.12,
+    "status": {
+     "200": 659
+    },
+    "bytes": 42325
+   }
+  },
+  "api_application": {
+   "c1": {
+    "rps": 74.4,
+    "p50_ms": 12.69,
+    "p95_ms": 16.86,
+    "p99_ms": 18.8,
+    "status": {
+     "200": 371
+    },
+    "bytes": 4506
+   },
+   "c20": {
+    "rps": 418.4,
+    "p50_ms": 46.7,
+    "p95_ms": 66.5,
+    "p99_ms": 78.04,
+    "status": {
+     "200": 3328
+    },
+    "bytes": 4506
+   }
+  },
+  "api_envs": {
+   "c1": {
+    "rps": 47.8,
+    "p50_ms": 20.43,
+    "p95_ms": 24.54,
+    "p99_ms": 28.23,
+    "status": {
+     "200": 238
+    },
+    "bytes": 524
+   },
+   "c20": {
+    "rps": 260.4,
+    "p50_ms": 74.82,
+    "p95_ms": 112.82,
+    "p99_ms": 135.23,
+    "status": {
+     "200": 2064
+    },
+    "bytes": 524
+   }
+  },
+  "api_servers": {
+   "c1": {
+    "rps": 101.5,
+    "p50_ms": 9.07,
+    "p95_ms": 12.77,
+    "p99_ms": 15.92,
+    "status": {
+     "200": 507
+    },
+    "bytes": 1661
+   },
+   "c20": {
+    "rps": 508.9,
+    "p50_ms": 35.72,
+    "p95_ms": 68.41,
+    "p99_ms": 91.35,
+    "status": {
+     "200": 4053
+    },
+    "bytes": 1661
+   }
+  },
+  "ui_login": {
+   "c1": {
+    "rps": 105.1,
+    "p50_ms": 9.07,
+    "p95_ms": 12.1,
+    "p99_ms": 15.7,
+    "status": {
+     "200": 525
+    },
+    "bytes": 14447
+   },
+   "c20": {
+    "rps": 549.8,
+    "p50_ms": 35.25,
+    "p95_ms": 52.82,
+    "p99_ms": 65.14,
+    "status": {
+     "200": 4380
+    },
+    "bytes": 14447
+   }
+  },
+  "ui_dashboard": {
+   "c1": {
+    "rps": 22.0,
+    "p50_ms": 44.45,
+    "p95_ms": 54.8,
+    "p99_ms": 61.11,
+    "status": {
+     "200": 109
+    },
+    "bytes": 63111
+   },
+   "c20": {
+    "rps": 119.6,
+    "p50_ms": 169.67,
+    "p95_ms": 214.73,
+    "p99_ms": 236.92,
+    "status": {
+     "200": 937
+    },
+    "bytes": 63111
+   }
+  },
+  "ui_project": {
+   "c1": {
+    "rps": 26.8,
+    "p50_ms": 36.06,
+    "p95_ms": 46.06,
+    "p99_ms": 52.74,
+    "status": {
+     "200": 133
+    },
+    "bytes": 62760
+   },
+   "c20": {
+    "rps": 144.0,
+    "p50_ms": 137.25,
+    "p95_ms": 185.03,
+    "p99_ms": 219.04,
+    "status": {
+     "200": 1132
+    },
+    "bytes": 62760
+   }
+  }
+ },
+ "memory_after_load_mib": {
+  "coolify": 509.8,
+  "postgres": 69.3,
+  "redis": 10.5,
+  "total": 589.6
+ },
+ "deploy": {
+  "runs": [
+   [
+    7.86,
+    "finished"
+   ],
+   [
+    4.0,
+    "finished"
+   ],
+   [
+    8.31,
+    "finished"
+   ],
+   [
+    3.74,
+    "finished"
+   ],
+   [
+    8.47,
+    "finished"
+   ]
+  ],
+  "median_s": 7.86
+ },
+ "cleanup_left": 0,
+ "notes": "health is left out: Coolify limits /api/health to 1000 requests per minute, so a load run measures 429 responses."
+}

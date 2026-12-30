@@ -1,0 +1,197 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"jangada/internal/store"
+)
+
+// Job is one unit of background work. Args must survive JSON: the row in the jobs table is all that is left after
+// a restart.
+type Job struct {
+	Context context.Context
+	Args    map[string]any
+	Attempt int
+}
+
+func (j Job) Str(name string) string { return store.String(j.Args[name]) }
+func (j Job) Int(name string) int64  { return store.ToInt(j.Args[name]) }
+func (j Job) Bool(name string) bool  { return store.ToBool(j.Args[name]) }
+
+type Kind struct {
+	Run     func(Job) error
+	Tries   int           // default 1
+	Backoff time.Duration // wait before the next try
+	Timeout time.Duration // default 1 hour
+}
+
+// Jobs is a queue in the database with workers in this process. It replaces Redis and Horizon. A job is stored
+// before it runs, so a restart continues it. Nothing polls: a new job wakes the queue, and a timer waits for the
+// next job that is due.
+type Jobs struct {
+	app     *App
+	kinds   map[string]Kind
+	wake    chan struct{}
+	slots   chan struct{}
+	ctx     context.Context
+	cancel  context.CancelFunc
+	running sync.WaitGroup
+	mu      sync.Mutex
+	active  map[int64]context.CancelFunc
+	started bool
+}
+
+func NewJobs(a *App) *Jobs {
+	a.DB.Exec(`CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, args TEXT NOT NULL, key TEXT UNIQUE, attempt INTEGER NOT NULL DEFAULT 0, run_at INTEGER NOT NULL)`)
+	a.DB.Exec(`CREATE INDEX IF NOT EXISTS jobs_run_at ON jobs (run_at)`)
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Jobs{app: a, kinds: map[string]Kind{}, wake: make(chan struct{}, 1), slots: make(chan struct{}, 16), ctx: ctx, cancel: cancel, active: map[int64]context.CancelFunc{}}
+}
+
+// Register names a kind of job. Do this before Start.
+func (q *Jobs) Register(name string, kind Kind) {
+	if kind.Tries == 0 {
+		kind.Tries = 1
+	}
+	if kind.Timeout == 0 {
+		kind.Timeout = time.Hour
+	}
+	q.kinds[name] = kind
+}
+
+func (q *Jobs) Push(kind string, args map[string]any) { q.PushAt(time.Now(), "", kind, args) }
+
+// PushOnce queues the job unless one with the same key waits or runs.
+func (q *Jobs) PushOnce(key, kind string, args map[string]any) { q.PushAt(time.Now(), key, kind, args) }
+
+func (q *Jobs) PushAt(at time.Time, key, kind string, args map[string]any) {
+	if _, ok := q.kinds[kind]; !ok {
+		panic("app: unknown job " + kind)
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		panic(fmt.Errorf("app: args of job %s: %w", kind, err))
+	}
+	var unique any
+	if key != "" {
+		unique = key
+	}
+	q.app.DB.Exec("INSERT INTO jobs (kind, args, key, run_at) VALUES (?,?,?,?) ON CONFLICT (key) DO NOTHING", kind, string(raw), unique, at.UnixMilli())
+	q.poke()
+}
+
+func (q *Jobs) poke() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (q *Jobs) Start() {
+	q.started = true
+	Go("jobs", q.loop)
+}
+
+func (q *Jobs) loop() {
+	for {
+		wait := time.Hour
+		for _, r := range q.app.DB.Rows("SELECT id, kind, args, attempt, run_at FROM jobs ORDER BY run_at, id LIMIT 200") {
+			id := store.ToInt(r[0])
+			q.mu.Lock()
+			_, busy := q.active[id]
+			q.mu.Unlock()
+			if busy {
+				continue
+			}
+			if due := time.Until(time.UnixMilli(store.ToInt(r[4]))); due > 0 {
+				wait = min(wait, due)
+				break
+			}
+			select {
+			case q.slots <- struct{}{}:
+			case <-q.ctx.Done():
+				return
+			}
+			q.run(id, store.String(r[1]), store.String(r[2]), int(store.ToInt(r[3]))+1)
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-q.wake:
+		case <-timer.C:
+		case <-q.ctx.Done():
+			timer.Stop()
+			return
+		}
+		timer.Stop()
+	}
+}
+
+func (q *Jobs) run(id int64, name, raw string, attempt int) {
+	kind, known := q.kinds[name]
+	if !known {
+		slog.Error("unknown job dropped", "kind", name)
+		q.app.DB.Exec("DELETE FROM jobs WHERE id = ?", id)
+		<-q.slots
+		return
+	}
+	ctx, cancel := context.WithTimeout(q.ctx, kind.Timeout)
+	q.mu.Lock()
+	q.active[id] = cancel
+	q.mu.Unlock()
+	q.running.Add(1)
+	go func() {
+		defer q.running.Done()
+		var args map[string]any
+		json.Unmarshal([]byte(raw), &args)
+		err := func() (err error) {
+			defer func() {
+				if e := recover(); e != nil {
+					err = fmt.Errorf("panic: %v\n%s", e, stack())
+				}
+			}()
+			return kind.Run(Job{ctx, args, attempt})
+		}()
+		cancel()
+		switch {
+		case q.ctx.Err() != nil: // the process stops: the row stays and the next start runs the job again
+		case err != nil && attempt < kind.Tries:
+			q.app.DB.Exec("UPDATE jobs SET attempt = ?, run_at = ? WHERE id = ?", attempt, time.Now().Add(kind.Backoff).UnixMilli(), id)
+		default:
+			if err != nil {
+				slog.Error("job failed", "kind", name, "attempt", attempt, "error", err)
+			}
+			q.app.DB.Exec("DELETE FROM jobs WHERE id = ?", id)
+		}
+		q.mu.Lock()
+		delete(q.active, id)
+		q.mu.Unlock()
+		<-q.slots
+		q.poke()
+	}()
+}
+
+// Stop ends the workers and waits a moment for the jobs that run.
+func (q *Jobs) Stop() {
+	q.cancel()
+	done := make(chan struct{})
+	go func() { q.running.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+	}
+}
+
+// Drain runs until no job is due. For tests and for commands that end the process.
+func (q *Jobs) Drain() {
+	if !q.started {
+		q.Start()
+	}
+	for q.app.DB.Value("SELECT 1 FROM jobs WHERE run_at <= ? LIMIT 1", time.Now().UnixMilli()) != nil {
+		time.Sleep(2 * time.Millisecond)
+	}
+}
