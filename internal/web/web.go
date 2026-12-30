@@ -24,12 +24,14 @@ import (
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/store"
+	"jangada/internal/terminal"
 )
 
 type Server struct {
 	*app.App
-	api *api.Server
-	mux *http.ServeMux
+	api       *api.Server
+	mux       *http.ServeMux
+	terminals *terminal.Terminals
 	// Mail sends a mail of the instance, such as a link to reset a password.
 	Mail func(to, event string, data map[string]string) error
 	// RootWindowEnds is when the first visitor can no longer become the root user.
@@ -40,7 +42,7 @@ type Server struct {
 type View func(c *api.Ctx) *Page
 
 func New(a *app.App, s *api.Server) *Server {
-	w := &Server{App: a, api: s, mux: http.NewServeMux(), RootWindowEnds: time.Now().Add(account.SetupWindow)}
+	w := &Server{App: a, api: s, mux: http.NewServeMux(), terminals: terminal.New(a), RootWindowEnds: time.Now().Add(account.SetupWindow)}
 	w.mux.Handle("GET /assets/{name}", http.HandlerFunc(serveAsset))
 	w.mux.HandleFunc("GET /events", w.events)
 	w.accountPages()
@@ -48,6 +50,7 @@ func New(a *app.App, s *api.Server) *Server {
 	w.tokenPages()
 	w.settingsPages()
 	w.projectPages()
+	w.terminalPages()
 	w.mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		w.show(rw, r, true, func(c *api.Ctx) *Page { c.Fail(404, "This page does not exist."); return nil })
 	})

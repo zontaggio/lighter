@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"os"
@@ -63,6 +64,8 @@ type App struct {
 	HTTP     *http.Client // for calls to other services
 	settings atomic.Pointer[store.Row]
 
+	// OpenShell starts a command with a terminal on a server.
+	OpenShell func(ctx context.Context, server *store.Row, command string, columns, rows int) (remote.Shell, error)
 	// DropConnection closes the open SSH connection of a server after its address or key changed.
 	DropConnection func(server int64)
 	// EndSessions signs the user out in every browser.
@@ -78,7 +81,7 @@ func New(c Config) (*App, error) {
 	}
 	a := &App{Config: c, DB: db, Events: NewHub(), Limits: NewLimiter(), HTTP: &http.Client{Timeout: 30 * time.Second}}
 	ssh := &remote.SSH{DB: db, HostKeys: c.HostKeys}
-	a.Remote, a.DropConnection = ssh, ssh.Drop
+	a.Remote, a.OpenShell, a.DropConnection = ssh, ssh.Open, ssh.Drop
 	a.Jobs = NewJobs(a)
 	db.On("instance_settings", func(_ *store.DB, _ store.Event, _ *store.Row) { a.settings.Store(nil) })
 	a.hooks()

@@ -54,3 +54,7 @@
 {{define "Cards"}}{{if .Items}}<ul class="cards">{{range .Items}}<li><a href="{{.URL}}"{{with .Name}} aria-label="{{.}}"{{end}}><strong>{{.Title}}</strong>{{with .Note}}<span class="muted">{{render .}}</span>{{end}}</a>{{range .Badges}}{{render .}}{{end}}</li>{{end}}</ul>{{else}}<p class="empty">{{.Empty}}</p>{{end}}{{end}}
 
 {{define "Log"}}<pre class="log" role="log" aria-label="{{.Label}}" tabindex="0"{{with .Source}} data-source="{{.}}"{{end}}>{{.Text}}</pre>{{end}}
+
+{{define "Terminal"}}<link rel="stylesheet" href="{{asset "xterm.css"}}"><div class="console" data-terminal{{if .Containers}} data-containers{{end}}><div class="bar">{{render .Target}}<div class="modes" role="group" aria-label="Terminal mode" hidden><button type="button" value="attach">Console</button><button type="button" value="shell">Shell</button></div>
+<span class="state" role="status"></span><button type="button" data-again>Reconnect</button><button type="button" data-full>Full screen</button></div><div class="screen"></div></div>
+<script src="{{asset "xterm.js"}}" defer></script><script src="{{asset "terminal.js"}}" defer></script>{{end}}

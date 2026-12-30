@@ -1,0 +1,218 @@
+package web
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"jangada/internal/apptest"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+	"jangada/internal/terminal"
+)
+
+// echo is a shell that answers with its input. "exit" ends it.
+type echo struct {
+	*io.PipeReader
+	out     *io.PipeWriter
+	command string
+	size    atomic.Int64
+	input   strings.Builder
+}
+
+func (e *echo) Write(b []byte) (int, error) {
+	e.input.Write(b)
+	if string(b) == "exit" {
+		return len(b), e.out.Close()
+	}
+	return e.out.Write(b)
+}
+func (e *echo) Close() error                { e.out.Close(); return e.PipeReader.Close() }
+func (e *echo) Resize(columns, _ int) error { e.size.Store(int64(columns)); return nil }
+
+func (x *site) shells(inspect string) (server string, last func() *echo) {
+	var shell *echo
+	x.app.OpenShell = func(_ context.Context, _ *store.Row, command string, columns, _ int) (remote.Shell, error) {
+		r, w := io.Pipe()
+		shell = &echo{PipeReader: r, out: w, command: command}
+		return shell, nil
+	}
+	x.app.Remote = &apptest.Remote{Reply: func(text string) remote.Result {
+		switch {
+		case strings.Contains(text, "docker inspect"):
+			return remote.Result{Stdout: inspect}
+		case strings.Contains(text, "docker ps"):
+			return remote.Result{Stdout: "\"web-1\"\n\"db-1\"\n"}
+		}
+		return remote.Result{Stdout: "sh"}
+	}}
+	x.app.DB.Exec("UPDATE server_settings SET is_reachable = 1, is_usable = 1")
+	x.app.DB.Exec("UPDATE servers SET ip = '10.0.0.9'")
+	return x.app.DB.One("servers", "1").UUID(), func() *echo { return shell }
+}
+
+// watch returns the events of a terminal as "output" or "end:reason".
+func (b *browser) watch(id string) <-chan string {
+	res, err := b.http.Get(b.url + "/terminal/" + id)
+	if err != nil || res.StatusCode != 200 {
+		b.Fatalf("GET /terminal/%s = %v %v", id, res, err)
+	}
+	b.Cleanup(func() { res.Body.Close() })
+	out := make(chan string, 9)
+	go func() {
+		defer close(out)
+		event := ""
+		for lines := bufio.NewScanner(res.Body); lines.Scan(); {
+			if name, ok := strings.CutPrefix(lines.Text(), "event: "); ok {
+				event = name
+			}
+			data, ok := strings.CutPrefix(lines.Text(), "data: ")
+			switch {
+			case ok && event == "end":
+				var end struct{ Reason string }
+				json.Unmarshal([]byte(data), &end)
+				out <- "end:" + end.Reason
+			case ok && event == "":
+				var raw []byte
+				json.Unmarshal([]byte(data), &raw)
+				out <- string(raw)
+			}
+			if ok {
+				event = ""
+			}
+		}
+	}()
+	return out
+}
+
+func (x *site) next(events <-chan string, want string) {
+	x.Helper()
+	select {
+	case got := <-events:
+		if got != want {
+			x.Fatalf("the terminal sent %q, want %q", got, want)
+		}
+	case <-time.After(5 * time.Second):
+		x.Fatalf("the terminal did not send %q", want)
+	}
+}
+
+func TestTerminal(t *testing.T) {
+	x := start(t)
+	server, shell := x.shells("running false\n")
+	b := x.root()
+	b.sees("/terminal", "localhost", "data-containers")
+	if got := b.must("GET", "/ui/terminal/targets", nil)["targets"].([]any); len(got) != 2 || got[0].(map[string]any)["value"] != server+":db-1" {
+		t.Error("targets are", got)
+	}
+	size := func(more body) body {
+		more["server"], more["columns"], more["rows"] = server, 80, 24
+		return more
+	}
+	id := b.must("POST", "/ui/terminal", size(body{}))["id"].(string)
+	events := b.watch(id)
+	b.must("POST", "/ui/terminal/"+id+"/input", body{"value": " ls\r"})
+	x.next(events, " ls\r")
+	b.must("POST", "/ui/terminal/"+id+"/size", body{"columns": 120, "rows": 30})
+	if shell().size.Load() != 120 {
+		t.Error("the new size did not reach the shell")
+	}
+	other := x.login(x.user("other@example.com").Str("email"), rootPassword)
+	other.refused(404, "has ended", "POST", "/ui/terminal/"+id+"/input", body{"value": "x"})
+	other.refused(403, terminal.NotAllowed, "POST", "/ui/terminal", size(body{}))
+	b.must("POST", "/ui/terminal/"+id+"/input", body{"value": "exit"})
+	x.next(events, "end:exited")
+	b.refused(404, "has ended", "POST", "/ui/terminal/"+id+"/input", body{"value": "x"})
+
+	in := b.must("POST", "/ui/terminal", size(body{"container": "web-1", "mode": "attach"}))
+	if in["mode"] != "shell" || !strings.HasPrefix(shell().command, "docker exec -it 'web-1' sh -c ") {
+		t.Error("a container without an open stdin gave", in, shell().command)
+	}
+	b.must("DELETE", "/ui/terminal/"+in["id"].(string), nil)
+	for _, name := range []string{"-it", "../x", "a b", "$(id)"} {
+		b.refused(422, "not valid", "POST", "/ui/terminal", size(body{"container": name}))
+	}
+	x.shells("exited false")
+	b.refused(422, "not running", "POST", "/ui/terminal", size(body{"container": "web-1"}))
+
+	rows := x.app.DB.All("audit_events", "event LIKE 'terminal.%' ORDER BY id")
+	if len(rows) != 4 || rows[1].Str("event") != "terminal.session.ended" || rows[1].Map("metadata")["reason"] != "exited" || rows[1].Str("actor_email") != "root@example.com" {
+		t.Error("the audit log has", len(rows), "rows")
+	}
+}
+
+// A console shows the main process of a container. Leaving it must not stop the process.
+func TestTerminalConsole(t *testing.T) {
+	x := start(t)
+	server, shell := x.shells("running true")
+	b := x.root()
+	in := b.must("POST", "/ui/terminal", body{"server": server, "container": "game", "columns": 80, "rows": 24})
+	if in["mode"] != "attach" || in["can_attach"] != true ||
+		shell().command != "docker logs --tail 200 'game' 2>&1; exec docker attach --detach-keys=ctrl-p,ctrl-q --sig-proxy=false 'game'" {
+		t.Error(in, shell().command)
+	}
+	events := b.watch(in["id"].(string))
+	b.must("DELETE", "/ui/terminal/"+in["id"].(string), nil)
+	for e := range events {
+		if e != "end:disconnected" && e != "\x10\x11" {
+			t.Error("the terminal sent", e)
+		}
+	}
+	if !strings.HasSuffix(shell().input.String(), "\x10\x11") {
+		t.Error("the console was not detached")
+	}
+}
+
+// Whoever loses the access, or logs out, loses the open terminal too.
+func TestTerminalRevoked(t *testing.T) {
+	recheck, grace := terminal.Recheck, terminal.Grace
+	terminal.Recheck, terminal.Grace = 20*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { terminal.Recheck, terminal.Grace = recheck, grace })
+	x := start(t)
+	server, _ := x.shells("")
+	shell := func(b *browser) string {
+		return b.must("POST", "/ui/terminal", body{"server": server, "columns": 80, "rows": 24})["id"].(string)
+	}
+	for name, lose := range map[string]func(b *browser, id int64){
+		"logout":        func(b *browser, _ int64) { b.must("POST", "/ui/logout", nil) },
+		"role":          func(_ *browser, id int64) { x.app.DB.Exec("UPDATE team_user SET role = 'member' WHERE user_id = ?", id) },
+		"server switch": func(*browser, int64) { x.app.DB.Exec("UPDATE server_settings SET is_terminal_enabled = 0") },
+		"disabled":      func(*browser, int64) { x.app.DB.Exec("UPDATE server_settings SET force_disabled = 1") },
+		"second factor": func(*browser, int64) { x.app.DB.Exec("UPDATE teams SET is_two_factor_required = 1 WHERE id = 0") },
+	} {
+		u := x.user(strings.ReplaceAll(name, " ", "") + "@example.com")
+		x.app.DB.Exec("INSERT INTO team_user (team_id, user_id, role) VALUES (0, ?, 'admin')", u.ID())
+		x.app.DB.Exec("UPDATE users SET current_team_id = 0 WHERE id = ?", u.ID())
+		b := x.login(u.Str("email"), rootPassword)
+		b.must("POST", "/ui/team/switch", body{"team": 0})
+		events := b.watch(shell(b))
+		// A switch to another team keeps it open.
+		b.must("POST", "/ui/team/switch", body{"team": x.app.DB.Ints("SELECT team_id FROM team_user WHERE user_id = ? AND team_id <> 0", u.ID())[0]})
+		select {
+		case e := <-events:
+			t.Error(name, "ended early with", e)
+		case <-time.After(80 * time.Millisecond):
+		}
+		lose(b, u.ID())
+		x.next(events, "end:revoked")
+		x.app.DB.Exec("UPDATE server_settings SET is_terminal_enabled = 1, force_disabled = 0")
+		x.app.DB.Exec("UPDATE teams SET is_two_factor_required = 0")
+	}
+	b := x.root()
+	id := shell(b)
+	for i := 0; ; i++ { // nobody looks at it
+		if status, _ := b.send("POST", "/ui/terminal/"+id+"/size", body{"columns": 9, "rows": 9}); status == 404 {
+			break
+		} else if i > 40 {
+			t.Fatal("a shell without a browser stays open")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	x.app.DB.Exec("UPDATE server_settings SET is_terminal_enabled = 0")
+	b.refused(403, "Terminal access is disabled on this server.", "POST", "/ui/terminal", body{"server": server, "columns": 80, "rows": 24})
+}

@@ -158,3 +158,9 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 .codes { columns: 2; padding: 0; list-style: none }
 .button.wide, button.wide { display: block; width: 100%; margin: .4rem 0 }
 main > * + *, section > * + * { margin-top: .9rem }
+.console { background: #06161b; color: #dbe7e4; border-radius: 10px; padding: .75rem; display: flex; flex-direction: column; height: 70vh; min-height: 20rem }
+.console .bar { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-bottom: .75rem; color-scheme: dark }
+.console .field { margin: 0; flex: 0 1 24rem }
+.console .state { margin-right: auto; padding: .35rem 0 } .console .state.bad { color: #ff9d90 }
+.console .screen { flex: 1; min-height: 0 }
+[aria-pressed=true] { border-color: var(--accent) }

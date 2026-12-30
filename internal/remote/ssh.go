@@ -359,17 +359,23 @@ func (s *SSH) copy(ctx context.Context, server *store.Row, command string, in io
 	return err
 }
 
-// Terminal is an interactive shell on a server or in a container.
-type Terminal struct {
-	*ssh.Session
-	In  io.WriteCloser
-	Out io.Reader
-	end func()
+// Shell is an interactive shell on a server or in a container.
+type Shell interface {
+	io.ReadWriteCloser
+	Resize(columns, rows int) error
 }
 
-func (t *Terminal) Close() error { err := t.Session.Close(); t.end(); return err }
+type terminal struct {
+	io.Reader
+	io.WriteCloser
+	session *ssh.Session
+	end     func()
+}
 
-func (s *SSH) Open(ctx context.Context, server *store.Row, command string, columns, rows int) (*Terminal, error) {
+func (t *terminal) Close() error                   { err := t.session.Close(); t.end(); return err }
+func (t *terminal) Resize(columns, rows int) error { return t.session.WindowChange(rows, columns) }
+
+func (s *SSH) Open(ctx context.Context, server *store.Row, command string, columns, rows int) (Shell, error) {
 	c, err := s.acquire(ctx, server)
 	if err != nil {
 		return nil, err
@@ -379,19 +385,15 @@ func (s *SSH) Open(ctx context.Context, server *store.Row, command string, colum
 	if err == nil {
 		err = session.RequestPty("xterm-256color", rows, columns, ssh.TerminalModes{ssh.ECHO: 1})
 	}
-	t := &Terminal{Session: session, end: end}
+	t := &terminal{session: session, end: end}
 	if err == nil {
-		t.In, err = session.StdinPipe()
+		t.WriteCloser, err = session.StdinPipe()
 	}
 	if err == nil {
-		t.Out, err = session.StdoutPipe()
+		t.Reader, err = session.StdoutPipe()
 	}
 	if err == nil {
-		if command == "" {
-			err = session.Shell()
-		} else {
-			err = session.Start(command)
-		}
+		err = session.Start(command)
 	}
 	if err != nil {
 		if session != nil {
