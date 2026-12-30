@@ -64,10 +64,6 @@ Without a command it runs the server. The other commands:
   services:delete           asks which resources to delete
   check:deployment-queue [--seconds=3600] [--force]
                             finds old deployments that never ended, and fails them
-  cleanup:database [--keep-days=60] [--yes]
-                            previews or removes expired history
-  cleanup:names [--model=Project] [--dry-run] [--backup]
-                            sanitizes names imported from older installations
   cleanup:deployment-queue --team-id=N
                             fails the active deployments of a team
 `

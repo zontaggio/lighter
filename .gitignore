@@ -5,3 +5,4 @@ bench/baseline/.env
 bench/baseline/.keys/
 bench/baseline/.tokens*.json
 .DS_Store
+/.env
