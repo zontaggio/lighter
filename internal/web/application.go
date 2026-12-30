@@ -275,8 +275,12 @@ func sourceApp(x *place) []any {
 		}
 	}
 	if x.can("update") && x.Row.Null("private_key_id") && x.Actor.DenyCreate("credentials", x.Team, x.Row) == "" {
-		for _, provider := range []string{"github_app", "gitea_app"} {
-			if keys := sourceOptions(x.Ctx, provider); len(keys) > 0 {
+		for _, provider := range []string{"github_app", "gitea_app", "gitlab_app"} {
+			keys := sourceOptions(x.Ctx, provider)
+			if src != nil && src.T.Name == provider+"s" {
+				keys = slices.DeleteFunc(keys, func(o Option) bool { return o.Value == src.UUID() })
+			}
+			if len(keys) > 0 {
 				f.Fields = append(f.Fields, Field{Name: provider + "_uuid", Label: headline(provider), Type: "select", Options: keys})
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 	"strings"
 
@@ -92,4 +93,30 @@ func CheckResourceDomains(c *Ctx, d *store.DB, uuid string, domains []string) {
 		p.Body["conflicts"] = conflicts
 		panic(p)
 	}
+}
+
+// The browser redirect selector pairs each public hostname with its www
+// counterpart. Keep the original path and port on the generated address.
+func redirectPair(raw string) string {
+	list := valid.DomainList(raw)
+	seen := map[string]bool{}
+	for _, d := range list {
+		seen[valid.WithoutPort(d)] = true
+	}
+	for _, d := range list {
+		u := valid.SplitURL(d)
+		if u.Host == "" || strings.HasPrefix(u.Host, "[") || net.ParseIP(u.Host) != nil {
+			continue
+		}
+		if host, ok := strings.CutPrefix(u.Host, "www."); ok {
+			u.Host = host
+		} else {
+			u.Host = "www." + u.Host
+		}
+		if key := valid.WithoutPort(u.String()); !seen[key] {
+			seen[key] = true
+			list = append(list, u.String())
+		}
+	}
+	return strings.Join(list, ",")
 }

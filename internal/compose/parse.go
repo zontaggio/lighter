@@ -15,7 +15,7 @@ import (
 )
 
 type parser struct {
-	legacy                                                         bool
+	legacy, publicPreview                                          bool
 	warn                                                           func(string)
 	comments                                                       map[string]string
 	saved                                                          *doc.Map
@@ -80,6 +80,7 @@ func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn
 			owner := r
 			if pr != 0 {
 				owner = d.One("application_previews", "application_id = ? AND pull_request_id = ?", r.ID(), pr)
+				p.publicPreview = p.options.Bool("is_pr_deployments_public_enabled") && (owner == nil || !owner.Bool("is_same_repository") && !owner.Bool("keeps_production_values"))
 			}
 			if owner != nil {
 				p.domains = Domains(owner)
@@ -163,6 +164,16 @@ func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn
 			}
 		}
 		p.declarations()
+		if p.publicPreview {
+			// Production variables are copied into the preview namespace on creation.
+			// An unchanged copy is not available to code from another repository.
+			for _, v := range d.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=0", app.Class("applications"), r.ID()) {
+				key := v.Str("key")
+				if other := p.vars[key]; other != nil && other.Str("value") == v.Str("value") {
+					delete(p.vars, key)
+				}
+			}
+		}
 		var clean *doc.Map
 		for _, name := range p.services.Keys() {
 			for i, v := range p.services.Map(name).List("volumes") {
@@ -219,7 +230,7 @@ func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn
 				result.Set(k, []any{})
 			}
 		}
-		if pr == 0 || p.legacy {
+		if pr == 0 || p.service && p.legacy {
 			updates := map[string]any{"docker_compose": doc.Dump(result, 10, 2)}
 			if clean != nil {
 				updates["docker_compose_raw"] = cleanSource(r.Str("docker_compose_raw"), clean)

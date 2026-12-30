@@ -118,15 +118,17 @@ func (d *deployment) composePack() {
 			}
 		}
 	}
+	// Keep the preview checkout off the row saved by the completion hook.
+	source := d.r
 	if d.pr == 0 {
 		d.a.DB.Update(d.r, map[string]any{"docker_compose_raw": raw})
 	} else {
-		d.r.Set("docker_compose_raw", raw)
+		source = d.a.DB.Find("applications", d.r.ID()).Set("docker_compose_raw", raw)
 	}
 	if !d.s.Bool("is_preserve_repository_enabled") {
 		d.helper("rm -fr " + d.root + "/.git")
 	}
-	m, err := compose.ParseWithWarnings(d.a.DB, d.r, d.pr, d.commit, func(w string) { d.log("Warning: "+w, "stdout", "") })
+	m, err := compose.ParseWithWarnings(d.a.DB, source, d.pr, d.commit, func(w string) { d.log("Warning: "+w, "stdout", "") })
 	if err != nil {
 		fail(err.Error())
 	}
@@ -150,7 +152,7 @@ func (d *deployment) composePack() {
 			build = append(build, key+"="+env.Bash(vars.Str(key)))
 		}
 	}
-	fingerprint := d.fingerprint(build, prefix)
+	fingerprint := d.fingerprint(build, prefix, raw)
 	var paths, pulls, images []string
 	for _, name := range services.Keys() {
 		svc := services.Map(name)
@@ -254,6 +256,7 @@ func (d *deployment) composePack() {
 			d.inspectLabels(image)
 		}
 	}
+	d.preserveCheckout()
 	d.runtime()
 	cmd := prefix + " docker compose --env-file " + d.work + "/.env" + common
 	if len(pulls) > 0 {
@@ -369,7 +372,7 @@ func (d *deployment) checkPaths(paths []string) {
 		fail("Build path outside repository.")
 	}
 }
-func (d *deployment) fingerprint(build []string, prefix string) string {
+func (d *deployment) fingerprint(build []string, prefix, rawCompose string) string {
 	settings := doc.New()
 	for _, k := range strings.Fields("git_repository git_branch git_commit_sha source_id source_type private_key_id build_pack is_static is_spa static_image base_directory publish_directory install_command build_command dockerfile dockerfile_location dockerfile_target_build docker_compose_location docker_compose_raw docker_compose_custom_build_command is_git_submodules_enabled is_git_lfs_enabled is_git_shallow_clone_enabled is_env_sorting_enabled use_build_secrets inject_build_args_to_dockerfile include_source_commit_in_build include_network_hosts_in_build disable_build_cache is_build_server_enabled custom_nginx_configuration") {
 		row := d.r
@@ -377,6 +380,9 @@ func (d *deployment) fingerprint(build []string, prefix string) string {
 			row = d.s
 		}
 		v := row.Get(k)
+		if k == "docker_compose_raw" {
+			v = rawCompose
+		}
 		if v == "" {
 			v = nil
 		}

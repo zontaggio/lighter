@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
@@ -87,6 +88,13 @@ func TestApplicationConfiguration(t *testing.T) {
 	if len(db.Find("applications", r.ID()).Map("domain_port_overrides")) != 0 {
 		t.Fatal("port override remained")
 	}
+	for from, to := range map[string]string{"example.org": "www.example.org", "example.org/www.example.org": "www.example.org/www.example.org", "app.www.example.org": "www.app.www.example.org"} {
+		b.must("PATCH", apiPath, body{"domains": "https://" + from, "redirect": "www"})
+		if got := db.Find("applications", r.ID()).Str("fqdn"); got != "https://"+from+",https://"+to {
+			t.Error(got)
+		}
+	}
+	b.refused(422, "", "PATCH", apiPath, body{"domains": "https://localhost"})
 	b.must("PATCH", apiPath, body{"ports_exposes": "8082,8083"})
 	b.sees(path, "8082,8083")
 	password := strings.Repeat("p", 64)
@@ -108,12 +116,29 @@ func TestApplicationConfiguration(t *testing.T) {
 		t.Fatal("settings audit")
 	}
 	b.sees(path+"/preview-deployments", "Reset to default")
+	for _, enabled := range []bool{false, true} {
+		b.must("PATCH", apiPath, body{"is_preview_deployments_enabled": enabled})
+		count := db.Count("audit_events", "event='ui.application.updated'")
+		b.must("PATCH", apiPath, body{"is_preview_deployments_enabled": enabled})
+		if db.Count("audit_events", "event='ui.application.updated'") != count {
+			t.Fatal("audited unchanged settings")
+		}
+	}
 	b.must("PATCH", apiPath, body{"preview_url_template": " pr-{{pr_id}}. {{domain}}"})
 	b.sees(path+"/preview-deployments", "pr-{{pr_id}}.{{domain}}")
 	b.must("POST", apiPath+"/previews", body{"pull_request_id": 17, "git_type": "github", "instant_deploy": false})
 	b.must("PATCH", apiPath+"/previews/17", body{"domains": "https://pr.example.org:8000"})
 	b.sees(path+"/preview-deployments", "Preview #17", "https://pr.example.org:8000,")
+	preview := db.One("application_previews", "application_id=? AND pull_request_id=17", r.ID())
+	if preview.Str("fqdn") != "https://pr.example.org" || store.ToInt(preview.Map("domain_port_overrides")["https://pr.example.org"]) != 8000 {
+		t.Fatal("port was not split")
+	}
 	b.must("DELETE", apiPath+"/previews/17", nil)
+	for _, event := range []string{"preview_created", "preview_updated", "preview_deleted"} {
+		if !db.Exists("audit_events", "team_id=0 AND event=?", "ui.application."+event) {
+			t.Error(event)
+		}
+	}
 	db.Exec("UPDATE applications SET restart_limit_reached=1,status='exited'")
 	b.sees(path, "Retry deployment", "Restart limit reached")
 	swarm := db.Create("swarm_dockers", body{"server_id": 0, "name": "swarm", "network": "edge"})
@@ -280,6 +305,22 @@ func TestCreateFromNewResource(t *testing.T) {
 		if strings.Contains(tc.endpoint, "applications") {
 			r := d.ByUUID("applications", out["uuid"].(string))
 			b.sees(base+"/application/"+r.UUID(), "General")
+			if tc.kind == "private-github-app" {
+				url := "/v1/applications/" + r.UUID()
+				other := d.Create("teams", body{"name": "other"})
+				foreign := d.Create("github_apps", body{"name": "private", "team_id": other.ID(), "is_public": false, "app_id": 1, "installation_id": 44, "html_url": "https://example.org", "api_url": "https://example.org/api"})
+				b.refused(404, "", "PATCH", url, body{"github_app_uuid": foreign.UUID()})
+				b.refused(422, "", "PATCH", url, body{"github_app_uuid": hub.UUID(), "gitlab_app_uuid": lab.UUID()})
+				b.must("PATCH", url, body{"gitlab_app_uuid": lab.UUID()})
+				if got := d.Find("applications", r.ID()); got.Str("source_type") != app.Class("gitlab_apps") || got.Int("repository_project_id") != 105 {
+					t.Fatal("switch did not replace webhook id")
+				}
+				b.sees(base+"/application/"+r.UUID()+"/source", hub.UUID())
+				b.must("PATCH", url, body{"github_app_uuid": hub.UUID()})
+				if d.Find("applications", r.ID()).Int("repository_project_id") != 108 {
+					t.Fatal("old webhook id")
+				}
+			}
 			if tc.kind == "public" {
 				path := "/v1/applications/" + r.UUID()
 				b.refused(422, "static_image", "PATCH", path, body{"static_image": "nginx:other"})
@@ -538,5 +579,114 @@ func TestApplicationRefresh(t *testing.T) {
 	b.sees(page, "Stopped", `value="8080"`)
 	if _, html := b.open(page); strings.Contains(html, `value="3000"`) || strings.Contains(html, ">Running<") {
 		t.Error("stale status or port")
+	}
+}
+
+func TestSourceChoice(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["application"]
+	db := x.app.DB
+	r := db.One("applications", "1")
+	create := func(provider string) *store.Row {
+		return db.Create(provider+"_apps", body{"name": provider + "-source", "team_id": 0, "is_public": false, "html_url": "https://example.org", "api_url": "https://example.org/api"})
+	}
+	gh, gl := create("github"), create("gitlab")
+	if gh.ID() != gl.ID() {
+		t.Fatal("expected matching ids")
+	}
+	db.Update(r, body{"source_type": app.Class("github_apps"), "source_id": gh.ID(), "build_pack": "nixpacks", "git_repository": "org/project", "private_key_id": nil})
+	b.sees(page+"/source", "gitlab-source", gl.UUID())
+	if _, html := b.open(page + "/source"); strings.Contains(html, `value="`+gh.UUID()+`"`) {
+		t.Error("listed active source")
+	}
+}
+
+func TestPublicProjectOwner(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	user := x.user("owner@example.org")
+	team := api.StoredTeam(d, user)
+	ids := x.estate(team, user.ID())
+	d.Exec("UPDATE server_settings SET is_usable=1,is_reachable=1")
+	b := x.login(user.Str("email"), rootPassword)
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.URL.Path == "/repos/org/project/branches/feature/x" {
+			return 200, "{}"
+		}
+		return 404, "{}"
+	})
+	for _, tc := range []struct{ repo, branch, dir string }{
+		{"https://github.com/org/project", "main", "/"},
+		{"https://github.com/org/project/tree/feature/x/apps/web", "feature/x", "/apps/web"},
+		{"https://gitlab.com/org/project/tree/hotfix/critical-bug", "hotfix/critical-bug", "/"},
+	} {
+		in := body{"project_uuid": ids["project"], "environment_uuid": ids["{environment}"], "destination_uuid": ids["destination"], "server_uuid": ids["server"], "git_repository": tc.repo, "git_branch": "main", "build_pack": "railpack", "ports_exposes": "3000", "autogenerate_domain": false}
+		out := b.must("POST", "/v1/applications/public", in)
+		r := d.ByUUID("applications", out["uuid"].(string))
+		if r.Str("git_branch") != tc.branch || r.Str("base_directory") != tc.dir {
+			t.Error(tc.repo, r.Str("git_branch"), r.Str("base_directory"))
+		}
+		if strings.Contains(tc.repo, "github.com") && (r.Int("source_id") != 0 || r.Str("source_type") != app.Class("github_apps")) {
+			t.Fatal("missing public source")
+		}
+		d.Exec("UPDATE servers SET team_id=0 WHERE uuid=?", ids["server"])
+		b.refused(404, "", "POST", "/v1/applications/public", in)
+		d.Exec("UPDATE servers SET team_id=? WHERE uuid=?", team, ids["server"])
+	}
+}
+
+func TestProxySettings(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	path := x.resources()["application"]
+	db := x.app.DB
+	r := db.One("applications", "1")
+	apiPath := "/v1/applications/" + r.UUID()
+	password := strings.Repeat("p", 64)
+	b.must("PATCH", apiPath, body{"domains": "https://web.example.org", "ports_exposes": "8080", "is_container_label_readonly_enabled": true, "is_http_basic_auth_enabled": true, "http_basic_auth_username": "editor", "http_basic_auth_password": password, "http_basic_auth_bcrypt_cost": 5, "traefik_certificate_resolver": "issuer-test"})
+	labels := func() string {
+		b, _ := base64.StdEncoding.DecodeString(db.Find("applications", r.ID()).Str("custom_labels"))
+		return string(b)
+	}
+	if got := labels(); !strings.Contains(got, "issuer-test") || !strings.Contains(got, "editor:") || strings.Contains(got, password) {
+		t.Fatal("proxy credentials or resolver")
+	}
+	b.sees(path+"/domains", "issuer-test", "editor")
+	b.refused(422, "", "PATCH", apiPath, body{"traefik_certificate_resolver": "bad resolver"})
+	b.must("PATCH", apiPath, body{"is_http_basic_auth_enabled": false})
+	if strings.Contains(labels(), "editor:") {
+		t.Fatal("basic auth retained")
+	}
+	b.must("PATCH", apiPath, body{"is_container_label_readonly_enabled": false, "is_consistent_container_name_enabled": true, "custom_internal_name": "web-app", "custom_container_name_prefix": "My Project!"})
+	s := db.One("application_settings", "application_id=?", r.ID())
+	if s.Str("custom_internal_name") != "web-app" || s.Str("custom_container_name_prefix") != "my-project" {
+		t.Error("container naming")
+	}
+	b.must("PATCH", apiPath, body{"gpu_device_ids": "0"})
+	b.refused(422, "", "PATCH", apiPath, body{"gpu_count": "1"})
+	if db.Find("application_settings", s.ID()).Str("gpu_device_ids") != "0" {
+		t.Fatal("lost device selection")
+	}
+}
+
+func TestStaleApplicationTeam(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	x.resources()
+	db := x.app.DB
+	r := db.One("applications", "1")
+	target := "/v1/applications/" + r.UUID() + "/start"
+	team := db.Create("teams", body{"name": "alternate", "show_boarding": false})
+	db.Create("team_user", body{"user_id": 0, "team_id": team.ID(), "role": "owner"})
+	b.must("POST", "/ui/team/switch", body{"team": team.ID()})
+	b.refused(404, "", "POST", target, body{})
+	if db.Exists("audit_events", "event='ui.application.deployed' AND team_id=?", team.ID()) {
+		t.Fatal("misattributed deploy")
+	}
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	b.must("POST", target, body{})
+	if !db.Exists("audit_events", "event='ui.application.deployed' AND team_id=0") {
+		t.Fatal("missing deploy audit")
 	}
 }

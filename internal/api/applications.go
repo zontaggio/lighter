@@ -255,7 +255,12 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 				}
 			}
 		}
-		checkApplication(c, applicationFields, rules, false)
+		allowed := applicationFields
+		if c.Session != nil {
+			allowed = slices.Concat(allowed, []string{"gitlab_app_uuid"})
+			rules["gitlab_app_uuid"] = []any{"string"}
+		}
+		checkApplication(c, allowed, rules, false)
 	}
 	if c.Filled("ports_mappings") {
 		seen := map[string]bool{}
@@ -398,12 +403,20 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 	} else if c.Bool("is_raw_compose_deployment_enabled", false) {
 		panic(app.Invalid("is_raw_compose_deployment_enabled", "Raw compose deployment can only be enabled for Docker Compose applications."))
 	}
+	if c.Session != nil && c.Has("redirect") && c.Str("redirect") != "both" && !r.Blank("fqdn") {
+		paired := redirectPair(r.Str("fqdn"))
+		if errs := valid.DomainErrors(paired); len(errs) > 0 {
+			panic(app.Invalid("domains", errs[0]))
+		}
+		r.Set("fqdn", paired)
+	}
 	if create && r.Blank("fqdn") && c.Bool("autogenerate_domain", true) && r.Str("build_pack") != "dockercompose" {
 		r.Set("fqdn", GeneratedDomain(c, server, r.UUID()))
 	}
 	if create && r.Null("custom_labels") {
 		r.Set("custom_labels", "")
 	}
+	resourceChanged := r.Dirty()
 	var changed []string
 	if err := c.DB.Tx(func(d *store.DB) error {
 		if (create || r.Dirty("build_pack", "docker_registry_image_name")) && deploy.ImageOutsideAccess(d, c.Actor, c.Team, r) {
@@ -471,7 +484,9 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 	if create {
 		event = "created"
 	}
-	c.Audit("api.application."+event, map[string]any{"team_id": c.Team, "application_uuid": r.UUID(), "application_name": r.Str("name"), "build_pack": r.Str("build_pack"), "instant_deploy": instant})
+	if create || resourceChanged || len(changed) > 0 || c.Session == nil {
+		c.Audit("api.application."+event, map[string]any{"team_id": c.Team, "application_uuid": r.UUID(), "application_name": r.Str("name"), "build_pack": r.Str("build_pack"), "instant_deploy": instant})
+	}
 	if instant {
 		result := deploy.Queue(c.App, c.DB, r, deploy.Options{IsAPI: true})
 		if result.Status == "skipped" {
@@ -494,10 +509,13 @@ func withoutGitCredentials(raw string) string {
 }
 func applicationSource(c *Ctx, r *store.Row, kind string) {
 	if kind == "" {
+		if c.Has("gitlab_app_uuid") && (c.Has("github_app_uuid") || c.Has("gitea_app_uuid")) {
+			panic(app.Invalid("gitlab_app_uuid", "Select only one Git source."))
+		}
 		if c.Has("github_app_uuid") && c.Has("gitea_app_uuid") {
 			panic(app.Invalid("gitea_app_uuid", "Send only one of github_app_uuid or gitea_app_uuid."))
 		}
-		for _, key := range []string{"github_app_uuid", "gitea_app_uuid"} {
+		for _, key := range []string{"github_app_uuid", "gitea_app_uuid", "gitlab_app_uuid"} {
 			if c.Has(key) && (r.Str("build_pack") == "dockerimage" || !r.Blank("dockerfile") || !r.Null("private_key_id")) {
 				panic(app.Invalid(key, "The "+key+" can only be changed for applications deployed from a Git source or public repository."))
 			}
@@ -510,7 +528,7 @@ func applicationSource(c *Ctx, r *store.Row, kind string) {
 				panic(app.Invalid("git_https_password", "The git_https_password is required with git_https_username."))
 			}
 		}
-		if r.Dirty("git_repository") && !c.Has("github_app_uuid") && !c.Has("gitea_app_uuid") {
+		if r.Dirty("git_repository") && !c.Has("github_app_uuid") && !c.Has("gitea_app_uuid") && !c.Has("gitlab_app_uuid") {
 			if s := app.Morph(c.DB, r, "source"); s != nil && !s.Bool("is_public") {
 				verifySourceRepository(c, r, s)
 				return
@@ -524,9 +542,9 @@ func applicationSource(c *Ctx, r *store.Row, kind string) {
 		c.AuthorizeCreate("credentials", r)
 		c.Authorize("useAsDeployKey", k)
 		r.Set("private_key_id", k.ID())
-	case kind == "private-gitlab-app" || kind == "private-github-app" || kind == "private-gitea-app" || kind == "" && (c.Filled("github_app_uuid") || c.Filled("gitea_app_uuid")):
+	case kind == "private-gitlab-app" || kind == "private-github-app" || kind == "private-gitea-app" || kind == "" && (c.Filled("github_app_uuid") || c.Filled("gitea_app_uuid") || c.Filled("gitlab_app_uuid")):
 		table, field, missing := "github_apps", "github_app_uuid", "Github App not found."
-		if kind == "private-gitlab-app" {
+		if kind == "private-gitlab-app" || kind == "" && c.Filled("gitlab_app_uuid") {
 			table, field, missing = "gitlab_apps", "gitlab_app_uuid", "GitLab App not found."
 		}
 		if kind == "private-gitea-app" || kind == "" && c.Filled("gitea_app_uuid") {
@@ -559,6 +577,30 @@ func applicationSource(c *Ctx, r *store.Row, kind string) {
 			u.User = nil
 			u.Host = u.Hostname()
 			repo = u.String()
+		}
+		if c.Session != nil {
+			if project, tree, ok := strings.Cut(u.Path, "/tree/"); ok && tree != "" {
+				repoPath := strings.Trim(project, "/")
+				if !hookRepo.MatchString(repoPath) || len(branchErrors(tree)) > 0 {
+					panic(app.Invalid("git_repository", "Invalid repository path."))
+				}
+				branch, dir := tree, "/"
+				if u.Hostname() == "github.com" && strings.Count(repoPath, "/") == 1 {
+					branch, dir = gitHubTree(tree, func(ref string) int {
+						res, err := git.Request(c.R.Context(), c.App, "GET", "https://api.github.com/repos/"+repoPath+"/branches/"+url.PathEscape(ref), "", nil)
+						if err != nil && res.Status == 0 {
+							return 0
+						}
+						return res.Status
+					})
+				}
+				if !valid.FilePathPattern.MatchString(dir) && dir != "/" {
+					panic(app.Invalid("base_directory", "Invalid base directory."))
+				}
+				r.Set("git_branch", branch).Set("base_directory", dir)
+				u.Path = project
+				repo = u.String()
+			}
 		}
 		r.Set("git_repository", repo)
 		if c.Filled("git_https_username") && !c.Filled("git_https_password") {
@@ -664,4 +706,25 @@ func applicationStatus(db *store.DB, r *store.Row) string {
 		}
 	}
 	return state + ":" + health
+}
+
+// GitHub tree links do not delimit the branch and directory. Prefer the
+// longest matching branch and stop on any response except a missing ref.
+func gitHubTree(tree string, status func(string) int) (string, string) {
+	candidate := tree
+	for range 10 {
+		switch status(candidate) {
+		case 200:
+			return candidate, "/" + strings.TrimPrefix(strings.TrimPrefix(tree, candidate), "/")
+		case 404:
+		default:
+			return tree, "/"
+		}
+		i := strings.LastIndexByte(candidate, '/')
+		if i < 0 {
+			break
+		}
+		candidate = candidate[:i]
+	}
+	return tree, "/"
 }

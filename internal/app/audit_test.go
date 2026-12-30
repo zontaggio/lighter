@@ -17,6 +17,24 @@ func TestAuditEvents(t *testing.T) {
 	if d.Count("audit_events", "1") != before {
 		t.Fatal("audit survived rollback")
 	}
+	if err := d.Tx(func(tx *store.DB) error {
+		for _, action := range []string{"created", "updated", "deleted"} {
+			a.Audit(tx, "webhook.example."+action, map[string]any{"provider": "example", "secret": "synthetic-private-value"}, "warning")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	events := d.All("audit_events", "event LIKE 'webhook.example.%' ORDER BY id")
+	if len(events) != 3 {
+		t.Fatal("audit event count", len(events))
+	}
+	for i, action := range []string{"created", "updated", "deleted"} {
+		event := events[i]
+		if event.Str("action") != action || event.Str("level") != "warning" || event.Map("metadata")["provider"] != "example" || event.Map("metadata")["secret"] == "synthetic-private-value" {
+			t.Fatal("invalid audit record", action)
+		}
+	}
 	p := d.Create("projects", map[string]any{"team_id": 0, "name": "one"})
 	d.Update(p, map[string]any{"name": "one"})
 	d.Update(p, map[string]any{"name": "two"})
@@ -38,6 +56,11 @@ func TestAuditEvents(t *testing.T) {
 	raw := string(store.AppendJSON(nil, r.Map("changes")))
 	if strings.Contains(raw, "private") || strings.Count(raw, "https://example.test/org/demo") != 2 {
 		t.Fatal(raw)
+	}
+	d.Exec("CREATE TRIGGER reject_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'unavailable'); END")
+	d.Update(p, map[string]any{"name": "saved"})
+	if d.Find("projects", p.ID()).Str("name") != "saved" {
+		t.Fatal("audit failure rolled back project")
 	}
 }
 func TestAuditFailureWindows(t *testing.T) {

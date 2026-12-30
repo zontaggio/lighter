@@ -349,6 +349,34 @@ func TestRepositoryCredentials(t *testing.T) {
 	}
 }
 
+func TestServerSecretFields(t *testing.T) {
+	f := commonFixture(t, "applications")
+	server := f.DB.Find("servers", 0)
+	st := app.SettingsOf(f.DB, server)
+	fields := strings.Fields("sentinel_token sentinel_custom_url logdrain_axiom_api_key logdrain_newrelic_license_key logdrain_custom_config logdrain_custom_config_parser")
+	for _, key := range fields {
+		st.Set(key, "synthetic-test-"+key)
+	}
+	f.DB.Save(st)
+	f.DB.Update(server, card{"proxy": card{"type": "TRAEFIK", "last_saved_proxy_configuration": "private-proxy-test"}})
+	for _, abilities := range [][]string{{"read"}, {"read", "read:sensitive"}, {"root"}} {
+		f.token, _ = CreateToken(f.DB, 0, 0, "fixture", abilities, nil)
+		want := abilities[0] == "root" || len(abilities) > 1
+		for _, suffix := range []string{"", "/" + server.UUID()} {
+			f.path = "/api/v1/servers" + suffix
+			raw := string(store.AppendJSON(nil, f.call("GET", "", "", 200)))
+			for _, key := range fields {
+				if strings.Contains(raw, "\""+key+"\"") != want {
+					t.Error(abilities, suffix, key)
+				}
+			}
+			if suffix != "" && strings.Contains(raw, "private-proxy-test") != want {
+				t.Error(abilities, "saved proxy config")
+			}
+		}
+	}
+}
+
 func TestApplicationFlags(t *testing.T) {
 	f := commonFixture(t, "applications")
 	d := f.DB

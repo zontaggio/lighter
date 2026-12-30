@@ -220,6 +220,42 @@ func TestDeploymentValues(t *testing.T) {
 	}
 }
 
+func TestContainerNames(t *testing.T) {
+	a, r := setup(t)
+	s := a.DB.One("application_settings", "application_id=?", r.ID())
+	d := deployment{s: s, uuid: "app"}
+	for _, tc := range []struct {
+		consistent     bool
+		custom, prefix string
+		pr             int64
+		want           string
+	}{
+		{true, "api", "", 0, "api"}, {true, "api", "", 9, "api-pr-9"}, {true, "", "", 0, "app"}, {false, "api", "", 0, "app-stamp"}, {false, "api", "service", 0, "service-stamp"}, {false, "api", "service", 9, "app-pr-9"},
+	} {
+		s.Set("is_consistent_container_name_enabled", tc.consistent).Set("custom_internal_name", tc.custom).Set("custom_container_name_prefix", tc.prefix)
+		d.pr = tc.pr
+		if n := d.containerName("stamp"); n != tc.want {
+			t.Error(tc, n)
+		}
+	}
+}
+
+func TestDeviceReservation(t *testing.T) {
+	for _, tc := range []struct{ driver, count, ids, options, want string }{
+		{"nvidia", "", "", "", "\"driver\":\"nvidia\""}, {"nvidia", "2", "", "", "\"count\":2"}, {"nvidia", "all", "", "", "\"count\":\"all\""}, {"nvidia", "", "0, 2,", "", "\"device_ids\":[\"0\",\"2\"]"}, {"nvidia", "1", "0", "", "\"count\":1"}, {"", "", "", "", "{\"capabilities\":[\"gpu\"]}"},
+		{"", "", "", "virtualization=false\nfoo = bar", "\"foo\":\"bar\""}, {"", "", "", "capabilities=compute,utility", "compute,utility"}, {"", "", "", "virtualization: false\nlevel: 2", "\"level\":\"2\""}, {"", "", "", "invalid", "{\"capabilities\":[\"gpu\"]}"},
+	} {
+		b, err := dockeropts.GPU(tc.driver, tc.count, tc.ids, tc.options).MarshalJSON()
+		if err != nil || !strings.Contains(string(b), tc.want) || tc.count != "" && strings.Contains(string(b), "device_ids") {
+			t.Error(tc, string(b), err)
+		}
+	}
+	_, unknown := dockeropts.ParseWithWarnings("--entrypoint sh --ip 10.0.0.1 --unsupported=secret --unsupported x --other")
+	if !slices.Equal(unknown, []string{"unsupported", "other"}) {
+		t.Error(unknown)
+	}
+}
+
 func TestStaticImage(t *testing.T) {
 	_, r := setup(t)
 	for _, image := range []string{"nginx:1.27-alpine", "nginx:alpine\nother", "nginx:alpine;other"} {

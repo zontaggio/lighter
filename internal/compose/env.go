@@ -341,7 +341,7 @@ func (p *parser) environmentFor(name string, s *doc.Map, cn, domain string) *doc
 				if v := p.vars[r[1]]; v != nil && !entries.Has(r[1]) {
 					entries.Set(r[1], v.Get("value"))
 				}
-			} else if strings.Contains(value, "{{") {
+			} else if !p.publicPreview && strings.Contains(value, "{{") {
 				entries.Set(k, p.env.Resolve(value, nil))
 			}
 		}

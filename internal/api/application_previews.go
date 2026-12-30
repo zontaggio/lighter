@@ -231,6 +231,9 @@ func savePreview(c *Ctx) (int, any) {
 		c.Audit("api.application.preview_created", map[string]any{"application_uuid": r.UUID(), "team_id": c.Team, "pull_request_id": id})
 	} else {
 		c.DB.Update(p, values)
+		if changed {
+			c.Audit("api.application.preview_updated", map[string]any{"application_uuid": r.UUID(), "team_id": c.Team, "pull_request_id": id})
+		}
 	}
 	var uuid any
 	if c.Bool("instant_deploy", true) {

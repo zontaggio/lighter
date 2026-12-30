@@ -9,6 +9,11 @@ import (
 )
 
 func TestTraefikVersions(t *testing.T) {
+	for image, want := range map[string]string{"traefik:v3.6": "v3.6", "traefik:3.6.0": "3.6.0", "traefik:latest": "latest", "traefik:v3.5.1": "v3.5.1", "traefik:3.6": "3.6", "traefik": "", "": "", "TRAEFIK:v3.6": "v3.6", "registry.example.org/library/traefik:v3.6": "v3.6", "other:3.6.0": ""} {
+		if tag := traefikTag(image); tag != want {
+			t.Error(image, tag)
+		}
+	}
 	a := apptest.New(t)
 	Register(a)
 	a.Jobs.Register("notify", app.Kind{Run: func(app.Job) error { return nil }})

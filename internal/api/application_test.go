@@ -403,3 +403,56 @@ func TestDomainsByServer(t *testing.T) {
 	d.Update(d.One("projects", "name='Project'"), map[string]any{"team_id": team.ID()})
 	f.call("GET", "?uuid="+f.row.UUID(), "", 404)
 }
+
+func TestTreeLookup(t *testing.T) {
+	for _, tc := range []struct {
+		path, branch, dir string
+		status, n         int
+	}{
+		{"feature/x/apps/web", "feature/x", "/apps/web", 404, 3}, {"main/1/2/3/4/5/6/7/8/9", "main", "/1/2/3/4/5/6/7/8/9", 404, 10},
+		{"feature/testing", "feature/testing", "/", 404, 1}, {"release/v2.0", "release/v2.0", "/", 404, 1}, {strings.Repeat("a/", 2000) + "a", "", "/", 404, 10}, {"feature/x/web", "", "/", 403, 1}, {"feature/x/web", "", "/", 500, 1},
+	} {
+		calls := 0
+		branch, dir := gitHubTree(tc.path, func(s string) int {
+			calls++
+			if s == tc.branch {
+				return 200
+			}
+			return tc.status
+		})
+		if calls != tc.n || dir != tc.dir || tc.branch != "" && branch != tc.branch {
+			t.Error(calls, branch, dir)
+		}
+	}
+}
+
+func TestDeploymentActions(t *testing.T) {
+	for _, action := range []string{"/start", "/restart"} {
+		f := commonFixture(t, "applications")
+		if !f.Jobs.Has("application_deployment") {
+			f.Jobs.Register("application_deployment", app.Kind{})
+		}
+		f.DB.Exec("UPDATE server_settings SET is_usable=1,is_reachable=1,concurrent_builds=1,deployment_queue_limit=1")
+		detail := f.call("GET", "", "", 200).(map[string]any)
+		settings := detail["settings"].(map[string]any)
+		for _, key := range []string{"id", "application_id", "created_at", "updated_at"} {
+			if _, ok := settings[key]; ok {
+				t.Fatal(key)
+			}
+		}
+		first := f.call("POST", action, "{}", 200).(map[string]any)["deployment_uuid"].(string)
+		if first == "" || !f.DB.Exists("application_deployment_queues", "deployment_uuid=?", first) {
+			t.Fatal("missing uuid")
+		}
+		if action == "/start" {
+			again := f.call("POST", action, "{}", 200).(map[string]any)
+			if again["deployment_uuid"] != first {
+				t.Fatal(again)
+			}
+		}
+		f.call("POST", "/start", `{"force":true}`, 200)
+		if out := f.call("POST", action, `{"force":true}`, 429).(map[string]any); out["deployment_uuid"] != nil {
+			t.Fatal(out)
+		}
+	}
+}

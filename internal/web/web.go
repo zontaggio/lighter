@@ -57,6 +57,12 @@ func New(a *app.App, s *api.Server) *Server {
 func newServer(a *app.App, s *api.Server, mux pageMux) *Server {
 	w := &Server{App: a, api: s, mux: mux, terminals: terminal.New(a), RootWindowEnds: time.Now().Add(account.SetupWindow)}
 	w.mux.HandleFunc("GET /assets/{name}", serveAsset)
+	for _, icon := range strings.Fields("site.webmanifest favicon.ico apple-touch-icon.png icon-192.png icon-512.png icon-maskable-512.png") {
+		w.mux.HandleFunc("GET /"+icon, func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("name", icon)
+			serveAsset(w, r)
+		})
+	}
 	w.mux.HandleFunc("GET /events", w.events)
 	w.mux.HandleFunc("GET /logs", w.containerLog)
 	w.mux.HandleFunc("/canvas/api/", s.ServeCanvas)
@@ -227,7 +233,7 @@ type frame struct {
 	Style                               template.CSS
 	Initial, Avatar, TeamAvatar         string
 	Teams                               []Button
-	Nav                                 []Link
+	Nav, Projects                       []Link
 	Notice, NewTeam, Deployments        any
 	CanDeleteTeam                       bool
 }
@@ -247,6 +253,11 @@ func (s *Server) write(c *api.Ctx, status int, p *Page) {
 		name = "plain"
 	} else {
 		s.navigation(c, &f)
+		if len(p.Crumbs) > 0 && p.Crumbs[0].URL == "/projects" {
+			for _, project := range s.visible(c, "projects", "team_id=? ORDER BY name COLLATE NOCASE,id", c.Team) {
+				f.Projects = append(f.Projects, Link{URL: "/project/" + project.UUID(), Label: project.Str("name")})
+			}
+		}
 	}
 	var b bytes.Buffer
 	if err := templates.ExecuteTemplate(&b, name, f); err != nil {
@@ -363,7 +374,12 @@ func serveAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	if strings.HasPrefix(r.URL.Path, "/assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	if name == "site.webmanifest" {
+		w.Header().Set("Content-Type", "application/manifest+json")
+	}
 	send(w, r, 200, raw)
 }
 

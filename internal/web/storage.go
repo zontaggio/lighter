@@ -42,7 +42,11 @@ func storageTab(x *place) []any {
 				switch kind {
 				case "Volume":
 					f.Extra["type"] = "persistent"
-					f.Fields = append(f.Fields, Field{Name: "name", Label: "Volume name", Required: true})
+					prefix := slug(owner.Str("name"))
+					if prefix == "" {
+						prefix = "volume"
+					}
+					f.Fields = append(f.Fields, Field{Name: "name", Label: "Volume name", Value: prefix + "-" + store.NewID()[:8], Required: true})
 				case "File":
 					f.Fields = append(f.Fields, Field{Name: "content", Label: "Content", Type: "code"})
 				default:
@@ -86,10 +90,14 @@ func mountPanel(x *place, owner, v *store.Row) Section {
 		if !v.Bool("is_host_file") {
 			path := "POST /ui/storage/" + x.Kind + "/" + x.Row.UUID() + "/" + v.UUID()
 			if !v.Bool("is_directory") && x.can("viewSensitive") {
-				content := v.Str("content")
-				f.Fields = append(f.Fields, Field{Name: "content", Label: "Content", Type: "code", Value: content, Disabled: content == resource.Large || content == resource.Binary})
+				if x.R.URL.Query().Get("file") == v.UUID() {
+					content := v.Str("content")
+					f.Fields = append(f.Fields, Field{Name: "content", Label: "Content", Type: "code", Value: content, Disabled: content == resource.Large || content == resource.Binary})
+				} else {
+					s.Body = append(s.Body, Link{Label: "View file content", URL: x.R.URL.Path + "?file=" + v.UUID()})
+				}
 				if write {
-					s.Body = append(s.Body, Button{Label: "Load from server", Action: path + "/load"})
+					s.Body = append(s.Body, Button{Label: "Load from server", Action: path + "/load", Then: x.R.URL.Path + "?file=" + v.UUID()})
 				}
 			}
 			if edit {

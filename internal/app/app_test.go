@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -60,7 +61,19 @@ func TestSeed(t *testing.T) {
 	if s.Str("user") != "deploy" || !store.ToBool(s.Map("proxy")["redirect_enabled"]) || d.Find("standalone_dockers", 0) == nil {
 		t.Error("localhost", s.Str("user"), s.Map("proxy"))
 	}
+	for range 100 {
+		value := randomMinute()
+		m, err := strconv.Atoi(strings.TrimSuffix(value, " 0 * * *"))
+		if err != nil || m < 0 || m >= 60 {
+			t.Fatal(value)
+		}
+	}
+	const custom = "45 1 * * *"
+	d.Update(a.Settings(), map[string]any{"auto_update_frequency": custom})
 	a.seed()
+	if a.Settings().Str("auto_update_frequency") != custom {
+		t.Fatal("replaced custom update schedule")
+	}
 	for table, want := range map[string]int64{"servers": 1, "email_notification_settings": 1, "oauth_settings": 11, "shared_environment_variables": 2} {
 		if n := d.Count(table, "1"); n != want {
 			t.Errorf("%s has %d rows, want %d", table, n, want)

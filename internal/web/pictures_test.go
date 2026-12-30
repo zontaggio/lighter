@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"encoding/json"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -161,5 +162,43 @@ func TestPictureStorage(t *testing.T) {
 	b.upload("/profile/avatar", "avatar", img.Bytes(), 200)
 	if len(files) > 0 {
 		t.Error("old object remains")
+	}
+}
+
+func TestAppIcons(t *testing.T) {
+	x := start(t)
+	read := func(file string) []byte {
+		res, err := http.Get(x.url + "/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != 200 {
+			t.Fatal(file, err, res.StatusCode)
+		}
+		return data
+	}
+	for name, n := range map[string]int{"apple-touch-icon.png": 180, "icon-192.png": 192, "icon-512.png": 512, "icon-maskable-512.png": 512} {
+		img, err := png.Decode(bytes.NewReader(read(name)))
+		if err != nil || img.Bounds() != image.Rect(0, 0, n, n) || !img.(interface{ Opaque() bool }).Opaque() {
+			t.Error(name, err)
+		}
+	}
+	ico := read("favicon.ico")
+	if len(ico) < 54 || ico[2] != 1 || ico[4] != 3 || ico[6] != 16 || ico[22] != 32 || ico[38] != 48 {
+		t.Error("ico directory")
+	}
+	var manifest struct {
+		Name, Display string
+		Icons         []struct{ Src, Sizes, Purpose string }
+	}
+	if json.Unmarshal(read("site.webmanifest"), &manifest) != nil || manifest.Name != "Jangada" || manifest.Display != "standalone" || len(manifest.Icons) != 3 {
+		t.Fatal("manifest")
+	}
+	for i, icon := range manifest.Icons {
+		if icon.Src != []string{"/icon-192.png", "/icon-512.png", "/icon-maskable-512.png"}[i] || icon.Sizes != []string{"192x192", "512x512", "512x512"}[i] || (icon.Purpose == "maskable") != (i == 2) {
+			t.Error(icon)
+		}
 	}
 }

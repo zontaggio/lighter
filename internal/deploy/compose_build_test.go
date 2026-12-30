@@ -342,3 +342,47 @@ func TestInlineRestart(t *testing.T) {
 		t.Error("cache re-enabled on restart")
 	}
 }
+
+func TestRailpackConfig(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{})
+	d := deployment{ctx: t.Context(), a: a, r: r, builder: a.DB.Find("servers", 0), id: "deploy", uuid: r.UUID(), work: "/artifacts/deploy", root: "/artifacts/deploy", q: a.DB.One(queues, ""), s: a.DB.One("application_settings", "application_id=?", r.ID()), values: env.New(a.DB, r), builtins: doc.New()}
+	for _, key := range []string{"RAILPACK_NODE_VERSION", "NIXPACKS_NODE_VERSION", "PUBLIC_VALUE"} {
+		d.vars = append(d.vars, a.DB.Create("environment_variables", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "is_buildtime": true, "key": key, "value": "20"}))
+	}
+	for _, pack := range []string{"nixpacks", "railpack"} {
+		d.pack = pack
+		vars, ctrl := d.buildEnv()
+		if ctrl.Len() != 1 || !ctrl.Has(strings.ToUpper(pack)+"_NODE_VERSION") || !vars.Has("PUBLIC_VALUE") || vars.Has("RAILPACK_NODE_VERSION") || vars.Has("NIXPACKS_NODE_VERSION") {
+			t.Fatal(pack, ctrl, vars)
+		}
+	}
+	for _, tc := range []struct{ state, raw, want string }{
+		{"missing", "", ""}, {"exists", `{"packages":{"node":"20"},"deploy":{"aptPackages":["git","curl"],"variables":{"APP_ENV":"prod"}}}`, ""},
+		{"exists", "[1]", "Invalid railpack.json"}, {"outside", "", "outside repository"}, {"not-available", "", "requires Docker Buildx"},
+	} {
+		runner := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			switch {
+			case strings.Contains(cmd, "buildx version") && tc.state == "not-available", strings.Contains(cmd, "realpath"):
+				return remote.Result{Stdout: tc.state}
+			case strings.Contains(cmd, "cat /artifacts/deploy/railpack.json"):
+				return remote.Result{Stdout: tc.raw}
+			}
+			return remote.Result{}
+		}}
+		a.Remote = runner
+		func() {
+			defer func() {
+				failure := recover()
+				if tc.want == "" && failure != nil || tc.want != "" && !strings.Contains(fmt.Sprint(failure), tc.want) {
+					t.Error(tc, failure)
+				}
+			}()
+			d.railpack(doc.New(), doc.New())
+			calls := strings.Join(runner.Calls(), "\n")
+			if strings.Contains(calls, "--config-file") != (tc.state == "exists") {
+				t.Error(tc, calls)
+			}
+		}()
+	}
+}

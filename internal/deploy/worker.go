@@ -121,20 +121,13 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	if d.swarm {
 		stamp = strings.ReplaceAll(now.Format("150405.000000"), ".", "")
 	}
-	d.container = cmp.Or(d.s.Str("custom_container_name_prefix"), d.name) + "-" + stamp
-	if d.s.Bool("is_consistent_container_name_enabled") {
-		d.container = cmp.Or(d.s.Str("custom_internal_name"), d.uuid)
-	}
+	d.container = d.containerName(stamp)
 	d.port = cmp.Or(strings.Split(r.Str("ports_exposes"), ",")[0], "80")
 	d.root = "/artifacts/" + d.id
 	d.work = path.Join(d.root, r.Str("base_directory"))
 	if d.pr != 0 {
 		d.preview = db.One("application_previews", "application_id = ? AND pull_request_id = ?", r.ID(), d.pr)
 		d.name += fmt.Sprintf("-pr-%d", d.pr)
-		d.container = d.name
-		if d.s.Bool("is_consistent_container_name_enabled") && !d.s.Blank("custom_internal_name") {
-			d.container = fmt.Sprintf("%s-pr-%d", d.s.Str("custom_internal_name"), d.pr)
-		}
 		d.branch = fmt.Sprintf("pull/%d/head", d.pr)
 		if q.Str("git_type") == "gitlab" {
 			d.branch = fmt.Sprintf("merge-requests/%d/head", d.pr)
@@ -161,9 +154,16 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 			// cancellation has its own helper cleanup and queue advancement.
 			return
 		}
-		if failure != nil {
+		if ctx.Err() == context.DeadlineExceeded {
 			err = errors.New(failed)
-			d.log(fmt.Sprint(failure), "stderr", "")
+			d.log("Deployment exceeded the configured timeout of "+a.Jobs.Kind("application_deployment").Timeout.String()+".", "stderr", "")
+		} else if failure != nil {
+			err = errors.New(failed)
+			message := strings.TrimSpace(fmt.Sprint(failure))
+			if message == "" {
+				message = "Deployment failed without an error message."
+			}
+			d.log(message, "stderr", "")
 		}
 		if db.Value("SELECT status FROM application_deployment_queues WHERE id = ?", q.ID()) == "cancelled-by-user" {
 			return
@@ -188,18 +188,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 			}
 			d.log(strings.TrimPrefix(err.Error(), "failed: "), "stderr", "")
 		}
-		db.Tx(func(tx *store.DB) error {
-			current := tx.Find(queues, q.ID())
-			if current != nil && current.Str("status") == "in_progress" {
-				tx.Update(current, map[string]any{"status": status})
-				if status == "finished" {
-					saveConfiguration(tx, r, current, initial)
-				}
-				finish(a, tx, current, r)
-			}
-			return nil
-		})
-		NextAfterCancel(a, server, r)
+		d.complete(status, initial)
 		if failure != nil {
 			if _, ok := failure.(abort); !ok {
 				panic(failure)
@@ -500,4 +489,47 @@ func (d *deployment) imageTag() string {
 		return d.commit
 	}
 	return cmp.Or(d.r.Str("docker_registry_image_tag"), "latest")
+}
+
+func (d *deployment) complete(status string, initial map[string]any) {
+	a, q, r := d.a, d.q, d.r
+	db := a.DB
+	defer NextAfterCancel(a, d.server, r)
+	defer func() {
+		if failure := recover(); failure != nil {
+			// A post-commit listener must not turn a completed rollout into a retry.
+			if status != "finished" || db.Value("SELECT status FROM application_deployment_queues WHERE id=?", q.ID()) != "finished" {
+				panic(failure)
+			}
+			d.log("A post-deployment notification failed.", "stderr", "")
+		}
+	}()
+	if err := db.Tx(func(tx *store.DB) error {
+		current := tx.Find(queues, q.ID())
+		if current != nil && current.Str("status") == "in_progress" {
+			tx.Update(current, map[string]any{"status": status})
+			if status == "finished" {
+				saveConfiguration(tx, r, current, initial)
+			}
+			finish(a, tx, current, r)
+		}
+		return nil
+	}); err != nil {
+		panic(err)
+	}
+}
+
+func (d *deployment) containerName(stamp string) string {
+	consistent := d.s.Bool("is_consistent_container_name_enabled")
+	if consistent || d.pr != 0 {
+		name := d.uuid
+		if consistent {
+			name = cmp.Or(d.s.Str("custom_internal_name"), name)
+		}
+		if d.pr != 0 {
+			name += fmt.Sprintf("-pr-%d", d.pr)
+		}
+		return name
+	}
+	return cmp.Or(d.s.Str("custom_container_name_prefix"), d.uuid) + "-" + stamp
 }

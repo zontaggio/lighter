@@ -41,8 +41,13 @@ func watchMatches(patterns string, files []string) bool {
 		for len(pattern) > 0 {
 			switch {
 			case strings.HasPrefix(pattern, "**"):
-				b.WriteString(".*")
-				pattern = strings.TrimPrefix(pattern[2:], "/")
+				pattern = pattern[2:]
+				if strings.HasPrefix(pattern, "/") {
+					b.WriteString("(.*/)?")
+					pattern = pattern[1:]
+				} else {
+					b.WriteString(".*")
+				}
 			case pattern[0] == '*':
 				b.WriteString("[^/]*")
 				pattern = pattern[1:]

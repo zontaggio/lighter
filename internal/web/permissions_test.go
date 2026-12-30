@@ -80,6 +80,8 @@ func TestPagePermissions(t *testing.T) {
 		}
 		want := 302
 		switch path {
+		case "/site.webmanifest", "/favicon.ico", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png":
+			want = 200
 		case "/assets/{name}":
 			continue // static assets
 		case "/login", "/register", "/two-factor-challenge", "/forgot-password", "/reset-password/{token}", "/auth/link", "/auth/{provider}/redirect", "/auth/{provider}/callback", "/passkeys/login", "/passkeys/login/options":

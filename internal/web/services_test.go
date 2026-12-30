@@ -130,8 +130,10 @@ func TestServiceCreation(t *testing.T) {
 	b.sees(at, "Persistent Storage", "Restart web")
 	b.sees(url+"/storages", "Add File")
 	b.must("POST", path+"/storages", body{"resource_uuid": p.UUID(), "type": "file", "mount_path": "/config.txt", "content": "hello"})
-	b.sees(at, "/config.txt", "hello")
+	b.sees(at, "/config.txt", "View file content")
 	file := db.One("local_file_volumes", "mount_path='/config.txt'")
+	at += "?file=" + file.UUID()
+	b.sees(at, "hello")
 	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
 		switch {
 		case strings.Contains(cmd, "base=$(resolve"):

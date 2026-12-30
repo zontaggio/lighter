@@ -347,6 +347,10 @@ document.addEventListener('input', e => {
       field.after(note)
     }, 350)
   }
+  if ('projectFilter' in field.dataset) {
+    const query = field.value.trim().toLowerCase()
+    for (const link of $$('a', field.parentElement)) link.hidden = !link.textContent.toLowerCase().includes(query)
+  }
   if ('filter' in e.target.dataset) filter(e.target)
   if ('search' in e.target.dataset) search(e.target)
 })
@@ -512,7 +516,14 @@ document.addEventListener('click', e => {
     const list = $(':scope > div, :scope > ul', t.parentElement)
     list.hidden = t.getAttribute('aria-expanded') === 'true'
     t.setAttribute('aria-expanded', !list.hidden)
-    if (!list.hidden) $('[aria-selected=true]', list)?.focus()
+    if (!list.hidden) {
+      const filter = $('[data-project-filter]', list)
+      if (filter) {
+        filter.value = ''
+        filter.dispatchEvent(new Event('input', { bubbles: true }))
+        filter.focus()
+      } else $('[aria-selected=true]', list)?.focus()
+    }
     return
   }
   if (t.matches('[role=option]')) return choose(t)

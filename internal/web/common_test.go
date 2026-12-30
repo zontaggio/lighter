@@ -228,6 +228,7 @@ func TestServiceFileActions(t *testing.T) {
 		return remote.Result{}
 	}}
 	b.must("POST", path+"/load", body{})
+	page += "?file=" + f.UUID()
 	b.sees(page, "remote", "Convert to directory")
 	b.must("PATCH", base, body{"type": "file", "uuid": f.UUID(), "content": "new-file"})
 	b.sees(page, "new-file")

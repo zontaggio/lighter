@@ -135,6 +135,18 @@ func TestContainers(t *testing.T) {
 	check("running:unknown")
 	out = `{"Config":{"Labels":{"coolify.applicationUuid":"foreign","coolify.applicationId":"1"}},"State":{"Status":"running"}}`
 	check("degraded:unhealthy")
+	out = `{"Config":{"Labels":{"coolify.applicationUuid":"` + r.UUID() + `"}},"State":{"Status":"exited"},"RestartCount":0}`
+	check("exited")
+	row := d.Find("applications", r.ID())
+	missing(d, row)
+	if row.Int("restart_count") != 3 || !row.Bool("restart_limit_reached") {
+		t.Error("restart state lost after Docker reset")
+	}
+	d.Update(row, map[string]any{"restart_limit_reached": false, "restart_count": 0})
+	check("exited")
+	if d.Find("applications", r.ID()).Bool("restart_limit_reached") {
+		t.Error("inferred a restart limit from exit status")
+	}
 }
 
 func TestCleanup(t *testing.T) {
@@ -340,6 +352,56 @@ func TestSentinelResourceOwnership(t *testing.T) {
 		}
 		if (d.Find(db.T.Name, db.ID()).Str("status") == "exited") != complete {
 			t.Error(complete)
+		}
+	}
+}
+
+func TestSentinelThreshold(t *testing.T) {
+	a := apptest.New(t)
+	a.Jobs.Register("notify", app.Kind{})
+	s := a.DB.Find("servers", 0)
+	a.DB.Update(app.SettingsOf(a.DB, s), map[string]any{"server_disk_usage_notification_threshold": 80})
+	for _, tc := range []struct{ percent, want int64 }{{70, 0}, {81, 1}, {81, 1}, {90, 1}, {74, 1}, {88, 2}} {
+		if err := pushServerUpdate(a, app.Job{Context: t.Context(), Args: map[string]any{"percentage": tc.percent}}, s); err != nil {
+			t.Fatal(err)
+		}
+		if n := a.DB.Value("SELECT COUNT(*) FROM jobs WHERE kind='notify' AND json_extract(args,'$.event')='high_disk_usage'"); n != tc.want {
+			t.Fatal(tc, n)
+		}
+	}
+}
+
+func TestProxyErrorPage(t *testing.T) {
+	a := apptest.New(t)
+	s := a.DB.Find("servers", 0)
+	a.DB.Update(s, map[string]any{"user": "deploy"})
+	for _, kind := range []string{"TRAEFIK", "CADDY"} {
+		for _, enabled := range []bool{true, false} {
+			SetProxy(a.DB, s, map[string]any{"type": kind, "redirect_enabled": enabled})
+			fake := &apptest.Remote{}
+			a.Remote = fake
+			if err := SetupRedirect(t.Context(), a, s); err != nil {
+				t.Fatal(err)
+			}
+			calls := strings.Join(fake.Calls(), "\n")
+			if !enabled {
+				if !strings.Contains(calls, "docker rm -f coolify-proxy-error-pages") || !strings.Contains(calls, "default_redirect_503.") {
+					t.Error("old catch-all retained")
+				}
+				continue
+			}
+			if !strings.Contains(calls, "sudo") || !strings.Contains(calls, "503.html") || strings.Index(calls, "coolify-proxy-error-pages") > strings.LastIndex(calls, "default_redirect_503.") {
+				t.Error(kind, "error page setup order")
+			}
+			if kind == "CADDY" && !strings.Contains(calls, "copy_response 503") {
+				t.Error("lost error response")
+			}
+			if kind == "TRAEFIK" {
+				config, err := doc.ParseMap(redirectConfig(kind, "", "custom", false))
+				if err != nil || config.Map("http").Map("routers").Map("catchall-http").Has("tls") || !strings.Contains(calls, "error-pages") {
+					t.Error("plain HTTP router")
+				}
+			}
 		}
 	}
 }

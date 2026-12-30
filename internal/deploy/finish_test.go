@@ -66,3 +66,24 @@ func TestRestartCounters(t *testing.T) {
 		t.Fatal("production reset")
 	}
 }
+
+func TestAfterCommitFailure(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	a.Jobs.Register("notify", app.Kind{})
+	Queue(a, db, r, Options{DeploymentUUID: "first"})
+	Queue(a, db, r, Options{DeploymentUUID: "next", ForceRebuild: true})
+	db.On(queues, func(tx *store.DB, e store.Event, q *store.Row) {
+		if e == store.Updated && q.Dirty("status") && q.Str("status") == "finished" {
+			tx.AfterCommit(func() { panic("listener failed") })
+		}
+	})
+	d := deployment{a: a, r: r, server: db.Find("servers", 0), q: db.One(queues, "deployment_uuid='first'")}
+	if db.One(queues, "deployment_uuid='next'").Str("status") != "queued" {
+		t.Fatal("expected queued deployment")
+	}
+	d.complete("finished", Snapshot(a, db, r))
+	if db.Find(queues, d.q.ID()).Str("status") != "finished" || db.One(queues, "deployment_uuid='next'").Str("status") != "in_progress" {
+		t.Fatal("lost deployment transition")
+	}
+}

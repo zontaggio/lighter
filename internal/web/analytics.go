@@ -363,10 +363,3 @@ func flag(code string) string {
 	}
 	return string([]rune{0x1F1E6 + rune(code[0]-'A'), 0x1F1E6 + rune(code[1]-'A')})
 }
-
-func trafficCell(dim, label string) any {
-	if f := flag(label); dim == "country" && f != "" {
-		return f + " " + label
-	}
-	return label
-}

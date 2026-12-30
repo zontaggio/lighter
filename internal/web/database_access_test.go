@@ -39,7 +39,9 @@ func TestDatabaseSecretScopes(t *testing.T) {
 	}
 	a := d.One("applications", "name='web'")
 	owner.must("POST", "/applications/"+a.UUID()+"/storages", body{"type": "file", "content": "mount-secret", "mount_path": "/app/example"})
-	owner.sees(pages["application"]+"/persistent-storage", "mount-secret")
+	filePage := pages["application"] + "/persistent-storage?file=" + d.One("local_file_volumes", "mount_path='/app/example'").UUID()
+	owner.sees(filePage, "mount-secret")
+	hidden(filePage, "mount-secret", "View file content")
 	hidden(pages["application"]+"/persistent-storage", "mount-secret")
 	for _, table := range access.DatabaseTables {
 		kind := strings.TrimPrefix(app.Snake(table), "standalone_")

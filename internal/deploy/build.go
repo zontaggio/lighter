@@ -224,7 +224,9 @@ func (d *deployment) buildEnv() (*doc.Map, *doc.Map) {
 			continue
 		}
 		if strings.HasPrefix(k, "NIXPACKS_") || strings.HasPrefix(k, "RAILPACK_") {
-			control.Set(k, val)
+			if d.pack == "railpack" && strings.HasPrefix(k, "RAILPACK_") || d.pack == "nixpacks" && strings.HasPrefix(k, "NIXPACKS_") {
+				control.Set(k, val)
+			}
 			continue
 		}
 		if strings.HasPrefix(k, "DOCKER_") || k == "BASH_ENV" || k == "ENV" || k == "PATH" || strings.HasPrefix(k, "LD_") {

@@ -1,6 +1,9 @@
 package compose
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"slices"
 	"strings"
@@ -360,6 +363,80 @@ func TestPreviewStorage(t *testing.T) {
 			t.Error("preview changed persisted paths")
 		}
 	}
+}
+
+func TestPublicComposeValues(t *testing.T) {
+	db := apptest.New(t).DB
+	p := db.Create("projects", map[string]any{"name": "demo", "team_id": 0})
+	e := db.One("environments", "project_id=?", p.ID())
+	const raw = `services:
+  web:
+    image: nginx
+    environment:
+      DATABASE_PASSWORD: $DB_PASSWORD
+      MAIL_PASSWORD: $SMTP_PASSWORD
+      PGRST_JWT_SECRET: ${SERVICE_PASSWORD_JWT}
+      ANON_KEY: ${SERVICE_SUPABASEANON_KEY}
+      SERVICE_ROLE_KEY: ${SERVICE_SUPABASESERVICE_KEY}
+      SERVICE_FQDN_WEB_8080:
+      INPUT:
+      CONFIG: ${REQUIRED:?missing}
+    volumes:
+      - ./one:/app/settings
+      - ./two:/app/settings
+  worker:
+    image: nginx
+    volumes:
+      - ./one:/app/settings
+`
+	r := db.Create("applications", map[string]any{"name": "demo", "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "git_repository": "org/repo", "git_branch": "main", "build_pack": "dockercompose", "docker_compose_raw": raw, "compose_parsing_version": 3})
+	db.Exec("UPDATE application_settings SET is_pr_deployments_public_enabled=1,is_preview_deployments_enabled=1")
+	db.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 7, "pull_request_html_url": "https://example.org/pull/7", "is_same_repository": false})
+	for _, k := range []string{"DB_PASSWORD", "SMTP_PASSWORD"} {
+		db.Create("environment_variables", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "key": k, "value": "production-" + k})
+	}
+	for _, pr := range []int64{0, 7, 0} {
+		m, err := Parse(db, r, pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pr == 7 {
+			b, _ := m.MarshalJSON()
+			if strings.Contains(string(b), "production-") {
+				t.Fatal("production values in preview")
+			}
+		}
+		if n := db.Count("local_file_volumes", "mount_path='/app/settings'"); n != 2 {
+			t.Fatal("sibling mounts", n)
+		}
+	}
+	value := func(key string, preview bool) string {
+		row := db.One("environment_variables", "resourceable_id=? AND key=? AND is_preview=?", r.ID(), key, preview)
+		if row == nil {
+			t.Fatal("missing", key, preview)
+		}
+		return row.Str("value")
+	}
+	if value("SERVICE_PASSWORD_JWT", false) == value("SERVICE_PASSWORD_JWT", true) {
+		t.Fatal("reused signing key")
+	}
+	for _, preview := range []bool{false, true} {
+		for _, key := range []string{"SERVICE_SUPABASEANON_KEY", "SERVICE_SUPABASESERVICE_KEY"} {
+			token := value(key, preview)
+			data, sig, ok := strings.Cut(token, ".")
+			payload, signature, present := strings.Cut(sig, ".")
+			mac := hmac.New(sha256.New, []byte(value("SERVICE_PASSWORD_JWT", preview)))
+			mac.Write([]byte(data + "." + payload))
+			if !ok || !present || base64.RawURLEncoding.EncodeToString(mac.Sum(nil)) != signature {
+				t.Error("wrong signing key", key, preview)
+			}
+		}
+	}
+	if Domains(db.Find("applications", r.ID())).Map("web").Str("domain") == "" {
+		t.Error("missing service domain")
+	}
+	value("INPUT", false)
+	value("REQUIRED", false)
 }
 
 func TestVariableParts(t *testing.T) {

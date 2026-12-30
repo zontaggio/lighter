@@ -28,6 +28,14 @@ func TestTrafficAnalytics(t *testing.T) {
 	for _, path := range []string{"", pages["server"], pages["application"], pages["service"]} {
 		b.sees(path+"/analytics?range=30d", `data-refresh="60"`, "0.2 ms", "/docs", "Traffic over time", "🇧🇷", "BR", "Cities", "Berlin", "52.52, 13.405", "Other", "Show 2 container tooling agents", "Firefox")
 	}
+	for _, resource := range []string{pages["application"], pages["service"], pages["server"]} {
+		_, html := b.open(resource + "/analytics")
+		for _, private := range []string{"hidden-address", "flagcdn.com", "duckduckgo.com"} {
+			if strings.Contains(html, private) {
+				t.Error(resource, private)
+			}
+		}
+	}
 	_, page := b.open("/analytics")
 	if strings.Contains(page, "hidden-address") {
 		t.Fatal("IP mode ignored")
@@ -165,7 +173,7 @@ func TestTrafficLabels(t *testing.T) {
 		}
 	}
 	for _, invalid := range []string{"ZZZ", "", "a1", "../"} {
-		if trafficCell("country", invalid) != invalid {
+		if flag(invalid) != "" {
 			t.Error(invalid)
 		}
 	}

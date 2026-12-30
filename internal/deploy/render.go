@@ -210,9 +210,17 @@ func (d *deployment) generate() string {
 		if consistent {
 			name = d.uuid
 		}
-		opts := dockeropts.Parse(r.Str("custom_docker_run_options"))
+		opts, unsupported := dockeropts.ParseWithWarnings(r.Str("custom_docker_run_options"))
+		if len(unsupported) > 0 && d.q != nil {
+			d.log("Unsupported Docker options: --"+strings.Join(unsupported, ", --"), "stderr", "")
+		}
 		if !consistent && (opts.Has("ip") || opts.Has("ip6")) {
-			svc.Map("networks").Map(d.network).Delete("aliases")
+			network := svc.Map("networks").Map(d.network)
+			if len(aliases) > 1 {
+				network.Set("aliases", aliases[1:])
+			} else {
+				network.Delete("aliases")
+			}
 		}
 		for _, key := range opts.Keys() {
 			switch key {

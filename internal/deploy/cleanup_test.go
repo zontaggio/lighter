@@ -363,3 +363,19 @@ func TestPreviewHealth(t *testing.T) {
 		}
 	}
 }
+
+func TestDeploymentTimeout(t *testing.T) {
+	a, r := setup(t)
+	a.Remote = &apptest.Remote{}
+	Queue(a, a.DB, r, Options{})
+	q := a.DB.One(queues, "")
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	if err := run(ctx, a, q); err == nil {
+		t.Fatal("no timeout")
+	}
+	got := a.DB.Find(queues, q.ID())
+	if got.Str("status") != "failed" || !strings.Contains(got.Str("logs"), "configured timeout") {
+		t.Error(got.Str("status"), got.Str("logs"))
+	}
+}

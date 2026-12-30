@@ -913,7 +913,7 @@ func TestReminders(t *testing.T) {
 func TestTokenEditor(t *testing.T) {
 	x := start(t)
 	b := x.root()
-	b.sees("/security/api-tokens", "New token")
+	b.sees("/security/api-tokens", "New token", "new-token", "data-abilities", "read:sensitive")
 	form := body{"description": "Example", "permissions": []any{"read", "deploy"}, "scope_mode": "team", "expires_in": "8"}
 	b.refused(422, "", "POST", "/ui/tokens", form)
 	form["expires_in"] = "7"
@@ -1363,6 +1363,92 @@ func TestAdminDeletion(t *testing.T) {
 				t.Error("not removed", role)
 			}
 		}
+	}
+}
+
+func TestTeamLifecycle(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	u := x.user("operator@example.org")
+	own := api.StoredTeam(d, u)
+	if own <= 0 {
+		t.Fatal("missing personal team")
+	}
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES (0,?,'owner')", u.ID())
+	d.Update(u, body{"current_team_id": nil})
+	if api.StoredTeam(d, u) != -1 {
+		t.Fatal("missing team picker")
+	}
+	b := x.login(u.Str("email"), rootPassword)
+	b.redirects("/", "/select-team")
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	b.sees("/team/admin", "Search users")
+	if active := d.Find("users", u.ID()); active.Null("current_team_id") || api.StoredTeam(d, active) != 0 {
+		t.Fatal("selection not saved")
+	}
+	_, token := api.CreateToken(d, u.ID(), 0, "test", []string{"write"}, nil)
+	_, other := api.CreateToken(d, u.ID(), own, "personal", nil, nil)
+	for _, remove := range []bool{true, false} {
+		d.Exec("CREATE TRIGGER reject_revocation BEFORE DELETE ON personal_access_tokens BEGIN SELECT RAISE(ABORT,'reject'); END")
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("expected trigger failure")
+				}
+			}()
+			if remove {
+				account.Leave(x.app, d, 0, u.ID(), "removed")
+			} else {
+				account.SetRole(x.app, d, 0, u.ID(), "admin")
+			}
+		}()
+		d.Exec("DROP TRIGGER reject_revocation")
+		if account.Role(d, 0, u.ID()) != "owner" || d.Find("personal_access_tokens", token.ID()) == nil {
+			t.Fatal("partial change")
+		}
+	}
+	account.SetRole(x.app, d, 0, u.ID(), "admin")
+	if d.Find("personal_access_tokens", token.ID()) != nil || !d.Exists("audit_events", "event='system.api_token.revoked' AND team_id=0") {
+		t.Fatal("downgrade")
+	}
+	_, token = api.CreateToken(d, u.ID(), 0, "promoted", nil, nil)
+	account.SetRole(x.app, d, 0, u.ID(), "owner")
+	if d.Find("personal_access_tokens", token.ID()) == nil {
+		t.Error("promotion revoked token")
+	}
+	account.SetRole(x.app, d, 0, u.ID(), "member")
+	b.redirects("/team/admin", "/")
+	account.Leave(x.app, d, 0, u.ID(), "removed")
+	fresh := d.Find("users", u.ID())
+	if !fresh.Null("current_team_id") || api.StoredTeam(d, fresh) != own || d.Find("personal_access_tokens", other.ID()) == nil {
+		t.Error("wrong team cleared")
+	}
+}
+
+func TestLiveAccess(t *testing.T) {
+	x := start(t)
+	db := x.app.DB
+	own, stop := x.app.Events.Subscribe(0)
+	defer stop()
+	foreign, stopOther := x.app.Events.Subscribe(17)
+	defer stopOther()
+	host := db.Find("servers", 0)
+	db.Update(host, body{"proxy": body{"type": "TRAEFIK", "status": "exited"}})
+	select {
+	case m := <-own:
+		if m.Type != "servers" || m.UUID != host.UUID() {
+			t.Error(m)
+		}
+	default:
+		t.Error("missing server event")
+	}
+	select {
+	case <-foreign:
+		t.Error("foreign event")
+	default:
+	}
+	if status, _ := x.browser().open("/events?team=0"); status != 401 {
+		t.Error(status)
 	}
 }
 

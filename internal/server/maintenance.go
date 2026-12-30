@@ -116,6 +116,16 @@ func traefikVersions(a *app.App) map[string]any {
 
 var traefikRelease = regexp.MustCompile(`\b[0-9]+\.[0-9]+\.[0-9]+\b`)
 
+var traefikImage = regexp.MustCompile(`(?i)(?:^|/)traefik:(v?[0-9]+\.[0-9]+(?:\.[0-9]+)?|latest)(?:@.*)?$`)
+
+func traefikTag(image string) string {
+	m := traefikImage.FindStringSubmatch(strings.TrimSpace(image))
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
 func traefikUpdate(current string, versions map[string]any) map[string]any {
 	branch := "v" + current[:strings.LastIndexByte(current, '.')]
 	target := branch
@@ -143,7 +153,11 @@ func checkTraefik(a *app.App, h *store.Row, j app.Job, versions map[string]any) 
 		current := traefikRelease.FindString(remote.Try(j.Context, a.Remote, h, "docker exec coolify-proxy traefik version"))
 		image := remote.Try(j.Context, a.Remote, h, "docker inspect coolify-proxy --format '{{.Config.Image}}' 2>/dev/null")
 		if current == "" {
-			current = traefikRelease.FindString(strings.ReplaceAll(image, ":v", ":"))
+			current = traefikRelease.FindString(strings.TrimPrefix(traefikTag(image), "v"))
+			if current == "" {
+				label := remote.Try(j.Context, a.Remote, h, `docker inspect coolify-proxy --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null`)
+				current = traefikRelease.FindString(strings.TrimPrefix(label, "v"))
+			}
 		}
 		if current != "" {
 			values["detected_traefik_version"] = current

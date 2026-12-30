@@ -40,7 +40,7 @@ func TestWatchPaths(t *testing.T) {
 		pattern, file string
 		want          bool
 	}{
-		{"src/**/*.go", "src/main.go", true}, {"src/**/*.go", "src/pkg/main.go", true}, {"src/*.go", "src/pkg/main.go", false}, {"!docs/**", "api.go", true}, {"!docs/**", "docs/x", false}, {"**\n!docs/**\ndocs/index.?s", "docs/index.js", true}, {"[!ab].go", "a.go", false}, {"[!ab].go", "x.go", true}, {"[z-a]", "x", false},
+		{"docs/[draft", "docs/[draft", true}, {"docs/#*.md", "docs/#1.md", true}, {"docs/[#].md", "docs/a.md", false}, {"src/app?.js", "src/app1.js", true}, {"**/Dockerfile", "notDockerfile", false}, {"docker-compose/**\n!docker-compose/**", "docker-compose/test.yml", false}, {" /app/**\n !/app/tmp/** ", "app/tmp/test", false}, {"  ", "docs/x", true}, {"src/**/*.go", "src/main.go", true}, {"src/**/*.go", "src/pkg/main.go", true}, {"src/*.go", "src/pkg/main.go", false}, {"!docs/**", "api.go", true}, {"!docs/**", "docs/x", false}, {"**\n!docs/**\ndocs/index.?s", "docs/index.js", true}, {"[!ab].go", "a.go", false}, {"[!ab].go", "x.go", true}, {"[z-a]", "x", false},
 	} {
 		if watchMatches(c.pattern, []string{c.file}) != c.want {
 			t.Error(c)
@@ -78,6 +78,15 @@ func TestPreviewTrustAndStop(t *testing.T) {
 		t.Fatal("missing skipped deployment log")
 	}
 	j.Args["same"] = true
+	j.Args["action"] = "synchronize"
+	j.Args["source"] = int64(0)
+	j.Args["repo"] = "org/repo"
+	d.Update(r, map[string]any{"source_type": app.Class("github_apps"), "source_id": 0})
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) { return 200, `{"commit":{"message":"docs [skip ci]"}}` })
+	if err := githubPullRequest(a, j); err != nil || d.Count("application_previews", "") != 0 || d.Count("application_deployment_queues", "status='skipped'") != 2 {
+		t.Fatal("commit skip marker", err)
+	}
+	delete(j.Args, "source")
 	if err := githubPullRequest(a, j); err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +106,11 @@ func TestPreviewTrustAndStop(t *testing.T) {
 	calls := strings.Join(runner.Calls(), "\n")
 	if strings.Contains(calls, "docker rm") || strings.Contains(calls, "prod") || !strings.Contains(calls, "preview") || d.Find("application_previews", preview.ID()).Int("restart_count") != 3 {
 		t.Fatal(calls)
+	}
+	a.Jobs.Register("delete_resource", app.Kind{})
+	j.Args["closed"] = true
+	if err := githubPullRequest(a, j); err != nil || d.Find("application_previews", preview.ID()) != nil {
+		t.Fatal("closed preview retained", err)
 	}
 }
 

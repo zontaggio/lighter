@@ -240,3 +240,20 @@ func TestRestartSource(t *testing.T) {
 		r.Set("docker_registry_image_tag", nil)
 	}
 }
+
+func TestForceStartOnce(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{})
+	Queue(a, a.DB, r, Options{ForceRebuild: true})
+	q := a.DB.One(queues, "status='queued'")
+	if q == nil || StartQueued(a, q.ID(), false) {
+		t.Fatal("ignored queue limit")
+	}
+	results := make(chan bool, 2)
+	for range 2 {
+		go func() { results <- StartQueued(a, q.ID(), true) }()
+	}
+	if <-results == <-results || StartQueued(a, q.ID(), true) {
+		t.Fatal("force start must happen exactly once")
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -84,5 +85,39 @@ func TestAuthorizedKeys(t *testing.T) {
 	}
 	if stat, err := os.Stat(file); err != nil || stat.Mode().Perm() != 0600 {
 		t.Fatal("mode changed")
+	}
+}
+
+func TestConcurrentAuthorizedKeys(t *testing.T) {
+	home := t.TempDir()
+	file := home + "/.ssh/authorized_keys"
+	if err := os.Mkdir(home+"/.ssh", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("recovery\nold\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(script string) error {
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", lockKeys+script)
+		cmd.Env = append(os.Environ(), "HOME="+home)
+		return cmd.Run()
+	}
+	if edit(`rm -f "$tmp"; mv -f "$tmp" "$f"`) == nil {
+		t.Fatal("lost temporary file")
+	}
+	var wg sync.WaitGroup
+	for _, script := range []string{`echo new >> "$tmp"`, `grep -v '^old$' "$f" > "$tmp"`} {
+		wg.Go(func() {
+			if err := edit(script + `
+mv -f "$tmp" "$f"`); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	contents, err := os.ReadFile(file)
+	info, statErr := os.Stat(file)
+	if err != nil || statErr != nil || info.Mode().Perm() != 0600 || strings.TrimSpace(string(contents)) != "recovery\nnew" {
+		t.Fatal(err, statErr, string(contents))
 	}
 }

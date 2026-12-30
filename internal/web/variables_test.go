@@ -93,8 +93,14 @@ func TestStorageTab(t *testing.T) {
 	path := "/applications/" + r.UUID() + "/storages"
 	b.must("POST", path, body{"type": "persistent", "name": "files", "mount_path": "/data"})
 	b.must("POST", path, body{"type": "file", "content": "demo-data", "mount_path": "/app/settings"})
-	b.sees(pages["application"]+"/persistent-storage", "/data", "demo-data", "Convert to directory", "Load from server")
+	b.refused(422, "in use", "POST", path, body{"type": "persistent", "name": "files", "mount_path": "/other"})
+	page := pages["application"] + "/persistent-storage"
+	b.sees(page, "/data", "View file content", "Convert to directory", "Load from server")
+	if _, html := b.open(page); strings.Contains(html, "demo-data") {
+		t.Fatal("loaded content for collapsed file")
+	}
 	file := x.app.DB.One("local_file_volumes", "1")
+	b.sees(page+"?file="+file.UUID(), "demo-data")
 	for _, value := range []string{"demo-data", "changed-data"} {
 		b.must("PATCH", path, body{"type": "file", "uuid": file.UUID(), "content": value})
 	}
@@ -320,6 +326,39 @@ func TestEnvironmentCommentsAndQuotes(t *testing.T) {
 		if len(out) != 1 || out[0]["value"] != tc.want || text(out[0]["comment"]) != tc.comment {
 			t.Error(tc, out)
 		}
+	}
+}
+
+func TestScopedSuggestions(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["application"]
+	d := x.app.DB
+	p := d.One("projects", "name='sea'")
+	e := d.Find("environments", d.One("applications", "1").Int("environment_id"))
+	for scope, id := range map[string]int64{"team": 0, "project": p.ID(), "environment": e.ID(), "server": 0} {
+		d.Create("shared_environment_variables", body{"team_id": 0, "type": scope, scope + "_id": id, "key": "SAMPLE", "value": "synthetic-shared-value"})
+	}
+	other := d.Create("teams", body{"name": "another"})
+	d.Create("shared_environment_variables", body{"team_id": other.ID(), "type": "team", "key": "HIDDEN_KEY", "value": "synthetic-other"})
+	page += "/environment-variables"
+	b.sees(page, "team.SAMPLE", "project.SAMPLE", "environment.SAMPLE", "server.SAMPLE", "data-insert")
+	if _, html := b.open(page); strings.Contains(html, "HIDDEN_KEY") || strings.Contains(html, "synthetic-shared-value") {
+		t.Fatal("leaked shared variable")
+	}
+}
+
+func TestProjectPicker(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["application"]
+	for _, name := range []string{"Zebra End", "apple First", "Middle Test"} {
+		x.app.DB.Create("projects", body{"name": name, "team_id": 0})
+	}
+	b.sees(page, "data-project-filter", "apple First", "Middle Test", "Zebra End")
+	_, html := b.open(page)
+	if strings.Index(html, "apple First") > strings.Index(html, "Middle Test") || strings.Index(html, "Middle Test") > strings.Index(html, "Zebra End") {
+		t.Fatal("project order")
 	}
 }
 

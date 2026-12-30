@@ -16,7 +16,9 @@ var quotedWord = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'[^']*'`)
 var escapes = regexp.MustCompile("\\\\([\"$`\\\\])")
 var shortFlags = regexp.MustCompile(`^-[dit]+$`)
 
-func Parse(text string) *doc.Map {
+func Parse(text string) *doc.Map { o, _ := ParseWithWarnings(text); return o }
+func ParseWithWarnings(text string) (*doc.Map, []string) {
+	var unknown []string
 	opts := doc.New()
 	keys := map[string]string{"add-host": "extra_hosts", "cap-add": "cap_add", "cap-drop": "cap_drop", "security-opt": "security_opt", "sysctl": "sysctls", "device": "devices", "ulimit": "ulimits", "shm-size": "shm_size", "pids-limit": "pids_limit", "read-only": "read_only"}
 	args := words.FindAllString(text, -1)
@@ -53,6 +55,12 @@ func Parse(text string) *doc.Map {
 			}
 			return inner
 		})
+		if !slices.Contains([]string{"ulimits", "pids_limit", "hostname", "runtime", "entrypoint", "shm_size", "ip", "ip6", "gpus", "extra_hosts", "cap_add", "cap_drop", "security_opt", "sysctls", "devices", "dns", "tmpfs"}, key) {
+			if !slices.Contains(unknown, key) && flagName.MatchString(key) {
+				unknown = append(unknown, key)
+			}
+			continue
+		}
 		if strings.TrimSpace(value) == "" {
 			continue
 		}
@@ -86,8 +94,10 @@ func Parse(text string) *doc.Map {
 			}
 		}
 	}
-	return opts
+	return opts, unknown
 }
+
+var flagName = regexp.MustCompile("^[a-zA-Z0-9_-]+$")
 
 func GPUOptions(text string) map[string]string {
 	opts := map[string]string{}

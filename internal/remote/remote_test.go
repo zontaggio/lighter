@@ -128,16 +128,18 @@ func TestSSH(t *testing.T) {
 
 func TestSudo(t *testing.T) {
 	for in, want := range map[string]string{
-		"docker ps":                           "sudo docker ps",
-		"mkdir -p /data/coolify/x":            "sudo mkdir -p /data/coolify/x && sudo find /data/coolify/x -user root -exec chown -h bob:bob {} + && sudo chmod o-rwx /data/coolify/x",
-		"if ! docker ps; then":                "if ! sudo docker ps; then",
-		"echo 'a | b' | tee /x > /dev/null":   "echo 'a | b' | sudo tee /x > /dev/null",
-		"docker ps | grep x || true":          "sudo bash -c 'docker ps | grep x || true'",
-		"a=$(docker ps)":                      "sudo a=$(sudo docker ps)",
-		"sh -c 'x'":                           "sudo sh -c 'x'",
-		"curl https://x | sh":                 "sudo bash -c 'curl https://x | sh'",
-		"# docker":                            "# docker",
-		"docker network create x || echo 'y'": "sudo docker network create x || sudo echo 'y'",
+		"curl https://example.org/install | bash": "sudo bash -c 'curl https://example.org/install | bash'",
+		"docker exec backup sh -c 'a && b || c'":  "sudo bash -c " + Quote("docker exec backup sh -c 'a && b || c'"),
+		"docker ps":                               "sudo docker ps",
+		"mkdir -p /data/coolify/x":                "sudo mkdir -p /data/coolify/x && sudo find /data/coolify/x -user root -exec chown -h bob:bob {} + && sudo chmod o-rwx /data/coolify/x",
+		"if ! docker ps; then":                    "if ! sudo docker ps; then",
+		"echo 'a | b' | tee /x > /dev/null":       "echo 'a | b' | sudo tee /x > /dev/null",
+		"docker ps | grep x || true":              "sudo bash -c 'docker ps | grep x || true'",
+		"a=$(docker ps)":                          "sudo a=$(sudo docker ps)",
+		"sh -c 'x'":                               "sudo sh -c 'x'",
+		"curl https://x | sh":                     "sudo bash -c 'curl https://x | sh'",
+		"# docker":                                "# docker",
+		"docker network create x || echo 'y'":     "sudo docker network create x || sudo echo 'y'",
 	} {
 		if got := Sudo([]string{in}, "bob")[0]; got != want {
 			t.Errorf("%s\n got %s\nwant %s", in, got, want)
