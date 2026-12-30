@@ -23,6 +23,7 @@ data=$(sed -n 's/^DATA=//p' .env)
 # The program manages this machine over SSH, like every other server.
 key="$data/ssh/keys/id.root@host.docker.internal"
 mkdir -p "$data/ssh/keys" /data/coolify /root/.ssh
+chmod 700 "$data" # it holds the database and private keys
 if [ ! -f "$key" ] && [ ! -f "$data/jangada.db" ]; then
   ssh-keygen -q -t ed25519 -N '' -C jangada -f "$key"
   cat "$key.pub" >> /root/.ssh/authorized_keys
