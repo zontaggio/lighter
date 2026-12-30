@@ -188,7 +188,42 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 			mounts[i] = source + rest
 		}
 	}
+	if p.service {
+		p.serviceMounts(owner, s, mounts)
+	}
 	return nil
+}
+
+// Only append mounts created independently in Storages. Rows discovered by
+// parsing an earlier Compose revision must not bring deleted mounts back.
+func (p *parser) serviceMounts(owner *store.Row, s *doc.Map, mounts []any) {
+	targets := map[string]bool{}
+	for _, v := range mounts {
+		if m, ok := v.(*doc.Map); ok {
+			targets[path.Clean(m.Str("target"))] = true
+		} else {
+			_, target, _ := splitVolume(doc.Text(v))
+			targets[path.Clean(target)] = true
+		}
+	}
+	for _, table := range []string{"local_file_volumes", "local_persistent_volumes"} {
+		for _, v := range p.db.All(table, "resource_type=? AND resource_id=? AND service_mount=1 ORDER BY id", app.Class(owner.T.Name), owner.ID()) {
+			target := path.Clean(v.Str("mount_path"))
+			if targets[target] {
+				continue
+			}
+			targets[target] = true
+			kind, source := "bind", ""
+			if table == "local_persistent_volumes" {
+				kind, source = "volume", v.Str("name")
+				p.volumes.Set(source, doc.New("name", source))
+			} else {
+				source = v.Str("fs_path")
+			}
+			mounts = append(mounts, doc.New("type", kind, "source", source, "target", target))
+			s.Set("volumes", mounts)
+		}
+	}
 }
 
 func (p *parser) hasStorage(owner *store.Row, name string) bool {

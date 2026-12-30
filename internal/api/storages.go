@@ -26,6 +26,7 @@ func storages(c *Ctx, r *store.Row) (int, any) {
 		s := c.Show(v)
 		s.Secrets = c.CanReadSecrets(r)
 		out := s.ToMap()
+		delete(out, "service_mount")
 		if v.T.Name == resource.Files {
 			out["is_binary"] = v.Str("content") == resource.Binary
 			out["is_too_large"] = v.Str("content") == resource.Large
@@ -195,7 +196,7 @@ func checkVolumeName(c *Ctx, owner *store.Row, name string, id int64) {
 }
 
 func createStorage(c *Ctx, r, owner *store.Row, show func(*store.Row) map[string]any) (int, any) {
-	data := map[string]any{"resource_type": app.Class(owner.T.Name), "resource_id": owner.ID(), "mount_path": c.Str("mount_path")}
+	data := map[string]any{"service_mount": r.T.Name == "services", "resource_type": app.Class(owner.T.Name), "resource_id": owner.ID(), "mount_path": c.Str("mount_path")}
 	if c.Str("type") == "persistent" {
 		if !c.Filled("name") {
 			panic(app.Invalid("name", "The name field is required for persistent storages."))

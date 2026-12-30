@@ -675,6 +675,7 @@
   ["updated_at", "t", true, null, false],
   ["metadata", "j", true, null, false]], "unique": [["uuid"]], "index": [["team_id, provider"]], "fks": [["team_id", "teams", "CASCADE"]]},
  "local_file_volumes": {"cols": [
+  ["service_mount", "b", false, false, false],
   ["id", "i", false, null, false],
   ["uuid", "s", false, null, false],
   ["fs_path", "s", false, null, false],
@@ -693,6 +694,7 @@
   ["fs_path_hash", "s", false, null, false],
   ["variable_fs_path", "s", true, null, false]], "unique": [["fs_path_hash, mount_path, resource_id, resource_type"]], "index": [["resource_type, resource_id"]]},
  "local_persistent_volumes": {"cols": [
+  ["service_mount", "b", false, false, false],
   ["id", "i", false, null, false],
   ["name", "s", false, null, false],
   ["mount_path", "s", false, null, false],

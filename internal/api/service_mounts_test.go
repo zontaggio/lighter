@@ -1,0 +1,52 @@
+package api
+
+import (
+	"testing"
+
+	"jangada/internal/apptest"
+	"jangada/internal/compose"
+	"jangada/internal/doc"
+	"jangada/internal/remote"
+)
+
+func TestServiceStorageInGeneratedCompose(t *testing.T) {
+	f := commonFixture(t, "services")
+	f.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: "OK"} }}
+	f.DB.Update(f.row, map[string]any{"docker_compose_raw": "services:\n  web:\n    image: nginx:alpine\n    volumes: [old:/removed]\n"})
+	if _, err := compose.Parse(f.DB, f.row, 0); err != nil {
+		t.Fatal(err)
+	}
+	part := f.DB.One("service_applications", "service_id=?", f.row.ID())
+	for _, fields := range []string{
+		`"type":"file","mount_path":"/usr/share/nginx/html/index.html","content":"original"`,
+		`"type":"file","mount_path":"/files","is_directory":true,"fs_path":"./files"`,
+		`"type":"persistent","mount_path":"/backup","name":"backup"`,
+	} {
+		f.call("POST", "/storages", `{"resource_uuid":"`+part.UUID()+`",`+fields+`}`, 201)
+	}
+	f.DB.Update(f.row, map[string]any{"docker_compose_raw": "services:\n  web:\n    image: nginx:alpine\n"})
+	for range 2 {
+		if _, err := compose.Parse(f.DB, f.row, 0); err != nil {
+			t.Fatal(err)
+		}
+		root, err := doc.ParseMap(f.row.Str("docker_compose"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mounts := root.Map("services").Map("web").List("volumes")
+		want := map[string]string{"/usr/share/nginx/html/index.html": "bind", "/files": "bind", "/backup": "volume"}
+		if len(mounts) != len(want) {
+			t.Fatal(f.row.Str("docker_compose"))
+		}
+		for _, v := range mounts {
+			m := v.(*doc.Map)
+			if want[m.Str("target")] != m.Str("type") || m.Str("source") == "" {
+				t.Fatal(m)
+			}
+			if m.Str("type") == "volume" && root.Map("volumes").Map(m.Str("source")).Str("name") != part.UUID()+"-backup" {
+				t.Fatal(m)
+			}
+			delete(want, m.Str("target"))
+		}
+	}
+}

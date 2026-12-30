@@ -52,7 +52,7 @@ for table, t in sorted(meta['tables'].items()):
     model = models.get(table, {'casts': {}, 'hidden': [], 'attributes': {}, 'soft': False})
     casts = model['casts'] if isinstance(model['casts'], dict) else {}
     attributes = model['attributes'] if isinstance(model['attributes'], dict) else {}
-    columns = []
+    columns = [['service_mount', 'b', False, False, False]] if table in ('local_file_volumes', 'local_persistent_volumes') else []
     for name, pg, nullable, raw in t['columns']:
         k = kind(name, pg, casts.get(name, ''))
         value = default(raw, k)
