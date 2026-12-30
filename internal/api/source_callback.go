@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"jangada/internal/account"
 	"jangada/internal/app"
 	"jangada/internal/git"
 	"jangada/internal/store"
@@ -37,7 +38,27 @@ func (s *Server) startSourceSetup(c *Ctx) (int, any) {
 		if !source.Blank("organization") {
 			path = "/organizations/" + url.PathEscape(source.Str("organization")) + path
 		}
-		return 200, map[string]any{"action": base + path + "?state=" + state}
+		origin := account.BaseURL(c.App)
+		hook := origin + "/webhooks/source/github/"
+		permissions := map[string]string{"contents": "read", "metadata": "read", "emails": "read", "administration": "read"}
+		events := []string{"push"}
+		if c.Bool("previews", false) {
+			permissions["pull_requests"] = "write"
+			events = append(events, "pull_request")
+		}
+		if c.Bool("deployments", false) {
+			permissions["deployments"] = "write"
+		}
+		if c.Bool("administration", false) {
+			permissions["administration"] = "write"
+		}
+		if c.Bool("runners", false) && !source.Blank("organization") {
+			permissions["organization_self_hosted_runners"] = "write"
+			permissions["actions"] = "write"
+			events = append(events, "workflow_job")
+		}
+		manifest := map[string]any{"name": source.Str("name"), "url": origin, "hook_attributes": map[string]any{"url": hook + "events", "active": true}, "redirect_url": hook + "redirect", "callback_urls": []string{origin + "/login/github/app"}, "setup_url": hook + "install", "setup_on_update": true, "request_oauth_on_install": false, "public": false, "default_permissions": permissions, "default_events": events}
+		return 200, map[string]any{"action": base + path + "?state=" + state, "postFields": map[string]string{"manifest": string(store.AppendJSON(nil, manifest))}}
 	}
 }
 

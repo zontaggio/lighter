@@ -221,6 +221,9 @@ func (d *delivery) run(w http.ResponseWriter) (int, any) {
 			}
 			return 401, d.failure(reason)
 		}
+		if d.provider == "github" || d.provider == "gitlab" {
+			d.recordWebhook(d.provider+"_app", d.source.UUID())
+		}
 		if d.provider == "github" && d.event == "workflow_job" {
 			return 200, Text(githubrunner.WorkflowJob(d.req.Context(), d.App, d.source, d.payload))
 		}
@@ -317,6 +320,15 @@ func (d *delivery) findSource() *store.Row {
 	return first
 }
 
+// Only mark authenticated deliveries for the server transfer checklist.
+func (d *delivery) recordWebhook(kind, id string) {
+	if id == "" {
+		return
+	}
+	d.DB.Exec("INSERT OR REPLACE INTO transfer_webhooks(kind,uuid,seen_at) VALUES(?,?,?)", kind, id, store.Now().Unix())
+	d.DB.Exec("DELETE FROM transfer_webhooks WHERE seen_at<?", store.Now().AddDate(0, 0, -60).Unix())
+}
+
 func (d *delivery) dispatch(w http.ResponseWriter) (int, any) {
 	where := "build_pack!='dockerimage' AND (dockerfile IS NULL OR dockerfile='')"
 	var args []any
@@ -365,6 +377,7 @@ func (d *delivery) dispatch(w http.ResponseWriter) (int, any) {
 				}
 				continue
 			}
+			d.recordWebhook("application", r.UUID())
 		}
 		authenticated = true
 		server := app.ServerOf(d.DB, r)
@@ -482,7 +495,17 @@ func (d *delivery) push(r, s *store.Row, p push) map[string]any {
 	result["status"], result["message"] = q.Status, q.Message
 	if q.Status == "queued" {
 		result["status"] = "success"
-		d.Audit(d.DB, "webhook.deployment.queued", map[string]any{"provider": d.provider, "application_uuid": r.UUID(), "deployment_uuid": q.DeploymentUUID, "commit": p.commit})
+		details := map[string]any{"provider": d.provider, "mode": "app", "application_name": r.Str("name"), "application_uuid": r.UUID(), "deployment_uuid": q.DeploymentUUID, "commit": p.commit}
+		if team, ok := d.TeamOf(d.DB, r); ok {
+			details["team_id"] = team
+		}
+		if d.manual {
+			details["mode"] = "manual"
+			details["repository"] = d.repo
+		} else if d.provider == "github" {
+			details["github_app_id"] = d.source.ID()
+		}
+		d.Audit(d.DB, "webhook.deployment.queued", details)
 	}
 	if d.provider == "github" {
 		if d.manual {

@@ -72,6 +72,22 @@ const fill = (text, data) => text.replace(/\{(\w+)\}/g, (_, k) => encodeURICompo
 
 // after ends an action: it says what happened and opens the next page.
 async function after(at, data) {
+  if (data.knownHosts) {
+    const field = $('textarea[name="git_ssh_known_hosts"]')
+    field.value = data.knownHosts
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.focus()
+    return toast(data.toast)
+  }
+  if (data.postFields && data.action) {
+    const url = new URL(data.action)
+    if (!['https:', 'http:'].includes(url.protocol)) return toast('Invalid destination.', true)
+    const form = el('form', { method: 'post', action: url.href })
+    for (const [name, value] of Object.entries(data.postFields)) form.append(el('input', { type: 'hidden', name, value }))
+    document.body.append(form)
+    HTMLFormElement.prototype.submit.call(form)
+    return
+  }
   const done = data.toast || at.dataset.done
   if (data.show) await show(data.show)
   const next = data.redirect || at.dataset.then
@@ -93,7 +109,7 @@ async function after(at, data) {
 // show opens a dialog with a value that the page does not show again, such as a new token.
 function show(it) {
   $$('dialog[open]').forEach(d => d.close())
-  const input = el('input', { id: 'shown', readOnly: true, value: it.value })
+  const input = el(it.value.includes('\n') ? 'textarea' : 'input', { id: 'shown', readOnly: true, value: it.value })
   const copy = el('button', { type: 'button', textContent: 'Copy', onclick: async () => { input.select(); await navigator.clipboard?.writeText(it.value); copy.textContent = 'Copied' } })
   const dialog = el('dialog', {}, el('header', {}, el('h2', { id: 'shown-title', textContent: it.title })), el('p', { textContent: it.text }),
     el('div', { className: 'field' }, el('label', { htmlFor: 'shown', textContent: it.label }), el('div', { className: 'input' }, input, copy)),
@@ -195,6 +211,12 @@ async function submit(form) {
       const before = initial.get(form) || {}
       body = Object.fromEntries(Object.entries(body).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k])))
       if (!Object.keys(body).length) return void (form.dataset.done && toast(form.dataset.done))
+    }
+    for (const key of Object.keys(body)) {
+      if (!key.startsWith('metadata.')) continue
+      body.metadata ??= {}
+      body.metadata[key.slice(9)] = body[key]
+      delete body[key]
     }
     for (const field of $$('[data-base64]', form)) {
       if (body[field.name]) body[field.name] = new TextEncoder().encode(body[field.name]).toBase64()

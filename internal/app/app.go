@@ -89,6 +89,8 @@ func New(c Config) (*App, error) {
 	ssh := &remote.SSH{DB: db, HostKeys: c.HostKeys}
 	a.Remote, a.OpenShell, a.DropConnection = ssh, ssh.Open, ssh.Drop
 	a.Jobs = NewJobs(a)
+	db.Exec("CREATE TABLE IF NOT EXISTS git_provider_keys (hosts TEXT PRIMARY KEY, lines TEXT NOT NULL)")
+	db.Exec("CREATE TABLE IF NOT EXISTS transfer_webhooks (kind TEXT, uuid TEXT, seen_at INTEGER, PRIMARY KEY(kind,uuid))")
 	db.On("instance_settings", func(_ *store.DB, _ store.Event, _ *store.Row) { a.settings.Store(nil) })
 	a.hooks()
 	a.seed()

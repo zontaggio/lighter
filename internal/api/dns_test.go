@@ -85,7 +85,11 @@ func TestManagedDNS(t *testing.T) {
 				}
 				return
 			}
-			f.DB.Update(f.row, map[string]any{"fqdn": nil})
+			if scenario == "automatic" {
+				f.call("PATCH", "", `{"domains":null}`, 200)
+			} else {
+				f.DB.Update(f.row, map[string]any{"fqdn": nil})
+			}
 			if scenario == "automatic" {
 				f.Jobs.Drain()
 			} else {

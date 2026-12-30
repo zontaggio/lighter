@@ -1,33 +1,21 @@
 package deploy
 
 import (
-	"regexp"
+	"context"
+	"errors"
+	"slices"
 	"strings"
 
-	"golang.org/x/crypto/ssh"
-
+	"jangada/internal/app"
+	"jangada/internal/git"
 	"jangada/internal/store"
 )
-
-var knownHost = regexp.MustCompile(`^[a-zA-Z0-9._:,\[\]-]+$`)
 
 // Git's accept-new mode records previously unknown hosts. Keep the first key
 // for each host and algorithm even if two deployments started concurrently.
 func (d *deployment) saveHosts(raw string) {
-	var candidates []string
-	for line := range strings.SplitSeq(raw, "\n") {
-		parts := strings.Fields(line)
-		if len(parts) != 3 || !knownHost.MatchString(parts[0]) {
-			continue
-		}
-		switch parts[0] {
-		case "github.com,ssh.github.com,[ssh.github.com]:443", "gitlab.com,[altssh.gitlab.com]:443", "bitbucket.org,[altssh.bitbucket.org]:443":
-			continue
-		}
-		if _, _, key, _, _, err := ssh.ParseKnownHosts([]byte(line)); err == nil && key.Type() == parts[1] {
-			candidates = append(candidates, strings.Join(parts, " "))
-		}
-	}
+	published := git.ProviderKeys(d.a.DB)
+	candidates := slices.DeleteFunc(git.KnownHosts(raw), func(line string) bool { return slices.Contains(published, line) })
 	if len(candidates) == 0 {
 		return
 	}
@@ -58,4 +46,13 @@ func (d *deployment) saveHosts(raw string) {
 		}
 		return nil
 	})
+}
+
+// GitHosts reads host keys from the same networks used for builds.
+func GitHosts(ctx context.Context, a *app.App, r *store.Row) (string, error) {
+	host := app.ServerOf(a.DB, r)
+	if host == nil {
+		return "", errors.New("application server not found")
+	}
+	return git.FetchKeys(ctx, a, r, append(buildServers(a.DB, r, host, true), host))
 }

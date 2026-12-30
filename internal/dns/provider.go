@@ -216,7 +216,7 @@ func Change(ctx context.Context, a *app.App, r *store.Row, team int64, req Reque
 	return record, err
 }
 
-func SyncZones(ctx context.Context, a *app.App, token *store.Row) (int, error) {
+func SyncZones(ctx context.Context, a *app.App, db *store.DB, token *store.Row) (int, error) {
 	if token.Str("provider") != "cloudflare" {
 		return 0, errors.New("not a Cloudflare token")
 	}
@@ -248,7 +248,7 @@ func SyncZones(ctx context.Context, a *app.App, token *store.Row) (int, error) {
 			break
 		}
 	}
-	return len(all), a.DB.Tx(func(d *store.DB) error {
+	return len(all), db.Tx(func(d *store.DB) error {
 		for _, old := range d.All("dns_provider_zones", "integration_token_id = ?", token.ID()) {
 			id := old.Str("provider_zone_id")
 			if v, ok := all[id]; ok {

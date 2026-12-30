@@ -1,0 +1,163 @@
+package web
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"jangada/internal/apptest"
+	"jangada/internal/sshkey"
+)
+
+func TestCredentialPages(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	b.sees("/security/private-key", "Add Private Key Manually", "Private key", "Continue", "Private key created successfully.")
+	key, _, _ := sshkey.Generate(0)
+	id := b.must("POST", "/v1/security/keys", body{"name": "Deploy", "private_key": key})["uuid"].(string)
+	path := "/v1/security/keys/" + id
+	b.must("PATCH", path, body{"name": "Deploy SSH"})
+	b.sees("/security/private-key", "Deploy SSH", "Edit Private Key")
+	if _, html := b.open("/security/private-key"); strings.Contains(html, "BEGIN OPENSSH") {
+		t.Fatal("private key in markup")
+	}
+	b.sees("/security/private-key/"+id, "Deploy SSH", "Reveal private key")
+	reveal := "/ui/security/keys/" + id + "/reveal"
+	b.refused(422, "incorrect", "POST", reveal, body{"password": "incorrect"})
+	if show := b.must("POST", reveal, body{"password": rootPassword})["show"].(map[string]any); strings.TrimSpace(show["value"].(string)) != strings.TrimSpace(key) {
+		t.Fatal("wrong key")
+	}
+	b.must("DELETE", path, nil)
+	b.must("POST", "/ui/security/generate-key", body{"name": "Generated", "type": "ed25519"})
+	b.sees("/security/private-key", "Generated", "Rotate key")
+	old := x.app.DB.Find("private_keys", 0)
+	rotate := "/ui/security/keys/" + old.UUID() + "/rotate"
+	b.must("POST", rotate, body{"type": "ed25519"})
+	b.refused(409, "already running", "POST", rotate, body{"type": "ed25519"})
+	if x.app.DB.Value("SELECT count(*) FROM jobs WHERE kind='rotate_private_key'") != int64(1) {
+		t.Fatal("rotation not queued")
+	}
+	b.sees("/security/private-key", "(rotated")
+	x.app.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 200, "{}" })
+	id = b.must("POST", "/v1/cloud-tokens", body{"name": "VPS", "provider": "hetzner", "token": "fixture-hidden"})["uuid"].(string)
+	path = "/v1/cloud-tokens/" + id
+	b.must("PATCH", path, body{"name": "Servers"})
+	b.must("POST", path+"/validate", nil)
+	b.sees("/security/cloud-tokens", "Servers")
+	b.sees("/security/cloud-tokens/"+id, "Validate", "Servers")
+	if _, html := b.open("/security/cloud-tokens/" + id); strings.Contains(html, "fixture-hidden") {
+		t.Fatal("token in markup")
+	}
+	b.must("DELETE", path, nil)
+	b.sees(integrationPath, "Cloudflare", "Vault", "Infisical", "Doppler")
+	b.sees("/security/cloud-init-scripts", "New cloud-init script")
+	for _, test := range []struct {
+		page, api string
+		data      body
+	}{
+		{integrationPath, "/v1" + integrationPath, body{"name": "Test", "provider": "vault", "token": "fixture-hidden", "metadata": body{"base_url": "https://example.com"}}},
+		{"/security/cloud-init-scripts", "/v1/cloud-init-scripts", body{"name": "Test", "script": "#!/bin/sh\necho example"}},
+	} {
+		id := b.must("POST", test.api, test.data)["uuid"].(string)
+		path := test.api + "/" + id
+		b.must("PATCH", path, body{"name": "Renamed"})
+		b.sees(test.page, "Renamed")
+		b.sees(test.page+"/"+id, "Renamed", "Delete")
+		if _, html := b.open(test.page + "/" + id); strings.Contains(html, "fixture-hidden") {
+			t.Fatal("integration secret in markup")
+		}
+		b.must("DELETE", path, nil)
+		if status, _ := b.open(test.page + "/" + id); status != 404 {
+			t.Fatal(status)
+		}
+	}
+	u := x.user("member@example.com")
+	x.app.DB.Exec("DELETE FROM team_user WHERE user_id=?", u.ID())
+	x.app.DB.Exec("INSERT INTO team_user (team_id,user_id,role) VALUES (0,?,'member')", u.ID())
+	member := x.login(u.Str("email"), rootPassword)
+	for _, page := range []string{"private-key", "cloud-tokens", "cloud-init-scripts", "integration-tokens"} {
+		if status, html := member.open("/security/" + page); status != 403 || strings.Contains(html, "Generated") {
+			t.Errorf("member %s: %d", page, status)
+		}
+	}
+	if status, _ := member.send("POST", "/ui/security/generate-key", body{"name": "Blocked", "type": "ed25519"}); status != 403 {
+		t.Fatal(status)
+	}
+}
+
+func TestRunnerSettings(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	host := x.resources()["server"]
+	page := host + "/github-runners"
+	path := "/ui" + strings.Replace(page, "/server/", "/servers/", 1)
+	b.sees(page, "Install a GitHub App")
+	d := x.app.DB
+	src := d.Create("github_apps", body{"team_id": 0, "api_url": "https://api.github.com", "html_url": "https://github.com", "name": "Organization", "organization": "sample", "app_id": 10, "installation_id": 20})
+	b.sees(page, "Organization", "Save and enable")
+	data := body{"github_app_id": src.ID(), "labels": "self-hosted,linux,x64", "max_runners": 3, "docker_mode": "none", "capacity_wait_timeout": 60, "idle_timeout": 10, "job_timeout": 360, "is_dedicated": false, "allow_pull_requests": false}
+	b.refused(422, "custom label", "POST", path, data)
+	data["labels"] = "Linux,Build,build, team.one"
+	b.must("POST", path, data)
+	b.sees(page, "build, team.one", "Disable runners")
+	cfg := d.One("github_runner_configs", "")
+	for i, status := range []string{"idle", "running"} {
+		d.Create("github_runner_executions", body{"server_id": 0, "github_app_id": src.ID(), "github_runner_config_id": cfg.ID(), "trigger_workflow_job_id": i + 1, "status": status})
+	}
+	b.must("POST", path+"/disable", nil)
+	if d.Count("github_runner_executions", "status='cancelled'") != 1 || d.Count("github_runner_executions", "status='running'") != 1 {
+		t.Fatal("disable must cancel idle only")
+	}
+
+	running := d.One("github_runner_executions", "status='running'")
+	queued := d.Create("github_runner_executions", body{"github_app_id": src.ID(), "trigger_workflow_job_id": 3, "status": "queued", "job_name": "Pending job"})
+	b.sees(page, "Pending job", "Cancel")
+	for _, id := range []string{queued.UUID(), running.UUID()} {
+		b.must("POST", path+"/"+id+"/cancel", nil)
+		if d.ByUUID("github_runner_executions", id).Str("status") != "cancelled" {
+			t.Fatal("runner not cancelled")
+		}
+	}
+	if d.Value("SELECT count(*) FROM jobs WHERE kind='cleanup_github_runner'") != int64(2) {
+		t.Fatal("only assigned jobs need cleanup")
+	}
+}
+
+func TestZoneSyncPage(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	d := x.app.DB
+	fail := true
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.Header.Get("Authorization") != "Bearer test-zone-token" {
+			t.Error("missing token")
+		}
+		switch r.URL.Path {
+		case "/client/v4/user/tokens/verify":
+			return 200, `{"result":{"status":"active"}}`
+		case "/client/v4/zones":
+			if r.URL.Query().Get("page") != "" && fail {
+				return 500, "{}"
+			}
+			return 200, `{"result":[{"name":"example.com","id":"example"}]}`
+		case "/client/v4/zones/example/dns_records":
+			return 200, `{"result":[]}`
+		}
+		t.Error(r.URL.Path)
+		return 404, "{}"
+	})
+	data := body{"name": "DNS", "provider": "cloudflare", "token": "test-zone-token", "capabilities": []string{"dns"}}
+	path := "/v1" + integrationPath
+	if status, _ := b.send("POST", path, data); status != 400 || d.Exists("integration_tokens", "name='DNS'") {
+		t.Fatal("failed sync must roll back creation", status)
+	}
+	fail = false
+	id := b.must("POST", path, data)["uuid"].(string)
+	b.sees(integrationPath+"/"+id, "Sync zones", "Automatic DNS")
+	out := b.must("POST", path+"/"+id+"/sync-zones", nil)
+	if out["zones_count"] != float64(1) || d.Count("dns_provider_zones", "name='example.com'") != 1 {
+		t.Fatal(out)
+	}
+}

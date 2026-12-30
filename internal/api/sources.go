@@ -21,6 +21,7 @@ import (
 var requiredField = valid.Messages{"required": "This field is required."}
 
 func (s *Server) sourceRoutes() {
+	s.sourceActions()
 	s.DB.On("github_apps", githubAppDeleting)
 	s.UI("POST /sources/{provider}/{uuid}/{action}", Ready, s.startSourceSetup)
 	for _, table := range []string{"github_apps", "gitlab_apps", "gitea_apps"} {
@@ -231,14 +232,17 @@ func githubRepositories(c *Ctx) (int, any) {
 			path = "/repos/" + c.Param("owner") + "/" + c.Param("repo") + "/branches"
 		}
 		res, err := git.Request(ctx, c.App, "GET", git.Base(r)+path, token, nil)
-		if err != nil {
+		if err != nil || res.Status != 200 {
 			if res.Status == 0 {
 				return 500, msg("GitHub API call failed.")
 			}
 			if branches {
 				return res.Status, map[string]any{"message": "Error loading branches from GitHub.", "error": res.Get("message")}
 			}
-			return res.Status, msg(err.Error())
+			if text, ok := res.Get("message").(string); ok {
+				return res.Status, msg(text)
+			}
+			return res.Status, msg("Failed to load repositories")
 		}
 		if branches {
 			return 200, map[string]any{"branches": res.Data}
@@ -275,4 +279,94 @@ func githubAppDeleting(db *store.DB, event store.Event, source *store.Row) {
 		}
 	}
 	db.Delete(key)
+}
+
+// The MCP tools identify sources by UUID and expose summaries of up to twenty pages.
+func (c *Ctx) mcpGithub(id, owner, repo string, branches bool) (mcpResponse, string) {
+	fail := func(message string) (mcpResponse, string) { return mcpResponse{}, message }
+	if id == "" {
+		return fail("github_app_uuid argument is required.")
+	}
+	path, key := "/installation/repositories", "repositories"
+	out := card{"github_app_uuid": id}
+	if branches {
+		for _, field := range []string{"owner", "repo"} {
+			v := owner
+			kind := "login or organization"
+			if field == "repo" {
+				v = repo
+				kind = "repository"
+			}
+			if v == "" {
+				return fail(field + " argument is required.")
+			}
+			if !repoSegment.MatchString(v) || v == "." || strings.Contains(v, "..") {
+				return fail(field + " must be a valid GitHub " + kind + " name.")
+			}
+			out[field] = v
+		}
+		path, key = "/repos/"+owner+"/"+repo+"/branches", "branches"
+	}
+	src := c.DB.One("github_apps", "uuid=? AND (team_id=? OR is_system_wide=1)", id, c.Team)
+	if src == nil {
+		return fail("GitHub app [" + id + "] not found.")
+	}
+	public := src.Bool("is_public")
+	credentials := !src.Blank("app_id") && !src.Blank("installation_id") && !src.Null("private_key_id")
+	if !branches && (public || !credentials) {
+		return fail("This GitHub source is public or missing app installation credentials. list_github_repositories requires a configured GitHub App with installation access. Use list_github_apps to pick a non-public app, or list_github_branches with owner/repo for public repositories.")
+	}
+	if !public {
+		if !c.Actor.CanTeam(access.Write, c.Team) {
+			return fail("You need write access on the whole team to use team credentials, such as private keys, git sources, and S3 storages.")
+		}
+		if !credentials {
+			return fail("This GitHub app is not public and is missing installation credentials. Configure the app, or use a public GitHub source.")
+		}
+	}
+	rows := []card{}
+	for page := 1; page <= 20; page++ {
+		res, err := git.API(c.R.Context(), c.App, src, "GET", path+"?per_page=100&page="+strconv.Itoa(page), nil)
+		if err != nil {
+			if res.Status == 0 {
+				return fail("Failed to load " + key + ": " + err.Error())
+			}
+			if branches && strings.HasPrefix(err.Error(), "GitHub API rate limit exceeded.") {
+				return fail(err.Error())
+			}
+			message := "GitHub API request failed."
+			switch res.Status {
+			case 401, 403:
+				message = "GitHub app credentials/installation invalid or missing permissions."
+			case 404:
+				message = "GitHub installation or endpoint not found."
+				if branches {
+					message = "Repository not found or not accessible to this GitHub app."
+				}
+			}
+			return fail(fmt.Sprintf("%s (HTTP %d)", message, res.Status))
+		}
+		items, _ := res.Data.([]any)
+		if !branches {
+			items, _ = res.Get("repositories").([]any)
+		}
+		for _, item := range items {
+			entry, _ := item.(card)
+			row := card{"name": entry["name"]}
+			if branches {
+				row["protected"] = entry["protected"]
+				row["commit_sha"], _ = valid.Get(entry, "commit.sha")
+			} else {
+				for _, k := range []string{"id", "full_name", "private", "html_url", "default_branch"} {
+					row[k] = entry[k]
+				}
+			}
+			rows = append(rows, row)
+		}
+		if len(items) < 100 {
+			break
+		}
+	}
+	out[key] = rows
+	return mcpResponse{Data: out}, ""
 }

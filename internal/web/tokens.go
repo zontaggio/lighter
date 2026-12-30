@@ -293,8 +293,12 @@ func (s *Server) rollToken(c *api.Ctx) (int, any) {
 
 func (s *Server) securityTabs(c *api.Ctx) []Link {
 	out := []Link{}
-	for _, t := range [][2]string{{"API tokens", "/security/api-tokens"}} {
-		out = append(out, Link{t[0], t[1], c.R.URL.Path == t[1]})
+	tabs := [][2]string{{"API tokens", "/security/api-tokens"}}
+	if admin(c) && whole(c) {
+		tabs = append(tabs, [2]string{"Private keys", "/security/private-key"}, [2]string{"Cloud tokens", "/security/cloud-tokens"}, [2]string{"Cloud-init scripts", "/security/cloud-init-scripts"}, [2]string{"Integration tokens", integrationPath})
+	}
+	for _, t := range tabs {
+		out = append(out, Link{t[0], t[1], c.R.URL.Path == t[1] || strings.HasPrefix(c.R.URL.Path, t[1]+"/")})
 	}
 	return out
 }

@@ -406,7 +406,7 @@ func (d *deployment) prepare() {
 	d.call(b, remove(d.id), true)
 	d.call(b, "docker run -d "+network+"--name "+d.id+"  --rm "+config+"-v "+home+"/.docker/buildx:/root/.docker/buildx -v /var/run/docker.sock:/var/run/docker.sock "+extra+d.a.HelperImage+":"+d.a.HelperVersion, false)
 	d.helper("mkdir -p " + d.root)
-	d.helper(git.SSHSetup(d.id, d.r.Str("git_ssh_known_hosts"), false))
+	d.helper(git.SSHSetup(d.a.DB, d.id, d.r.Str("git_ssh_known_hosts"), false))
 }
 func (d *deployment) workdir() {
 	mkdir := func(server *store.Row) {

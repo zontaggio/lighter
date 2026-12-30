@@ -28,8 +28,12 @@ func TestLifecycle(t *testing.T) {
 			t.Error(test)
 		}
 	}
+	removed := false
 	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
 		switch r.URL.Path {
+		case "/orgs/sample/actions/runners/23":
+			removed = r.Method == "DELETE"
+			return 204, ""
 		case "/orgs/sample/actions/runners/generate-jitconfig":
 			return 201, `{"runner":{"id":23},"encoded_jit_config":"fixture"}`
 		case "/repos/sample/demo/actions/runs/1":
@@ -61,6 +65,10 @@ func TestLifecycle(t *testing.T) {
 	}
 	if d.Find(executions, e.ID()).Str("status") != "failed" || len(fake.Calls()) != 1 {
 		t.Fatal("reconcile")
+	}
+	a.Jobs.Drain()
+	if !removed || !strings.Contains(strings.Join(fake.Calls(), " "), "docker rm -f -v coolify-runner-"+e.UUID()) {
+		t.Fatal("cleanup did not deregister and remove the failed runner")
 	}
 	src := d.Find("github_apps", 0)
 	if event, err := WorkflowRunEvent(t.Context(), a, src, "sample/demo", 1); event != "push" || err != nil {

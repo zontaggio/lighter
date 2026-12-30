@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -52,24 +51,14 @@ func config(id string) string { return "/root/.ssh/coolify_git_" + id }
 
 var hostLine = regexp.MustCompile(`^[a-zA-Z0-9._:,\[\]-]+ (ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) [A-Za-z0-9+/]+={0,2}$`)
 
-func SSHSetup(id, known string, onServer bool) string {
+func SSHSetup(db *store.DB, id, known string, onServer bool) string {
 	if !valid.ContainerPattern.MatchString(id) {
 		panic("invalid deployment id")
 	}
 	file := config(id) + ".known_hosts"
 	hosts := "github.com ssh.github.com gitlab.com altssh.gitlab.com bitbucket.org altssh.bitbucket.org"
 	cfg := "Host " + hosts + "\n    StrictHostKeyChecking yes\nHost *\n    StrictHostKeyChecking accept-new\n    UserKnownHostsFile " + file + "\n    HashKnownHosts no\n    Include ~/.ssh/config /etc/ssh/ssh_config\n"
-	lines := strings.Split(strings.TrimSpace(pinned), "\n")
-	for _, line := range strings.Split(known, "\n") {
-		line = strings.Join(strings.Fields(line), " ")
-		if !hostLine.MatchString(line) || slices.Contains(lines, line) {
-			continue
-		}
-		h, _, _ := strings.Cut(strings.ToLower(line), " ")
-		if !strings.Contains(h, "github.com") && !strings.Contains(h, "bitbucket.org") {
-			lines = append(lines, line)
-		}
-	}
+	lines := append(ProviderKeys(db), KnownHosts(known)...)
 	setup := "mkdir -p /root/.ssh && " + write(strings.Join(lines, "\n")+"\n", file) + " && "
 	normal := write(cfg, config(id)+".config")
 	if !onServer {
@@ -194,8 +183,10 @@ func build(ctx context.Context, a *app.App, r *store.Row, o Options, ls bool) (C
 			case !source.Null("private_key_id"):
 				deployKey = true
 				keyID = source.Get("private_key_id")
-				port = int(source.Int("custom_port"))
-				repo = source.Str("custom_user") + "@" + u.Hostname() + ":" + repo
+				// An OAuth source with a key stores the SSH remote itself.
+				if !source.Null("custom_port") {
+					port = int(source.Int("custom_port"))
+				}
 			}
 		}
 	}
@@ -209,7 +200,7 @@ func build(ctx context.Context, a *app.App, r *store.Row, o Options, ls bool) (C
 		}
 		if o.OnServer {
 			add("trap 'rm -f " + cleanup + "' EXIT")
-			add(SSHSetup(id, r.Str("git_ssh_known_hosts"), true))
+			add(SSHSetup(a.DB, id, r.Str("git_ssh_known_hosts"), true))
 		}
 		if deployKey {
 			k := a.DB.Find("private_keys", keyID)
@@ -330,7 +321,29 @@ func build(ctx context.Context, a *app.App, r *store.Row, o Options, ls bool) (C
 			cmd += cd
 		} else {
 			result.Branch = ref + n + "/head:" + target
-			cmd += cd + result.Git + " fetch origin " + q(result.Branch) + " && "
+			if source != nil && source.T.Name == "github_apps" && !deployKey {
+				add(cmd)
+				cmd = ""
+				if !lfs {
+					cmd = "export GIT_LFS_SKIP_SMUDGE=1 && "
+				}
+				fetch := "git"
+				if o.Untrusted {
+					fetch = git
+				}
+				cmd += "cd " + dir + " && " + fetch + " fetch origin " + q(result.Branch) + " && "
+			} else {
+				add("echo " + q("Checking out "+result.Branch))
+				fetch := result.Git
+				branch := q(result.Branch)
+				if deployKey || source == nil {
+					branch = result.Branch // Built exclusively from a numeric PR id and constant prefixes.
+					if !deployKey {
+						fetch = sshEnv(sshCommand(id, port, "/root/.ssh/id_rsa")) + git
+					}
+				}
+				cmd += cd + fetch + " fetch origin " + branch + " && "
+			}
 		}
 		if o.Untrusted {
 			cmd += content

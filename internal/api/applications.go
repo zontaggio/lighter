@@ -364,6 +364,7 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 	}
 	if err := c.DB.Tx(func(d *store.DB) error {
 		checkApplicationDomains(c, d, r)
+		checkContainerNames(d, r, server, settings)
 		d.Save(r)
 		if names, ok := c.In["tags"].([]any); create && ok {
 			tx := *c

@@ -145,13 +145,19 @@ func TestSourceCallbacks(t *testing.T) {
 		req.AddCookie(login.Result().Cookies()[0])
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, req)
-		var result map[string]string
+		var result struct {
+			Action, Redirect string
+			PostFields       map[string]string
+		}
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
 			t.Fatal(w.Code, w.Body.String())
 		}
-		address, err := url.Parse(result["redirect"] + result["action"])
+		address, err := url.Parse(result.Redirect + result.Action)
 		if err != nil || address.Host != "example.com" {
 			t.Fatal(address, err)
+		}
+		if provider == "github" && !strings.Contains(result.PostFields["manifest"], "source/github/redirect") {
+			t.Fatal("missing manifest")
 		}
 		state := address.Query().Get("state")
 		if invoke(state, "redirect", 0) != n+1 || invoke(state, "redirect", 0) != n+1 {

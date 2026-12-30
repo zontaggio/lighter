@@ -2,6 +2,7 @@ package api
 
 import (
 	"jangada/internal/app"
+	"jangada/internal/dns"
 	"jangada/internal/integration"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -68,7 +69,7 @@ func integrationTokens(c *Ctx) (int, any) {
 			if t.Str("provider") != "cloudflare" {
 				c.Fail(422, "Only Cloudflare tokens have DNS zones.")
 			}
-			count, err := integration.SyncZones(c.App, c.DB, t)
+			count, err := dns.SyncZones(c.R.Context(), c.App, c.DB, t)
 			if err != nil {
 				c.Fail(400, err.Error())
 			}
@@ -188,7 +189,7 @@ func integrationTokens(c *Ctx) (int, any) {
 	err := c.DB.Tx(func(d *store.DB) error {
 		d.Save(t)
 		if cloud && changed {
-			_, e := integration.SyncZones(c.App, d, t)
+			_, e := dns.SyncZones(c.R.Context(), c.App, d, t)
 			return e
 		}
 		return nil

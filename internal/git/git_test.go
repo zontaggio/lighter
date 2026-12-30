@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"jangada/internal/app"
 	"jangada/internal/apptest"
 )
 
@@ -160,5 +161,90 @@ func TestInstallationTokens(t *testing.T) {
 	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { requests++; return 404, `{"message":"Not Found"}` })
 	if _, err := Token(t.Context(), a, s, false); err == nil || !strings.Contains(err.Error(), "installation 4 was not found") || requests != 7 {
 		t.Fatal(requests, err)
+	}
+}
+
+func TestProviderHostKeys(t *testing.T) {
+	a := apptest.New(t)
+	_, pub, err := sshkey.Generate(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub = strings.Join(strings.Fields(pub)[:2], " ")
+	for _, tc := range []struct{ hosts, repo, wire string }{
+		{githubHosts, "git@github.com:owner/repo", `{"ssh_keys":["` + pub + `"]}`},
+		{bitbucketHosts, "ssh://git@altssh.bitbucket.org:443/org/repo", "bitbucket.org " + pub + "\nother " + pub},
+	} {
+		r := a.DB.New("applications", map[string]any{"git_repository": tc.repo})
+		a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) { return 200, tc.wire })
+		if _, err := FetchKeys(t.Context(), a, r, nil); err != nil {
+			t.Fatal(err)
+		}
+		a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) { return 200, "invalid" })
+		if _, err := FetchKeys(t.Context(), a, r, nil); err == nil {
+			t.Fatal("accepted invalid response")
+		}
+		count := 0
+		for _, line := range ProviderKeys(a.DB) {
+			if strings.HasPrefix(line, tc.hosts+" ") {
+				count++
+				if line != tc.hosts+" "+pub {
+					t.Fatal("stale key")
+				}
+			}
+		}
+		if count != 1 {
+			t.Fatal("failed refresh changed the cache")
+		}
+	}
+	if got := KnownHosts("host.github.com " + pub + "\n[GitHub.com]:22 " + pub + "\nhost,[ssh.github.com]:443 " + pub + "\nhost.github.com " + pub); len(got) != 1 {
+		t.Fatal(got)
+	}
+	if !strings.Contains(SSHSetup(a.DB, "demo", "", false), encoded(strings.Join(ProviderKeys(a.DB), "\n")+"\n")) {
+		t.Error("setup did not use refreshed keys")
+	}
+}
+
+func TestPlainGitCommands(t *testing.T) {
+	a := apptest.New(t)
+	r := a.DB.New("applications", map[string]any{"git_repository": "https://host/a/b", "git_branch": "main"})
+	o := Options{UUID: "test", OnServer: true}
+	for _, tc := range []struct {
+		only, ls bool
+		want     string
+	}{
+		{false, true, "git ls-remote -- 'https://host/a/b'"},
+		{false, false, "export GIT_LFS_SKIP_SMUDGE=1 && git clone -b 'main' -- 'https://host/a/b' '/artifacts/test'"},
+		{true, false, "export GIT_LFS_SKIP_SMUDGE=1 && git clone --no-checkout -b 'main' -- 'https://host/a/b' '/artifacts/test'"},
+	} {
+		o.OnlyCheckout = tc.only
+		got, err := build(t.Context(), a, r, o, tc.ls)
+		if err != nil || got.Commands != tc.want {
+			t.Errorf("%s: %v", got.Commands, err)
+		}
+	}
+}
+
+func TestSourceKeyCommands(t *testing.T) {
+	a := apptest.New(t)
+	for _, tc := range []struct{ table, ref string }{{"gitlab_apps", "merge-requests"}, {"gitea_apps", "pull"}} {
+		src := a.DB.Create(tc.table, map[string]any{"name": "source", "team_id": 0, "api_url": "https://git.example", "html_url": "https://git.example", "private_key_id": 0, "custom_port": 2222})
+		const repo = "git@git.example:group/project.git"
+		r := a.DB.New("applications", map[string]any{"source_id": src.ID(), "source_type": app.Class(tc.table), "git_repository": repo, "git_branch": "main"})
+		options := Options{UUID: "build", OnServer: true, PullRequestID: 7}
+		ls, err := LsRemote(t.Context(), a, r, options)
+		if err != nil || ls.FullRepoURL != repo || !strings.HasSuffix(ls.Commands, "git ls-remote -- '"+repo+"'") {
+			t.Fatalf("%s ls-remote: %v", tc.table, err)
+		}
+		clone, err := Import(t.Context(), a, r, options)
+		branch := tc.ref + "/7/head:pr-7-coolify"
+		if err != nil || clone.FullRepoURL != repo || clone.Branch != branch {
+			t.Fatalf("%s import: %v", tc.table, err)
+		}
+		for _, s := range []string{" -p 2222 -o Port=2222 ", "echo 'Checking out " + branch + "'", "git fetch origin " + branch + " && git checkout 'pr-7-coolify'", "-o IdentitiesOnly=yes"} {
+			if !strings.Contains(clone.Commands, s) {
+				t.Errorf("%s missing %q", tc.table, s)
+			}
+		}
 	}
 }

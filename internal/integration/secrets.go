@@ -237,8 +237,3 @@ func Validate(a *app.App, t *store.Row) error {
 	}
 	return nil
 }
-
-// SyncZones is supplied by the DNS provider.
-var SyncZones = func(a *app.App, d *store.DB, t *store.Row) (int, error) {
-	return 0, errors.New("Cloudflare zones could not be synchronized.")
-}

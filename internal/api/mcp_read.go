@@ -317,7 +317,6 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 		"get_application": "applications/{uuid}", "list_application_previews": "applications/{uuid}/previews", "get_database": "databases/{uuid}", "list_database_backups": "databases/{uuid}/backups",
 		"list_backup_executions": "databases/{database_uuid}/backups/{scheduled_backup_uuid}/executions", "get_service": "services/{uuid}",
 		"list_service_applications": "services/{uuid}/applications", "list_service_databases": "services/{uuid}/databases", "get_service_application": "services/{service_uuid}/applications/{uuid}", "get_service_database": "services/{service_uuid}/databases/{uuid}",
-		"list_github_repositories": "github-apps/{github_app_uuid}/repositories", "list_github_branches": "github-apps/{github_app_uuid}/repositories/{owner}/{repo}/branches",
 		"cancel_deployment": "deployments/{uuid}/cancel", "deploy": "deploy",
 	}[name]
 	data := card{}
@@ -351,9 +350,7 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 			path = kind + "s/{uuid}/storages/{storage_uuid}/backups/executions"
 		}
 	case "list_github_repositories", "list_github_branches":
-		if !c.Actor.CanTeam(access.Write, c.Team) {
-			return fail("You need write access on the whole team to use team credentials, such as private keys, git sources, and S3 storages.")
-		}
+		return c.mcpGithub(str("github_app_uuid"), str("owner"), str("repo"), name == "list_github_branches")
 	}
 	if path == "" {
 		return fail("Not found.")
