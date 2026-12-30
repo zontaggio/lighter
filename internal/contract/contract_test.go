@@ -2,9 +2,9 @@
 // Its answers were recorded from the official image, and the test expects the same answers from this program.
 //
 //	go test ./internal/contract                                  compare with the recordings
-//	CONTRACT_RECORD=http://127.0.0.1:18000 go test ./internal/contract -run /projects -count=1     record again
+//	bench/contract.sh projects                                    record again
 //
-// Recording needs the baseline (bench/baseline/run.sh up) and the tokens that bench/e2e.sh leaves in upstream/e2e/.auth.
+// Recording needs the baseline: bench/baseline/run.sh up.
 // A scenario must delete what it makes, so that the next recording starts from the same state.
 package contract
 
@@ -34,7 +34,7 @@ import (
 
 type step struct {
 	Do     string            // "POST /projects": the path is below /api/v1, unless it starts with /api/
-	As     string            // the token: root (default), read, write, deploy, delete, read:sensitive, otherTeamRoot, none
+	As     string            // the token: root (default), read, write, deploy, delete, read:sensitive, otherTeamRoot, member (reads), none
 	Body   any               // sent as JSON; a string is sent as it is
 	Save   map[string]string // variable: path in the answer. Use a variable as $name in Do and Body
 	Ignore []string          // paths in the answer that are not compared; "*" matches each element. Say why in a comment
@@ -112,7 +112,10 @@ func TestContract(t *testing.T) {
 
 type testWriter struct{ t *testing.T }
 
-func (w testWriter) Write(b []byte) (int, error) { w.t.Log(strings.TrimSpace(string(b))); return len(b), nil }
+func (w testWriter) Write(b []byte) (int, error) {
+	w.t.Log(strings.TrimSpace(string(b)))
+	return len(b), nil
+}
 
 func run(t *testing.T, steps []step, do send) []answer {
 	vars := map[string]string{}
@@ -277,21 +280,14 @@ func diff(at string, want, got any) []string {
 func show(v any) string { raw, _ := json.Marshal(v); return string(raw) }
 
 func official(t *testing.T, base string) send {
-	raw, err := os.ReadFile("../../upstream/e2e/.auth/state.json")
+	raw, err := os.ReadFile("../../bench/baseline/.tokens" + os.Getenv("SLOT") + ".json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var state struct {
-		Tokens struct {
-			Root, OtherTeamRoot string
-			Ability             map[string]string
-		}
-	}
-	if err := json.Unmarshal(raw, &state); err != nil {
+	tokens := map[string]string{}
+	if err := json.Unmarshal(raw, &tokens); err != nil {
 		t.Fatal(err)
 	}
-	tokens := state.Tokens.Ability
-	tokens["root"], tokens["otherTeamRoot"] = state.Tokens.Root, state.Tokens.OtherTeamRoot
 	return func(method, path, token, body string) (int, []byte) {
 		req := request(method, base+path, tokens[token], body)
 		res, err := http.DefaultClient.Do(req)
@@ -333,7 +329,7 @@ func ours(t *testing.T) send {
 	t.Cleanup(a.Close)
 	s := api.New(a)
 	a.UpdateSettings(map[string]any{"is_api_enabled": true})
-	// The same users, teams, and tokens as in upstream/e2e/setup.
+	// The same users, teams, and tokens as in bench/baseline/run.sh.
 	a.DB.Exec("UPDATE teams SET show_boarding = 0")
 	tokens := map[string]string{}
 	for name, abilities := range map[string][]string{"root": {"root"}, "read": {"read"}, "read:sensitive": {"read", "read:sensitive"}, "write": {"write"}, "delete": {"delete"}, "deploy": {"deploy"}} {
@@ -341,6 +337,9 @@ func ours(t *testing.T) send {
 	}
 	other := a.DB.Create("teams", map[string]any{"name": "e2e-other-team"})
 	a.DB.Create("team_user", map[string]any{"team_id": other.ID(), "user_id": 0, "role": "owner"})
+	member := a.DB.Create("users", map[string]any{"name": "Member", "email": "member@example.com", "password": "x"})
+	a.DB.Create("team_user", map[string]any{"team_id": 0, "user_id": member.ID(), "role": "member"})
+	tokens["member"], _ = api.CreateToken(a.DB, member.ID(), 0, "member", []string{"read"}, nil)
 	tokens["otherTeamRoot"], _ = api.CreateToken(a.DB, 0, other.ID(), "other", []string{"root"}, nil)
 	return func(method, path, token, body string) (int, []byte) {
 		w := httptest.NewRecorder()

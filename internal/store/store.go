@@ -50,7 +50,7 @@ func (d *DB) AfterCommit(f func()) {
 type Event int
 
 const (
-	Saving  Event = iota // before an insert or update: the hook can still set columns
+	Saving Event = iota // before an insert or update: the hook can still set columns
 	Created
 	Updated  // Dirty and Original still give the changes
 	Deleting // before a soft or real delete

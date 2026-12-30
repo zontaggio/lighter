@@ -4,12 +4,14 @@ package app
 
 import (
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"jangada/internal/remote"
 	"jangada/internal/store"
 )
 
@@ -31,7 +33,7 @@ type Config struct {
 	RealtimePort  string
 	RateLimit     int
 	FailedLimit   int
-	SSHTimeout    time.Duration
+	HostKeys      string // what to do when the SSH host key of a server changed: warn, enforce, or off
 }
 
 func env(name, fallback string) string {
@@ -47,7 +49,7 @@ func ConfigFromEnv() Config {
 		DataDir: env("DATA_DIR", "/data/jangada"), BasePath: env("BASE_CONFIG_PATH", "/data/coolify"), AppKey: os.Getenv("APP_KEY"), URL: os.Getenv("APP_URL"),
 		Listen: env("LISTEN", ":8080"), RegistryURL: registry, HelperImage: env("HELPER_IMAGE", registry+"/coollabsio/coolify-helper"), HelperVersion: env("HELPER_VERSION", "1.0.19"),
 		RateLimit: int(store.ToInt(env("API_RATE_LIMIT", "200"))), FailedLimit: int(store.ToInt(env("API_FAILED_REQUEST_RATE_LIMIT", "30"))),
-		SSHTimeout: time.Duration(store.ToInt(env("SSH_COMMAND_TIMEOUT", "3600"))) * time.Second,
+		HostKeys: strings.ToLower(strings.TrimSpace(env("SSH_HOST_KEY_CHECKING", "warn"))),
 	}
 }
 
@@ -57,6 +59,8 @@ type App struct {
 	Jobs     *Jobs
 	Events   *Hub
 	Limits   *Limiter
+	Remote   remote.Runner
+	HTTP     *http.Client // for calls to other services
 	settings atomic.Pointer[store.Row]
 
 	// DropConnection closes the open SSH connection of a server after its address or key changed.
@@ -70,7 +74,9 @@ func New(c Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &App{Config: c, DB: db, Events: NewHub(), Limits: NewLimiter(), DropConnection: func(int64) {}}
+	a := &App{Config: c, DB: db, Events: NewHub(), Limits: NewLimiter(), HTTP: &http.Client{Timeout: 30 * time.Second}}
+	ssh := &remote.SSH{DB: db, HostKeys: c.HostKeys}
+	a.Remote, a.DropConnection = ssh, ssh.Drop
 	a.Jobs = NewJobs(a)
 	db.On("instance_settings", func(_ *store.DB, _ store.Event, _ *store.Row) { a.settings.Store(nil) })
 	a.hooks()

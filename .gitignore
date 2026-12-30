@@ -1,6 +1,7 @@
-/upstream/
+/upstream
 /jangada
 /data/
 bench/baseline/.env
 bench/baseline/.keys/
+bench/baseline/.tokens*.json
 .DS_Store
