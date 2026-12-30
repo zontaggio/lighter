@@ -1,9 +1,15 @@
 package app
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,14 +35,21 @@ func start(t *testing.T) *App {
 }
 
 func TestSeed(t *testing.T) {
+	t.Setenv("ROOT_USERNAME", "")
 	a := start(t)
 	d := a.DB
 	u := d.Find("users", 0)
-	if u.Str("email") != "root@example.com" || !CheckPassword(u.Str("password"), "Str0ng!pass") || CheckPassword(u.Str("password"), "x") {
+	if u.Str("name") != "Root User" || u.Str("email") != "root@example.com" || !CheckPassword(u.Str("password"), "Str0ng!pass") || CheckPassword(u.Str("password"), "x") {
 		t.Error("root user", u.Str("email"))
 	}
 	if d.One("team_user", "team_id = 0 AND user_id = 0").Str("role") != "owner" || a.Settings().Bool("is_registration_enabled") {
 		t.Error("root team or registration")
+	}
+	for _, stmt := range []string{"UPDATE team_user SET role='member' WHERE user_id=0", "DELETE FROM team_user WHERE user_id=0"} {
+		d.Exec(stmt)
+		if PersonalTeam(d, u) != 0 || d.Count("teams", "1") != 1 || !d.Exists("team_user", "team_id=0 AND user_id=0 AND role='owner'") {
+			t.Error("failed to restore root membership")
+		}
 	}
 	s := d.Find("servers", 0)
 	if s.Str("user") != "deploy" || !store.ToBool(s.Map("proxy")["redirect_enabled"]) || d.Find("standalone_dockers", 0) == nil {
@@ -89,8 +102,16 @@ func TestDuplicateKeyIsRefused(t *testing.T) {
 
 func TestJobsRetryAndRunOnce(t *testing.T) {
 	a := start(t)
+	a.UpdateSettings(map[string]any{"is_dns_validation_enabled": false})
+	if a.Settings().Bool("is_dns_validation_enabled") {
+		t.Fatal("unexpected DNS validation")
+	}
+	a.DB.Exec("UPDATE instance_settings SET is_dns_validation_enabled=1")
 	runs := make(chan int, 9)
 	a.Jobs.Register("flaky", Kind{Tries: 2, Run: func(j Job) error {
+		if !a.Settings().Bool("is_dns_validation_enabled") {
+			t.Error("worker used stale settings")
+		}
 		runs <- j.Attempt
 		if j.Attempt == 1 {
 			return errors.New("again")
@@ -107,5 +128,73 @@ func TestJobsRetryAndRunOnce(t *testing.T) {
 	a.Jobs.Drain()
 	if len(runs) != 0 || a.DB.Value("SELECT count(*) FROM jobs") != int64(0) {
 		t.Error("the job ran too often, or it is still stored")
+	}
+}
+
+func TestCertificateNames(t *testing.T) {
+	for _, v := range []string{"a$b", "abc\ndef", "abc\n", "[abc]", "a = b", "", strings.Repeat("a", 65)} {
+		if _, _, e := certificate(v, nil, time.Hour, nil, nil); e == nil || e.Error() != "Invalid certificate common name." {
+			t.Error(v, e)
+		}
+	}
+	for _, v := range []string{"DNS:a$b", "DNS:abc\ndef", "DNS:abc\n", "IP:1.2.3.4; x", "URI:https://example.com", "DNS 1:abc", "abc"} {
+		if _, _, e := certificate("database", []string{v}, time.Hour, nil, nil); e == nil || e.Error() != "Invalid subject alternative name." {
+			t.Error(v, e)
+		}
+	}
+	pair := func(name string, names []string, cert, key []byte) tls.Certificate {
+		c, k, err := certificate(name, names, time.Hour, cert, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := tls.X509KeyPair([]byte(c), []byte(k))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	ca := pair(caName, nil, nil, nil)
+	key, err := x509.MarshalPKCS8PrivateKey(ca.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := pair("imported", []string{"DNS:*.db.example.com", "DNS:host.docker.internal", "DNS:k8s0wsc8kg4w8ckks4ss0wcc", "IP:10.0.0.5", "IP:2001:db8::1"}, ca.Certificate[0], key)
+	if ca.PrivateKey.(*ecdsa.PrivateKey).Curve != elliptic.P521() || leaf.PrivateKey.(*ecdsa.PrivateKey).Curve != elliptic.P256() || leaf.Leaf.CheckSignatureFrom(ca.Leaf) != nil {
+		t.Error("invalid certificate chain")
+	}
+}
+
+func TestDatabaseRegistry(t *testing.T) {
+	a := start(t)
+	rows := a.DB.Rows("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'standalone_*' AND name!='standalone_dockers'")
+	if len(rows) != len(access.DatabaseTables) {
+		t.Fatal(rows)
+	}
+	for _, row := range rows {
+		name := store.String(row[0])
+		if !slices.Contains(access.DatabaseTables, name) || TableOf(Class(name)) != name || !a.DB.Table(name).Has("uuid") || !a.DB.Table(name).Has("environment_id") {
+			t.Error(name)
+		}
+	}
+}
+
+func TestSSLip(t *testing.T) {
+	for host, label := range map[string]string{"188.245.12.182": "188.245.12.182", "2a01:4f8:c016:bd23::1": "2a01-4f8-c016-bd23--1", "localhost": "127.0.0.1", "coolify-test.invalid": "coolify-test.invalid", "host.docker.internal": "203.0.113.1"} {
+		if got := SSLip(host, "203.0.113.1"); got != "http://"+label+".sslip.io" {
+			t.Error(host, got)
+		}
+	}
+}
+
+func TestWeakRootPassword(t *testing.T) {
+	t.Setenv("ROOT_USER_EMAIL", "admin@example.com")
+	t.Setenv("ROOT_USER_PASSWORD", "Password")
+	a, err := New(Config{DataDir: t.TempDir(), AppKey: "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if a.DB.Find("users", 0) != nil || !slices.Contains(StrongPassword("Password"), "The password field must contain at least one symbol.") {
+		t.Fatal("weak root password")
 	}
 }

@@ -199,3 +199,131 @@ func decision(a *access.Actor, op string, records map[string]*store.Row) string 
 	}
 	return allow(a.Allow(ability, r))
 }
+
+// The current team is deliberately unrelated to the records under test.
+func TestRecordPolicies(t *testing.T) {
+	instance := apptest.New(t)
+	d := instance.DB
+	type values = map[string]any
+	team := d.Create("teams", values{"name": "Main"})
+	tid := team.ID()
+	project := d.Create("projects", values{"name": "Sea", "team_id": tid})
+	env := d.One("environments", "project_id=?", project.ID())
+	host := d.Create("servers", values{"name": "test", "ip": "example.com", "team_id": tid, "private_key_id": 0})
+	dest := d.One("standalone_dockers", "server_id=?", host.ID())
+	stack := d.Create("services", values{"name": "web", "server_id": host.ID(), "environment_id": env.ID(), "docker_compose_raw": "services: {}"})
+	application := d.Create("applications", values{"name": "app", "environment_id": env.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": dest.ID(), "build_pack": "dockerimage", "git_repository": "", "git_branch": ""})
+	variable := d.New("shared_environment_variables", values{"type": "team", "team_id": tid})
+	for _, role := range []string{"owner", "admin", "member", "outsider"} {
+		u := d.Create("users", values{"name": role, "email": role + "@example.org", "password": "x", "current_team_id": 0})
+		d.Create("team_user", values{"team_id": 0, "user_id": u.ID(), "role": "owner"})
+		member := role != "outsider"
+		admin := role == "owner" || role == "admin"
+		if member {
+			d.Create("team_user", values{"team_id": tid, "user_id": u.ID(), "role": role})
+		}
+		a := &access.Actor{DB: d, User: u}
+		check := func(r *store.Row, want bool, abilities string) {
+			for _, op := range strings.Fields(abilities) {
+				if a.Allow(op, r) != want {
+					t.Errorf("%s %s %s want %v", role, r.T.Name, op, want)
+				}
+			}
+		}
+		check(team, member, "view")
+		check(team, admin, "update manageMembers manageInvitations")
+		check(team, role == "owner", "delete")
+		for _, table := range []string{"integration_tokens", "cloud_provider_tokens", "cloud_init_scripts"} {
+			check(d.New(table, values{"team_id": tid}), admin, "view update delete")
+		}
+		check(d.New("application_settings", nil), false, "view update delete")
+		for _, r := range []*store.Row{
+			stack, application, variable, d.New("application_settings", values{"application_id": application.ID()}),
+			d.New("service_applications", values{"service_id": stack.ID()}), d.New("service_databases", values{"service_id": stack.ID()}),
+			d.New("standalone_postgresqls", values{"id": 51, "environment_id": env.ID()}),
+			dest, d.New("swarm_dockers", values{"server_id": host.ID()}), d.New("private_keys", values{"team_id": tid}), d.New("s3_storages", values{"team_id": tid}),
+		} {
+			if r.Has("service_id") {
+				if id, ok := instance.TeamOf(d, r); !ok || id != tid {
+					t.Error("wrong service team")
+				}
+			}
+			check(r, member, "view")
+			check(r, admin, "update delete")
+			check(r, false, "restore forceDelete")
+			switch r.T.Name {
+			case "applications", "services":
+				check(r, admin, "deploy stop manageEnvironment")
+			case "standalone_postgresqls":
+				check(r, admin, "manage manageBackups manageEnvironment")
+			case "s3_storages":
+				check(r, admin, "validateConnection")
+			case "shared_environment_variables":
+				check(r, admin, "manageEnvironment")
+			}
+			if (a.DenyCreate(r.T.Name, tid, nil) == "") != admin {
+				t.Error(role, r.T.Name, "create")
+			}
+		}
+		if (a.DenyCreate("environments", tid, project) == "") != admin || a.DenyCreate("teams", tid, nil) != "" {
+			t.Error(role)
+		}
+		a.Token = d.New("personal_access_tokens", values{"team_id": tid, "abilities": []any{"read", "write"}, "scopes": []any{values{"scope": "project", "uuid": project.UUID()}}})
+		check(variable, false, "view update")
+	}
+}
+
+func TestGrantVisibility(t *testing.T) {
+	d := apptest.New(t).DB
+	type values = map[string]any
+	u := d.Create("users", values{"email": "member@example.org", "name": "Member", "password": "x", "current_team_id": 0})
+	team := d.Create("teams", values{"name": "Shared"})
+	d.Create("team_user", values{"team_id": 0, "user_id": u.ID(), "role": "owner"})
+	membership := d.Create("team_user", values{"team_id": team.ID(), "user_id": u.ID(), "role": "member"})
+	project := d.Create("projects", values{"team_id": team.ID(), "name": "Project"})
+	other := d.Create("projects", values{"team_id": team.ID(), "name": "Other"})
+	foreign := d.Create("projects", values{"team_id": 0, "name": "Foreign"})
+	env := d.One("environments", "project_id=?", project.ID())
+	sibling := d.Create("environments", values{"project_id": project.ID(), "name": "stage"})
+	service := func(e *store.Row, name string) *store.Row {
+		return d.Create("services", values{"name": name, "environment_id": e.ID(), "docker_compose_raw": "services: {}", "server_id": 0})
+	}
+	first, second, stage := service(env, "first"), service(env, "second"), service(sibling, "stage")
+	all := []*store.Row{project, env, sibling, first, second, stage, other}
+	for _, tc := range []struct {
+		scope       string
+		target      *store.Row
+		level, role string
+		visible     []*store.Row
+	}{
+		{"", nil, "read", "member", all},
+		{"project", project, "write", "member", []*store.Row{project, env, sibling, first, second, stage}},
+		{"environment", env, "delete", "member", []*store.Row{project, env, first, second}},
+		{"resource", first, "deploy", "member", []*store.Row{project, env, first}},
+		{"project", foreign, "write", "member", nil},
+		{"resource", first, "read", "admin", all},
+	} {
+		var grants any
+		if tc.target != nil {
+			grants = []values{{"scope": tc.scope, "uuid": tc.target.UUID(), "levels": []string{tc.level}}}
+		}
+		d.Update(membership, values{"role": tc.role, "access": grants})
+		a := &access.Actor{DB: d, User: u}
+		for _, r := range all {
+			want := slices.Contains(tc.visible, r)
+			got := a.Can(access.Read, r)
+			if r == project || r == env || r == sibling || r == other {
+				got = a.CanOpen(r)
+			}
+			where, args := a.Visible(r.T.Name, team.ID())
+			if got != want || d.Exists(r.T.Name, where+" AND id=?", append(args, r.ID())...) != want {
+				t.Errorf("%s %s: %s %d", tc.role, tc.scope, r.T.Name, r.ID())
+			}
+		}
+		for level, permitted := range map[access.Level]bool{access.Write: tc.level == "write", access.ReadSensitive: tc.level == "write", access.Deploy: tc.level == "write" || tc.level == "deploy", access.Delete: tc.level == "delete"} {
+			if a.Can(level, first) != (tc.role == "admin" || permitted && tc.target != foreign) {
+				t.Error(tc.scope, tc.role, level)
+			}
+		}
+	}
+}

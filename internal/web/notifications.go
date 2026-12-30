@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"jangada/internal/account"
 	"jangada/internal/api"
 	"jangada/internal/notify"
 	"jangada/internal/store"
@@ -26,6 +27,9 @@ func (s *Server) notificationPages() {
 	s.page("/settings/email", func(c *api.Ctx) *Page { return s.notificationPage(c, "") })
 	s.api.UI("POST /settings/email/test", api.Ready, func(c *api.Ctx) (int, any) {
 		needInstanceAdmin(c)
+		if !account.MailOn(s.App) {
+			c.Fail(422, "Transactional emails are not active")
+		}
 		throttleTest(c, "instance")
 		if s.Mail == nil || s.Mail(c.Actor.User.Str("email"), "test", map[string]string{}) != nil {
 			c.Fail(422, "Could not send the test email. Check the instance email settings.")
@@ -115,7 +119,11 @@ func (s *Server) notificationPage(c *api.Ctx, ch string) *Page {
 		form.Fields = append(form.Fields, f)
 	}
 	if edit {
-		p.Actions = []any{Button{Label: "Send test", Action: "POST /ui" + path + "/test"}}
+		test := Button{Label: "Send test", Action: "POST /ui" + path + "/test"}
+		if ch == "" && !account.MailOn(s.App) {
+			test.Off = "Transactional emails are not active"
+		}
+		p.Actions = []any{test}
 	}
 	p.Body = append(p.Body, form)
 	if len(events.Fields) > 0 {

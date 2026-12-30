@@ -19,6 +19,7 @@ import (
 	"jangada/internal/account"
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/oauth"
 	"jangada/internal/session"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -64,8 +65,9 @@ func (s *Server) accountPages() {
 	})
 	ui("POST /force-password", api.InSetup, s.forcePassword)
 	ui("POST /team/switch", api.InSetup, func(c *api.Ctx) (int, any) {
+		c.Check([]string{"team"}, valid.Rules{"team": {"required", "integer", "min:0"}})
 		c.SwitchTeam(store.ToInt(c.In["team"]))
-		return 200, body{}
+		return 200, body{"redirect": "/"}
 	})
 	ui("POST /invitations/{uuid}", api.InSetup, s.acceptInvitation)
 	ui("POST /verify", api.InSetup, s.sendVerification)
@@ -177,6 +179,9 @@ func (s *Server) loginPage(c *api.Ctx) *Page {
 		p.Body = append(p.Body, Button{Label: "Sign in with a passkey", Action: "POST /ui/passkeys/login"})
 	}
 	for _, o := range s.DB.All("oauth_settings", "enabled = 1") {
+		if !oauth.Supported(o.Str("provider")) {
+			continue
+		}
 		label := o.Str("custom_label")
 		if label == "" {
 			label = "Login with " + providerName(o.Str("provider"))
@@ -184,6 +189,9 @@ func (s *Server) loginPage(c *api.Ctx) *Page {
 		p.Body = append(p.Body, Button{Label: label, URL: "/auth/" + o.Str("provider") + "/redirect", Kind: "wide"})
 	}
 	links := HTML(`<p class="muted"><a href="/forgot-password">Forgot password?</a>`)
+	if !account.MailOn(s.App) {
+		links = HTML(`<p class="muted"><span aria-disabled="true" title="` + mailOff + `">Forgot password?</span>`)
+	}
 	if s.passwordRegistration() {
 		links += ` · <a href="/register">Register</a>`
 	}
@@ -217,6 +225,10 @@ func (s *Server) login(c *api.Ctx) (int, any) {
 		hash = user.Str("password")
 	}
 	if !app.CheckPassword(hash, c.Str("password")) || user == nil {
+		if !account.ValidEmail(email) {
+			email = "[invalid]"
+		}
+		c.Audit("auth.user.login_failed", body{"attempted_email": email}, "warning")
 		panic(app.Invalid("email", wrongLogin))
 	}
 	return s.signIn(c, user)
@@ -283,12 +295,26 @@ func (s *Server) secondFactor(c *api.Ctx) (int, any) {
 		return 200, body{"redirect": "/login"}
 	}
 	s.tooMany("two-factor:"+user.Str("id"), 5, time.Minute, "Too many attempts. Please try again in %d seconds.")
+	field := "code"
+	message := "The provided two factor authentication code was invalid."
+	var ok bool
 	if c.Filled("recovery_code") {
-		if !account.UseRecoveryCode(c.DB, user, c.Str("recovery_code")) {
-			panic(app.Invalid("recovery_code", "The provided two factor recovery code was invalid."))
+		field = "recovery_code"
+		message = "The provided two factor recovery code was invalid."
+		// Re-read under the write lock so simultaneous requests cannot spend the same code.
+		if err := c.DB.Tx(func(d *store.DB) error {
+			fresh := d.Find("users", user.ID())
+			ok = fresh != nil && proof(fresh) == proof(user) && account.UseRecoveryCode(d, fresh, c.Str(field))
+			return nil
+		}); err != nil {
+			panic(err)
 		}
-	} else if !account.CodeValid(s.App, account.TwoFactorSecret(s.DB, user), c.Str("code")) {
-		panic(app.Invalid("code", "The provided two factor authentication code was invalid."))
+	} else {
+		ok = account.CodeValid(s.App, account.TwoFactorSecret(s.DB, user), c.Str(field))
+	}
+	if !ok {
+		c.Audit("auth.user.two_factor_failed", body{"actor_id": user.ID(), "actor_name": user.Str("name"), "actor_email": user.Str("email")}, "warning")
+		panic(app.Invalid(field, message))
 	}
 	return s.enterAs(c, user, "")
 }
@@ -428,6 +454,7 @@ func (s *Server) forcePassword(c *api.Ctx) (int, any) {
 	if !u.Bool("force_password_reset") {
 		c.Fail(400, "Change your password in your profile.")
 	}
+	s.tooMany("force-password:"+u.Str("id"), 15, time.Minute, "Too many attempts. Please try again in %d seconds.")
 	if errs := account.NewPassword(s.App, c.In, "password"); len(errs) > 0 {
 		panic(app.InvalidAll(errs))
 	}
@@ -512,17 +539,27 @@ func (s *Server) linkPage(c *api.Ctx) *Page {
 }
 
 func (s *Server) acceptLink(c *api.Ctx) (int, any) {
-	s.tooMany("magic-link:"+app.ClientIP(c.R), 5, time.Minute, "Too many attempts. Please try again in %d seconds.")
-	user, invitation := account.FromLink(s.DB, c.Str("token"))
+	s.tooMany("magic-link:"+s.sign(c.Str("token")+"|"+app.ClientIP(c.R)), 5, time.Minute, "Too many attempts. Please try again in %d seconds.")
+	var user *store.Row
+	if err := c.DB.Tx(func(d *store.DB) error {
+		var invitation *store.Row
+		user, invitation = account.FromLink(d, c.Str("token"))
+		if user == nil {
+			return nil
+		}
+		account.Join(s.App, d, user, invitation)
+		changes := body{"password": app.HashPassword(app.Secret(64)), "current_team_id": invitation.Get("team_id")} // the link works once
+		if invitation.Str("via") == "email" && user.Null("email_verified_at") {
+			changes["email_verified_at"] = store.Now()
+		}
+		d.Update(user, changes)
+		return nil
+	}); err != nil {
+		panic(err)
+	}
 	if user == nil {
 		return 200, body{"redirect": "/login?notice=invitation"}
 	}
-	account.Join(s.App, c.DB, user, invitation)
-	changes := body{"password": app.HashPassword(app.Secret(64)), "current_team_id": invitation.Get("team_id")} // the link works once
-	if invitation.Str("via") == "email" && user.Null("email_verified_at") {
-		changes["email_verified_at"] = store.Now()
-	}
-	c.DB.Update(user, changes)
 	return s.enterAs(c, user, "/")
 }
 

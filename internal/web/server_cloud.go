@@ -39,6 +39,11 @@ func (s *Server) cloudForm(c *api.Ctx, page *Page, provider string, form *Form) 
 	form.Action += "/" + provider
 	form.Extra = map[string]any{"cloud_provider_token_uuid": id}
 	form.Fields = append(form.Fields, Field{Name: "name", Label: "Name"})
+	cloudFields(c, page, provider, selected, form)
+	form.Submit = "Create server"
+}
+
+func cloudFields(c *api.Ctx, page *Page, provider string, selected *store.Row, form *Form) {
 	var extra []any
 	for _, def := range providerFields[provider] {
 		f := Field{Name: def.name, Label: app.Headline(def.name)}
@@ -57,6 +62,12 @@ func (s *Server) cloudForm(c *api.Ctx, page *Page, provider string, form *Form) 
 				label := store.String(row["name"])
 				if label == "" {
 					label = store.String(row["city"])
+					if label == "" {
+						label = store.String(row["description"])
+					}
+					if label == "" {
+						label = store.String(row["title"])
+					}
 				}
 				if label == "" {
 					label = value
@@ -92,7 +103,6 @@ func (s *Server) cloudForm(c *api.Ctx, page *Page, provider string, form *Form) 
 		extra = append(extra, Field{Name: "cloud_init_script", Label: "Cloud-init script", Type: "code"})
 	}
 	form.Fields = append(form.Fields, Fold{Label: "Advanced settings", Fields: extra})
-	form.Submit = "Create server"
 }
 
 func (s *Server) assignCloudToken(c *api.Ctx) (int, any) {

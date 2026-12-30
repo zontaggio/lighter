@@ -167,6 +167,7 @@ func (q *Jobs) run(id int64, name, raw string, attempt int) {
 					err = fmt.Errorf("panic: %v\n%s", e, stack())
 				}
 			}()
+			q.app.settings.Store(nil) // another process may have saved settings since the last job
 			return kind.Run(Job{ctx, args, attempt})
 		}()
 		cancel()

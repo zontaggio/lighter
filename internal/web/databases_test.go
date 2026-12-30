@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"jangada/internal/app"
@@ -55,6 +56,18 @@ func TestBackupStoragePages(t *testing.T) {
 	x := start(t)
 	b := x.root()
 	b.sees("/storages", "New S3")
+	b.refused(422, "must not contain", "POST", "/v1/s3-storages", body{"name": "bad", "type": "sftp", "endpoint": "sftp://user:secret@1.1.1.1", "key": "test", "secret": "example"})
+	legacy := x.app.DB.Create("s3_storages", body{"team_id": 0, "name": "old", "endpoint": "https://user:hidden-credential@1.1.1.1", "key": "example", "secret": "test", "bucket": "archive", "region": "us-east-1"})
+	for _, p := range []string{"/storages", "/storages/" + legacy.UUID()} {
+		if status, html := b.open(p); status != 200 || strings.Contains(html, "hidden-credential") {
+			t.Fatal("legacy credentials", status)
+		}
+	}
+	b.must("PATCH", "/v1/s3-storages/"+legacy.UUID(), body{"name": "new"})
+	for _, bucket := range []string{"", "no", "a..b", "127.0.0.1", "bad-.name"} {
+		b.refused(422, "bucket", "PATCH", "/v1/s3-storages/"+legacy.UUID(), body{"bucket": bucket})
+		b.refused(422, "bucket", "POST", "/v1/s3-storages", body{"name": "bad", "type": "s3", "endpoint": "https://1.1.1.1", "key": "key", "secret": "secret", "region": "test", "bucket": bucket})
+	}
 	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { return 200, "<ListBucketResult/>" })
 	id := store.String(b.must("POST", "/v1/s3-storages", body{"name": "Archive", "type": "s3", "endpoint": "https://s3.amazonaws.com", "bucket": "archive", "region": "us-east-1", "key": "example", "secret": "example"})["uuid"])
 	p := "/storages/" + id

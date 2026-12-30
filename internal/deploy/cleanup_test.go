@@ -172,6 +172,10 @@ func TestBlockedImage(t *testing.T) {
 
 func TestRecoverQueue(t *testing.T) {
 	a, r := setup(t)
+	backup := a.DB.Create("scheduled_database_backups", map[string]any{"database_type": "instance", "database_id": 0, "team_id": 0, "frequency": "daily"})
+	a.DB.Create("scheduled_database_backup_executions", map[string]any{"scheduled_database_backup_id": backup.ID()})
+	a.DB.Create("scheduled_task_executions", map[string]any{"scheduled_task_id": 1})
+	a.DB.Create("scheduled_task_executions", map[string]any{"scheduled_task_id": 1, "status": "success"})
 	Queue(a, a.DB, r, Options{})
 	Queue(a, a.DB, r, Options{ForceRebuild: true})
 	if a.DB.Count(queues, "status='queued'") != 1 {
@@ -180,6 +184,11 @@ func TestRecoverQueue(t *testing.T) {
 	for range 2 {
 		if err := Recover(a); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for _, table := range []string{"scheduled_task_executions", "scheduled_database_backup_executions"} {
+		if a.DB.Count(table, "status='failed' AND finished_at IS NOT NULL AND message LIKE '%interrupted%'") != 1 {
+			t.Error(table)
 		}
 	}
 	if a.DB.Count(queues, "status='failed' AND finished_at IS NOT NULL") != 2 || a.DB.Value("SELECT count(*) FROM jobs WHERE kind='application_deployment'") != int64(0) {

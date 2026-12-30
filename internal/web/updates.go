@@ -41,6 +41,16 @@ func (s *Server) updatePages() {
 			if action == "changelog" && s.ChangelogURL == "" || action != "changelog" && s.VersionsURL == "" || action == "upgrade" && s.UpdateURL == "" {
 				c.Fail(422, "No release server configured.")
 			}
+			if action == "check" {
+				if err := s.Jobs.RunStep(c.R.Context(), kind, body{"manual": true}); err != nil {
+					c.Fail(422, "Could not check for updates. Try again later.")
+				}
+				c.Audit("ui.instance."+kind, body{"team_id": nil})
+				if s.Settings().Bool("new_version_available") {
+					return 200, body{"toast": "New version available!"}
+				}
+				return 200, body{"toast": "No new version available."}
+			}
 			if action == "upgrade" {
 				c.NeedPassword()
 			}
@@ -51,6 +61,9 @@ func (s *Server) updatePages() {
 	}
 }
 func (s *Server) updatesPage(c *api.Ctx) *Page {
+	if !c.Actor.InstanceAdmin() {
+		return goTo("/")
+	}
 	p := s.settingsTabs(c, &Page{Title: "Updates", Note: "Installed version " + app.Version, Live: true})
 	r := s.DB.Find("instance_settings", 0)
 	if r.Bool("new_version_available") {
@@ -72,7 +85,7 @@ func (s *Server) updatesPage(c *api.Ctx) *Page {
 		channel.Options = append(channel.Options, Option{Value: v, Label: settingLabel(v)})
 	}
 	p.Body = append(p.Body, Form{Action: "PATCH /ui/settings/updates", Submit: "Save", Done: "Update settings saved.", Fields: []any{
-		channel, Field{Name: "update_custom_tag", Label: "Custom tag", Value: r.Str("update_custom_tag"), When: "update_channel=custom"},
+		channel, Field{Name: "docker_registry_url", Label: "Docker registry", Type: "select", Value: r.Str("docker_registry_url"), Options: []Option{{Label: "Docker Hub", Value: "docker.io"}, {Label: "GitHub Container Registry", Value: "ghcr.io"}}}, Field{Name: "update_custom_tag", Label: "Custom tag", Value: r.Str("update_custom_tag"), When: "update_channel=custom"},
 		Field{Name: "update_check_frequency", Label: "Check schedule", Value: r.Str("update_check_frequency")},
 		Field{Name: "is_auto_update_enabled", Label: "Automatic updates", Type: "check", Value: r.Bool("is_auto_update_enabled")},
 		Field{Name: "auto_update_frequency", Label: "Update schedule", Value: r.Str("auto_update_frequency")},
@@ -148,7 +161,7 @@ func (s *Server) saveUpdates(c *api.Ctx) (int, any) {
 		}
 		return nil
 	})}
-	changes := checkSent(c, valid.Rules{"update_channel": {"required", "string", "in:stable,preview,nightly,custom"}, "update_custom_tag": {"nullable", "string", "max:128"}, "is_auto_update_enabled": {"boolean"}, "update_check_frequency": freq, "auto_update_frequency": freq})
+	changes := checkSent(c, valid.Rules{"docker_registry_url": {"required", "string", "in:docker.io,ghcr.io"}, "update_channel": {"required", "string", "in:stable,preview,nightly,custom"}, "update_custom_tag": {"nullable", "string", "max:128"}, "is_auto_update_enabled": {"boolean"}, "update_check_frequency": freq, "auto_update_frequency": freq})
 	r := s.DB.Find("instance_settings", 0)
 	schedule.SwitchChannel(r, changes)
 	r.Fill(changes)

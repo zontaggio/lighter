@@ -25,5 +25,5 @@
 {{if .Page.Tabs}}<nav class="tabs" aria-label="{{.Page.Title}}">{{range .Page.Tabs}}<a href="{{.URL}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>{{end}}
 {{if .Page.Side}}<div class="sided"><nav class="side" aria-label="{{.Page.Title}}">{{range .Page.Side}}<a href="{{.URL}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav><div>{{range .Page.Body}}{{render .}}{{end}}</div></div>{{else}}{{range .Page.Body}}{{render .}}{{end}}{{end}}</main></div>
 {{render .NewTeam}}
-<template id="search"><dialog aria-label="Search"><input type="search" aria-label="Search everything" placeholder="Search projects, resources, servers…" data-search><ul class="results"></ul></dialog></template>
+<template id="search"><dialog aria-label="Search"><input type="search" aria-label="Search everything" placeholder="Search projects, resources, servers…" data-search><small hidden></small><ul class="results"></ul></dialog></template>
 {{template "toasts"}}</body></html>{{end}}

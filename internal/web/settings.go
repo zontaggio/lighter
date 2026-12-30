@@ -153,6 +153,10 @@ func (s *Server) advancedPage(c *api.Ctx) *Page {
 	if !r.Null("file_download_s3_storage_id") {
 		downloads = "s3:" + r.Str("file_download_s3_storage_id")
 	}
+	access := auto("API", flag("is_api_enabled", "API access", ""), flag("is_mcp_server_enabled", "MCP server", ""), Field{Name: "allowed_ips", Label: "Addresses that can use the API", Value: r.Str("allowed_ips"), Placeholder: "192.168.1.0/24,10.0.0.5", Help: "IP addresses or ranges, separated by commas. Empty means every address."})
+	if r.Bool("is_api_enabled") && r.Blank("allowed_ips") {
+		access.Body = append(access.Body, Alert{"warn", "API access is open to every source. Set allowed addresses to restrict access."})
+	}
 	return s.settingsTabs(c, &Page{Body: []any{
 		auto("Interface", flag("is_sponsorship_popup_enabled", "Sponsorship popup", ""), flag("do_not_track", "Do not track", "")),
 		text("Server validation", Field{Name: "server_validation_rate_limit_seconds", Label: "Time window in seconds", Type: "number", Value: r.Int("server_validation_rate_limit_seconds")}, Field{Name: "server_validation_max_failures_per_ip", Label: "Maximum failures per IP", Type: "number", Value: r.Int("server_validation_max_failures_per_ip")}, Field{Name: "server_validation_max_failures_per_team", Label: "Maximum failures per team", Type: "number", Value: r.Int("server_validation_max_failures_per_team")}),
@@ -161,8 +165,7 @@ func (s *Server) advancedPage(c *api.Ctx) *Page {
 			flag("disable_registration_when_oauth_enabled", "Only register through a sign-in provider", "No password registration while a provider is enabled."),
 			flag("is_passkey_enabled", "Passkeys", ""),
 			choice("disable_two_step_confirmation", "Destructive action confirmation", r.Bool("disable_two_step_confirmation"), "One step", "Name and password", "What people must enter before something is deleted.")),
-		auto("API", flag("is_api_enabled", "API access", ""), flag("is_mcp_server_enabled", "MCP server", "")),
-		text("Allowed addresses", Field{Name: "allowed_ips", Label: "Addresses that can use the API", Value: r.Str("allowed_ips"), Placeholder: "192.168.1.0/24,10.0.0.5", Help: "IP addresses or ranges, separated by commas. Empty means every address."}),
+		access,
 		auto("DNS", flag("is_dns_validation_enabled", "Check the DNS of new domains", "")),
 		text("DNS servers", Field{Name: "custom_dns_servers", Label: "DNS servers for the check", Value: r.Str("custom_dns_servers"), Placeholder: "1.1.1.1,8.8.8.8"}),
 		auto("Webhooks and notifications", flag("webhook_allow_localhost", "Webhooks to this machine", "Notifications can call localhost. Every team can then reach services that only listen there.")),

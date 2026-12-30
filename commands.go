@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,11 +32,18 @@ import (
 const usage = `usage: jangada [command]
 Without a command it runs the server. The other commands:
 
+  cleanup:names [--model=Project] [--dry-run | --force] [--backup]
+  cleanup:database [--keep-days=60] [--yes]
+  cleanup:unreachable-servers queue the seven-day check
+  traefik:check-version queue proxy version checks
+  servers:close-data-directory [--dry-run]
   app:update-channel CHANNEL
                             switches to stable, preview or nightly
   scheduled:dispatch [--type=backups|tasks|volume-backups|docker-cleanups]
                             queues due schedules once
   logs:scheduled [--date=YYYY-MM-DD] [--lines=50] [--errors | --all] [--follow]
+    [--task-id=N | --backup-id=N] [--task-name=text | --backup-name=text]
+    [--hourly | --daily | --weekly | --monthly | --frequency=cron]
                             shows backup and task delivery history
   scheduled:diagnostics [--type=all] [--server=ID]
                             shows schedules, due times and open deliveries
@@ -61,22 +69,27 @@ Without a command it runs the server. The other commands:
 `
 
 var commands = map[string]func(args []string) error{
-	"health":                   health,
-	"logs:scheduled":           scheduled("logs:scheduled"),
-	"app:update-channel":       scheduled("app:update-channel"),
-	"scheduled:dispatch":       scheduled("scheduled:dispatch"),
-	"scheduled:diagnostics":    scheduled("scheduled:diagnostics"),
-	"schedule:run-manual":      scheduled("schedule:run-manual"),
-	"import":                   importCoolify,
-	"root:change-email":        rootChange("email"),
-	"root:reset-password":      rootChange("password"),
-	"app-key:reencrypt":        reencrypt,
-	"oauth:rekey":              rekey,
-	"user:allow-sso-link":      allowSSOLink,
-	"admin:delete-user":        adminDeleteUser,
-	"services:delete":          deleteServices,
-	"check:deployment-queue":   checkDeploymentQueue,
-	"cleanup:deployment-queue": cleanupDeploymentQueue,
+	"cleanup:names":                maintenance("cleanup:names"),
+	"cleanup:database":             maintenance("cleanup:database"),
+	"cleanup:unreachable-servers":  maintenance("cleanup:unreachable-servers"),
+	"traefik:check-version":        maintenance("traefik:check-version"),
+	"servers:close-data-directory": maintenance("servers:close-data-directory"),
+	"health":                       health,
+	"logs:scheduled":               scheduled("logs:scheduled"),
+	"app:update-channel":           scheduled("app:update-channel"),
+	"scheduled:dispatch":           scheduled("scheduled:dispatch"),
+	"scheduled:diagnostics":        scheduled("scheduled:diagnostics"),
+	"schedule:run-manual":          scheduled("schedule:run-manual"),
+	"import":                       importCoolify,
+	"root:change-email":            rootChange("email"),
+	"root:reset-password":          rootChange("password"),
+	"app-key:reencrypt":            reencrypt,
+	"oauth:rekey":                  rekey,
+	"user:allow-sso-link":          allowSSOLink,
+	"admin:delete-user":            adminDeleteUser,
+	"services:delete":              deleteServices,
+	"check:deployment-queue":       checkDeploymentQueue,
+	"cleanup:deployment-queue":     cleanupDeploymentQueue,
 }
 
 // health is for the health check of the container, which has no other program.
@@ -456,5 +469,110 @@ func scheduled(name string) func([]string) error {
 		database.Register(a)
 		server.Register(a)
 		return schedule.Command(a, name, argv, os.Stdout)
+	}
+}
+
+func maintenance(name string) func([]string) error {
+	return func(args []string) error {
+		a, err := app.New(app.ConfigFromEnv())
+		if err != nil {
+			return err
+		}
+		defer a.Close()
+		flags := flag.NewFlagSet(name, flag.ContinueOnError)
+		invalid := fmt.Errorf("invalid arguments for %s", name)
+		switch name {
+		case "cleanup:names":
+			model := flags.String("model", "", "model name")
+			dry := flags.Bool("dry-run", false, "preview")
+			force := flags.Bool("force", false, "apply")
+			backup := flags.Bool("backup", false, "backup before changes")
+			if flags.Parse(args) != nil || flags.NArg() != 0 {
+				return invalid
+			}
+			models := strings.Fields("Project Environment Application Service Server Team StandalonePostgresql StandaloneMysql StandaloneRedis StandaloneMongodb StandaloneMariadb StandaloneKeydb StandaloneDragonfly StandaloneClickhouse StandaloneSqlite S3Storage Tag PrivateKey ScheduledTask")
+			if *model != "" && !slices.Contains(models, *model) {
+				return invalid
+			}
+			if !*dry && !*force {
+				fmt.Print("Clean names? [y/N] ")
+				answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+				if !strings.EqualFold(strings.TrimSpace(answer), "y") {
+					return nil
+				}
+			}
+			if *backup && !*dry {
+				a.DB.Exec("VACUUM INTO ?", a.Database()+".names-"+strconv.FormatInt(time.Now().UnixNano(), 10))
+			}
+			bad := regexp.MustCompile(`[^\pL\pM\pN\s_.@/&()#,:+-]+`)
+			for _, m := range models {
+				if *model != "" && *model != m {
+					continue
+				}
+				for _, r := range a.DB.All(app.TableOf(m), "1") {
+					old := r.Str("name")
+					clean := strings.Join(strings.Fields(bad.ReplaceAllString(old, "")), " ")
+					if clean == "" {
+						clean = "sanitized-item"
+					}
+					if clean != old {
+						fmt.Printf("%s %d: %q -> %q\n", m, r.ID(), old, clean)
+						if !*dry {
+							a.DB.Update(r, map[string]any{"name": clean})
+						}
+					}
+				}
+			}
+		case "cleanup:database":
+			days := flags.Int("keep-days", 60, "retention")
+			yes := flags.Bool("yes", false, "delete")
+			if flags.Parse(args) != nil || flags.NArg() != 0 || *days < 1 || *days > 365000 {
+				return invalid
+			}
+			for _, table := range strings.Fields("activity_log audit_events application_deployment_queues scheduled_task_executions scheduled_database_backup_executions github_runner_executions sessions") {
+				where := "created_at < ?"
+				var cutoff any = store.Now().AddDate(0, 0, -*days)
+				switch table {
+				case "audit_events":
+					cutoff = store.Now().AddDate(0, 0, -90)
+				case "sessions":
+					where = "last_activity < ?"
+					cutoff = store.Now().Add(-session.Lifetime).Unix()
+				case "scheduled_database_backup_executions":
+					where += " AND status='failed'"
+				case "github_runner_executions":
+					where += " AND status NOT IN ('provisioning','idle','running')"
+				}
+				q := " FROM " + table + " WHERE " + where
+				fmt.Println(table, a.DB.Value("SELECT count(*)"+q, cutoff))
+				if *yes {
+					for a.DB.Exec("DELETE FROM "+table+" WHERE rowid IN (SELECT rowid"+q+" LIMIT 1000)", cutoff) > 0 {
+					}
+				}
+			}
+		case "servers:close-data-directory":
+			dry := flags.Bool("dry-run", false, "list servers")
+			if flags.Parse(args) != nil || flags.NArg() != 0 {
+				return invalid
+			}
+			server.Register(a)
+			for _, h := range a.DB.All("servers", "user='root'") {
+				if server.Transferred(h) {
+					continue
+				}
+				if *dry {
+					fmt.Println(h.UUID(), h.Str("name"), h.Str("ip"))
+				} else {
+					a.Jobs.Push("close_server_data_directory", map[string]any{"server": h.ID()})
+				}
+			}
+		default:
+			if len(args) != 0 {
+				return invalid
+			}
+			server.Register(a)
+			a.Jobs.Push(map[string]string{"traefik:check-version": "check_traefik_version", "cleanup:unreachable-servers": "cleanup_unreachable_servers"}[name], nil)
+		}
+		return nil
 	}
 }

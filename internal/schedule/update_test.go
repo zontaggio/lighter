@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"errors"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"net/http"
@@ -22,6 +23,15 @@ func TestReleaseChannels(t *testing.T) {
 		}
 		return 200, body
 	})
+	b := a.DB.Create("scheduled_database_backups", args{"database_type": "instance", "database_id": 0, "team_id": 0, "frequency": "daily", "enabled": true})
+	backups := 0
+	a.Jobs.Register("database_backup", app.Kind{Run: func(job app.Job) error {
+		backups++
+		if job.Int("id") != b.ID() {
+			t.Error("wrong backup")
+		}
+		return errors.New("disk full")
+	}})
 	a.Jobs.Push("update_coolify", nil)
 	a.Jobs.Drain()
 	if posts != 0 || a.Settings().Bool("new_version_available") {
@@ -29,6 +39,10 @@ func TestReleaseChannels(t *testing.T) {
 	}
 	a.VersionsURL = "https://example.com/releases"
 	a.UpdateURL = "https://example.com/update"
+	if err := update(a, j, "update_coolify"); err == nil || posts != 0 || backups != 1 {
+		t.Fatal("upgrade did not wait for backup", err)
+	}
+	a.UpdateSettings(args{"is_backup_before_update_enabled": false})
 	for range 2 {
 		if err := update(a, j, "update_coolify"); err != nil {
 			t.Fatal(err)

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"net/url"
 	pathpkg "path"
 	"path/filepath"
 	"slices"
@@ -21,13 +22,25 @@ func storageOptions(c *api.Ctx) []Option {
 	}
 	return options
 }
+func storageEndpoint(r *store.Row) string {
+	raw := r.Str("endpoint")
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	if u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
+}
 func storageList(c *api.Ctx) *Page {
 	wholeTeam(c)
 	p := &Page{Title: "Storages", Live: true}
 	cards := Cards{Empty: "No backup storages yet."}
 	for _, s := range c.DB.All("s3_storages", "team_id=? ORDER BY name", c.Team) {
 		if c.Actor.Allow("view", s) {
-			cards.Items = append(cards.Items, Card{Title: s.Str("name"), URL: "/storages/" + s.UUID(), Note: s.Str("endpoint"), Badges: []any{storageState(s)}})
+			cards.Items = append(cards.Items, Card{Title: s.Str("name"), URL: "/storages/" + s.UUID(), Note: storageEndpoint(s), Badges: []any{storageState(s)}})
 		}
 	}
 	p.Body = []any{cards}
@@ -53,7 +66,8 @@ func storageForm(c *api.Ctx, r *store.Row, create bool) Form {
 		f.Then = "/storages/{uuid}"
 		f.Submit = "Create"
 	}
-	f.Fields = dbFields(r, "name description endpoint key secret")
+	f.Fields = append(dbFields(r, "name description"), Field{Name: "endpoint", Label: "Endpoint", Value: storageEndpoint(r), Required: true})
+	f.Fields = append(f.Fields, dbFields(r, "key secret")...)
 	if r.Str("type") == "s3" {
 		f.Fields = append(f.Fields, dbFields(r, "bucket region use_path_style_endpoint:check skip_tls_verification:check")...)
 	}

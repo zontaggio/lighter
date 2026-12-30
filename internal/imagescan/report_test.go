@@ -4,6 +4,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/store"
+	"strings"
 	"testing"
 	"time"
 )
@@ -50,6 +51,16 @@ func TestCurrentAndIgnores(t *testing.T) {
 }
 
 func TestPackages(t *testing.T) {
+	line := `{"name":".postgresql-rundeps","type":"apk","id":"pkg","layer":"sha256:1","purl":"pkg:apk/alpine/.postgresql-rundeps@1","version":"` + strings.Repeat("v", 300) + `"}` + "\n"
+	inventory := strings.Repeat(line, 46) + `{"layers":["sha256:1"]}`
+	all, truncated := Packages(inventory, 46)
+	if truncated || len(all) != 46 || all[0]["type"] != "apk" || all[0]["version"] != strings.Repeat("v", 128) || all[0]["purl"] != "pkg:apk/alpine/.postgresql-rundeps@1" {
+		t.Fatal("invalid package list")
+	}
+	if over, cut := Packages(line+strings.Repeat("x", 10<<20), 46); !cut || len(over) != 0 {
+		t.Fatal("accepted oversized inventory")
+	}
+
 	rows, cut := Packages("bad\n"+`{"layers":[]}
 {"id":"pkg","name":"a\u202eb","licenses":["MIT",null,""],"layer":"layer1"}
 {"id":"other","name":"other"}`, 1)

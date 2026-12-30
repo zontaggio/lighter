@@ -10,6 +10,7 @@ import (
 	"jangada/internal/account"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/oauth"
 	"jangada/internal/store"
 	"net/http"
 	"net/url"
@@ -31,6 +32,12 @@ func TestOAuthSettings(t *testing.T) {
 	x := start(t)
 	b := x.root()
 	const path = "/ui/settings/oauth/oidc"
+	x.app.DB.Create("oauth_settings", body{"provider": "unsupported"})
+	_, list := b.open("/settings/oauth")
+	if strings.Contains(list, "/settings/oauth/unsupported") || strings.Index(list, "/settings/oauth/oidc") > strings.Index(list, "/settings/oauth/azure") {
+		t.Fatal("provider list")
+	}
+	b.refused(404, "", "PATCH", "/ui/settings/oauth/unsupported", body{"enabled": true})
 	b.must("PATCH", "/ui/settings/oauth", body{"disable_registration_when_oauth_enabled": true})
 	if !x.app.DB.Exists("audit_events", "event='ui.instance.authentication.updated' AND team_id IS NULL") {
 		t.Error("missing instance audit")
@@ -38,12 +45,22 @@ func TestOAuthSettings(t *testing.T) {
 	b.refused(422, "not complete", "PATCH", path, body{"enabled": true})
 	b.refused(422, "must end", "PATCH", path, body{"redirect_uri": "https://site.example/auth/github/callback"})
 	b.refused(422, "openid", "PATCH", path, body{"enabled": true, "client_id": "id", "client_secret": "very-private", "base_url": "https://id.example", "scopes": "email"})
-	b.must("PATCH", path, body{"scopes": "openid, email", "enabled": true, "client_secret": ""})
+	b.must("PATCH", path, body{"scopes": "openid email profile groups", "custom_label": "Login with Okta", "enabled": true, "client_secret": ""})
+	x.browser().sees("/login", "Login with Okta")
+	if got := oauth.Scopes(x.app.DB.One("oauth_settings", "provider='oidc'")); got != "openid email profile groups" {
+		t.Error(got)
+	}
 	_, page := b.open("/settings/oauth/oidc")
 	if strings.Contains(page, "very-private") || strings.Contains(store.String(x.app.DB.Value("SELECT client_secret FROM oauth_settings WHERE provider='oidc'")), "very-private") {
 		t.Fatal("secret exposed")
 	}
 	b.sees("/settings/oauth", "OpenID Connect", "Enabled")
+	b.refused(422, "invalid", "PATCH", path, body{"base_url": "file:///wrong"})
+	b.refused(422, "not complete", "PATCH", path, body{"client_id": ""})
+	if x.app.DB.Exists("oauth_settings", "provider='oidc' AND enabled=1") {
+		t.Error("incomplete provider still enabled")
+	}
+	b.must("PATCH", path, body{"client_id": "id", "redirect_uri": "https://site.example/auth/oidc/callback", "enabled": true})
 	x.login(x.user("test@site.com").Str("email"), rootPassword).refused(403, "", "PATCH", path, body{"enabled": false})
 }
 
@@ -88,6 +105,9 @@ func TestOAuthGitlab(t *testing.T) {
 	login("/")
 	b.sees("/profile", "Signed in with SSO", "Email is managed by your SSO provider.")
 	b.redirects("/profile/passkeys/confirm", "/profile")
+	if _, page := b.open("/profile"); strings.Contains(page, "Change email") {
+		t.Error("SSO email editable")
+	}
 	b.refused(400, "managed by SSO", "POST", "/ui/profile/email", body{"new_email": "other@test.com"})
 	db := x.app.DB
 	u := db.One("users", "email='new@site.com'")

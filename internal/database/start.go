@@ -310,7 +310,16 @@ func (s *start) engine() {
 			cmd = append(cmd, "--config", "/etc/mongo/mongod.conf")
 		}
 		if s.ssl {
-			cmd = append(cmd, "--tlsMode=requireTLS", "--tlsAllowConnectionsWithoutCertificates", "--tlsAllowInvalidHostnames", "--tlsCAFile", cert+"/ca.pem", "--tlsCertificateKeyFile", cert+"/server.pem")
+			mode := r.Str("ssl_mode")
+			if mode == "prefer" || mode == "allow" {
+				cmd = append(cmd, "--tlsMode="+mode+"TLS")
+			} else {
+				cmd = append(cmd, "--tlsMode=requireTLS")
+			}
+			if mode != "verify-full" {
+				cmd = append(cmd, "--tlsAllowConnectionsWithoutCertificates")
+			}
+			cmd = append(cmd, "--tlsAllowInvalidHostnames", "--tlsCAFile", cert+"/ca.pem", "--tlsCertificateKeyFile", cert+"/server.pem")
 		}
 		if len(cmd) == 1 {
 			s.service.Set("command", "mongod")
@@ -324,6 +333,13 @@ func (s *start) engine() {
 			}
 			if s.ssl {
 				text += " '--" + flag + "' '--" + flag + "CAFile' '/etc/mongo/certs/ca.pem'"
+				if r.Str("ssl_mode") == "verify-full" {
+					key := "--tlsCertificateKeyFile"
+					if bin == "mongo" {
+						key = "--sslPEMKeyFile"
+					}
+					text += " " + remote.Quote(key) + " '/etc/mongo/certs/server.pem'"
+				}
 			}
 			return text + " '--eval' 'quit(db.adminCommand({ ping: 1 }).ok === 1 ? 0 : 1)'"
 		}

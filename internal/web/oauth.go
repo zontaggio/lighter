@@ -33,6 +33,9 @@ func (s *Server) oauthPages() {
 }
 
 func oauthSetting(c *api.Ctx) *store.Row {
+	if !oauth.Supported(c.Param("provider")) {
+		return nil
+	}
 	return c.DB.One("oauth_settings", "provider = ?", c.Param("provider"))
 }
 func callbackURL(c *api.Ctx) string {
@@ -107,6 +110,9 @@ func (s *Server) oauthPage(c *api.Ctx) *Page {
 		t := Table{Head: []string{"Provider", "Status", "", ""}}
 		for _, o := range c.DB.All("oauth_settings", "1 ORDER BY provider != 'oidc', provider") {
 			n := o.Str("provider")
+			if !oauth.Supported(n) {
+				continue
+			}
 			label := providerName(n)
 			if n == "oidc" {
 				label = "OpenID Connect"

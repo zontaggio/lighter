@@ -41,6 +41,8 @@ var providers = map[string]endpoints{
 	"oidc":       {id: "sub", name: "name"},
 }
 
+func Supported(name string) bool { _, ok := providers[name]; return ok }
+
 func Complete(r *store.Row) bool {
 	if r == nil || r.Blank("client_id") || r.Blank("client_secret") {
 		return false
@@ -51,8 +53,7 @@ func Complete(r *store.Row) bool {
 	case "authentik", "clerk", "oidc":
 		return !r.Blank("base_url")
 	}
-	_, ok := providers[r.Str("provider")]
-	return ok
+	return Supported(r.Str("provider"))
 }
 func Scopes(r *store.Row) string {
 	var list []string

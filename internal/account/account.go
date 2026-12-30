@@ -337,11 +337,18 @@ func unused(db *store.DB, user *store.Row) bool {
 
 // Withdraw deletes an invitation, and the account that it made if nobody used it.
 func Withdraw(a *app.App, db *store.DB, invitation *store.Row) {
-	db.Delete(invitation)
-	user := db.One("users", "email = ?", invitation.Str("email"))
-	if user != nil && unused(db, user) && !db.Exists("team_invitations", "email = ?", user.Str("email")) {
-		DeleteUser(a, db, user)
-	}
+	must(db.Tx(func(db *store.DB) error {
+		if db.Find("team_invitations", invitation.ID()) == nil {
+			return nil
+		}
+
+		db.Delete(invitation)
+		user := db.One("users", "email = ?", invitation.Str("email"))
+		if user != nil && unused(db, user) && !db.Exists("team_invitations", "email = ?", user.Str("email")) {
+			DeleteUser(a, db, user)
+		}
+		return nil
+	}))
 }
 
 // NeedsLink tells whether only the link of the invitation proves that the user owns the address.
@@ -405,12 +412,23 @@ func LinkMatches(invitation *store.Row, token string) bool {
 func FromLink(db *store.DB, token string) (user, invitation *store.Row) {
 	text, err := db.Crypt().Decrypt(token)
 	parts := strings.SplitN(text, "@@@", 3)
-	if err != nil || len(parts) != 3 {
+	if err != nil || len(parts) < 2 {
 		return nil, nil
 	}
-	user = db.One("users", "email = ?", strings.ToLower(parts[0]))
-	invitation = db.One("team_invitations", "email = ? AND uuid = ?", strings.ToLower(parts[0]), parts[1])
-	if user == nil || invitation == nil || Expired(invitation) || !LinkMatches(invitation, token) || !app.CheckPassword(user.Str("password"), parts[2]) {
+	email := strings.ToLower(parts[0])
+	user = db.One("users", "email=?", email)
+	if len(parts) == 3 {
+		invitation = db.One("team_invitations", "email=? AND uuid=?", email, parts[1])
+	} else {
+		// Legacy links have no UUID. Only the invitation storing this exact token is eligible.
+		for _, i := range db.All("team_invitations", "email=?", email) {
+			if LinkMatches(i, token) {
+				invitation = i
+				break
+			}
+		}
+	}
+	if user == nil || invitation == nil || Expired(invitation) || !LinkMatches(invitation, token) || !app.CheckPassword(user.Str("password"), parts[len(parts)-1]) {
 		return nil, nil
 	}
 	return user, invitation
@@ -419,12 +437,15 @@ func FromLink(db *store.DB, token string) (user, invitation *store.Row) {
 // Join puts the user in the team of the invitation.
 func Join(a *app.App, db *store.DB, user, invitation *store.Row) {
 	team := invitation.Int("team_id")
-	already := Role(db, team, user.ID()) != ""
+	var already bool
 	must(db.Tx(func(d *store.DB) error {
+		if d.Exec("DELETE FROM team_invitations WHERE id=? AND uuid=?", invitation.ID(), invitation.UUID()) != 1 {
+			return app.Fail(404, "This invitation does not exist.")
+		}
+		already = Role(d, team, user.ID()) != ""
 		if !already {
 			addMember(d, team, user.ID(), invitation.Str("role"), invitation.Get("access"))
 		}
-		d.Exec("DELETE FROM team_invitations WHERE id = ?", invitation.ID())
 		return nil
 	}))
 	a.Audit(db, "ui.team_invitation.accepted", map[string]any{"team_id": team, "invitation_uuid": invitation.Str("uuid"), "invitation_email": invitation.Str("email"), "role": invitation.Str("role"),
@@ -450,8 +471,12 @@ func Reset(a *app.App, db *store.DB, email, token, password string) bool {
 	if user == nil || len(rows) == 0 || !same(store.String(rows[0][0]), sha256Hex(token)) || store.Now().Sub(store.ParseTime(store.String(rows[0][1]))) > ResetMinutes*time.Minute {
 		return false
 	}
+	used := false
 	must(db.Tx(func(d *store.DB) error {
-		d.Exec("DELETE FROM password_reset_tokens WHERE email = ?", user.Str("email"))
+		if d.Exec("DELETE FROM password_reset_tokens WHERE email = ? AND token = ?", user.Str("email"), sha256Hex(token)) != 1 {
+			return nil
+		}
+		used = true
 		invited := user.Bool("created_by_invitation")
 		d.Update(user, map[string]any{"password": app.HashPassword(password), "force_password_reset": false, "created_by_invitation": false})
 		if invited {
@@ -462,7 +487,7 @@ func Reset(a *app.App, db *store.DB, email, token, password string) bool {
 		}
 		return nil
 	}))
-	return true
+	return used
 }
 
 // HandOver removes every way into the account that an earlier holder could have set up.

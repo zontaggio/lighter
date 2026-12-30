@@ -16,7 +16,7 @@ var levelOf = map[string]Level{"view": Read, "viewSharedVariables": Read, "viewS
 // Deny returns why the actor cannot use the ability on the record, or "". The names of the abilities are those of
 // app/Policies.
 func (a *Actor) Deny(ability string, r *store.Row) string {
-	if r == nil {
+	if r == nil || ability == "restore" || ability == "forceDelete" {
 		return denied
 	}
 	yes := func(ok bool) string {
@@ -39,6 +39,8 @@ func (a *Actor) Deny(ability string, r *store.Row) string {
 		return yes(a.Can(levelOf[ability], r))
 	case "applications", "services":
 		return a.resource(ability, r, map[string]string{"applications": "application", "services": "service"}[table])
+	case "application_settings":
+		return a.Deny(ability, a.DB.Find("applications", r.Get("application_id")))
 	case "service_applications", "service_databases":
 		return a.Deny(ability, a.DB.Find("services", r.Get("service_id")))
 	case "environment_variables":

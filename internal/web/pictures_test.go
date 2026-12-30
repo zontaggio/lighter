@@ -55,6 +55,7 @@ func TestPictures(t *testing.T) {
 	} {
 		root.upload(tc.action, tc.field, input.Bytes(), 200)
 		root.sees(tc.page, tc.get+"?v=")
+		_, before := root.open(tc.page)
 		res, err := root.http.Get(x.url + tc.get)
 		if err != nil {
 			t.Fatal(err)
@@ -77,6 +78,12 @@ func TestPictures(t *testing.T) {
 		var small bytes.Buffer
 		jpeg.Encode(&small, image.NewRGBA(image.Rect(0, 0, 32, 10)), nil)
 		root.upload(tc.action, tc.field, small.Bytes(), 200)
+		_, after := root.open(tc.page)
+		_, prev, _ := strings.Cut(before, tc.get+"?v=")
+		version, _, _ := strings.Cut(prev, `"`)
+		if version == "" || strings.Contains(after, tc.get+"?v="+version) {
+			t.Error("unchanged picture URL")
+		}
 		file := filepath.Join(x.app.DataDir, "images", tc.file)
 		saved, err := os.ReadFile(file)
 		if err != nil || !bytes.Equal(saved, small.Bytes()) {
@@ -99,6 +106,11 @@ func TestPictures(t *testing.T) {
 	root.must("POST", "/ui/team", body{"name": "temporary"})
 	root.upload("/team/avatar", "avatar", input.Bytes(), 200)
 	team := db.One("teams", "name='temporary'")
+	root.must("POST", "/ui/team/switch", body{"team": 0})
+	root.sees("/", "/team/"+team.Str("id")+"/avatar?v=")
+	if status, _ := root.open("/team/" + team.Str("id") + "/avatar"); status != 200 {
+		t.Error(status)
+	}
 	db.Delete(team)
 	if _, err := os.Stat(filepath.Join(x.app.DataDir, "images", team.Str("avatar_path"))); !os.IsNotExist(err) {
 		t.Error("deleted team still has a picture")
@@ -136,6 +148,9 @@ func TestPictureStorage(t *testing.T) {
 	}
 	x.app.UpdateSettings(body{"image_cdn_url": "https://cdn.example/"})
 	b.sees("/profile", "https://cdn.example/avatars/0/avatar.jpg?v=")
+	b.upload("/team/avatar", "avatar", img.Bytes(), 200)
+	b.sees("/team", "https://cdn.example/team-avatars/0/avatar.jpg?v=")
+	b.must("DELETE", "/ui/team/avatar", nil)
 	db.Update(storage, body{"is_usable": false})
 	b.sees("/profile", "/profile/avatar?v=")
 	if status, _ := b.open("/profile/avatar"); status != 404 {

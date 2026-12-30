@@ -1,6 +1,7 @@
 package api
 
 import (
+	"jangada/internal/app"
 	"jangada/internal/notify"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -83,14 +84,30 @@ func notificationSettings(channel string) Handler {
 			}
 			c.Check(allowed, rules)
 			c.Authorize("update", r)
-			c.DB.Update(r, c.Only(fields...))
+			values := c.Only(fields...)
+			if instance && c.Session != nil {
+				if c.Bool("resend_enabled", false) {
+					if !c.Filled("resend_api_key") && r.Blank("resend_api_key") {
+						panic(app.Invalid("resend_api_key", "The Resend API key field is required."))
+					}
+					values["smtp_enabled"] = false
+				} else if c.Bool("smtp_enabled", false) {
+					values["resend_enabled"] = false
+				}
+				for _, key := range []string{"resend_api_key", "smtp_password"} {
+					if !c.Filled(key) {
+						delete(values, key)
+					}
+				}
+			}
+			c.DB.Update(r, values)
 			event := "api.notifications." + channel + ".updated"
 			if instance {
 				event = "api.settings.email.updated"
 			}
 			var changed []string
 			for _, k := range fields {
-				if c.Has(k) {
+				if _, sent := values[k]; sent {
 					changed = append(changed, k)
 				}
 			}

@@ -24,6 +24,12 @@ func TestCode(t *testing.T) {
 	if !CodeValid(a, secret, "081 804") || CodeValid(a, secret, "081804") {
 		t.Error("a code must work exactly once")
 	}
+	for _, offset := range []int64{-1, 1} {
+		v := code(secret, now.Unix()/step+offset)
+		if !CodeValid(a, secret, v) || CodeValid(a, secret, v) {
+			t.Error(offset)
+		}
+	}
 	if now = now.Add(2 * time.Minute); CodeValid(a, secret, "081804") {
 		t.Error("an old code works")
 	}
@@ -46,6 +52,38 @@ func TestIdentity(t *testing.T) {
 	for in, want := range map[string]string{"A.na+x@Gmail.com": "ana@gmail.com", "a.na+x@example.com": "a.na+x@example.com", "x": "", "+@gmail.com": ""} {
 		if got := Identity(in); got != want {
 			t.Errorf("Identity(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestWithdraw(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	root := d.Find("teams", 0)
+	other := d.Create("teams", map[string]any{"name": "Other", "personal_team": false})
+	for _, state := range []string{"unused", "joined", "pending", "expired", "joined-expired"} {
+		email := state + "@example.org"
+		invitation := Invite(a, d, root, email, "member", "link", nil)
+		user := d.One("users", "email=?", email)
+		if strings.HasPrefix(state, "joined") {
+			d.Create("team_user", map[string]any{"team_id": other.ID(), "user_id": user.ID(), "role": "member"})
+		}
+		if state == "pending" {
+			second := Invite(a, d, other, email, "member", "link", nil)
+			if !strings.Contains(second.Str("link"), "/invitations/") {
+				t.Fatal("second magic login")
+			}
+		}
+		if strings.HasSuffix(state, "expired") {
+			d.Exec("UPDATE team_invitations SET created_at=? WHERE id=?", store.Now().AddDate(0, 0, -5), invitation.ID())
+			invitation = d.Find("team_invitations", invitation.ID())
+			if !Expired(invitation) {
+				t.Fatal("still valid")
+			}
+		}
+		Withdraw(a, d, invitation)
+		if (d.Find("users", user.ID()) == nil) != (state == "unused" || state == "expired") {
+			t.Error(state)
 		}
 	}
 }

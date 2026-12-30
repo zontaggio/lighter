@@ -9,6 +9,16 @@ import (
 	"jangada/internal/doc"
 )
 
+func TestEmptyServices(t *testing.T) {
+	db := apptest.New(t).DB
+	for _, raw := range []string{"services:\n", "services: web\n"} {
+		result, err := Parse(db, db.New("services", map[string]any{"docker_compose_raw": raw}), 0)
+		if err != nil || result.Len() != 0 {
+			t.Error(raw, err)
+		}
+	}
+}
+
 func TestSavedStorage(t *testing.T) {
 	db := apptest.New(t).DB
 	project := db.Create("projects", map[string]any{"name": "test", "team_id": 0})

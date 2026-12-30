@@ -141,3 +141,18 @@ func TestEncryptedColumns(t *testing.T) {
 		}
 	}
 }
+
+func TestSchema(t *testing.T) {
+	db := open(t)
+	if db.Value("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('users','teams','servers','applications')") != int64(4) {
+		t.Fatal("missing tables")
+	}
+	indices := db.Rows(`SELECT i."unique" FROM pragma_index_list('secret_manager_links') i WHERE (SELECT group_concat(name) FROM pragma_index_info(i.name))='resourceable_type,resourceable_id'`)
+	if len(indices) != 1 || ToInt(indices[0][0]) != 1 {
+		t.Fatal(indices)
+	}
+	e := db.New("scheduled_database_backup_executions", map[string]any{"finished_at": "2026-01-02 15:04:05"})
+	if e.Time("finished_at").Hour() != 15 {
+		t.Error("backup finish time")
+	}
+}

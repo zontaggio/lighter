@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -215,7 +217,7 @@ func TestPages(t *testing.T) {
 		t.Errorf("unknown page = %d", status)
 	}
 	member := x.login(x.user("m@example.com").Str("email"), rootPassword)
-	for _, p := range []string{"/settings", "/settings/advanced", "/settings/email", "/settings/updates"} {
+	for _, p := range []string{"/settings", "/settings/advanced", "/settings/email"} {
 		if status, _ := member.open(p); status != 403 {
 			t.Errorf("GET %s as a user without the root team = %d", p, status)
 		}
@@ -248,6 +250,9 @@ func TestLoginLimits(t *testing.T) {
 		b.refused(422, wrongLogin, "POST", "/ui/login", body{"email": "root@example.com", "password": "wrong"})
 	}
 	b.refused(429, "Too many login attempts", "POST", "/ui/login", body{"email": "root@example.com", "password": rootPassword})
+	x.user("other@example.com")
+	b.refused(422, wrongLogin, "POST", "/ui/login", body{"email": "other@example.com", "password": "wrong"})
+	b.must("POST", "/ui/login", body{"email": "other@example.com", "password": rootPassword})
 }
 
 func TestRegistration(t *testing.T) {
@@ -266,6 +271,7 @@ func TestRegistration(t *testing.T) {
 	x.browser().refused(429, "Too many registration attempts", "POST", "/ui/register", body{"name": "Eva", "email": "eva@example.com", "password": "Aa1!aaaa", "password_confirmation": "Aa1!aaaa"})
 	// While a sign-in provider is on, it can be the only way to register.
 	x.app.UpdateSettings(body{"disable_registration_when_oauth_enabled": true})
+	x.browser().sees("/register", "Create account")
 	x.app.DB.Exec("UPDATE oauth_settings SET enabled = 1 WHERE provider = 'github'")
 	x.browser().redirects("/register", "/login")
 }
@@ -300,8 +306,13 @@ func TestPasswordReset(t *testing.T) {
 	}
 	old := x.root()
 	b := x.browser()
+	b.sees("/login", mailOff, `aria-disabled="true"`)
+	x.app.UpdateSettings(body{"resend_enabled": true})
+	b.sees("/login", `href="/forgot-password"`)
+	x.app.UpdateSettings(body{"resend_enabled": false})
 	b.refused(400, "Transactional emails are not active", "POST", "/ui/forgot-password", body{"email": "root@example.com"})
 	x.app.UpdateSettings(body{"smtp_enabled": true})
+	b.sees("/login", `href="/forgot-password"`)
 	b.must("POST", "/ui/forgot-password", body{"email": "nobody@example.com"})
 	b.must("POST", "/ui/forgot-password", body{"email": "Root@example.com"})
 	var message map[string]string
@@ -318,6 +329,7 @@ func TestPasswordReset(t *testing.T) {
 	token := strings.TrimPrefix(link.Path, "/reset-password/")
 	in := body{"email": "root@example.com", "token": token, "password": "N3w!password", "password_confirmation": "N3w!password"}
 	b.refused(422, "token is invalid", "POST", "/ui/reset-password", body{"email": "root@example.com", "token": "x", "password": "N3w!password", "password_confirmation": "N3w!password"})
+	b.refused(422, "token is invalid", "POST", "/ui/reset-password", body{"email": "unknown@example.com", "token": "x", "password": "N3w!password", "password_confirmation": "N3w!password"})
 	b.must("POST", "/ui/reset-password", in)
 	b.refused(422, "token is invalid", "POST", "/ui/reset-password", in)
 	old.redirects("/profile", "/login") // the reset ends every session
@@ -381,6 +393,26 @@ func TestInvitationOfKnownUser(t *testing.T) {
 	first = link()
 	path, query, _ := strings.Cut(first, "?")
 	ana.sees(first, "Accept invitation")
+	ana.sees(first+"&reset-password=1", "Accept invitation")
+	if account.Role(x.app.DB, 0, u.ID()) != "" || x.app.DB.Find("users", u.ID()).Str("password") != u.Str("password") {
+		t.Fatal("GET changed account")
+	}
+	other.refused(400, "", "POST", "/ui"+path, body{"token": strings.TrimPrefix(query, "token=")})
+	ana.refused(400, "", "POST", "/ui"+path, nil)
+	inv := x.app.DB.One("team_invitations", "email=?", u.Str("email"))
+	linkValue := inv.Str("link")
+	x.app.DB.Update(inv, body{"link": path})
+	ana.refused(400, "", "POST", "/ui"+path, nil)
+	x.app.DB.Update(inv, body{"link": linkValue})
+	req, _ := http.NewRequest("POST", x.url+"/api/ui"+first, nil)
+	res, err := ana.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode < 400 || account.Role(x.app.DB, 0, u.ID()) != "" {
+		t.Fatal("unprotected invitation")
+	}
 	ana.must("POST", "/ui"+path, body{"token": strings.TrimPrefix(query, "token=")})
 	ana.sees("/team", "Root Team")
 	if got := x.app.DB.Value("SELECT access FROM team_user WHERE team_id = 0 AND user_id = ?", u.ID()); !strings.Contains(store.String(got), "write") {
@@ -415,6 +447,10 @@ func TestEmailChange(t *testing.T) {
 	x.app.UpdateSettings(body{"smtp_enabled": true})
 	x.user("ana@example.com")
 	b := x.root()
+	b.sees("/profile", "Change email")
+	if _, page := b.open("/profile"); strings.Contains(page, "Signed in with SSO") {
+		t.Error("unexpected provider")
+	}
 	b.refused(422, "already been taken", "POST", "/ui/profile/email", body{"new_email": "ana@example.com"})
 	b.must("POST", "/ui/profile/email", body{"new_email": "Next@example.com"})
 	b.refused(429, "Please wait", "POST", "/ui/profile/email", body{"new_email": "next@example.com"})
@@ -457,6 +493,18 @@ func TestDeleteAccounts(t *testing.T) {
 	}
 }
 
+func TestTokenOrder(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	for name, permissions := range map[string][]any{"delete": {"delete"}, "deploy,read": {"read", "deploy"}} {
+		b.must("POST", "/ui/tokens", body{"description": name, "permissions": permissions, "scope_mode": "team", "expires_in": "7"})
+		token := x.app.DB.One("personal_access_tokens", "name=?", name)
+		if !slices.EqualFunc(token.List("abilities"), strings.Split(name, ","), func(v any, key string) bool { return v == key }) {
+			t.Error(token.Get("abilities"))
+		}
+	}
+}
+
 func TestTokenLimits(t *testing.T) {
 	x := start(t)
 	u := x.user("ana@example.com")
@@ -488,7 +536,22 @@ func TestTokenLimits(t *testing.T) {
 func TestSettings(t *testing.T) {
 	x := start(t)
 	b := x.root()
-	b.must("PATCH", "/ui/settings/advanced", body{"allowed_ips": "10.0.0.1, 10.0.0.0/8,::1"})
+	const warning = "API access is open to every source"
+	const advanced = "/ui/settings/advanced"
+	b.must("PATCH", advanced, body{"is_api_enabled": true, "is_registration_enabled": true, "disable_two_step_confirmation": true, "image_cdn_url": "https://cdn.example.com/"})
+	b.sees("/settings/advanced", warning)
+	if r := x.app.Settings(); !r.Bool("is_registration_enabled") || !r.Bool("disable_two_step_confirmation") || r.Str("image_cdn_url") != "https://cdn.example.com" {
+		t.Error("settings not saved")
+	}
+	b.must("PATCH", advanced, body{"is_api_enabled": false})
+	if _, page := b.open("/settings/advanced"); strings.Contains(page, warning) {
+		t.Error("warning when disabled")
+	}
+	b.must("PATCH", advanced, body{"is_api_enabled": true, "is_mcp_server_enabled": true, "allowed_ips": "10.0.0.1, 10.0.0.0/8,::1"})
+	b.refused(422, "not valid IP addresses", "PATCH", advanced, body{"is_mcp_server_enabled": false, "allowed_ips": "10.0.0.1/2.5"})
+	if _, page := b.open("/settings/advanced"); strings.Contains(page, warning) {
+		t.Error("warning when restricted")
+	}
 	if got := x.app.Settings().Str("allowed_ips"); got != "10.0.0.0/8,::1" {
 		t.Errorf("allowed_ips = %q", got)
 	}
@@ -501,10 +564,12 @@ func TestSettings(t *testing.T) {
 	b.sees("/", "| Mine</title>")
 	x.resources()
 	b.sees("/settings", "Detect public IPs")
+	x.login(x.user("member@test.com").Str("email"), rootPassword).refused(403, "", "POST", "/ui/settings/detect", nil)
+	x.app.UpdateSettings(body{"public_ipv6": "2001:db8::1"})
 	b.refused(422, "Could not detect", "POST", "/ui/settings/detect", nil)
 	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { return 200, "203.0.113.1\n" })
 	b.must("POST", "/ui/settings/detect", nil)
-	b.sees("/settings", "203.0.113.1")
+	b.sees("/settings", "203.0.113.1", "2001:db8::1")
 	b.sees("/settings/advanced", "Maximum failures per team", "Sponsorship popup")
 	b.refused(409, "conflicts", "PATCH", "/ui/settings", body{"fqdn": "https://web.example.com"})
 	b.must("PATCH", "/ui/settings", body{"fqdn": "https://127.0.0.1.sslip.io"})
@@ -536,7 +601,7 @@ func TestStarAndSearch(t *testing.T) {
 	b.must("POST", action, nil)
 	b.sees(path, "Unstar")
 	b.sees("/", "Starred", path)
-	for _, q := range []string{"production", "web.example.com", "blog"} {
+	for _, q := range []string{"production", "web.example.com", "blog", "db", "apps", "services", "sso", "passkeys"} {
 		if len(b.must("GET", "/ui/search?q="+q, nil)["items"].([]any)) == 0 {
 			t.Error(q)
 		}
@@ -615,6 +680,46 @@ func TestTeamMenu(t *testing.T) {
 	b.sees("/", "New team")
 	b.must("POST", "/ui/team", body{"name": "Studio"})
 	b.sees("/team", "Studio", "Delete team")
+	d := x.app.DB
+	studio := d.One("teams", "name='Studio'")
+	member := x.user("switch@example.org")
+	m := x.login(member.Str("email"), rootPassword)
+	m.refused(404, "", "POST", "/ui/team/switch", body{"team": studio.ID()})
+	b.refused(422, "", "POST", "/ui/team/switch", body{"team": "phpinfo"})
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(?,?,'member')", studio.ID(), member.ID())
+	if result := m.must("POST", "/ui/team/switch", body{"team": studio.ID()}); result["redirect"] != "/" || d.Find("users", member.ID()).Int("current_team_id") != studio.ID() {
+		t.Fatal("team switch")
+	}
+	m.sees("/team", "Studio")
+	m.redirects("/settings/oauth", "/")
+	for _, path := range []string{"/security/cloud-tokens", "/security/cloud-init-scripts", "/team/audit"} {
+		if status, _ := m.open(path); status != 403 {
+			t.Error(path, status)
+		}
+	}
+	m.refused(403, "", "POST", "/v1/cloud-tokens", body{"name": "Secret", "provider": "hetzner", "token": "test"})
+	b.sees("/security/cloud-tokens", "Add cloud token")
+	if status, _ := m.open("/team/danger"); status != 403 {
+		t.Error(status)
+	}
+	m.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	m.refused(403, "", "DELETE", "/ui/team", nil)
+	m.refused(403, "", "PATCH", "/ui/team", body{"name": "renamed"})
+	m.refused(403, "", "DELETE", "/ui/team/members/0", nil)
+	m.refused(403, "", "PATCH", "/ui/team/members/0", body{"role": "member"})
+	b.must("PATCH", "/ui/team", body{"is_mcp_server_enabled": false, "is_build_server_fallback_enabled": true})
+	if saved := d.Find("teams", studio.ID()); saved.Bool("is_mcp_server_enabled") || !saved.Bool("is_build_server_fallback_enabled") {
+		t.Error("team preferences")
+	}
+	b.must("PATCH", "/ui/team", body{"is_mcp_server_enabled": true})
+	d.Exec("UPDATE team_user SET role='admin' WHERE team_id=? AND user_id=?", studio.ID(), member.ID())
+	m.sees("/security/cloud-tokens", "Add cloud token")
+	m.sees("/team/audit", "Audit log")
+	m.redirects("/settings/oauth", "/")
+	m.refused(403, "", "DELETE", "/ui/team", nil)
+	if !x.app.DB.One("teams", "name='Studio'").Bool("is_mcp_server_enabled") {
+		t.Error("MCP default")
+	}
 	req, _ := http.NewRequest("POST", x.url+"/api/v1/projects", strings.NewReader(`{"name":"wrong-team"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Requested-With", "Jangada")
@@ -648,5 +753,299 @@ func TestReminders(t *testing.T) {
 	}
 	if !x.app.DB.Exists("user_changelog_reads", "user_id=0 AND release_tag=?", releaseNotice) {
 		t.Fatal("not read")
+	}
+}
+
+func TestCloudBoarding(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	token := x.app.DB.Create("cloud_provider_tokens", body{"team_id": 0, "provider": "hetzner", "name": "Compute", "token": "secret-token"})
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.Header.Get("Authorization") != "Bearer secret-token" {
+			t.Error("wrong account")
+		}
+		key := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		return 200, `{"` + key + `":[{"id":9,"name":"choice-` + key + `","locations":[{"name":"test"}]}]}`
+	})
+	page := "/onboarding?new=cloud"
+	b.sees(page, "Compute")
+	b.sees(page+"&token="+token.UUID(), "choice-locations", "choice-server_types", "choice-images", "choice-ssh_keys", "choice-firewalls", "choice-networks", "Provision server")
+}
+
+func TestSignInAudit(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	for email, want := range map[string]string{"typed-my-password": "[invalid]", "user@example.com": "user@example.com"} {
+		x.browser().refused(422, wrongLogin, "POST", "/ui/login", body{"email": email, "password": "wrong"})
+		if !d.Exists("audit_events", "event='auth.user.login_failed' AND json_extract(metadata,'$.attempted_email')=?", want) {
+			t.Error(want)
+		}
+	}
+	u := x.user("alice@example.org")
+	account.StartTwoFactor(d, u)
+	d.Update(u, body{"two_factor_confirmed_at": store.Now()})
+	code := account.RecoveryCodes(d, u)[0]
+	login := func() *browser { return x.login(u.Str("email"), rootPassword) }
+	b := login()
+	b.refused(422, "invalid", "POST", "/ui/two-factor", body{"code": "wrong"})
+	if !d.Exists("audit_events", "event='auth.user.two_factor_failed' AND actor_id=?", u.ID()) {
+		t.Error("missing challenge audit")
+	}
+	in := body{"recovery_code": code}
+	d.Update(u, body{"password": app.HashPassword(rootPassword)})
+	if b.must("POST", "/ui/two-factor", in)["redirect"] != "/login" {
+		t.Error("stale challenge")
+	}
+	b = login()
+	b.must("POST", "/ui/two-factor", in)
+	b.sees("/profile", "alice@example.org")
+	login().refused(422, "invalid", "POST", "/ui/two-factor", in)
+}
+
+func TestPasswordSessions(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	root := x.root()
+	u := x.user("invitee@example.com")
+	email := u.Str("email")
+	b := x.login(email, rootPassword)
+	addr, _ := url.Parse(x.url)
+	req, _ := http.NewRequest("GET", x.url, nil)
+	for _, cookie := range b.http.Jar.Cookies(addr) {
+		req.AddCookie(cookie)
+	}
+	sessions := x.web.api.Sessions
+	stale := sessions.Get(req)
+	d.Update(u, body{"name": "Updated", "password": u.Str("password")})
+	sessions.Save(stale)
+	b.sees("/profile", "Updated")
+	d.Update(u, body{"force_password_reset": true, "created_by_invitation": true})
+	token := account.ResetToken(d, email)
+	if !account.Reset(x.app, d, email, token, "Own-Passw0rd!") {
+		t.Fatal("reset failed")
+	}
+	sessions.Save(stale)
+	b.redirects("/profile", "/login")
+	root.sees("/profile", "root@example.com")
+	u = d.Find("users", u.ID())
+	if u.Bool("force_password_reset") || u.Bool("created_by_invitation") || u.Null("email_verified_at") {
+		t.Fatal("account handover incomplete")
+	}
+	x.login(email, "Own-Passw0rd!").sees("/profile", "Updated")
+}
+
+func TestMemberViews(t *testing.T) {
+	x := start(t)
+	x.resources()
+	d := x.app.DB
+	owner := x.root()
+	u := x.user("member@example.org")
+	b := x.login(u.Str("email"), rootPassword)
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	d.Update(u, body{"two_factor_confirmed_at": store.Now()})
+	b.refused(403, "", "POST", "/ui/settings/detect", nil)
+	b.refused(422, "", "PATCH", "/ui/profile", body{"name": "safe", "email": "other@example.com"})
+	if d.Find("users", u.ID()).Str("email") != u.Str("email") {
+		t.Error("changed email through profile")
+	}
+	project := "/v1/projects/" + d.One("projects", "name='sea'").UUID() + "/environments"
+	b.refused(403, "", "POST", project, body{"name": "forbidden"})
+	b.must("POST", "/ui/team/switch", body{"team": d.One("team_user", "user_id=? AND team_id<>0", u.ID()).Int("team_id")})
+	b.refused(404, "", "POST", project, body{"name": "forbidden"})
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	owner.sees("/team/members", "2FA", "1 of 2 members does not have two-factor authentication enabled", "Two-factor authentication is enabled", "Two-factor authentication is disabled")
+	for path, terms := range map[string][]string{"/team/members": {"2FA", "Two-factor authentication is", "Invite member"}, "/": {"Add server", "Add resource to sea", "New Project"}} {
+		status, html := b.open(path)
+		if status != 200 {
+			t.Fatal(status)
+		}
+		for _, term := range terms {
+			if strings.Contains(html, term) {
+				t.Error(path, term)
+			}
+		}
+	}
+	d.Exec("UPDATE team_user SET role='admin' WHERE team_id=0 AND user_id=?", u.ID())
+	b.must("POST", project, body{"name": "allowed"})
+	b.sees("/", "Add resource to sea", "Add server")
+	b.sees("/team/members", "(You)", "Two-factor authentication is enabled", "Two-factor authentication is disabled")
+	d.Exec("UPDATE users SET two_factor_confirmed_at=?", store.Now())
+	b.sees("/team/members", "All members have two-factor authentication enabled")
+}
+
+func TestPendingInvitations(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	root := x.root()
+	u := x.user("review@example.com")
+	root.must("POST", "/ui/team/invitations", body{"role": "member", "email": u.Str("email")})
+	inv := d.One("team_invitations", "team_id=0")
+	path := "/invitations/" + inv.UUID()
+	b := x.browser()
+	b.redirects(path, "/login")
+	if b.must("POST", "/ui/login", body{"email": u.Str("email"), "password": rootPassword})["redirect"] != path {
+		t.Error("invitation target lost")
+	}
+	hidden := func(b *browser) {
+		if _, page := b.open("/"); strings.Contains(page, "Review invitation") {
+			t.Error("unexpected invitation")
+		}
+	}
+	hidden(b)
+	hidden(root)
+	d.Update(u, body{"email_verified_at": store.Now(), "created_by_invitation": true})
+	hidden(b)
+	d.Update(u, body{"created_by_invitation": false})
+	b.sees("/", "Review invitation", path)
+	d.Exec("UPDATE team_invitations SET created_at=?", store.Now().AddDate(0, 0, -4))
+	hidden(b)
+	d.Exec("UPDATE team_invitations SET created_at=?", store.Now())
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	hidden(b)
+	d.Exec("DELETE FROM team_user WHERE team_id=0 AND user_id=?", u.ID())
+	b.sees(path, "Accept invitation")
+	b.must("POST", "/ui"+path, nil)
+	hidden(b)
+	again := d.Create("team_invitations", body{"link": "again", "team_id": 0, "email": u.Str("email"), "role": "admin"})
+	b.must("POST", "/ui/invitations/"+again.UUID(), nil)
+	if d.Find("team_invitations", again.ID()) != nil || account.Role(d, 0, u.ID()) != "member" || d.Count("team_user", "user_id=? AND team_id=0", u.ID()) != 1 {
+		t.Error("duplicate invitation changed membership")
+	}
+	if d.Find("team_invitations", inv.ID()) != nil {
+		t.Error("invitation remains")
+	}
+}
+
+func TestCurrentPasswordLimits(t *testing.T) {
+	x := start(t)
+	for _, path := range []string{"/ui/confirm-password", "/ui/profile/password"} {
+		email := "confirm@example.org"
+		if strings.HasSuffix(path, "/password") {
+			email = "change@example.org"
+		}
+		b := x.login(x.user(email).Str("email"), rootPassword)
+		bad := body{"password": "bad", "current_password": "bad", "new_password": "An0ther!password", "new_password_confirmation": "An0ther!password"}
+		b.refused(422, "incorrect", "POST", path, bad)
+		b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+		for range 5 {
+			b.refused(422, "incorrect", "POST", path, bad)
+		}
+		b.refused(429, "Too many attempts", "POST", path, bad)
+	}
+}
+
+func TestIdentityLimits(t *testing.T) {
+	x := start(t)
+	x.app.UpdateSettings(body{"is_registration_enabled": true})
+	for path, limit := range map[string]int{"login": 5, "register": 3} {
+		for domain, shared := range map[string]bool{"gmail.com": true, "example.com": false} {
+			for i := 0; i <= limit; i++ {
+				email := "First.Name+" + string(rune('a'+i)) + "@" + domain
+				req := httptest.NewRequest("POST", "/api/ui/"+path, strings.NewReader(`{"email":"`+email+`","password":"short"}`))
+				req.RemoteAddr = "127.0.0.1:1234"
+				req.Header.Set("X-Forwarded-For", "192.0.2."+strconv.Itoa(i+1))
+				req.Header.Set("X-Requested-With", "Jangada")
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				x.web.api.ServeHTTP(w, req)
+				want := 422
+				if shared && i == limit {
+					want = 429
+				}
+				if w.Code != want {
+					t.Error(path, email, w.Code, w.Body.String())
+				}
+			}
+		}
+	}
+}
+
+func TestLegacyInvitation(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	b := x.browser()
+	email := "invitee@example.org"
+	u := x.user(email)
+	d.Update(u, body{"force_password_reset": true})
+	token := d.Crypt().Encrypt(email + "@@@" + rootPassword)
+	path := "/auth/link?token=" + url.QueryEscape(token)
+	invalid := body{"token": "malformed"}
+	accept := body{"token": token}
+	const action = "/ui/auth/link"
+	for range 5 {
+		if b.must("POST", action, invalid)["redirect"] != "/login?notice=invitation" {
+			t.Fatal("malformed link")
+		}
+	}
+	b.refused(429, "", "POST", action, invalid)
+	d.Create("team_invitations", body{"team_id": d.Create("teams", body{"name": "Other"}).ID(), "email": email, "link": "https://old.test/auth/link?token=different", "role": "admin"})
+	b.redirects(path, "/login?notice=invitation")
+	inv := d.Create("team_invitations", body{"team_id": 0, "email": email, "link": "https://old.test" + path, "role": "member"})
+	d.Update(inv, body{"created_at": store.Now().AddDate(0, 0, -5)})
+	b.redirects(path, "/login?notice=invitation")
+	d.Update(inv, body{"created_at": store.Now()})
+	for range 5 {
+		b.sees(path, "Accept invitation")
+	}
+	d.Exec("CREATE TRIGGER prevent_rotation BEFORE UPDATE OF password ON users BEGIN SELECT RAISE(ABORT, 'rotation failed'); END")
+	b.refused(500, "", "POST", action, accept)
+	d.Exec("DROP TRIGGER prevent_rotation")
+	if d.Find("team_invitations", inv.ID()) == nil || account.Role(d, 0, u.ID()) != "" {
+		t.Fatal("partial redemption")
+	}
+	b.must("POST", action, accept)
+	if account.Role(d, 0, u.ID()) != "member" || d.Find("team_invitations", inv.ID()) != nil || app.CheckPassword(d.Find("users", u.ID()).Str("password"), rootPassword) {
+		t.Fatal("wrong membership or password")
+	}
+	b.sees("/force-password-reset", "Log out")
+	b.must("POST", "/ui/logout", nil)
+	b.redirects("/profile", "/login")
+	b.redirects(path, "/login?notice=invitation")
+}
+
+func TestSecondInvitation(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	first := d.Find("teams", 0)
+	second := d.Create("teams", body{"name": "Second", "show_boarding": false})
+	for _, via := range []string{"link", "email"} {
+		email := via + "@example.org"
+		magic := account.Invite(x.app, d, first, email, "member", via, nil)
+		other := account.Invite(x.app, d, second, email, "member", "link", nil)
+		link, _ := url.Parse(magic.Str("link"))
+		plain, _ := url.Parse(other.Str("link"))
+		path := "/invitations/" + other.UUID()
+		token := body{"token": plain.Query().Get("token")}
+		if plain.Path != path || token["token"] == "" {
+			t.Fatal("expected an invitation without automatic login")
+		}
+		b := x.browser()
+		b.must("POST", "/ui/auth/link", body{"token": link.Query().Get("token")})
+		u := d.One("users", "email=?", email)
+		if u.Null("email_verified_at") != (via == "link") {
+			t.Error("email verification", via)
+		}
+		b.refused(400, "Set your password", "POST", "/ui"+path, token)
+		if via == "link" {
+			b.must("POST", "/ui/force-password", body{"password": "New-Passw0rd!", "password_confirmation": "New-Passw0rd!"})
+			b.refused(400, "Open the invitation link", "POST", "/ui"+path, nil)
+			b.must("POST", "/ui"+path, token)
+		} else {
+			if !account.Reset(x.app, d, email, account.ResetToken(d, email), "New-Passw0rd!") {
+				t.Fatal("reset failed")
+			}
+			b = x.login(email, "New-Passw0rd!")
+			b.must("POST", "/ui"+path, nil)
+		}
+		if account.Role(d, second.ID(), u.ID()) != "member" {
+			t.Error("missing membership")
+		}
+	}
+	u := x.user("verified@example.com")
+	d.Update(u, body{"email_verified_at": store.Now()})
+	invite := account.Invite(x.app, d, first, u.Str("email"), "member", "link", nil)
+	if strings.Contains(invite.Str("link"), "token=") {
+		t.Error("unexpected link token")
 	}
 }

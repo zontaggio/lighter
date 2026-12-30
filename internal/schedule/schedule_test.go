@@ -55,6 +55,9 @@ func TestOccurrence(t *testing.T) {
 	}
 }
 func TestCommand(t *testing.T) {
+	if got, err := ContainerCommand("echo $HOME", true); err != nil || got != "sh -c 'echo $HOME'" {
+		t.Error(got, err)
+	}
 	for input, want := range map[string]string{"echo 'a b' \"\"": " 'echo' 'a b' ''", "x a\\ b $X": " 'x' 'a b' '$X'", "echo \"a\\$b\"": " 'echo' 'a$b'", "''": " ''"} {
 		got, e := ContainerCommand(input, false)
 		if e != nil || " "+got != want {

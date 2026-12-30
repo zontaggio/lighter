@@ -1,12 +1,14 @@
 package app
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // InList tells whether the address is in a comma-separated list of addresses and networks.
@@ -77,4 +79,27 @@ func ClientIP(r *http.Request) string {
 // Secure tells whether the browser uses HTTPS, also in front of a local reverse proxy.
 func Secure(r *http.Request) bool {
 	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+}
+
+// SSLip resolves a hostname for the generated domain, preferring an IPv4 address.
+func SSLip(host, publicIP string) string {
+	if host == "host.docker.internal" {
+		host = publicIP
+		if host == "" {
+			host = "127.0.0.1"
+		}
+	}
+	host = strings.Trim(host, "[]")
+	if net.ParseIP(host) == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		addresses, _ := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		for _, addr := range addresses {
+			host = addr.String()
+			if addr.Is4() {
+				break
+			}
+		}
+	}
+	return "http://" + strings.ReplaceAll(host, ":", "-") + ".sslip.io"
 }

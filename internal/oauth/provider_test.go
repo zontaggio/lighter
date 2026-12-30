@@ -37,6 +37,24 @@ func TestProviders(t *testing.T) {
 			if test.issuer == "https://id.example" {
 				r.Set("base_url", "https://ID.example:443/")
 			}
+			required := []string{"client_id", "client_secret"}
+			switch test.name {
+			case "azure":
+				required = append(required, "tenant")
+			case "authentik", "clerk":
+				required = append(required, "base_url")
+			}
+			if !Complete(r) {
+				t.Fatal("provider incomplete")
+			}
+			for _, k := range required {
+				v := r.Get(k)
+				r.Set(k, nil)
+				if Complete(r) {
+					t.Error("enabled without", k)
+				}
+				r.Set(k, v)
+			}
 			raw := claims{test.id: "42", "email": "me@example.com", "userPrincipalName": "ME@example.com", "mail": "alias@example.com", "email_verified": true, "confirmed_at": "now", "verified": true, "hd": "TENANT"}
 			a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
 				if req.Method == "POST" && req.FormValue("code") == "code" {

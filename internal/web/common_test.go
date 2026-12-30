@@ -139,6 +139,11 @@ func TestVariableEditor(t *testing.T) {
 }
 
 func TestDomainChecks(t *testing.T) {
+	for value, warn := range map[string]bool{"": false, "  ": false, "https://example.org,http://a.sslip.io": false, "http://example.org,https://a.sslip.io": true} {
+		if (domainWarning(value) != "") != warn {
+			t.Error(value)
+		}
+	}
 	x := start(t)
 	pages := x.resources()
 	b := x.root()

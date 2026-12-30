@@ -555,14 +555,7 @@ func deleteApplication(c *Ctx) (int, any) {
 func GeneratedDomain(c *Ctx, server *store.Row, prefix string) string {
 	wildcard := app.SettingsOf(c.DB, server).Str("wildcard_domain")
 	if wildcard == "" {
-		ip := server.Str("ip")
-		if ip == "host.docker.internal" {
-			ip = c.Settings().Str("public_ipv4")
-			if ip == "" {
-				ip = "127.0.0.1"
-			}
-		}
-		wildcard = "http://" + strings.ReplaceAll(ip, ":", "-") + ".sslip.io"
+		wildcard = app.SSLip(server.Str("ip"), c.Settings().Str("public_ipv4"))
 	}
 	u := valid.SplitURL(wildcard)
 	u.Host = prefix + "." + u.Host

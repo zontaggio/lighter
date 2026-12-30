@@ -11,6 +11,7 @@ import (
 
 func TestServicePages(t *testing.T) {
 	x := start(t)
+	x.app.Remote = &apptest.Remote{}
 	url := x.resources()["service"]
 	b := x.root()
 	db := x.app.DB
@@ -28,7 +29,8 @@ func TestServicePages(t *testing.T) {
 	data := db.One("service_databases", "service_id=?", r.ID())
 	b.sees(url+"/container/"+site.UUID(), "Restart site", "nginx")
 	b.sees(url+"/container/"+data.UUID(), "Restart data", "public_port")
-	b.must("PATCH", path+"/databases/"+data.UUID(), body{"public_port": 23456})
+	b.refused(422, "public_port_timeout", "PATCH", path+"/databases/"+data.UUID(), body{"public_port_timeout": 0})
+	b.must("PATCH", path+"/databases/"+data.UUID(), body{"public_port": 23456, "public_port_timeout": 1})
 	b.sees(url+"/container/"+data.UUID(), "23456")
 	edit := path + "/applications/" + site.UUID()
 	b.refused(422, "Required port", "PATCH", edit, body{"url": "https://blog.example.org"})
@@ -57,6 +59,7 @@ func TestServicePages(t *testing.T) {
 
 func TestServiceCreation(t *testing.T) {
 	x := start(t)
+	x.app.Remote = &apptest.Remote{}
 	env := strings.Split(x.resources()["service"], "/service/")[0]
 	b := x.root()
 	db := x.app.DB
@@ -67,7 +70,13 @@ func TestServiceCreation(t *testing.T) {
 	b.sees(env+"/new?type=compose", "Docker Compose")
 	b.sees(env+"/new?type=service&template=grafana", "Grafana")
 	fields := body{"server_uuid": db.Find("servers", 0).UUID(), "project_uuid": project.UUID(), "environment_uuid": e.UUID(), "type": "grafana"}
+	fields["connect_to_docker_network"] = "not a boolean"
+	b.refused(422, "connect_to_docker_network", "POST", "/v1/services", fields)
+	fields["connect_to_docker_network"] = true
 	id := b.must("POST", "/v1/services", fields)["uuid"].(string)
+	if !db.ByUUID("services", id).Bool("connect_to_docker_network") {
+		t.Error("missing template network")
+	}
 	url := env + "/service/" + id
 	b.sees(url, "Admin Password")
 	b.must("PATCH", "/ui/services/"+id+"/fields", body{"group": "Grafana", "SERVICE_PASSWORD_GRAFANA": "savedsecret", "OTHER_KEY": "forged"})
@@ -75,9 +84,19 @@ func TestServiceCreation(t *testing.T) {
 		t.Fatal("extra fields")
 	}
 	delete(fields, "type")
+	bad := base64.StdEncoding.EncodeToString([]byte("services: ["))
+	fields["docker_compose_raw"] = bad
+	b.refused(422, "", "POST", "/v1/services", fields)
+	b.refused(422, "", "PATCH", "/v1/services/"+id, body{"docker_compose_raw": bad})
+	if db.ByUUID("services", id).Str("docker_compose_raw") == "services: [" {
+		t.Error("invalid change persisted")
+	}
 	fields["docker_compose_raw"] = base64.StdEncoding.EncodeToString([]byte("services:\n  web:\n    image: nginx\n"))
 	id = b.must("POST", "/v1/services", fields)["uuid"].(string)
 	r := db.ByUUID("services", id)
+	if !r.Bool("connect_to_docker_network") {
+		t.Error("missing compose network")
+	}
 	p := db.One("service_applications", "service_id=?", r.ID())
 	url = env + "/service/" + id
 	at := url + "/container/" + p.UUID()
@@ -102,6 +121,7 @@ func TestServiceCreation(t *testing.T) {
 
 func TestServiceAnalytics(t *testing.T) {
 	x := start(t)
+	x.app.Remote = &apptest.Remote{}
 	page := x.resources()["service"] + "/analytics"
 	b := x.root()
 	b.sees(page, "disabled")
@@ -117,5 +137,44 @@ func TestServiceAnalytics(t *testing.T) {
 	status, html := b.open(page + "?range=7d")
 	if status != 200 || !strings.Contains(html, "15.00%") || !strings.Contains(html, "Brazil") || !strings.Contains(html, "/blog") || strings.Contains(html, "private-address") {
 		t.Fatal("traffic summary or privacy filter", status)
+	}
+}
+
+func TestServiceChanges(t *testing.T) {
+	x := start(t)
+	x.app.Remote = &apptest.Remote{}
+	x.resources()
+	b := x.root()
+	d := x.app.DB
+	s := d.One("services", "name='blog'")
+	path := "/v1/services/" + s.UUID()
+	compose := func(contents string) body {
+		return body{"docker_compose_raw": base64.StdEncoding.EncodeToString([]byte("services:\n" + contents))}
+	}
+	first := "  web: {image: nginx}\n"
+	both := first + "  api: {image: nginx}\n"
+	b.must("PATCH", path, compose(both))
+	b.must("PATCH", path, body{"urls": []body{{"name": "web", "url": "https://example.org/Route"}, {"name": "api", "url": "https://example.org/route"}}})
+	api := d.One("service_applications", "service_id=? AND name='api'", s.ID())
+	if api.Str("fqdn") != "https://example.org/route" {
+		t.Error("url lost")
+	}
+	b.must("PATCH", path, compose(first))
+	if !d.Find(api.T.Name, api.ID()).Bool("is_removed_from_compose") {
+		t.Fatal("not removed")
+	}
+	b.must("PATCH", path, compose(both))
+	saved := d.Find(api.T.Name, api.ID())
+	if saved.Bool("is_removed_from_compose") || saved.Str("fqdn") != api.Str("fqdn") {
+		t.Error("lost settings")
+	}
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result { return remote.Result{Code: 1, Stderr: "invalid compose"} }}
+	b.refused(422, "Docker Compose rejected", "PATCH", path, compose(first))
+	if d.Find("services", s.ID()).Str("docker_compose_raw") != "services:\n"+both {
+		t.Fatal("rejected compose persisted")
+	}
+	b.refused(422, "", "PATCH", path, compose("   ["))
+	if d.Find(api.T.Name, api.ID()).Bool("is_removed_from_compose") {
+		t.Error("bad compose removed a part")
 	}
 }

@@ -15,19 +15,19 @@ import (
 )
 
 type parser struct {
-	legacy                                               bool
-	warn                                                 func(string)
-	comments                                             map[string]string
-	saved                                                *doc.Map
-	rename                                               bool
-	db                                                   *store.DB
-	r, server, settings, options                         *store.Row
-	env                                                  *env.Env
-	services, domains, volumes, networks                 *doc.Map
-	parts, vars                                          map[string]*store.Row
-	service                                              bool
-	pr                                                   int64
-	network, suffix, project, environment, commit, stamp string
+	legacy                                                         bool
+	warn                                                           func(string)
+	comments                                                       map[string]string
+	saved                                                          *doc.Map
+	rename                                                         bool
+	db                                                             *store.DB
+	r, server, settings, options                                   *store.Row
+	env                                                            *env.Env
+	services, domains, volumes, networks                           *doc.Map
+	parts, vars                                                    map[string]*store.Row
+	service                                                        bool
+	pr                                                             int64
+	network, suffix, project, environment, commit, stamp, wildcard string
 }
 
 func Parse(db *store.DB, r *store.Row, pr int64) (*doc.Map, error) {

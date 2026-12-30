@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http/httptest"
 	"slices"
@@ -14,7 +15,10 @@ import (
 
 func TestPasskeys(t *testing.T) {
 	x := start(t)
-	x.app.UpdateSettings(body{"is_passkey_enabled": true})
+	if !x.app.Settings().Bool("is_passkey_enabled") {
+		t.Fatal("disabled by default")
+	}
+	x.root().sees("/profile", "Passkeys need HTTPS")
 	x.browser().refused(404, "", "GET", "/ui/passkeys/login/options", nil)
 	x.url = strings.Replace(x.url, "127.0.0.1", "localhost", 1)
 	b := x.root()
@@ -42,6 +46,14 @@ func TestPasskeys(t *testing.T) {
 	}
 	const register = "/ui/user/passkeys"
 	client(b, register, "create", x.url)
+	handle, _ := base64.RawURLEncoding.DecodeString(response["userHandle"].(string))
+	if _, err := hex.DecodeString(string(handle)); err != nil || len(handle) != 64 {
+		t.Fatal("invalid user handle")
+	}
+	client(b, register, "create", x.url)
+	if response["userHandle"] != enc(handle) {
+		t.Error("unstable user handle")
+	}
 	auth := append(rp[:], 0x45, 0, 0, 0, 0)
 	auth = append(auth, make([]byte, 16)...)
 	auth = append(auth, 0, byte(len(id)))
@@ -54,6 +66,9 @@ func TestPasskeys(t *testing.T) {
 	b.sees("/profile", "My laptop")
 	path := register + "/" + x.app.DB.One("passkeys", "1").Str("id")
 	other := x.login(x.user("other@example.com").Str("email"), rootPassword)
+	if _, page := other.open("/profile"); strings.Contains(page, "My laptop") {
+		t.Error("key of another user")
+	}
 	other.refused(404, "", "PATCH", path, body{"name": "test"})
 	other.refused(404, "", "DELETE", path, nil)
 	b.refused(422, "", "PATCH", path, body{"name": "  "})
@@ -79,6 +94,10 @@ func TestPasskeys(t *testing.T) {
 	assert("confirm", x.url, 1, 5, false)
 	assert("confirm", x.url, 2, 5, true)
 	x.app.UpdateSettings(body{"is_passkey_enabled": false})
+	if _, page := b.open("/profile"); strings.Contains(page, "Office key") || strings.Contains(page, "Add passkey") {
+		t.Error("disabled passkeys visible")
+	}
+	b.refused(404, "", "PATCH", path, body{"name": "changed"})
 	b.refused(404, "", "DELETE", path, nil)
 	x.app.UpdateSettings(body{"is_passkey_enabled": true})
 	b.must("DELETE", path, nil)

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -126,6 +127,15 @@ func TestSudo(t *testing.T) {
 	} {
 		if got := Sudo([]string{in}, "bob")[0]; got != want {
 			t.Errorf("%s\n got %s\nwant %s", in, got, want)
+		}
+	}
+}
+
+func TestCommandTimeout(t *testing.T) {
+	for raw, want := range map[string]time.Duration{"": time.Hour, "0": time.Hour, "-5": time.Hour, "never": time.Hour, "7200": 2 * time.Hour} {
+		t.Setenv("SSH_COMMAND_TIMEOUT", raw)
+		if commandTimeout() != want {
+			t.Error(raw)
 		}
 	}
 }

@@ -45,6 +45,9 @@ func TestAccountRemoval(t *testing.T) {
 
 func TestPurgeTeam(t *testing.T) {
 	d := apptest.New(t).DB
+	if PurgeTeamData(d, d.Find("teams", 0)) == nil {
+		t.Fatal("root team purge")
+	}
 	team := d.Create("teams", map[string]any{"name": "test"})
 	p := d.Create("projects", map[string]any{"team_id": team.ID(), "name": "project"})
 	e := d.One("environments", "project_id = ?", p.ID())

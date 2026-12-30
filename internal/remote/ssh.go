@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -264,9 +265,17 @@ func (s *SSH) Do(ctx context.Context, c Call) (Result, error) {
 	return Result{out.all.String(), fail.all.String(), code}, err
 }
 
+func commandTimeout() time.Duration {
+	seconds, err := strconv.ParseInt(os.Getenv("SSH_COMMAND_TIMEOUT"), 10, 32)
+	if err != nil || seconds <= 0 {
+		return DefaultTimeout
+	}
+	return time.Duration(seconds) * time.Second
+}
+
 func (s *SSH) exec(ctx context.Context, server *store.Row, command string, in io.Reader, out, fail io.Writer, timeout time.Duration) (int, error) {
 	if timeout <= 0 {
-		timeout = DefaultTimeout
+		timeout = commandTimeout()
 	}
 	var session *ssh.Session
 	for { // an idle connection can be gone without a notice

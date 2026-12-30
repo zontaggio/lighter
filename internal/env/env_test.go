@@ -13,6 +13,17 @@ import (
 
 func TestRedactText(t *testing.T) {
 	const R = Redacted
+	for _, user := range []string{"oauth2", "x-access-token"} {
+		token := strings.Repeat("x", 40)
+		v := RedactText("git clone https://"+user+":"+token+"@example.com/repo", nil, nil)
+		if strings.Contains(v, token) || !strings.Contains(v, user+":") {
+			t.Error("missing redaction")
+		}
+	}
+	if strings.Contains(RedactText("Authorization: Bearer glpat-"+strings.Repeat("a", 20), nil, nil), "glpat-") {
+		t.Error("GitLab token")
+	}
+
 	for _, c := range []struct {
 		text, want    string
 		known, locked []string

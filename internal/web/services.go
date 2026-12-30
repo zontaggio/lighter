@@ -123,6 +123,9 @@ func (s *Server) serviceDomains(x *place) []any {
 		if port != "" {
 			help += " Required port: " + port
 		}
+		if warning := domainWarning(p.Str("fqdn")); warning != "" {
+			help += " " + warning
+		}
 		var domains []Option
 		for _, d := range valid.DomainList(p.Str("fqdn")) {
 			domains = append(domains, Option{Label: d, Value: d})

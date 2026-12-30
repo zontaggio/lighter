@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
@@ -26,6 +27,23 @@ import (
 	"jangada/internal/remote"
 	"jangada/internal/store"
 )
+
+var endpointScheme = regexp.MustCompile(`(?i)^(https?:|[a-z][a-z0-9+.-]*://)`)
+
+func S3Endpoint(value string) string {
+	value = strings.TrimSpace(value)
+	if value != "" && !endpointScheme.MatchString(value) {
+		value = "https://" + value
+	}
+	u, err := url.Parse(value)
+	if err == nil && u.User == nil {
+		parts := strings.Split(strings.ToLower(u.Hostname()), ".")
+		if n := len(parts); n >= 4 && parts[n-2] == "digitaloceanspaces" && parts[n-1] == "com" {
+			return "https://" + strings.Join(parts[n-3:], ".")
+		}
+	}
+	return value
+}
 
 func PathStyle(host string) bool {
 	host = strings.ToLower(host)

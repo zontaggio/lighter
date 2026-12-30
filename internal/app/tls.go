@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -83,8 +84,19 @@ func CreateCertificate(d *store.DB, resource, server *store.Row, name string, na
 	return row, nil
 }
 
+var commonName = regexp.MustCompile(`^[A-Za-z0-9*_][A-Za-z0-9 ._*-]{0,63}$`)
+var dnsName = regexp.MustCompile(`^DNS:[A-Za-z0-9*_][A-Za-z0-9._*-]{0,252}$`)
+
 // certificate signs itself when there is no authority.
 func certificate(name string, names []string, valid time.Duration, caCert, caKey []byte) (string, string, error) {
+	if !commonName.MatchString(name) {
+		return "", "", errors.New("Invalid certificate common name.")
+	}
+	for _, san := range names {
+		if ip, ok := strings.CutPrefix(san, "IP:"); !dnsName.MatchString(san) && (!ok || net.ParseIP(ip) == nil) {
+			return "", "", errors.New("Invalid subject alternative name.")
+		}
+	}
 	curve := elliptic.P256() // some clients cannot use a P-521 server key
 	if caCert == nil {
 		curve = elliptic.P521()

@@ -11,6 +11,7 @@ import (
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+
 	"jangada/internal/session"
 )
 
@@ -73,6 +74,14 @@ func TestRootCommands(t *testing.T) {
 	if u.Str("email") != "new@example.com" || !app.CheckPassword(u.Str("password"), "one") {
 		t.Fatal("root unchanged")
 	}
+	a.DB.Create("users", map[string]any{"name": "Taken", "email": "taken@example.com", "password": "x"})
+	if run("root:change-email", "taken@example.com\n") == nil {
+		t.Fatal("duplicate email")
+	}
+	a.DB.Exec("DELETE FROM users WHERE id=0")
+	if err := run("root:change-email", "free@example.com\n"); err == nil || !strings.Contains(err.Error(), "Root user not found") {
+		t.Error(err)
+	}
 }
 
 func TestRekey(t *testing.T) {
@@ -127,6 +136,76 @@ func TestDeleteServices(t *testing.T) {
 	}
 }
 
+func TestMaintenanceCommands(t *testing.T) {
+	a := apptest.New(t)
+	t.Setenv("DATA_DIR", a.DataDir)
+	t.Setenv("APP_KEY", a.AppKey)
+	run := func(name string, args ...string) {
+		t.Helper()
+		if err := commands[name](args); err != nil {
+			t.Fatal(name, err)
+		}
+	}
+	for _, v := range []string{"nightly", "preview", "stable"} {
+		run("app:update-channel", v)
+	}
+	d := a.DB
+	if d.Find("instance_settings", 0).Str("previous_update_channel") != "nightly" || commands["app:update-channel"]([]string{"invalid"}) == nil {
+		t.Error("channel")
+	}
+	r := d.Create("projects", map[string]any{"name": "A!  Test", "team_id": 0})
+	run("cleanup:names", "--dry-run")
+	if d.Find("projects", r.ID()).Str("name") != "A!  Test" {
+		t.Fatal("dry run changed name")
+	}
+	run("cleanup:names", "--force", "--backup", "--model=Project")
+	if d.Find("projects", r.ID()).Str("name") != "A Test" {
+		t.Error("name")
+	}
+	d.Exec("INSERT INTO sessions(id,payload,last_activity) VALUES('old','{}',0)")
+	run("cleanup:database")
+	if !d.Exists("sessions", "id='old'") {
+		t.Fatal("preview deleted")
+	}
+	run("cleanup:database", "--yes")
+	if d.Exists("sessions", "id='old'") {
+		t.Error("expired session remains")
+	}
+	run("servers:close-data-directory", "--dry-run")
+	if d.Value("SELECT 1 FROM jobs WHERE kind='close_server_data_directory'") != nil {
+		t.Error("dry run queued work")
+	}
+	run("servers:close-data-directory")
+	run("traefik:check-version")
+	run("cleanup:unreachable-servers")
+	d.Create("scheduled_database_backups", map[string]any{"database_type": "instance", "database_id": 0, "team_id": 0, "frequency": "every_minute", "enabled": true})
+	run("scheduled:diagnostics", "--type=server-jobs")
+	if d.Count("scheduled_job_states", "1") != 0 {
+		t.Error("diagnostics consumed a schedule")
+	}
+	run("logs:scheduled", "--date=2025-01-01")
+	if commands["logs:scheduled"]([]string{"--date=invalid;"}) == nil {
+		t.Error("invalid date")
+	}
+	run("schedule:run-manual", "--dry-run")
+	run("schedule:run-manual", "--frequency=daily")
+	run("scheduled:dispatch", "--type=tasks")
+	if d.Value("SELECT 1 FROM jobs WHERE kind='database_backup'") != nil {
+		t.Error("filter ignored")
+	}
+	run("scheduled:dispatch")
+	run("scheduled:dispatch")
+	for _, kind := range []string{"close_server_data_directory", "check_traefik_version", "cleanup_unreachable_servers", "database_backup"} {
+		if d.Value("SELECT count(*) FROM jobs WHERE kind=?", kind) != int64(1) {
+			t.Error(kind)
+		}
+	}
+	run("schedule:run-manual", "--type=backups", "--frequency=every_minute", "--max=1")
+	if d.Value("SELECT count(*) FROM jobs WHERE kind='database_backup'") != int64(2) {
+		t.Error("manual backup")
+	}
+
+}
 func TestImportPreservesExistingTarget(t *testing.T) {
 	for _, data := range []string{"not a database", ""} {
 		dir := t.TempDir()

@@ -258,6 +258,10 @@ func TestApplicationPlacementReferences(t *testing.T) {
 
 func TestBackupStorageReferences(t *testing.T) {
 	f := commonFixture(t, "standalone_postgresqls")
+	f.call("GET", "", "", 200)
+	missing := *f
+	missing.path = strings.ReplaceAll(f.path, f.row.UUID(), "unknown")
+	missing.call("GET", "", "", 404)
 	team := f.DB.Create("teams", card{"name": "Other"})
 	storage := f.DB.Create("s3_storages", card{"team_id": team.ID(), "name": "Other", "key": "key", "secret": "secret", "bucket": "example", "region": "us-east-1", "endpoint": "https://example.org"})
 	for _, v := range []card{{"s3_storage_uuid": storage.UUID()}, {"s3_storage_uuids": []any{storage.UUID()}}} {
@@ -266,6 +270,57 @@ func TestBackupStorageReferences(t *testing.T) {
 		f.call("POST", "/backups", string(store.AppendJSON(nil, v)), 422)
 		if f.DB.Count("scheduled_database_backups", "") != 0 {
 			t.Fatal("backup created with foreign S3 storage")
+		}
+	}
+}
+
+func TestAccessDenied(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.UpdateSettings(card{"is_api_enabled": false})
+	check := func(method, path string, want int) {
+		t.Helper()
+		client := *f
+		client.path = "/api/v1" + path
+		body := "{}"
+		if path == "/mcp" {
+			client.path = path
+			body = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+		}
+		result := client.call(method, "", body, want)
+		if want == 403 && result.(map[string]any)["success"] != false {
+			t.Error(path, result)
+		}
+	}
+	check("GET", "/projects", 403)
+	check("POST", "/mcp/enable", 200)
+	check("POST", "/mcp", 200)
+	f.UpdateSettings(card{"is_api_enabled": true, "allowed_ips": "0.0.0.0/invalid,198.51.100.0/24"})
+	check("GET", "/projects", 403)
+	check("POST", "/mcp/disable", 403)
+	check("POST", "/mcp", 403)
+	f.UpdateSettings(card{"allowed_ips": "0.0.0.0/invalid,192.0.2.0/24"})
+	check("GET", "/projects", 200)
+}
+
+func TestRepositoryCredentials(t *testing.T) {
+	f := commonFixture(t, "applications")
+	const full = "https://a:secret-value@example.org/repo"
+	const public = "https://example.org/repo"
+	f.DB.Update(f.row, card{"build_pack": "nixpacks", "git_repository": full})
+	for _, sensitive := range []bool{false, true} {
+		abilities := []string{"read", "write"}
+		want, stored := public, full
+		if sensitive {
+			abilities = append(abilities, "read:sensitive")
+			want, stored = full, public
+		}
+		f.token, _ = CreateToken(f.DB, 0, 0, "repo", abilities, nil)
+		if got := f.call("GET", "", "", 200).(map[string]any)["git_repository"]; got != want {
+			t.Error("repository visibility")
+		}
+		f.call("PATCH", "", `{"git_repository":"`+public+`"}`, 200)
+		if f.DB.Find("applications", f.row.ID()).Str("git_repository") != stored {
+			t.Error("unexpected credential change")
 		}
 	}
 }

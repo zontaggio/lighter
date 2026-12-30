@@ -98,6 +98,9 @@ func saveBackupStorage(c *Ctx) (int, any) {
 		kind = r.Str("type")
 	}
 	c.NeedJSON()
+	if c.Session != nil && kind == "s3" && c.Filled("endpoint") {
+		c.In["endpoint"] = database.S3Endpoint(c.Str("endpoint"))
+	}
 	allowed := strings.Fields("name description is_usable endpoint key secret")
 	rules := valid.Rules{"name": valid.OptionalName, "description": valid.Description, "is_usable": {"boolean"}}
 	required := "sometimes"
@@ -121,6 +124,9 @@ func saveBackupStorage(c *Ctx) (int, any) {
 	default:
 		allowed = append(allowed, "bucket", "region", "use_path_style_endpoint", "skip_tls_verification")
 		rules["bucket"] = []any{required}
+		if c.Session != nil && c.Has("bucket") {
+			rules["bucket"] = []any{"required", "string"}
+		}
 		rules["region"] = []any{required, "string", "max:255"}
 		rules["use_path_style_endpoint"] = []any{"boolean"}
 		rules["skip_tls_verification"] = []any{"boolean"}

@@ -102,7 +102,10 @@ func (p *parser) address(n string) string { return p.addressFor(n, p.r.UUID()) }
 func (p *parser) addressFor(n, id string) string {
 	wildcard := strings.TrimSuffix(p.settings.Str("wildcard_domain"), "/")
 	if wildcard == "" {
-		wildcard = "http://" + p.server.Str("ip") + ".sslip.io"
+		if p.wildcard == "" {
+			p.wildcard = app.SSLip(p.server.Str("ip"), p.db.Find("instance_settings", 0).Str("public_ipv4"))
+		}
+		wildcard = p.wildcard
 	}
 	scheme, host, ok := strings.Cut(wildcard, "://")
 	if !ok {

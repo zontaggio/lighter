@@ -18,6 +18,21 @@ func TestProxy(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []string{"TRAEFIK", "CADDY"} {
 		SetProxy(a.DB, s, map[string]any{"type": kind})
+		if kind == "TRAEFIK" {
+			for _, enabled := range []bool{true, false} {
+				a.DB.Update(app.SettingsOf(a.DB, s), map[string]any{"is_traffic_analytics_enabled": enabled})
+				cfg := DefaultProxy(a, s)
+				for _, flag := range strings.Fields("--accesslog=true --accesslog.filepath=/traefik/access.log --accesslog.format=json Cf-Connecting-Ip Cf-Ipcountry Cf-Cache-Status Cf-Verified-Bot Cf-Ray X-Forwarded-For User-Agent Referer") {
+					value := flag
+					if !strings.HasPrefix(flag, "--") {
+						value = "--accesslog.fields.headers.names." + flag + "=keep"
+					}
+					if strings.Contains(cfg, value) != enabled {
+						t.Error(enabled, value)
+					}
+				}
+			}
+		}
 		config, e := GetProxyConfiguration(ctx, a, s, true)
 		if e != nil {
 			t.Fatal(e)

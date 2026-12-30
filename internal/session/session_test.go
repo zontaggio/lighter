@@ -41,3 +41,31 @@ func TestSessionRotation(t *testing.T) {
 		}
 	}
 }
+
+func TestConcurrentTeamSwitch(t *testing.T) {
+	a := apptest.New(t)
+	s := New(a)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "https://example.org/", nil)
+	s.Start(w, r, Session{User: 0, Team: 1, Data: map[string]string{"challenge": "pending"}})
+	r.AddCookie(w.Result().Cookies()[0])
+	old, second, third := s.Get(r), s.Get(r), s.Get(r)
+	second.Team = 2
+	delete(second.Data, "challenge")
+	if old.Data["challenge"] == "" {
+		t.Fatal("requests share session data")
+	}
+	s.Save(second)
+	old.ConfirmedAt = 123
+	s.Save(old)
+	if x := s.Get(r); x.Team != 2 || len(x.Data) != 0 {
+		t.Fatal("stale session restored")
+	}
+	third.Team = 3
+	s.Save(third)
+	for _, sessions := range []*Store{s, New(a)} {
+		if x := sessions.Get(r); x.Team != 3 || len(x.Data) != 0 || x.ConfirmedAt != 123 {
+			t.Fatal("lost concurrent changes")
+		}
+	}
+}

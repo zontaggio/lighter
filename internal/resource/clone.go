@@ -67,14 +67,7 @@ func CloneInto(a *app.App, db *store.DB, r, dest *store.Row, environment int64, 
 			if r.Str("build_pack") != "dockercompose" {
 				wildcard := app.SettingsOf(db, server).Str("wildcard_domain")
 				if wildcard == "" {
-					ip := server.Str("ip")
-					if ip == "host.docker.internal" {
-						ip = a.Settings().Str("public_ipv4")
-						if ip == "" {
-							ip = "127.0.0.1"
-						}
-					}
-					wildcard = "http://" + strings.ReplaceAll(ip, ":", "-") + ".sslip.io"
+					wildcard = app.SSLip(server.Str("ip"), a.Settings().Str("public_ipv4"))
 				}
 				u := valid.SplitURL(wildcard)
 				u.Host = id + "." + u.Host

@@ -85,7 +85,13 @@ func (a *App) seedRootUser(d *store.DB) {
 	data := map[string]any{"email": email, "username": env("ROOT_USERNAME", "Root User"), "password": password}
 	errs := valid.Check(data, valid.Rules{"email": {"required", "email", "max:255"}, "username": {"required", "string", "min:3", "max:255", rootName}, "password": {"required", "string", valid.Func(StrongPassword)}})
 	if len(errs) > 0 {
-		slog.Error("the ROOT_USER_* variables are not valid", "errors", errs)
+		var reasons []string
+		for _, field := range []string{"email", "username", "password"} {
+			for _, message := range errs[field] {
+				reasons = append(reasons, "→ "+message)
+			}
+		}
+		slog.Error("Invalid Root User Environment Variables", "errors", strings.Join(reasons, " "))
 		return
 	}
 	d.Create("users", map[string]any{"id": 0, "name": data["username"], "email": email, "password": HashPassword(password)})

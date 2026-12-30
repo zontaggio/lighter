@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"jangada/internal/access"
+	"jangada/internal/account"
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/service"
@@ -54,6 +55,13 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 	}
 	if running := s.runningDeployments(c); running != nil {
 		p.Body = append([]any{running}, p.Body...)
+	}
+	if u := c.Actor.User; !account.NeedsLink(u) {
+		for _, inv := range s.DB.All("team_invitations", "email=? ORDER BY id", u.Str("email")) {
+			if team := s.DB.Find("teams", inv.Int("team_id")); team != nil && !c.Actor.Member(team.ID()) && !account.Expired(inv) {
+				p.Body = append([]any{Section{Title: "Invitation to " + team.Str("name"), Body: []any{Button{Label: "Review invitation", URL: "/invitations/" + inv.UUID()}}}}, p.Body...)
+			}
+		}
 	}
 	p.Body = append(p.Body, s.reminders(c)...)
 	return p
@@ -131,7 +139,15 @@ func (s *Server) projectCards(c *api.Ctx) Cards {
 		if n := counts[p.ID()]; n > 0 && c.Actor.WholeTeam(c.Team) {
 			note = strings.TrimPrefix(note+" · "+plural(n, "resource"), " · ")
 		}
-		cards.Items = append(cards.Items, Card{Image: pictureURL(c, p), Title: p.Str("name"), Name: "Open " + p.Str("name"), URL: url, Note: note})
+		card := Card{Image: pictureURL(c, p), Title: p.Str("name"), Name: "Open " + p.Str("name"), URL: url, Note: note}
+		if len(envs) > 0 && c.Actor.DenyCreate("applications", c.Team, envs[0]) == "" {
+			target := url
+			if len(envs) == 1 {
+				target += "/new"
+			}
+			card.Badges = []any{Button{Label: "Add resource", Name: "Add resource to " + p.Str("name"), URL: target}}
+		}
+		cards.Items = append(cards.Items, card)
 	}
 	return cards
 }
@@ -352,19 +368,46 @@ func (s *Server) search(c *api.Ctx) (int, any) {
 	q := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(c.Str("q")) + "%"
 	items := []body{}
 	add := func(name, note, url string) { items = append(items, body{"name": name, "note": note, "url": url}) }
+	query := strings.ToLower(strings.TrimSpace(c.Str("q")))
+	for _, n := range menu {
+		if n.url != "" && n.show(c) && query != "" && strings.Contains(strings.ToLower(n.label), query) {
+			add(n.label, "Page", n.url)
+		}
+	}
+	for _, n := range []nav{
+		{"Profile", "/profile", everyone, []string{"password passkeys two-factor account"}},
+		{"Appearance", "/profile/appearance", everyone, []string{"theme console"}},
+		{"Members", "/team/members", everyone, []string{"invitation access roles"}},
+		{"Private keys", "/security/private-key", admin, []string{"ssh"}},
+		{"Cloud tokens", "/security/cloud-tokens", admin, []string{"hetzner vultr hostinger digitalocean"}},
+		{"Advanced settings", "/settings/advanced", root, []string{"registration api allowed ips mcp dns telemetry sponsorship"}},
+		{"Authentication settings", "/settings/oauth", root, []string{"sso login providers github google gitlab azure"}},
+		{"Instance backup", "/settings/backup", root, []string{"restore database settings"}},
+	} {
+		if query != "" && n.show(c) && strings.Contains(strings.ToLower(n.label)+" "+n.also[0], query) {
+			add(n.label, "Page", n.url)
+		}
+	}
+	category := map[string]string{"app": "applications", "apps": "applications", "application": "applications", "applications": "applications", "db": "database", "databases": "database", "database": "database", "service": "services", "services": "services", "server": "servers", "servers": "servers", "project": "projects", "projects": "projects", "environments": "environments"}[query]
+	pattern := func(kind string) string {
+		if category == kind || category == "database" && strings.HasPrefix(kind, "standalone_") {
+			return "%"
+		}
+		return q
+	}
 	const match = `name LIKE ? ESCAPE '\' ORDER BY name COLLATE NOCASE LIMIT 8`
-	for _, p := range s.visible(c, "projects", "team_id = ? AND "+match, c.Team, q) {
+	for _, p := range s.visible(c, "projects", "team_id = ? AND "+match, c.Team, pattern("projects")) {
 		add(p.Str("name"), "Project", "/project/"+p.UUID())
 	}
 	if c.Actor.WholeTeam(c.Team) {
-		for _, r := range s.DB.All("servers", "team_id = ? AND "+match, c.Team, q) {
+		for _, r := range s.DB.All("servers", "team_id = ? AND "+match, c.Team, pattern("servers")) {
 			add(r.Str("name"), "Server", "/server/"+r.UUID())
 		}
 	}
 	for _, t := range access.ResourceTables {
 		where := "environment_id IN (SELECT e.id FROM environments e JOIN projects p ON p.id = e.project_id WHERE p.team_id = ?) AND "
-		args := []any{c.Team, q, q}
-		where += "(uuid LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\'"
+		args := []any{c.Team, q, q, pattern(t)}
+		where += "(uuid LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\'"
 		if t == "applications" {
 			where += " OR fqdn LIKE ? ESCAPE '\\'"
 			args = append(args, q)
@@ -379,17 +422,19 @@ func (s *Server) search(c *api.Ctx) (int, any) {
 			add(r.Str("name"), p.Str("name")+" / "+e.Str("name"), resourceURL(p, e, r))
 		}
 	}
-	for _, e := range s.visible(c, "environments", "project_id IN (SELECT id FROM projects WHERE team_id=?) AND "+match, c.Team, q) {
+	for _, e := range s.visible(c, "environments", "project_id IN (SELECT id FROM projects WHERE team_id=?) AND "+match, c.Team, pattern("environments")) {
 		p := s.DB.Find("projects", e.Int("project_id"))
 		add(e.Str("name"), p.Str("name")+" / Environment", environmentURL(p, e))
 	}
-	for _, n := range menu {
-		if n.url != "" && n.show(c) && c.Str("q") != "" && strings.Contains(strings.ToLower(n.label), strings.ToLower(c.Str("q"))) {
-			add(n.label, "Page", n.url)
-		}
-	}
-	if query := strings.ToLower(strings.TrimSpace(c.Str("q"))); query == "new" || strings.HasPrefix(query, "new ") {
+	if query == "new" || strings.HasPrefix(query, "new ") {
 		term := strings.TrimSpace(strings.TrimPrefix(query, "new"))
+		for _, item := range []nav{
+			{"team", "#new-team", everyone, nil}, {"private key", "/security/private-key", admin, nil}, {"storage", "/storages", admin, nil}, {"source", "/sources", admin, nil},
+		} {
+			if item.show(c) && strings.Contains(item.label, term) {
+				add("New "+item.label, "Create", item.url)
+			}
+		}
 		if strings.HasPrefix("project", term) && c.Actor.DenyCreate("projects", c.Team, nil) == "" {
 			add("New project", "Projects", "/projects")
 		}
@@ -412,7 +457,15 @@ func (s *Server) search(c *api.Ctx) (int, any) {
 					add("New "+o.Label, note, link+"?type="+o.Value)
 				}
 			}
-			if key, _, ok := service.Lookup(term); ok {
+			count := 0
+			for _, key := range service.Templates() {
+				if !strings.Contains(key, term) {
+					continue
+				}
+				count++
+				if count > 8 {
+					break
+				}
 				add("New "+app.Headline(key), note, link+"?type=service&template="+url.QueryEscape(key))
 			}
 		}

@@ -1,8 +1,6 @@
 package web
 
 import (
-	"strings"
-
 	"jangada/internal/api"
 	"jangada/internal/app"
 )
@@ -74,28 +72,21 @@ func (s *Server) onboardingPage(c *api.Ctx) *Page {
 	var providers []Option
 	for _, provider := range []string{"hetzner", "digitalocean", "vultr", "hostinger"} {
 		providers = append(providers, Option{Value: provider, Label: app.Headline(provider)})
-		var tokens []Option
-		for _, t := range s.DB.All("cloud_provider_tokens", "team_id=? AND provider=?", c.Team, provider) {
-			tokens = append(tokens, Option{Label: t.Str("name"), Value: t.UUID()})
-		}
-		if len(tokens) == 0 {
-			continue
-		}
-		f := server
-		f.Action += "/" + provider
-		f.Title = app.Headline(provider)
-		f.Submit = "Provision server"
-		f.Fields = append(f.Fields, Field{Name: "cloud_provider_token_uuid", Type: "select", Label: "Token", Options: tokens})
-		fields := map[string]string{"hetzner": "location server_type image", "vultr": "region plan os_id", "hostinger": "item_id data_center_id template_id", "digitalocean": "region size image"}
-		for _, k := range strings.Fields(fields[provider]) {
-			v := Field{Name: k, Label: app.Headline(k), Required: true}
-			if k == "image" && provider == "hetzner" || strings.HasSuffix(k, "_id") && k != "item_id" {
-				v.Type = "number"
+		for _, t := range s.visible(c, "cloud_provider_tokens", "team_id=? AND provider=?", c.Team, provider) {
+			if q.Get("token") == t.UUID() {
+				server.Title = app.Headline(provider) + " · " + t.Str("name")
+				server.Action += "/" + provider
+				server.Extra = body{"cloud_provider_token_uuid": t.UUID()}
+				server.Submit = "Provision server"
+				cloudFields(c, page, provider, t, &server)
+				page.Body = append(page.Body, server)
+			} else {
+				next := c.R.URL.Query()
+				next.Set("token", t.UUID())
+				page.Body = append(page.Body, Button{Label: app.Headline(provider) + " · " + t.Str("name"), URL: "?" + next.Encode()})
 			}
-			f.Fields = append(f.Fields, v)
 		}
-		page.Body = append(page.Body, f)
 	}
-	page.Body = append(page.Body, Form{Title: "Cloud provider", Action: "POST /cloud-tokens", Fields: []any{name, Field{Name: "provider", Label: "Provider", Type: "select", Options: providers}, Field{Name: "token", Label: "Token", Type: "password"}}, Submit: "Add token"})
+	page.Body = append(page.Body, Form{Title: "Cloud provider", Action: "POST /cloud-tokens", Fields: []any{name, Field{Name: "provider", Label: "Provider", Type: "select", Options: providers}, Field{Name: "token", Label: "Token", Type: "password"}}, Submit: "Add token", Then: "/onboarding?new=cloud&token={uuid}"})
 	return page
 }

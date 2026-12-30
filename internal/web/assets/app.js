@@ -313,6 +313,17 @@ document.addEventListener('change', e => {
   if (e.target.closest('[data-abilities]')) abilities(e.target)
   if (!form) return
   conditions(form)
+  const style = form.elements.use_path_style_endpoint
+  if (e.target === style) style.dataset.manual = 'true'
+  if (style && !style.dataset.manual && e.target.name === 'endpoint') {
+    const endpoint = e.target.value.trim()
+    const url = URL.parse(endpoint.includes('://') ? endpoint : 'https://' + endpoint)
+    if (url) style.checked = !/(^|\.)(aliyuncs|myqcloud|volces|bytepluses)\.com$/i.test(url.hostname)
+  }
+  if (e.target.checked && form.elements.smtp_enabled && form.elements.resend_enabled) {
+    if (e.target.name === 'smtp_enabled') form.elements.resend_enabled.checked = false
+    if (e.target.name === 'resend_enabled') form.elements.smtp_enabled.checked = false
+  }
   if ('auto' in form.dataset) submit(form)
   if ('query' in form.dataset) query(form)
 })
@@ -375,13 +386,34 @@ function filter(field) {
 let searching
 function search(field) {
   clearTimeout(searching)
+  const dialog = field.closest('dialog')
+  const results = $('.results', dialog)
+  const local = dialog.dataset.scope === 'page'
+  const value = field.value
+  const links = new Map()
+  for (const a of $$('#main nav a')) links.set(a.textContent.trim(), a.href)
+  for (const h of $$('#main h2, #main h3')) {
+    const label = h.textContent.trim()
+    if (!label || links.has(label)) continue
+    h.id ||= 'section-' + links.size
+    links.set(label, '#' + h.id)
+  }
+  const hint = $('small', dialog)
+  hint.hidden = !links.size
+  hint.textContent = local ? 'This page · Tab for global search' : 'Everywhere · Tab for this page'
+  results.replaceChildren()
   searching = setTimeout(async () => {
-    const value = field.value
-    const res = await send('GET', '/api/ui/search?q=' + encodeURIComponent(value))
-    if (value !== field.value) return
-    $('.results', field.parentElement).replaceChildren(...(res.data.items || []).map(i =>
-      el('li', {}, el('a', { href: i.url }, el('strong', { textContent: i.name }), el('small', { textContent: ' ' + i.note })))))
-  }, 120)
+    const items = local ? Array.from(links, ([name,url]) => ({ name, url, note: document.title }))
+      .filter(i => i.name.toLowerCase().includes(value.toLowerCase()))
+      : (await send('GET', '/api/ui/search?q=' + encodeURIComponent(value))).data.items || []
+    if (value !== field.value || local !== (dialog.dataset.scope === 'page')) return
+    results.replaceChildren(...items.map(i =>
+      el('li', {}, el('a', { href: i.url, onclick: e => {
+        if (!i.url.startsWith('#')) return
+        dialog.close()
+        if (i.url === '#new-team') { e.preventDefault(); $('[data-opens=new-team]').click() }
+      } }, el('strong', { textContent: i.name }), el('small', { textContent: ' ' + i.note })))))
+  }, local ? 0 : 120)
 }
 
 // ---- menus and lists
@@ -434,6 +466,11 @@ document.addEventListener('click', e => {
     document.body.append(dialog)
     start(dialog)
     dialog.showModal()
+    if (d.opens === 'search') {
+      const field = $('[data-search]', dialog)
+      field.focus()
+      search(field)
+    }
   }
   if (d.then && !d.action && t.type === 'button') location.href = d.then
   if (d.confirm) confirm(t, JSON.parse(d.confirm))
@@ -449,6 +486,14 @@ document.addEventListener('keydown', e => {
   }
   const panel = e.target.closest?.('dialog')
   if (panel && $('[data-search]', panel)) {
+    if (e.key === 'Tab' && !$('small', panel).hidden) {
+      e.preventDefault()
+      panel.dataset.scope = panel.dataset.scope === 'page' ? 'global' : 'page'
+      const field = $('[data-search]', panel)
+      field.focus()
+      search(field)
+      return
+    }
     const links = $$('.results a', panel)
     const at = links.indexOf(e.target)
     if (links.length && ['ArrowDown', 'ArrowUp'].includes(e.key)) {

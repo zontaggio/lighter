@@ -1,0 +1,11 @@
+Console/Commands/CleanupDatabase.php = TestMaintenanceCommands
+Console/Commands/CleanupNames.php = TestMaintenanceCommands
+Console/Commands/CleanupRedis.php = not here: no Redis
+Console/Commands/ClearGlobalSearchCache.php = not here: search reads SQLite directly
+Console/Commands/Dev.php = not here: development shell
+Console/Commands/Generate/OpenApi.php = not here: Laravel OpenAPI generator
+Console/Commands/GenerateTestingSchema.php = not here: PHPUnit fixtures
+Console/Commands/HorizonManage.php = not here: no Horizon
+Console/Commands/ManageDevelopmentQemuVmCommand.php = not here: development virtual machines
+Console/Commands/Migration.php = not here: Laravel Postgres migrations
+Console/Commands/Seeder.php = TestSeed

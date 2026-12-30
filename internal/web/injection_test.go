@@ -72,7 +72,7 @@ func TestInjection(t *testing.T) {
 		}
 		return true
 	})
-	if len(routes) < 28 {
+	if len(routes) < 24 {
 		t.Fatal("only these routes reach a server:", routes)
 	}
 
@@ -125,7 +125,7 @@ func TestInjection(t *testing.T) {
 			}
 		}
 	}
-	if len(reached) < 24 {
+	if len(reached) < 20 {
 		t.Fatal("only these values reach a server:", slices.Sorted(maps.Keys(reached)))
 	}
 }

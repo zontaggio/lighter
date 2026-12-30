@@ -82,6 +82,7 @@ func TestApplicationReaders(t *testing.T) {
 	db := x.app.DB
 	r := db.One("applications", "1")
 	db.Update(r, body{"build_pack": "railpack", "git_repository": "https://a:secret-value@example.org/repo", "git_https_password": "secret-value", "custom_labels": "secret-value", "build_command": "secret-value", "maintenance_page": "secret-value", "health_check_command": "secret-value"})
+	root.sees(path+"/source", "https://a:secret-value@example.org/repo")
 	u := x.user("viewer@example.org")
 	db.Exec("INSERT INTO team_user(team_id,user_id,role,access) VALUES(0,?,'member',?)", u.ID(), `[{"scope":"team","levels":["read"]}]`)
 	reader := x.login(u.Str("email"), rootPassword)

@@ -94,11 +94,17 @@ func TestSourceCallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	member := a.DB.Create("users", map[string]any{"name": "Reader", "email": "reader@example.org", "password": "x"})
+	a.DB.Create("team_user", map[string]any{"user_id": member.ID(), "team_id": 0, "role": "member"})
+	fail := false
 	calls := 0
 	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
 		calls++
 		switch r.URL.Path {
 		case "/oauth/token", "/login/oauth/access_token":
+			if fail {
+				return 400, `{"error":"invalid_grant"}`
+			}
 			if r.FormValue("grant_type") != "authorization_code" || r.FormValue("code") != "fixture" {
 				t.Error("bad grant")
 			}
@@ -124,19 +130,41 @@ func TestSourceCallbacks(t *testing.T) {
 		if provider == "github" {
 			action = "manifest"
 		}
-		invoke := func(state, path string, team int64) int {
+		invokeAs := func(state, path string, team, who int64, want int) int {
 			req := httptest.NewRequest("GET", "/webhooks/source/"+provider+"/"+path+"?state="+state+"&code=fixture&setup_action=install&installation_id=42", nil)
 			w := httptest.NewRecorder()
 			login := httptest.NewRecorder()
-			s.Sessions.Start(login, req, session.Session{User: user, Team: team})
-			req.AddCookie(login.Result().Cookies()[0])
+			if who >= 0 {
+				s.Sessions.Start(login, req, session.Session{User: who, Team: team})
+				req.AddCookie(login.Result().Cookies()[0])
+			}
 			s.Webhooks().ServeHTTP(w, req)
-			if w.Code != 302 {
+			if w.Code != want {
 				t.Errorf("%s: %d %s", provider, w.Code, w.Body.String())
 			}
 			return calls
 		}
+		invoke := func(state, path string, team int64) int { return invokeAs(state, path, team, user, 302) }
 		n := calls
+		if provider != "github" {
+			expired := s.SourceState(user, src, action)
+			a.DB.Exec("UPDATE source_states SET expires=0 WHERE digest=?", hash(expired))
+			for _, bad := range []string{"", src.UUID(), "unknown", expired, s.SourceState(member.ID(), src, action)} {
+				invoke(bad, "redirect", 0)
+			}
+			invokeAs(s.SourceState(member.ID(), src, action), "redirect", 0, member.ID(), 403)
+			invokeAs(s.SourceState(user, src, action), "redirect", 0, -1, 401)
+			if calls != n {
+				t.Fatal("invalid callback reached provider")
+			}
+			fail = true
+			invoke(s.SourceState(user, src, action), "redirect", 0)
+			fail = false
+			if calls != n+1 || !a.DB.Find(table, src.ID()).Blank("access_token") {
+				t.Fatal("failed exchange")
+			}
+			n = calls
+		}
 		if provider != "github" && invoke(s.SourceState(user, src, action), "redirect", other.ID()) != n {
 			t.Fatal("wrong team")
 		}

@@ -8,6 +8,7 @@ import (
 	"jangada/internal/database"
 	"jangada/internal/schedule"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 func instanceSchedule(c *api.Ctx) *store.Row {
@@ -34,6 +35,7 @@ func (s *Server) instanceBackupPage(c *api.Ctx) *Page {
 	}
 	fields := append(dbFields(b, "enabled:check frequency"), Field{Name: "destination", Label: "Additional S3 copy", Type: "select", Value: selected, Options: opts})
 	p := &Page{Live: true, Body: []any{Alert{"warn", "The archive includes APP_KEY and private SSH keys. Keep backups private and grant access only to instance administrators."}, Form{Title: "Instance Backup", Action: "PATCH /ui/settings/backup", All: true, Fields: fields, Submit: "Save"}, Button{Label: "Backup Now", Action: "POST /ui/settings/backup", Confirm: &Confirm{Title: "Back up the instance?", Password: true}}}}
+	p.Body = append(p.Body, Form{Title: "Updates", Action: "PATCH /ui/settings/backup", Auto: true, Fields: []any{Field{Name: "is_backup_before_update_enabled", Label: "Backup before update", Type: "check", Value: c.Settings().Bool("is_backup_before_update_enabled"), Help: "An enabled instance backup must finish successfully before the update starts."}}})
 	p.Body = append(p.Body, Form{Title: "File browser downloads", Action: "PATCH /ui/settings/downloads", Note: "Use a private S3 bucket to stage downloads. Saving adds a one-day expiration rule for temporary objects.", Submit: "Save", All: true, Fields: []any{Field{Name: "destination", Label: "Storage", Type: "select", Options: opts, Value: downloads}}})
 	logs := Table{Head: []string{"Created", "Status", "Archive", "Size", "S3"}, Empty: "No backups yet."}
 	if b.ID() != 0 {
@@ -46,6 +48,12 @@ func (s *Server) instanceBackupPage(c *api.Ctx) *Page {
 }
 func saveInstanceBackup(c *api.Ctx) (int, any) {
 	b := instanceSchedule(c)
+	if c.R.Method == "PATCH" && c.Has("is_backup_before_update_enabled") {
+		const k = "is_backup_before_update_enabled"
+		c.Check([]string{k}, valid.Rules{k: {"required", "boolean"}})
+		c.UpdateSettings(c.Only(k))
+		return 200, body{}
+	}
 	c.NeedPassword()
 	if c.R.Method == "PATCH" {
 		if _, err := schedule.Parse(c.Str("frequency")); err != nil {

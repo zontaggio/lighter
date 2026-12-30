@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"html/template"
 	"strconv"
 	"strings"
@@ -128,14 +129,20 @@ var roles = []Option{{Value: "member", Label: "Member"}, {Value: "admin", Label:
 
 func (s *Server) membersPage(c *api.Ctx) *Page {
 	manage, mine := c.Actor.Admin(c.Team), c.Actor.Role(c.Team)
-	members := Table{Head: []string{"Name", "Email", "Role", "Two-factor", ""}, Search: "Search members", Empty: "No members found"}
-	for _, r := range s.DB.Rows("SELECT u.id, u.name, u.email, m.role, u.two_factor_confirmed_at,u.avatar_path FROM users u JOIN team_user m ON m.user_id = u.id WHERE m.team_id = ? ORDER BY u.name", c.Team) {
+	members := Table{Head: []string{"Name", "Email", "Role", "2FA", ""}, Search: "Search members", Empty: "No members found"}
+	missing := 0
+	if !manage {
+		members.Head = members.Head[:3]
+	}
+	for _, r := range s.DB.Rows("SELECT u.id, u.name, u.email, m.role, u.two_factor_confirmed_at,u.avatar_path FROM users u JOIN team_user m ON m.user_id = u.id WHERE m.team_id = ? ORDER BY CASE m.role WHEN 'owner' THEN 1 WHEN 'admin' THEN 2 ELSE 3 END,u.name", c.Team) {
 		id, name, role := store.String(r[0]), store.String(r[1]), store.String(r[3])
 		second := any("")
 		if manage {
-			second = Badge{"Off", ""}
+			second = Badge{"Two-factor authentication is disabled", ""}
+			missing++
 			if r[4] != nil {
-				second = Badge{"On", "ok"}
+				second = Badge{"Two-factor authentication is enabled", "ok"}
+				missing--
 			}
 		}
 		actions := Menu{Label: "Actions", Name: "Actions for " + name}
@@ -150,7 +157,13 @@ func (s *Server) membersPage(c *api.Ctx) *Page {
 			}
 			actions.Items = append(actions.Items, Button{Label: "Remove from team", Kind: "danger", Action: "DELETE /ui/team/members/" + id, Confirm: &Confirm{Title: "Remove member?", Text: name + " loses access to this team, and the API tokens of the member in this team stop working."}})
 		}
-		cells := []any{name, r[2], app.Headline(role), second, ""}
+		if store.ToInt(r[0]) == c.Actor.User.ID() {
+			name += " (You)"
+		}
+		cells := []any{name, r[2], app.Headline(role)}
+		if manage {
+			cells = append(cells, second, "")
+		}
 		if r[5] != nil {
 			cells[0] = []any{Picture(pictureURL(c, s.DB.Find("users", id))), name}
 		}
@@ -162,6 +175,14 @@ func (s *Server) membersPage(c *api.Ctx) *Page {
 	p := &Page{Body: []any{members}}
 	if !manage {
 		return s.teamTabs(c, p)
+	}
+	p.Note = Text("All members have two-factor authentication enabled")
+	if missing > 0 {
+		verb := "do"
+		if missing == 1 {
+			verb = "does"
+		}
+		p.Note = Text(fmt.Sprintf("%d of %d members %s not have two-factor authentication enabled", missing, len(members.Rows), verb))
 	}
 	pending := Table{Head: []string{"Email", "Role", "Via", "Link", ""}, Empty: "No pending invitations."}
 	for _, i := range s.DB.All("team_invitations", "team_id = ? ORDER BY id", c.Team) {

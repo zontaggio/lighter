@@ -171,7 +171,14 @@ func update(a *app.App, j app.Job, kind string) error {
 		a.UpdateSettings(changes)
 	}
 	if kind == "update_coolify" && available && (j.Bool("manual") || settings.Bool("is_auto_update_enabled")) && settings.Str("auto_update_target_version") != r.Coolify.Version {
-		raw, _ := json.Marshal(args{"version": r.Coolify.Version, "channel": settings.Str("update_channel")})
+		if settings.Bool("is_backup_before_update_enabled") {
+			if b := a.DB.One("scheduled_database_backups", "team_id=0 AND database_id=0 AND database_type='instance' AND enabled=1"); b != nil {
+				if err := a.Jobs.RunStep(j.Context, "database_backup", args{"id": b.ID()}); err != nil {
+					return errors.New("The database backup failed, so the update was not started. Error: " + err.Error())
+				}
+			}
+		}
+		raw, _ := json.Marshal(args{"version": r.Coolify.Version, "channel": settings.Str("update_channel"), "registry": settings.Str("docker_registry_url")})
 		if _, err := fetch(a, j, "POST", a.UpdateURL, raw); err != nil {
 			return err
 		}

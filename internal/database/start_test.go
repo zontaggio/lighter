@@ -9,6 +9,7 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/doc"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 )
@@ -125,6 +126,35 @@ func TestExpiredReservation(t *testing.T) {
 		a.Jobs.Drain()
 		if len(f.Calls()) != 0 || a.DB.Find("activity_log", x.ID()).Map("properties")["status"] != "error" {
 			t.Fatal(status)
+		}
+	}
+}
+
+func TestMongoHealth(t *testing.T) {
+	a, r, _ := fixture(t, "standalone_mongodbs", map[string]any{"mongo_initdb_root_password": "example"})
+	for _, mode := range []string{"", "allow", "prefer", "require", "verify-full"} {
+		a.DB.Update(r, map[string]any{"ssl_mode": mode})
+		s := start{App: a, db: r, id: "test", kind: "mongodb", ssl: mode != "", service: doc.New(), values: map[string]string{}}
+		s.engine()
+		script := s.test[1]
+		if !strings.Contains(script, "command -v mongosh") || strings.Count(script, "quit(db.adminCommand({ ping: 1 }).ok === 1 ? 0 : 1)") != 2 {
+			t.Fatal(script)
+		}
+		for _, flag := range []string{"--sslCAFile", "--tlsCAFile", "--sslPEMKeyFile", "--tlsCertificateKeyFile"} {
+			want := mode == "verify-full" || mode != "" && strings.HasSuffix(flag, "CAFile")
+			if strings.Contains(script, flag) != want {
+				t.Errorf("%s: %s", mode, script)
+			}
+		}
+		if mode != "" {
+			cmd := doc.Text(s.service.Get("command"))
+			want := mode
+			if mode == "verify-full" {
+				want = "require"
+			}
+			if !strings.Contains(cmd, "--tlsMode="+want+"TLS") || strings.Contains(cmd, "--tlsAllowConnectionsWithoutCertificates") != (mode != "verify-full") {
+				t.Error(mode, cmd)
+			}
 		}
 	}
 }

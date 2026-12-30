@@ -158,7 +158,15 @@ func TestExtraFields(t *testing.T) {
 	if err := SaveExtraFields(db, r, fields); err != nil {
 		t.Fatal(err)
 	}
+	db.Create("service_applications", map[string]any{"service_id": r.ID(), "name": "jean", "image": "ghcr.io/coollabsio/jean-server:latest"})
+	if err := SaveExtraFields(db, r, doc.New("token", doc.New("key", "SERVICE_PASSWORD_64_JEAN", "value", "secret-token"), "origins", doc.New("key", "JEAN_ALLOWED_ORIGINS", "value", "https://example.org"))); err != nil {
+		t.Fatal(err)
+	}
 	result := ExtraFields(db, r)
+	jean := result.Map("")
+	if jean.Map("Token").Str("value") != "secret-token" || jean.Map("Token").Get("isPassword") != true || jean.Map("Allowed Origins").Str("value") != "https://example.org" || jean.Map("Allowed Origins").Str("sortOrder") != "2" {
+		t.Error("Jean settings")
+	}
 	if result.Map("Grafana").Map("Admin User").Str("value") != "admin" || result.Map("Grafana").Map("Admin Password").Str("value") != fields.Map("db").Str("value") || result.Map("PostgreSQL").Map("Password").Str("key") != "SERVICE_PASSWORD_POSTGRES" {
 		t.Fatal("missing generated fields")
 	}
@@ -295,6 +303,31 @@ func TestProxyBasicAuth(t *testing.T) {
 		r := db.New("services", map[string]any{"docker_compose_raw": "services:\n  web:\n    labels: " + tc.labels})
 		if HasProxyBasicAuth(r, part) != tc.want {
 			t.Error(tc.labels)
+		}
+	}
+}
+
+func TestCatalogRouting(t *testing.T) {
+	for _, tc := range []struct{ template, body, port string }{
+		{"", "expose: [53/udp,8080/tcp]", "8080"}, {"", "expose: [53/udp]", ""},
+		{"grafana", "image: nginx", ""}, {"", "environment: [SERVICE_URL_WORDPRESS]", ""},
+		{"wordpress-without-database", "environment: [SERVICE_URL_WORDPRESS]", "80"},
+		{"", "environment: [SERVICE_URL_WEB_8080]\nexpose: [80]", "8080"},
+	} {
+		m, err := doc.ParseMap(tc.body)
+		if err != nil || compose.ServicePort(m, tc.template) != tc.port {
+			t.Error(tc, err)
+		}
+	}
+	for _, name := range []string{"denoKV", "deno-kv"} {
+		if key, _, ok := Lookup(name); !ok || key != "deno-kv" {
+			t.Error(name)
+		}
+	}
+	_, seafile, _ := Lookup("seafile")
+	for _, s := range []string{"seafileltd/sdoc-server:", "SERVICE_URL_SEADOC_80", "ENABLE_SEADOC=${ENABLE_SEADOC:-true}", "SEADOC_SERVER_URL=${SERVICE_URL_SEADOC}", "JWT_PRIVATE_KEY=${SERVICE_PASSWORD_64_JWT}", "DB_NAME=${SEAFILE_MYSQL_DB_SEAHUB_DB_NAME:-seahub_db}"} {
+		if !strings.Contains(seafile.Compose, s) {
+			t.Error(s)
 		}
 	}
 }

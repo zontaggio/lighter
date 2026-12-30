@@ -1,7 +1,9 @@
 package web
 
 import (
+	"jangada/internal/apptest"
 	"jangada/internal/notify"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +26,28 @@ func TestNotificationPages(t *testing.T) {
 		b.refused(429, "Too many", "POST", "/ui"+path+"/test", body{})
 	}
 	b.must("PATCH", "/notifications/email", body{"use_instance_email_settings": true})
-	b.must("PATCH", "/settings/email", body{"smtp_port": 587, "smtp_password": "hidden-value"})
+	b.sees("/settings/email", "Transactional emails are not active")
+	b.refused(422, "not active", "POST", "/ui/settings/email/test", nil)
+	b.must("PATCH", "/notifications/email", body{"smtp_ehlo_domain": "team.example.org"})
+	if x.app.DB.One("email_notification_settings", "team_id=0").Str("smtp_ehlo_domain") != "team.example.org" {
+		t.Fatal("team EHLO")
+	}
+	b.must("PATCH", "/settings/email", body{"resend_enabled": false})
+	b.refused(422, "required", "PATCH", "/settings/email", body{"resend_enabled": true})
+	b.must("PATCH", "/settings/email", body{"smtp_port": 587, "smtp_password": "hidden-value", "smtp_ehlo_domain": "instance.example.org", "smtp_enabled": true})
+	b.must("PATCH", "/settings/email", body{"resend_enabled": true, "resend_api_key": "hidden-value"})
+	if x.app.Settings().Bool("smtp_enabled") || !x.app.Settings().Bool("resend_enabled") {
+		t.Fatal("Resend not exclusive")
+	}
+	b.must("PATCH", "/settings/email", body{"smtp_enabled": true, "smtp_password": ""})
+	if r := x.app.Settings(); !r.Bool("smtp_enabled") || r.Bool("resend_enabled") || r.Str("smtp_password") != "hidden-value" || r.Str("smtp_ehlo_domain") != "instance.example.org" {
+		t.Fatal("SMTP settings")
+	}
+	other := x.login(x.user("other@test.com").Str("email"), rootPassword)
+	other.refused(403, "", "PATCH", "/settings/email", body{"resend_enabled": true})
+	if status, html := other.open("/settings/email"); status != 403 || strings.Contains(html, "hidden-value") {
+		t.Error("email settings visible")
+	}
 	_, page := b.open("/settings/email")
 	if strings.Contains(page, "hidden-value") {
 		t.Fatal("password exposed")
@@ -41,6 +64,18 @@ func TestUpdatePage(t *testing.T) {
 	b := x.root()
 	b.sees("/settings/updates", "Release channel", "Changelog")
 	path := "/ui/settings/updates"
+	other := x.login(x.user("member@example.com").Str("email"), rootPassword)
+	other.redirects("/settings/updates", "/")
+	other.refused(403, "", "PATCH", "/ui/settings/backup", body{"is_backup_before_update_enabled": false})
+	if !x.app.Settings().Bool("is_backup_before_update_enabled") {
+		t.Fatal("backup disabled")
+	}
+	b.sees("/settings/backup", "Backup before update")
+	b.must("PATCH", "/ui/settings/backup", body{"is_backup_before_update_enabled": false})
+	if x.app.Settings().Bool("is_backup_before_update_enabled") {
+		t.Fatal("backup toggle")
+	}
+	b.refused(422, "", "PATCH", path, body{"docker_registry_url": "docker.io; echo test"})
 	b.refused(422, "No release server", "POST", path+"/check", body{})
 	b.refused(422, "Invalid schedule", "PATCH", path, body{"update_check_frequency": "no"})
 	b.refused(422, "valid image tag", "PATCH", path, body{"update_channel": "custom"})
@@ -49,7 +84,12 @@ func TestUpdatePage(t *testing.T) {
 		t.Fatal("channel switch", x.app.Settings().Str("previous_update_channel"), x.app.Settings().Str("update_channel"))
 	}
 	x.app.VersionsURL = "https://example.com/releases"
-	b.must("POST", path+"/check", body{})
+	x.app.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 503, "" })
+	b.refused(422, "Could not check for updates", "POST", path+"/check", body{})
+	x.app.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 200, `{"preview":{"coolify":{"version":"4.7.99"}}}` })
+	if b.must("POST", path+"/check", body{})["toast"] != "New version available!" || !x.app.Settings().Bool("new_version_available") {
+		t.Fatal("missing update")
+	}
 }
 
 func TestReleaseNotes(t *testing.T) {

@@ -37,6 +37,8 @@ func TestGitSources(t *testing.T) {
 		}
 		root.must("PATCH", "/v1/applications/"+a.UUID(), body{field: "updated-fixture-1234"})
 	}
+	otherProject := other.must("POST", "/v1/projects", body{"name": "other-project"})["uuid"].(string)
+	otherEnv := d.One("environments", "project_id=?", d.ByUUID("projects", otherProject).ID())
 	for _, provider := range gitProviders {
 		data := body{"name": "Demo", "html_url": "https://git.example.com"}
 		if provider != "github" {
@@ -59,6 +61,17 @@ func TestGitSources(t *testing.T) {
 			}
 		}
 		root.sees(path+"/resources", "web")
+		d.Update(src, body{"is_system_wide": true})
+		own := d.Create("applications", body{"name": "other-app", "source_id": src.ID(), "source_type": app.Class(src.T.Name), "environment_id": otherEnv.ID(), "destination_id": 0, "destination_type": a.Get("destination_type"), "build_pack": "dockerimage", "git_repository": "", "git_branch": ""})
+		other.sees(path+"/resources", "other-app")
+		if _, html := other.open(path + "/resources"); strings.Contains(html, a.UUID()) || strings.Contains(html, "fixture-hidden") {
+			t.Fatal("foreign application or secret")
+		}
+		if _, html := root.open(path + "/resources"); strings.Contains(html, "other-app") {
+			t.Fatal("foreign application")
+		}
+		d.Update(own, body{"source_id": nil, "source_type": nil})
+		d.Update(src, body{"is_system_wide": false})
 		if status, _ := other.send("PATCH", url, body{"name": "other"}); status != 404 {
 			t.Fatal(status)
 		}

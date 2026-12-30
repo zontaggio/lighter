@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -14,13 +15,14 @@ import (
 )
 
 const (
-	lifetime = 7 * 24 * time.Hour
+	Lifetime = 7 * 24 * time.Hour
 	// Confirmed is how long a password confirmation counts.
 	Confirmed = 3 * time.Hour
 )
 
 // Session is one browser. User is -1 until the login is complete. Read and change it through the Store.
 type Session struct {
+	original    *Session
 	id          string // the hash of the cookie: the database does not help to take over a session
 	User        int64
 	Team        int64 // -1: the user must select one
@@ -42,7 +44,7 @@ type Store struct {
 
 func New(a *app.App) *Store {
 	s := &Store{app: a, all: map[string]*Session{}}
-	a.DB.Exec("DELETE FROM sessions WHERE last_activity < ?", store.Now().Add(-lifetime).Unix())
+	a.DB.Exec("DELETE FROM sessions WHERE last_activity < ?", store.Now().Add(-Lifetime).Unix())
 	a.EndSessions = func(d *store.DB, user int64) {
 		d.Exec("DELETE FROM sessions WHERE user_id = ?", user)
 		d.AfterCommit(func() { s.forget(user) })
@@ -99,7 +101,7 @@ func (s *Store) Get(r *http.Request) *Session {
 		x.stored = x.seen
 		s.all[id] = x
 	}
-	if now-x.seen > int64(lifetime/time.Second) {
+	if now-x.seen > int64(Lifetime/time.Second) {
 		delete(s.all, id)
 		s.app.DB.Exec("DELETE FROM sessions WHERE id = ?", id)
 		return nil
@@ -110,6 +112,8 @@ func (s *Store) Get(r *http.Request) *Session {
 		s.app.DB.Exec("UPDATE sessions SET last_activity = ? WHERE id = ?", now, id)
 	}
 	out := *x
+	out.original = x
+	out.Data = maps.Clone(x.Data)
 	return &out
 }
 
@@ -124,6 +128,8 @@ func (s *Store) Start(w http.ResponseWriter, r *http.Request, x Session) {
 	token := app.Secret(48)
 	x.id, x.seen = hash(token), store.Now().Unix()
 	x.stored = x.seen
+	x.original = nil
+	x.Data = maps.Clone(x.Data)
 	var user any
 	if x.User >= 0 {
 		user = x.User
@@ -134,7 +140,7 @@ func (s *Store) Start(w http.ResponseWriter, r *http.Request, x Session) {
 	s.mu.Lock()
 	s.all[x.id] = &x
 	s.mu.Unlock()
-	s.cookie(w, r, token, int(lifetime/time.Second))
+	s.cookie(w, r, token, int(Lifetime/time.Second))
 }
 
 func cut(s string, n int) string { return s[:min(len(s), n)] }
@@ -143,16 +149,30 @@ func (s *Store) cookie(w http.ResponseWriter, r *http.Request, value string, age
 	http.SetCookie(w, &http.Cookie{Name: cookieName(r), Value: value, Path: "/", MaxAge: age, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: app.Secure(r)})
 }
 
-// Save stores a changed copy.
+// Save merges only what this request changed. An older request must not undo
+// a team switch or restore a challenge consumed by another request.
 func (s *Store) Save(x *Session) {
-	raw, _ := json.Marshal(x)
-	copied := *x
 	s.mu.Lock()
-	if s.all[x.id] != nil {
-		s.all[x.id] = &copied
+	defer s.mu.Unlock()
+	current := s.all[x.id]
+	if current == nil {
+		return
 	}
-	s.mu.Unlock()
+	next := *current
+	if x.Team != x.original.Team {
+		next.Team = x.Team
+	}
+	if x.ConfirmedAt != x.original.ConfirmedAt {
+		next.ConfirmedAt = x.ConfirmedAt
+	}
+	if !maps.Equal(x.Data, x.original.Data) {
+		next.Data = maps.Clone(x.Data)
+	}
+	raw, _ := json.Marshal(next)
 	s.app.DB.Exec("UPDATE sessions SET payload = ? WHERE id = ?", string(raw), x.id)
+	s.all[x.id] = &next
+	x.original = &next
+	x.Team, x.ConfirmedAt, x.Data = next.Team, next.ConfirmedAt, maps.Clone(next.Data)
 }
 
 // End deletes the session of the browser.

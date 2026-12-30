@@ -16,6 +16,15 @@ import (
 	"jangada/internal/valid"
 )
 
+func domainWarning(value string) string {
+	for _, domain := range strings.Split(value, ",") {
+		if strings.Contains(domain, "https") && strings.Contains(domain, "sslip") {
+			return "Your configuration is saved, but sslip domain with https is NOT recommended, because Let's Encrypt servers with this public domain are rate limited (SSL certificate validation will fail). Use your own domain instead."
+		}
+	}
+	return ""
+}
+
 func domainFields(x *place, r *store.Row, path string) []any {
 	write := x.can("update")
 	f := Form{Action: "PATCH " + path, Title: "Domains", Done: "Domains updated.", Note: "Separate URLs with commas. Include a port to override the application port, for example https://example.org:8080.", Locked: !write}
@@ -30,7 +39,7 @@ func domainFields(x *place, r *store.Row, path string) []any {
 			}
 		}
 		value = strings.Join(list, ",")
-		f.Fields = append(f.Fields, Field{Name: name, Label: label, Value: value})
+		f.Fields = append(f.Fields, Field{Name: name, Label: label, Value: value, Help: domainWarning(value)})
 		return value
 	}
 	if x.Row.Str("build_pack") == "dockercompose" {

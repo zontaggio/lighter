@@ -68,6 +68,11 @@ func TestBackupReplicas(t *testing.T) {
 	}
 }
 func TestStorageValidation(t *testing.T) {
+	for raw, want := range map[string]string{"s3.example.com": "https://s3.example.com", "http://192.168.1.50:9000": "http://192.168.1.50:9000", "http:/192.168.1.50:9000": "http:/192.168.1.50:9000", "minio.internal:9000": "https://minio.internal:9000", "ftp://s3.example.com": "ftp://s3.example.com", "https://bucket.nyc3.digitaloceanspaces.com": "https://nyc3.digitaloceanspaces.com"} {
+		if got := S3Endpoint(raw); got != want {
+			t.Error(raw, got)
+		}
+	}
 	a := apptest.New(t)
 	s := a.DB.Create("s3_storages", map[string]any{"name": "test", "key": "example", "secret": "sample", "endpoint": "https://s3.amazonaws.com", "bucket": "bucket", "team_id": 0})
 	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
