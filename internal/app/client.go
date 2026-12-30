@@ -131,6 +131,7 @@ func SSLip(host, publicIP string) string {
 		defer cancel()
 		addresses, _ := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		for _, addr := range addresses {
+			addr = addr.Unmap() // Linux gives IPv4 addresses as ::ffff:127.0.0.1
 			host = addr.String()
 			if addr.Is4() {
 				break
