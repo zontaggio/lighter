@@ -72,8 +72,22 @@ func TestCanvas(t *testing.T) {
 	}
 	request("GET", "/projects/canvas?team=7", "", 403)
 	request("PATCH", "/projects/canvas/positions?team=0", `{"positions":{"`+p.UUID()+`":{"x":15,"y":20}}}`, 200)
+	foreign := d.Create("servers", card{"name": "hidden-value", "team_id": d.Create("teams", card{"name": "other"}).ID(), "private_key_id": 0, "ip": "192.0.2.41"})
+	request("GET", "/servers/"+foreign.UUID()+"/canvas/usage", "", 404)
 	for _, name := range []string{"servers", "dashboard"} {
-		request("PATCH", "/"+name+"/canvas/positions?team=0", `{"positions":{"`+d.Find("servers", 0).UUID()+`":{"x":10,"y":12}}}`, 200)
+		url := "/" + name + "/canvas"
+		saved := request("PATCH", url+"/positions?team=0", `{"positions":{"`+host.UUID()+`":{"x":10,"y":-12},"gone":{"x":0,"y":0},"`+foreign.UUID()+`":{"x":10,"y":12}}}`, 200)
+		if len(saved["positions"].(card)) != 1 || !d.Find("servers", foreign.ID()).Null("canvas_position") {
+			t.Fatal(saved)
+		}
+		for _, x := range []string{"0.5", "100001", `"left"`} {
+			request("PATCH", url+"/positions", `{"positions":{"`+host.UUID()+`":{"x":`+x+`,"y":0}}}`, 422)
+		}
+		graph := request("GET", url, "", 200)
+		z := graph["zones"].([]any)[0].(card)
+		if z["position"].(card)["y"] != float64(-12) || z["ip"] != host.Str("ip") || graph["can_move_zones"] != true || graph["can_move_groups"] != true || graph["containers_endpoint"] != nil {
+			t.Fatal(graph)
+		}
 	}
 	path := "/projects/" + p.UUID() + "/environments/production/canvas"
 	request("PATCH", path+"/positions", `{"positions":{"`+x+`":{"x":1,"y":-5},"gone":{}}}`, 200)
@@ -87,14 +101,14 @@ func TestCanvas(t *testing.T) {
 		n := v.(card)
 		cards[n["id"].(string)] = n
 	}
-	if cards[x]["saved"].(card)["y"] != float64(-5) || cards[x]["context"] != "One / production" || cards["empty-server:"+empty.UUID()]["zone"] != empty.UUID() || len(cards) != 4 {
+	if cards[x]["context_link"] != "/project/"+p.UUID()+"/environment/"+e.UUID() || cards[y]["saved"] != nil || cards[x]["saved"].(card)["y"] != float64(-5) || cards[x]["context"] != "One / production" || cards["empty-server:"+empty.UUID()]["zone"] != empty.UUID() || len(cards) != 4 {
 		t.Fatal(cards)
 	}
 	details := graph["zones"].([]any)[0].(card)["details"].(card)
 	if details["usage_endpoint"] != apiPath+"usage" || details["cpus"] != float64(4) || details["proxy"].(card)["status"] != "running" {
 		t.Fatal(details)
 	}
-	if one := request("GET", strings.TrimSuffix(apiPath, "/"), "", 200); one["title_link"] != "/server/"+host.UUID() || len(one["nodes"].([]any)) != 2 {
+	if one := request("GET", strings.TrimSuffix(apiPath, "/"), "", 200); one["can_move_zones"] != false || one["zones"].([]any)[0].(card)["position"] != nil || one["containers_endpoint"] != apiPath+"containers" || one["title_link"] != "/server/"+host.UUID() || len(one["nodes"].([]any)) != 2 {
 		t.Fatal(one)
 	}
 	input := `{"source":"` + x + `","target":"` + y + `"}`
@@ -136,6 +150,20 @@ func TestCanvas(t *testing.T) {
 	for _, p := range []string{"/projects", "/servers", "/tags", "/dashboard", "/projects/" + p.UUID()} {
 		request("GET", p+"/canvas", "", 200)
 	}
+	a.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Code: 1} }}
+	if len(request("GET", apiPath+"containers", "", 200)["nodes"].([]any)) != 0 {
+		t.Fatal("unmanaged containers on lookup error")
+	}
+	user := d.Create("users", card{"name": "reader", "email": "member@example.test", "password": "x"})
+	d.Create("team_user", card{"user_id": user.ID(), "team_id": 0, "role": "member"})
+	login = httptest.NewRecorder()
+	s.Sessions.Start(login, httptest.NewRequest("GET", "/", nil), session.Session{User: user.ID(), Team: 0})
+	cookie = login.Result().Cookies()[0]
+	view := request("GET", "/servers/canvas", "", 200)
+	if view["can_edit"] != false || view["can_move_groups"] != false || view["can_move_zones"] != false || view["zones"].([]any)[0].(card)["ip"] != nil {
+		t.Fatal(view)
+	}
+	request("PATCH", "/servers/canvas/positions", `{"positions":{"`+host.UUID()+`":{"x":0,"y":0}}}`, 403)
 }
 
 func TestCanvasTwoFactor(t *testing.T) {

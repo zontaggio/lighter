@@ -306,7 +306,7 @@ func TestDomainFavicon(t *testing.T) {
 		t.Fatal("mismatched IP")
 	}
 
-	for _, host := range []string{"localhost", "app.local", "dev.test", "127.0.0.1", "192-168-1-1.sslip.io", "app.10.0.0.2.nip.io", "fd00--1.sslip.io", "[::1]"} {
+	for _, host := range []string{"*.example.com", "localhost", "app.local", "dev.test", "127.0.0.1", "192-168-1-1.sslip.io", "app.10.0.0.2.nip.io", "fd00--1.sslip.io", "[::1]"} {
 		if favicon("https://"+host, nil) != "" {
 			t.Error(host)
 		}
@@ -335,10 +335,19 @@ func TestResourceLogos(t *testing.T) {
 			t.Error(table)
 		}
 	}
-	for _, name := range []string{"n8n-demo", "custom-compose"} {
-		if (resourceLogo(db.New("services", body{"name": name})) != "") != (name == "n8n-demo") {
+	for _, name := range []string{"n8n-demo", "livekit-demo", "custom-compose"} {
+		if (resourceLogo(db.New("services", body{"name": name})) != "") != (name != "custom-compose") {
 			t.Error(name)
 		}
+	}
+	for source, want := range map[string]string{"github_apps": "github-app", "gitlab_apps": "gitlab-app"} {
+		r := db.New("applications", body{"build_pack": "railpack", "source_type": app.Class(source)})
+		if got := resourceLogo(r); got != tile("svgs/resources/"+want+".svg", "") || !strings.Contains(string(got), "logos.webp?"+assets()["logos.webp"]) {
+			t.Error(source, got)
+		}
+	}
+	if got := resourceLogo(db.New("services", body{"name": "renamed", "service_type": "n8n"})); got == "" || got != resourceLogo(db.New("services", body{"name": "n8n-demo"})) {
+		t.Error(got)
 	}
 	for pack, want := range map[string]string{"railpack": "public-repo", "dockerfile": "dockerfile", "dockerimage": "docker-image", "dockercompose": "docker-compose"} {
 		r := db.New("applications", body{"build_pack": pack, "fqdn": " https://app.example.org/a,https://other.example.org"})

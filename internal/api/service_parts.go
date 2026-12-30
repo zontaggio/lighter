@@ -84,7 +84,20 @@ func serviceLogs(c *Ctx) (int, any) {
 	r := c.Service(c.Param("uuid"))
 	c.Authorize("view", r)
 	name := c.Str("sub_service_name") + "-" + r.UUID()
-	id := remote.Try(c.R.Context(), c.Remote, app.ServerOf(c.DB, r), "docker ps -a --filter "+remote.Quote("label=coolify.serviceUuid="+r.UUID())+" --filter "+remote.Quote("name=^/"+regexp.QuoteMeta(name)+"$")+" --format '{{.ID}}'")
+	rows := remote.Try(c.R.Context(), c.Remote, app.ServerOf(c.DB, r), "docker ps -a --filter "+remote.Quote("label=coolify.serviceUuid="+r.UUID())+` --format '{{.ID}} {{.Names}} {{json (.Label "coolify.name")}}'`)
+	id := ""
+	for line := range strings.Lines(rows) {
+		candidate, fields, _ := strings.Cut(line, " ")
+		container, label, ok := strings.Cut(fields, " ")
+		if container == name {
+			id = candidate
+			break
+		}
+		var value string
+		if ok && id == "" && json.Unmarshal([]byte(label), &value) == nil && value == name {
+			id = candidate
+		}
+	}
 	if c.mcpOrigin && !valid.ContainerPattern.MatchString(id) && valid.ContainerPattern.MatchString(name) {
 		for _, table := range []string{"service_applications", "service_databases"} {
 			if c.DB.Exists(table, "service_id=? AND name=?", r.ID(), c.Str("sub_service_name")) && remote.Try(c.R.Context(), c.Remote, app.ServerOf(c.DB, r), "docker inspect --format '{{json .State}}' -- "+remote.Quote(name)) != "" {
@@ -151,7 +164,7 @@ func serviceLogCommand(id, lines, since, until string, timestamps, swarm bool) s
 	if until != "" && lines != "all" {
 		cmd += " | tail -n " + lines
 	}
-	return cmd
+	return "timeout -k 5s 30s " + cmd
 }
 func readServiceLogs(c *Ctx, r *store.Row, id string, timestamps bool) (int, any) {
 	server := app.ServerOf(c.DB, r)

@@ -83,6 +83,10 @@ func Resolve(db *store.DB, team int64, r *store.Row) Policy {
 	} else {
 		p.Mode = "off"
 	}
+	a, _ := db.Owner.(*app.App)
+	if owner, ok := a.TeamOf(db, r); !ok || owner != team {
+		return p
+	}
 	p.Ignores = db.All("image_scan_ignores", "team_id = ? AND (resource_type IS NULL OR (resource_type = ? AND resource_id = ?)) AND (expires_at IS NULL OR expires_at > ?) ORDER BY vulnerability_id IS NULL", team, app.Class(r.T.Name), r.ID(), store.Now())
 	return p
 }

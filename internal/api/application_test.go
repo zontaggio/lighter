@@ -526,7 +526,7 @@ func TestRailpackSwitch(t *testing.T) {
 		fields := card{"build_pack": pack, "git_repository": "https://example.org/project", "git_branch": "main"}
 		if pack == "dockercompose" {
 			fields["docker_compose_raw"] = "services: {}"
-			for _, key := range []string{"SERVICE_FQDN_APP", "SERVICE_URL_APP"} {
+			for _, key := range []string{"SERVICE_FQDN_APP", "SERVICE_URL_APP", "REGULAR_VAR"} {
 				f.call("POST", "/envs", `{"key":"`+key+`","value":"example.org"}`, 201)
 			}
 		} else {
@@ -542,7 +542,7 @@ func TestRailpackSwitch(t *testing.T) {
 				t.Error(pack, k, r.Get(k))
 			}
 		}
-		if r.Str("build_pack") != "railpack" || r.Str("install_command") != "npm ci" || r.Str("build_command") != "npm run build" || r.Str("start_command") != "npm start" || f.DB.Exists("environment_variables", "key IN ('SERVICE_URL_APP','SERVICE_FQDN_APP')") {
+		if r.Str("build_pack") != "railpack" || r.Str("install_command") != "npm ci" || r.Str("build_command") != "npm run build" || r.Str("start_command") != "npm start" || !f.DB.Exists("environment_variables", "key='REGULAR_VAR'") || f.DB.Exists("environment_variables", "key IN ('SERVICE_URL_APP','SERVICE_FQDN_APP')") {
 			t.Fatal(pack)
 		}
 	}

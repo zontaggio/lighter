@@ -77,4 +77,33 @@ func TestIntegrationLifecycle(t *testing.T) {
 	if calls != 4 {
 		t.Fatal("stored credential sent after identity change")
 	}
+
+	for _, body := range []string{
+		`{"name":"bad","provider":"infisical","token":"test-credential","metadata":{"base_url":"https://example.org"}}`,
+		`{"name":"bad","provider":"vault","token":"test-credential","metadata":{"base_url":"ftp://example.org"}}`,
+		`{"name":"bad","provider":"doppler","token":"dp.pt.test-credential"}`,
+		`{"name":"bad","provider":"doppler","token":"dp.st.test-credential","capabilities":["dns"]}`,
+	} {
+		request("POST", "", body, 422)
+	}
+	if calls != 4 {
+		t.Fatal("invalid input sent to provider")
+	}
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.URL.Host != "api.doppler.com" || r.URL.Path != "/v3/me" || r.Method != "GET" {
+			t.Fatal(r.URL)
+		}
+		if r.Header.Get("Authorization") == "Bearer dp.st.rejected" {
+			return 401, "{}"
+		}
+		calls++
+		return 200, "{}"
+	})
+	request("POST", "", `{"name":"rejected","provider":"doppler","token":"dp.st.rejected"}`, 400)
+	for _, kind := range []string{"sa", "st"} {
+		request("POST", "", `{"name":"`+kind+`","provider":"doppler","token":"dp.`+kind+`.test-credential"}`, 201)
+	}
+	if calls != 6 || a.DB.Count("integration_tokens", "provider='doppler' AND capabilities LIKE '%secrets%'") != 2 {
+		t.Fatal("Doppler validation", calls)
+	}
 }

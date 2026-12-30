@@ -20,7 +20,6 @@ tests/Unit/ImageScan/CandidateEvaluatorTest.php = TestBetter
 tests/Unit/ImageScan/ComposeImageVariableTest.php = TestComposeVariable
 tests/Unit/ImageScan/DockerfileBaseImageTest.php = TestBaseImage
 tests/Unit/ImageScan/FindingsExportTest.php = TestExport
-tests/Unit/ImageScan/ImageRefTest.php = TestRef
 tests/Unit/ImageScan/ScannerCommandsTest.php = TestCommandLimits TestServerOptions TestCommandScripts TestCommandsWithSudo TestCommandInput TestReadOutput TestHostFilter TestCertificates
 tests/Unit/ImageScan/SecurityActionsTest.php = TestActions TestUpdateCompose TestUpdateImage
 tests/Unit/ImageScan/SecurityRulesTest.php = TestRelevant TestCurrentAndIgnores

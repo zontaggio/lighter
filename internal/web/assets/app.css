@@ -46,6 +46,9 @@ body > nav .group { font-size: .75rem; color: #9fb8b7; padding: .9rem .6rem .2re
 }
 .brand { display: flex; align-items: center; gap: .55rem; font-weight: 650; font-size: 1.1rem }
 body > nav > .brand { margin-bottom: .75rem }
+.brand > a:first-child { display: flex; align-items: center; gap: .55rem; min-width: 0; flex: 1 }
+.brand > a > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.brand > a + a { flex: none; background: #ffffff1f }
 body > nav > .team > button { width: 100%; text-align: left; background: #ffffff12; border-color: #ffffff26; color: inherit; overflow: hidden; text-overflow: ellipsis }
 .body { min-width: 0 }
 .body > header { display: flex; align-items: center; gap: .75rem; padding: .6rem 1.5rem; border-bottom: 1px solid var(--line) }
@@ -104,7 +107,7 @@ body > nav .menu > div { left: 0; right: 0 }
 .menu > div > button:hover, .menu > div > a:hover, [role=option]:hover, [role=option]:focus { background: light-dark(#0b6b7a1a, #6fc9d626); outline: 0 }
 .menu > div > hr { height: 1px; background: var(--line); padding: 0; margin: .3rem 0 }
 .listbox > ul { list-style: none; width: 100% }
-[role=option] { padding: .3rem .6rem; border-radius: 6px; cursor: pointer }
+[role=option] { text-align: left; padding: .3rem .6rem; border-radius: 6px; cursor: pointer }
 [role=option][aria-selected=true] { font-weight: 600 }
 .listbox .head { font-size: .78rem; color: var(--muted); padding: .4rem .6rem 0 }
 

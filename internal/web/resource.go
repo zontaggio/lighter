@@ -299,7 +299,11 @@ func (s *Server) resourceContainers(x *place, purpose string) (out []container, 
 		}
 		list, err := remote.Run(x.R.Context(), s.Remote, server, containerLists(x, ps, format)...)
 		if err != nil {
-			problems = append(problems, Alert{"bad", server.Str("name") + ": " + err.Error()})
+			message := server.Str("name") + ": " + err.Error()
+			if logs {
+				message = "Could not load containers on " + message
+			}
+			problems = append(problems, Alert{"bad", message})
 			continue
 		}
 		for line := range strings.Lines(list) {

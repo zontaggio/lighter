@@ -119,6 +119,11 @@ func (s *Store) Get(r *http.Request) *Session {
 	return &out
 }
 
+// StillOnTeam checks an open stream without extending the session lifetime.
+func (s *Store) StillOnTeam(x *Session) bool {
+	return s.app.DB.Exists("sessions", "id=? AND user_id=? AND last_activity>=? AND json_extract(payload,'$.Team')=? AND EXISTS (SELECT 1 FROM team_user WHERE user_id=? AND team_id=?)", x.id, x.User, store.Now().Add(-Lifetime).Unix(), x.Team, x.User, x.Team)
+}
+
 // User checks the session row too, since the operator can revoke it from the command line.
 func (s *Store) User(x *Session) *store.Row {
 	return s.app.DB.One("users", "id=? AND EXISTS(SELECT 1 FROM sessions WHERE id=? AND user_id=users.id)", x.User, x.id)

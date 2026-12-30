@@ -333,7 +333,7 @@ func TestLogSecretSources(t *testing.T) {
 }
 
 func TestVaultReferences(t *testing.T) {
-	for _, v := range []string{"", "plain", "{{secret.KEY}}", "{{infisical.KEY}}", "{{team.KEY}}", "{{project.KEY}}", "$OTHER_VAR"} {
+	for _, v := range []string{"", "plain", "{{secret.KEY}}", "{{doppler.KEY}}", "{{infisical.KEY}}", "{{team.KEY}}", "{{project.KEY}}", "$OTHER_VAR"} {
 		if HasSecretRef(v) {
 			t.Error(v)
 		}

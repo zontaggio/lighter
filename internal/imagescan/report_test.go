@@ -48,6 +48,35 @@ func TestCurrentAndIgnores(t *testing.T) {
 	check("ignored")
 	d.Update(rule, Fields{"created_at": time.Now().AddDate(0, 0, -91)})
 	check("fixed")
+	f := Fields{"id": "GHSA-test", "aliases": []any{"CVE-2025-1234"}, "package": "lib", "kev": true}
+	fresh := d.Create("image_scan_ignores", Fields{"team_id": 0, "resource_type": app.Class(r.T.Name), "resource_id": r.ID(), "package": "lib", "reason": "new"})
+	check("ignored")
+	d.Update(fresh, Fields{"expires_at": store.Now().Add(-time.Minute)})
+	check("fixed")
+	if ignore(f, []*store.Row{fresh}) != nil {
+		t.Fatal("expired rule")
+	}
+	f["kev"] = false
+	if ignore(f, []*store.Row{rule}) == nil {
+		t.Fatal("plain finding")
+	}
+	for _, tc := range []struct {
+		id, pkg string
+		match   bool
+	}{{"", "", false}, {"", "Lib", false}, {"", "lib", true}, {"ghsa-test", "", true}, {"other", "lib", false}, {"CVE-2025-1234", "other", false}, {"CVE-2025-1234", "lib", true}} {
+		candidate := d.New("image_scan_ignores", Fields{"vulnerability_id": tc.id, "package": tc.pkg})
+		if (ignore(f, []*store.Row{candidate}) != nil) != tc.match {
+			t.Error(tc)
+		}
+	}
+	d.Update(fresh, Fields{"expires_at": nil, "resource_id": r.ID() + 1})
+	check("fixed")
+	other := d.Create("teams", Fields{"name": "other"})
+	d.Update(fresh, Fields{"resource_id": nil, "resource_type": nil, "team_id": other.ID()})
+	check("fixed")
+	if len(Resolve(d, 0, d.New("applications", Fields{})).Ignores) != 0 {
+		t.Fatal("orphan inherited root ignores")
+	}
 }
 
 func TestPackages(t *testing.T) {
@@ -102,13 +131,42 @@ func TestPolicyInheritance(t *testing.T) {
 	db := a.DB
 	p := db.Create("projects", Fields{"team_id": 0, "name": "test"})
 	r := db.Create("applications", Fields{"environment_id": db.One("environments", "project_id = ?", p.ID()).ID(), "name": "example", "git_repository": "a/b", "git_branch": "main", "build_pack": "static", "ports_exposes": "80", "destination_type": app.Class("standalone_dockers"), "destination_id": 0})
+	host := db.Find("servers", 0)
+	if initial := Resolve(db, 0, r); initial.Mode != "off" || initial.OnError != "deploy" || initial.CountMedium || Enabled(db, r, host) {
+		t.Fatal(initial)
+	}
+	db.Update(app.SettingsOf(db, host), Fields{"is_image_scan_enabled": true})
+	setting := db.One("application_settings", "application_id=?", r.ID())
+	db.Update(setting, Fields{"is_image_scan_enabled": true})
+	if !Enabled(db, r, host) {
+		t.Fatal("scan disabled")
+	}
+	db.Update(setting, Fields{"is_image_scan_enabled": false})
+	if Enabled(db, r, host) {
+		t.Fatal("app opted out")
+	}
 	db.Create("image_scan_policies", Fields{"gate_mode": "on", "count_medium": true})
+	db.Create("image_scan_policies", Fields{"gate_mode": "strict", "count_medium": false})
+	if got := Resolve(db, 0, r); got.Mode != "on" || !got.CountMedium {
+		t.Fatal(got)
+	}
 	db.Create("image_scan_policies", Fields{"scope_type": app.Class("teams"), "scope_id": 0, "on_scan_error": "block"})
 	db.Create("image_scan_policies", Fields{"scope_type": app.Class("servers"), "scope_id": 0, "gate_mode": "strict"})
 	db.Create("image_scan_policies", Fields{"scope_type": app.Class("applications"), "scope_id": r.ID(), "count_medium": false})
 	policy := Resolve(db, 0, r)
-	if policy.Mode != "strict" || policy.CountMedium || policy.OnError != "block" || policy.Sources["count_medium"] != "app" {
+	if policy.Mode != "strict" || policy.CountMedium || policy.OnError != "block" || policy.Sources["count_medium"] != "app" || policy.Sources["gate_mode"] != "server" || policy.Sources["on_scan_error"] != "team" {
 		t.Fatal(policy)
+	}
+	db.Update(db.One("image_scan_policies", "scope_type=?", app.Class("applications")), Fields{"gate_mode": "off"})
+	if got := Resolve(db, 0, r); got.Mode != "off" || got.Sources["gate_mode"] != "app" {
+		t.Fatal(got)
+	}
+	svc := db.Create("services", Fields{"environment_id": r.Int("environment_id"), "server_id": 0, "name": "stack", "docker_compose_raw": "services: {}"})
+	part := db.Create("service_applications", Fields{"service_id": svc.ID(), "name": "web", "image": "nginx"})
+	for _, row := range []*store.Row{svc, part, db.New("standalone_postgresqls", Fields{"environment_id": r.Int("environment_id"), "destination_type": app.Class("standalone_dockers"), "destination_id": 0})} {
+		if got := Resolve(db, 0, row); got.Mode != "off" || got.OnError != "block" || !got.CountMedium || !Enabled(db, row, host) {
+			t.Fatal(row.T.Name, got)
+		}
 	}
 }
 

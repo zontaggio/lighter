@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -367,7 +366,6 @@ func RollbackImages(c *Ctx, r *store.Row) (any, []map[string]any) {
 	return current, images
 }
 
-var appLogTime = regexp.MustCompile(`^(\d{4}-\d\d-\d\d(T\d\d:\d\d(:\d\d(\.\d{1,9})?)?(Z|[+-]\d\d:\d\d)?)?|\d{1,10}(\.\d{1,9})?|(\d{1,6}(\.\d{1,6})?(ns|us|ms|s|m|h)){1,6})$`)
 var appANSI = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
 func applicationLogs(c *Ctx) (int, any) {
@@ -407,38 +405,7 @@ func applicationLogs(c *Ctx) (int, any) {
 			}
 		}
 	}
-	lines := "100"
-	if n, err := strconv.Atoi(c.Str("lines")); err == nil && n >= 0 {
-		lines = strconv.Itoa(min(10000, n))
-	} else if c.Str("lines") == "all" || c.Str("lines") == "-1" {
-		lines = "all"
-	}
-	cmd := "docker logs"
-	if app.SettingsOf(c.DB, server).Bool("is_swarm_manager") {
-		cmd = "docker service logs"
-	}
-	if !c.Filled("until") {
-		cmd += " -n " + lines
-	}
-	if c.Bool("show_timestamps", false) {
-		cmd += " --timestamps"
-	}
-	errs := valid.Errors{}
-	for _, k := range []string{"since", "until"} {
-		if c.Filled(k) {
-			if !appLogTime.MatchString(c.Str(k)) {
-				errs.Add(k, k+" must be a timestamp such as 2026-12-17T19:15:00Z, a Unix timestamp, or a duration before now such as 2h or 1h30m.")
-			}
-			cmd += " --" + k + " " + remote.Quote(c.Str(k))
-		}
-	}
-	if len(errs) > 0 {
-		panic(app.InvalidAll(errs))
-	}
-	cmd += " " + remote.Quote(container.ID) + " 2>&1"
-	if c.Filled("until") && lines != "all" {
-		cmd += " | tail -n " + lines
-	}
+	cmd := serviceLogCommand(container.ID, c.Str("lines"), c.Str("since"), c.Str("until"), c.Bool("show_timestamps", false), app.SettingsOf(c.DB, server).Bool("is_swarm_manager"))
 	logs, err := remote.Run(c.R.Context(), c.Remote, server, cmd)
 	if err != nil && !c.mcpOrigin {
 		panic(err)

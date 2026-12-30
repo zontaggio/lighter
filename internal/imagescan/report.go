@@ -179,10 +179,13 @@ func Parse(raw string, limit int) Report {
 func ignore(f Fields, rules []*store.Row) any {
 	osMatch := strings.HasPrefix(strings.ToLower(store.String(f["namespace"])), "nvd:cpe") && slices.Contains([]string{"apk", "deb", "rpm"}, store.String(f["type"]))
 	for _, r := range rules {
+		if !r.Null("expires_at") && !r.Time("expires_at").After(store.Now()) {
+			continue
+		}
 		if !r.Blank("package") && r.Str("package") != f["package"] {
 			continue
 		}
-		id := r.Str("vulnerability_id")
+		id := strings.TrimSpace(r.Str("vulnerability_id"))
 		if id == "" && r.Blank("package") {
 			continue
 		}

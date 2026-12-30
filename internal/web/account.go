@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -366,6 +367,9 @@ func (s *Server) registerPage(c *api.Ctx) *Page {
 }
 
 func (s *Server) rootWindow() string {
+	if os.Getenv("ROOT_USER_EMAIL") != "" && os.Getenv("ROOT_USER_PASSWORD") != "" {
+		return "Root user not created. Check ROOT_USER_EMAIL and ROOT_USER_PASSWORD in the installer settings and restart Jangada."
+	}
 	if time.Now().After(s.RootWindowEnds) {
 		return "The setup window for the root account is closed. Restart the program on the server to open it again."
 	}

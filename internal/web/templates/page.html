@@ -13,7 +13,7 @@
 {{define "page"}}{{template "head" .}}
 <body{{if .Page.Refresh}} data-refresh="{{.Page.Refresh}}"{{end}}{{if .Page.Live}} data-live{{end}}>
 <a class="skip" href="#main">Skip to content</a>
-<nav aria-label="Main"><a class="brand" href="/">{{template "logo"}}<span>{{.Instance}}</span></a>
+<nav aria-label="Main"><div class="brand"><a href="/">{{template "logo"}}<span>{{.Instance}}</span></a>{{if .UpdateAvailable}}<a href="/settings/updates" aria-label="Update available" title="Update available">↑</a>{{end}}</div>
 <div class="menu team"><button type="button" title="Switch team" aria-haspopup="true" aria-expanded="false">{{template "Picture" .TeamAvatar}}{{.TeamName}}</button><div hidden>{{range .Teams}}<button type="button" data-method="POST" data-action="/api/ui/team/switch" data-body="{{json .Body}}" data-then="/">{{template "Picture" .Image}}{{.Label}}</button>{{end}}<hr><button type="button" data-opens="new-team">New team</button>{{if .CanDeleteTeam}}<a href="/team/danger">Delete team</a>{{end}}</div></div>
 {{if .Page.Side}}<details open class="context"><summary><span>Back to the main menu</span><span>Back to the {{.Page.Heading}} menu</span></summary>
 <b>{{.Page.Heading}}</b>{{range .Page.Side}}<a href="{{.URL}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}</details>

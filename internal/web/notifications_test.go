@@ -101,6 +101,10 @@ func TestUpdatePage(t *testing.T) {
 	if b.must("POST", path+"/check", body{})["toast"] != "New version available!" || !x.app.Settings().Bool("new_version_available") {
 		t.Fatal("missing update")
 	}
+	b.sees("/", `href="/settings/updates" aria-label="Update available"`)
+	if _, page := other.open("/"); strings.Contains(page, `aria-label="Update available"`) {
+		t.Fatal("update badge visible to non-admin")
+	}
 	x.app.UpdateURL = "https://example.com/upgrade"
 	other.refused(403, "", "POST", path+"/upgrade", nil)
 	if x.app.DB.Exists("audit_events", "event='ui.instance.upgrade_started'") {

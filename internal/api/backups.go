@@ -440,7 +440,16 @@ func (c *Ctx) SyncBackup(b *store.Row, v map[string]any, targets []*store.Row, r
 		v["s3_storage_id"] = nil
 		if len(targets) > 0 {
 			v["s3_storage_id"] = targets[0].ID()
-			c.AuthorizeCreate("credentials", nil)
+			var current []*store.Row
+			if b.T.Name == "scheduled_database_backups" && b.ID() != 0 && !(b.Bool("save_s3") && b.Dirty("save_s3")) {
+				current = database.Destinations(c.DB, b)
+			}
+			for _, target := range targets {
+				if !slices.ContainsFunc(current, func(old *store.Row) bool { return old.ID() == target.ID() }) {
+					c.AuthorizeCreate("credentials", nil)
+					break
+				}
+			}
 		}
 	}
 	c.DB.Tx(func(d *store.DB) error {
@@ -553,8 +562,11 @@ func saveBackup(c *Ctx) (int, any) {
 	if save && len(targets) == 0 {
 		panic(app.Invalid("s3_storage_uuid", "The s3_storage_uuid or s3_storage_uuids field is required when save_s3 is true."))
 	}
-	if !save && c.Bool("disable_local_backup", b.Bool("disable_local_backup")) {
+	if !save && c.Bool("disable_local_backup", false) {
 		panic(app.Invalid("disable_local_backup", "Local backups can only be disabled when save_s3 is true."))
+	}
+	if !save {
+		v["disable_local_backup"] = false
 	}
 	if input := store.String(v["databases_to_backup"]); input != "" {
 		for _, entry := range strings.Split(input, "|") {

@@ -49,6 +49,10 @@ func commonFixture(t *testing.T, table string) *resourceFixture {
 	case "services":
 		data["server_id"] = 0
 		data["docker_compose_raw"] = "services: {}"
+	case "standalone_keydbs":
+		data["keydb_password"] = "sample"
+	case "standalone_dragonflies":
+		data["dragonfly_password"] = "sample"
 	case "standalone_redis":
 		data["image"] = "redis:7"
 	default:
@@ -541,7 +545,7 @@ func TestStoppedLogs(t *testing.T) {
 		f := commonFixture(t, table)
 		path := "/logs?"
 		if table == "services" {
-			path += "sub_service_name=web&"
+			path += "sub_service_name=web_api&"
 		}
 		f.call("GET", path, "", missing)
 		used := ""
@@ -551,6 +555,9 @@ func TestStoppedLogs(t *testing.T) {
 				if table == "applications" {
 					return remote.Result{Stdout: `{"ID":"old","State":"exited"}
 {"ID":"active","State":"running"}`}
+				}
+				if table == "services" {
+					return remote.Result{Stdout: `old web_api-` + f.row.UUID() + ` "web-api-` + f.row.UUID() + `"`}
 				}
 				return remote.Result{Stdout: "old"}
 			case strings.Contains(cmd, "docker logs"):
@@ -615,6 +622,11 @@ func TestServiceLogsAndStop(t *testing.T) {
 	f.DB.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
 	f.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
 		switch {
+		case strings.Contains(cmd, "docker ps"):
+			if strings.Contains(cmd, "web-") || !strings.Contains(cmd, `.Label "coolify.name"`) {
+				t.Fatal(cmd)
+			}
+			return remote.Result{Stdout: "ignored other \"unrelated\"\n" + `abc123 renamed "web-` + f.row.UUID() + `"`}
 		case strings.Contains(cmd, "docker inspect"):
 			return remote.Result{Stdout: `{"Running":true}`}
 		case strings.Contains(cmd, "docker logs"):
@@ -788,9 +800,20 @@ func TestCloneNames(t *testing.T) {
 }
 
 func TestResourceSecrets(t *testing.T) {
-	db := commonFixture(t, "standalone_postgresqls")
-	if _, ok := db.call("GET", "", "", 200).(map[string]any)["legacy_password_quoting"]; ok {
-		t.Fatal("internal quoting flag returned")
+	for _, table := range []string{"standalone_redis", "standalone_keydbs", "standalone_dragonflies"} {
+		db := commonFixture(t, table)
+		db.DB.Update(db.row, card{"legacy_password_quoting": true})
+		single := db.call("GET", "", "", 200)
+		db.path = "/api/v1/databases"
+		list := db.call("GET", "", "", 200).([]any)
+		if len(list) != 1 {
+			t.Fatal(table, len(list))
+		}
+		for _, result := range []any{single, list[0]} {
+			if _, ok := result.(card)["legacy_password_quoting"]; ok {
+				t.Fatal(table, "internal quoting flag returned")
+			}
+		}
 	}
 	f := commonFixture(t, "applications")
 	for key, want := range map[string]string{"LOCKED": "{{team.LOCKED}}", "PLAIN": "sample"} {
@@ -978,6 +1001,13 @@ func TestResourceValues(t *testing.T) {
 			status = 200
 		}
 		db.call("PATCH", "", `{"limits_cpus":"`+cpu+`"}`, status)
+		want := "0"
+		if status == 200 {
+			want = cpu
+		}
+		if db.DB.Find(db.row.T.Name, db.row.ID()).Str("limits_cpus") != want {
+			t.Fatal(cpu)
+		}
 	}
 	v := db.DB.One(resource.Volumes, "resource_id=?", db.row.ID())
 	db.call("PATCH", "/storages", `{"uuid":"`+v.UUID()+`","type":"persistent","mount_path":"/data/../etc"}`, 422)
@@ -1517,7 +1547,9 @@ func TestTeamTags(t *testing.T) {
 	if len(f.call("GET", "", "", 200).([]any)) != 0 {
 		t.Fatal("foreign tag")
 	}
-	id := f.call("POST", "", `{"name":"blue"}`, 201).(map[string]any)["uuid"].(string)
+	f.call("POST", "", `{"name":"blue","other":true}`, 422)
+	f.call("POST", "", `{"name":"<b>x</b>"}`, 422)
+	id := f.call("POST", "", `{"name":"<b>Blue</b>"}`, 201).(map[string]any)["uuid"].(string)
 	f.call("POST", "", `{"name":"blue"}`, 409)
 	f.call("PATCH", "/"+other.UUID(), `{"name":"new"}`, 404)
 	f.call("DELETE", "/"+other.UUID(), "", 404)
@@ -1536,7 +1568,15 @@ func TestTeamTags(t *testing.T) {
 	if len(f.call("GET", "", "", 200).([]any)) != 1 {
 		t.Fatal("tag deleted with attachment")
 	}
+	f.call("POST", "", `{"name":"red"}`, 201)
+	f.call("PATCH", "/"+id, `{"name":"RED"}`, 409)
+	f.path = resource + "/tags"
+	f.call("POST", "", `{"tag_name":"green"}`, 201)
+	f.path = "/api/v1/tags"
 	f.call("DELETE", "/"+id, "", 200)
+	if f.DB.Count("taggables", "1") != 0 {
+		t.Fatal("dangling tag")
+	}
 }
 
 func TestLifecycleClones(t *testing.T) {

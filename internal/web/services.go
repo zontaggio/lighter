@@ -329,7 +329,7 @@ func favicon(raw string, state body) string {
 			return ""
 		}
 	} else {
-		if !strings.Contains(host, ".") {
+		if !strings.Contains(host, ".") || strings.Contains(host, "*") {
 			return ""
 		}
 		for _, suffix := range []string{".localhost", ".local", ".lan", ".internal", ".home.arpa", ".test"} {

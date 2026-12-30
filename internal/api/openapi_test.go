@@ -39,7 +39,7 @@ func TestOpenAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New(apptest.New(t))
-	count := 0
+	count, creates := 0, 0
 	for path, operations := range api.Paths {
 		for method, o := range operations {
 			count++
@@ -50,10 +50,16 @@ func TestOpenAPI(t *testing.T) {
 				t.Error("no route", method, path)
 			}
 			body := o.RequestBody.Content["application/json"].Schema
+			if method == "post" && body.Properties["environment_name"] != nil {
+				creates++
+			}
 			if body.Properties["environment_name"] != nil && (slices.Contains(body.Required, "environment_name") || slices.Contains(body.Required, "environment_uuid")) {
 				t.Error("needs both the name and the UUID of an environment", path)
 			}
 		}
+	}
+	if creates == 0 {
+		t.Fatal("missing environment creation schemas")
 	}
 	if count != 335 {
 		t.Error("operations", count)

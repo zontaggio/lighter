@@ -185,3 +185,20 @@ assert.equal(host.value, '/data/app/config/app')
 mount.value = '../escape'
 mount.oninput()
 assert.equal(host.value, '')
+
+assert.equal(ctx.savedPalette({themeColor: 'invalid'}).length, 0)
+const css = require('node:fs').readFileSync('assets/app.css', 'utf8')
+assert.match(css, /\[role=option\] {[^}]*text-align: left/)
+assert.match(css, /\.brand > a:first-child {[^}]*min-width: 0/)
+assert.match(css, /\.brand > a > span {[^}]*text-overflow: ellipsis/)
+assert.match(css, /\.brand > a \+ a {[^}]*flex: none/)
+const sendStart = source.indexOf('async function send(')
+const proxy = {
+  document: { documentElement: { dataset: { team: '0' } } }, FormData: class {},
+  fetch: async () => ({ ok: false, status: 502, json: async () => { throw new Error('proxy error') } })
+}
+require('node:vm').runInNewContext(source.slice(sendStart, source.indexOf('\n}', sendStart) + 2), proxy)
+proxy.send('POST', '/api/ui/test').then(reply => {
+  assert.equal(reply.ok, false)
+  assert.equal(ctx.explain(reply.data), 'Jangada did not receive a response. Please try again.')
+}).catch(e => { console.error(e); process.exitCode = 1 })

@@ -89,7 +89,8 @@ async function send(method, url, body) {
   } catch {
     return { ok: false, data: { message: 'The server does not answer. Try again.' } }
   }
-  const data = await res.json().catch(() => ({}))
+  const data = await res.json().catch(() => [502, 503, 504].includes(res.status)
+    ? { message: 'Jangada did not receive a response. Please try again.' } : {})
   if (res.status === 401 && !document.body.classList.contains('plain-page')) location.href = '/login'
   return { ok: res.ok, status: res.status, data }
 }
@@ -1430,9 +1431,9 @@ async function progress(url) {
 async function graph(root) {
   const view = $('.graph', root), world = $('.graph-world', root)
   const tools = $('.graph-tools', root), links = $('.graph-links', root)
-  const call = async (method, path = '', body) => {
-    const reply = await send(method, root.dataset.canvas + path + '?team=' + root.dataset.team, body)
-    if (!reply.ok) explain(reply.data)
+  const call = async (method, path = '', body, base = root.dataset.canvas) => {
+    const reply = await send(method, base + path + '?team=' + root.dataset.team, body)
+    if (!reply.ok) toast(explain(reply.data), true)
     return reply.ok ? reply.data : null
   }
   const data = await call('GET')
@@ -1475,23 +1476,44 @@ async function graph(root) {
       line.setAttribute('d', 'M' + sx + ',' + sy + ' C' + (sx + 120) + ',' + sy + ' ' + (tx - 120) + ',' + ty + ' ' + tx + ',' + ty)
     }
   }
+  function together(v, item) {
+    return item === v || item.parent === v || (v.bundle && item.bundle === v.bundle && item.parent === v.parent)
+  }
   function move(v, dx, dy) {
     if (!v) { x += dx; y += dy; paint(); return }
     for (const item of items.values()) {
-      if (v === item || item.parent === v) { item.x += dx / scale; item.y += dy / scale }
+      if (together(v, item)) { item.x += dx / scale; item.y += dy / scale }
     }
     draw()
   }
   async function save(v) {
     if (!v?.movable) return
-    const positions = { [v.id]: { x: Math.round(v.x), y: Math.round(v.y) } }
-    if (!await call('PATCH', '/positions', { positions })) { v.x = v.savedX; v.y = v.savedY; draw() }
-    else { v.savedX = v.x; v.savedY = v.y }
+    const positions = {}
+    const base = v.bundle ? '/canvas/api/projects/' + v.project.uuid + '/environments/' + v.bundle + '/canvas' : root.dataset.canvas
+    for (const item of items.values()) {
+      if (item !== v && !(v.bundle && together(v, item))) continue
+      const x = item.x - (v.bundle ? v.parent.x + 20 : 0)
+      const y = item.y - (v.bundle ? v.parent.y + 70 : 0)
+      positions[item.id] = { x: Math.round(x), y: Math.round(y) }
+    }
+    const dx = v.x - v.savedX, dy = v.y - v.savedY
+    for (const item of items.values()) {
+      if (together(v, item)) { item.savedX = item.x; item.savedY = item.y }
+    }
+    if (!await call('PATCH', '/positions', { positions }, base)) {
+      for (const item of items.values()) {
+        if (!together(v, item)) continue
+        item.x -= dx; item.y -= dy
+        item.savedX -= dx; item.savedY -= dy
+      }
+      draw()
+    }
   }
   function add(row, group, parent, pos) {
     const box = el('div', { className: 'graph-node', tabIndex: 0 })
-    const movable = data.can_edit && (group ? data.can_move_zones : !!data.environment)
-    const v = { ...row, box, parent, group, movable, ...pos, savedX: pos.x, savedY: pos.y }
+    const bundle = parent && row.type !== 'empty' && data.can_move_groups && row.environment?.uuid
+    const movable = data.can_edit && (group ? data.can_move_zones : !!data.environment || !!bundle)
+    const v = { ...row, box, parent, group, movable, bundle, ...pos, savedX: pos.x, savedY: pos.y }
     items.set(row.id, v)
     box.classList.toggle('group', group)
     box.classList.toggle('movable', !!movable)
@@ -1527,10 +1549,14 @@ async function graph(root) {
     return v
   }
   if (!data.environment) data.zones.forEach((row, i) => add(row, true, null, row.position || { x: i * 300, y: 0 }))
+  for (const row of data.nodes) {
+    const parent = items.get(row.zone)
+    if (parent && row.saved) parent.next = Math.max(parent.next || 0, row.saved.y + 100)
+  }
   data.nodes.forEach((row, i) => {
     const parent = items.get(row.zone)
-    const pos = parent ? { x: parent.x + 20, y: parent.y + 70 + 100 * (parent.count || 0) } : { x: i % 3 * 300, y: Math.floor(i / 3) * 140 }
-    if (parent) parent.count = (parent.count || 0) + 1
+    const pos = parent ? { x: parent.x + 20 + (row.saved?.x || 0), y: parent.y + 70 + (row.saved?.y ?? parent.next ?? 0) } : { x: i % 3 * 300, y: Math.floor(i / 3) * 140 }
+    if (parent && !row.saved) parent.next = (parent.next || 0) + 100
     add(row, false, parent, data.positions[row.id] || pos)
   })
   tools.replaceChildren(button('−', () => zoom(.8)), button('+', () => zoom(1.25)), button('Fit', fit))

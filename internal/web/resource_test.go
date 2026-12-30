@@ -176,6 +176,9 @@ func TestLogTargets(t *testing.T) {
 	x.app.Remote = &apptest.Remote{Reply: func(text string) remote.Result {
 		switch {
 		case strings.Contains(text, "docker ps"):
+			if list == "error" {
+				return remote.Result{Code: 1, Stderr: "lookup failed"}
+			}
 			return remote.Result{Stdout: list}
 		case strings.Contains(text, "json .Config.Labels"):
 			return remote.Result{Stdout: `{"coolify.applicationId":"9","com.docker.compose.project":"` + r.UUID() + `"}`}
@@ -186,6 +189,10 @@ func TestLogTargets(t *testing.T) {
 	}}
 	page := pages["application"] + "/logs"
 	b.sees(page, "No container is running")
+	list = "error"
+	if _, html := b.open(page); !strings.Contains(html, "Could not load containers") || !strings.Contains(html, "lookup failed") || strings.Contains(html, "No container is running") {
+		t.Fatal("container lookup failure hidden")
+	}
 	list = "plain-container-1 |||running\nsecond 0||worker|running"
 	b.sees(page, "Plain Container", "worker")
 	list = "preview-12 12|api||running\npreview-7 7|api||running"

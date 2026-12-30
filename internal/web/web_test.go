@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bufio"
 	"crypto/sha1"
 	"encoding/json"
 	"fmt"
@@ -290,6 +291,7 @@ func TestFirstUser(t *testing.T) {
 	b := x.browser()
 	b.redirects("/", "/register")
 	b.redirects("/login", "/register")
+	t.Setenv("ROOT_USER_EMAIL", "")
 	x.web.RootWindowEnds = time.Now().Add(-time.Second)
 	in := body{"name": "Ana", "email": "ana@example.com", "password": "Aa1!aaaa", "password_confirmation": "Aa1!aaaa"}
 	b.sees("/register", "Restart the program")
@@ -297,6 +299,13 @@ func TestFirstUser(t *testing.T) {
 	x.web.RootWindowEnds = time.Time{}
 	b.refused(422, "setup window", "POST", "/ui/register", in)
 	x.web.RootWindowEnds = time.Now().Add(time.Minute)
+	t.Setenv("ROOT_USER_EMAIL", "installer@example.com")
+	t.Setenv("ROOT_USER_PASSWORD", "weak")
+	if _, page := b.open("/register"); !strings.Contains(page, "Root user not created") || strings.Contains(page, "Create account") {
+		t.Fatal("predefined account offered registration")
+	}
+	b.refused(422, "Root user not created", "POST", "/ui/register", in)
+	t.Setenv("ROOT_USER_PASSWORD", "")
 	b.sees("/register", "Create the root account", "Create account")
 	if out := b.must("POST", "/ui/register", in); out["redirect"] != "/settings" {
 		t.Errorf("the first user goes to %v", out["redirect"])
@@ -845,6 +854,9 @@ func TestTeamMenu(t *testing.T) {
 	b.sees("/team", "Studio", "Delete team")
 	d := x.app.DB
 	studio := d.One("teams", "name='Studio'")
+	if studio == nil || !studio.Bool("is_mcp_server_enabled") || account.Role(d, studio.ID(), 0) != "owner" {
+		t.Fatal("new team must enable MCP and give its creator ownership")
+	}
 	member := x.user("switch@example.org")
 	m := x.login(member.Str("email"), rootPassword)
 	m.refused(404, "", "POST", "/ui/team/switch", body{"team": studio.ID()})
@@ -893,9 +905,6 @@ func TestTeamMenu(t *testing.T) {
 	m.sees("/team/audit", "Audit log")
 	m.redirects("/settings/oauth", "/")
 	m.refused(403, "", "DELETE", "/ui/team", nil)
-	if !x.app.DB.One("teams", "name='Studio'").Bool("is_mcp_server_enabled") {
-		t.Error("MCP default")
-	}
 	for _, path := range []string{"/v1/projects", "/v1/security/keys", "/v1/cloud-tokens", "/v1/security/integration-tokens", "/v1/s3-storages", "/v1/cloud-init-scripts", "/ui/sources/github", "/ui/sources/gitlab", "/ui/sources/gitea"} {
 		req, _ := http.NewRequest("POST", x.url+"/api"+path, strings.NewReader(`{"name":"wrong-team"}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -1497,6 +1506,32 @@ func TestLiveAccess(t *testing.T) {
 	}
 	if status, _ := x.browser().open("/events?team=0"); status != 401 {
 		t.Error(status)
+	}
+	b := x.root()
+	b.http.Timeout = 3 * time.Second
+	res, err := b.http.Get(x.url + "/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	lines := bufio.NewScanner(res.Body)
+	x.app.Events.Send(app.Message{Team: 0, Type: "before"})
+	for lines.Scan() && !strings.HasPrefix(lines.Text(), "data:") {
+	}
+	if !strings.Contains(lines.Text(), "before") {
+		t.Fatal(lines.Text(), lines.Err())
+	}
+	team := db.Create("teams", body{"name": "another"})
+	db.Create("team_user", body{"user_id": 0, "team_id": team.ID(), "role": "owner"})
+	b.must("POST", "/ui/team/switch", body{"team": team.ID()})
+	x.app.Events.Send(app.Message{Team: 0, Type: "after"})
+	for lines.Scan() {
+		if strings.Contains(lines.Text(), "after") {
+			t.Fatal("old team event delivered")
+		}
+	}
+	if err := lines.Err(); err != nil {
+		t.Fatal(err)
 	}
 }
 

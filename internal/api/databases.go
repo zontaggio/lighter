@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -422,8 +421,6 @@ func deleteDatabase(c *Ctx) (int, any) {
 	return 200, msg("Database deletion request queued.")
 }
 
-var logBoundPattern = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})?)?|\d{1,10}(\.\d{1,9})?|(\d{1,6}(\.\d{1,6})?(ns|us|ms|s|m|h)){1,6})$`)
-
 func databaseLogs(c *Ctx) (int, any) {
 	r := c.Database(c.Param("uuid"))
 	c.Authorize("viewSensitive", r)
@@ -435,39 +432,7 @@ func databaseLogs(c *Ctx) (int, any) {
 	if !valid.ContainerPattern.MatchString(id) {
 		c.Fail(400, "Database is not running.")
 	}
-	lines := c.Str("lines")
-	n, err := strconv.Atoi(lines)
-	switch {
-	case lines == "all" || lines == "-1":
-		lines = "all"
-	case err != nil || n < 0:
-		lines = "100"
-	default:
-		lines = strconv.Itoa(min(n, 10000))
-	}
-	cmd := "docker logs"
-	if !c.Filled("until") {
-		cmd += " -n " + lines
-	}
-	if c.Bool("show_timestamps", false) {
-		cmd += " --timestamps"
-	}
-	errs := valid.Errors{}
-	for _, key := range []string{"since", "until"} {
-		if c.Filled(key) {
-			if !logBoundPattern.MatchString(c.Str(key)) {
-				errs.Add(key, key+" must be a timestamp such as 2026-12-17T19:15:00Z, a Unix timestamp, or a duration before now such as 2h or 1h30m.")
-			}
-			cmd += " --" + key + " " + remote.Quote(c.Str(key))
-		}
-	}
-	if len(errs) > 0 {
-		panic(app.InvalidAll(errs))
-	}
-	cmd += " " + remote.Quote(id) + " 2>&1"
-	if c.Filled("until") && lines != "all" {
-		cmd += " | tail -n " + lines
-	}
+	cmd := serviceLogCommand(id, c.Str("lines"), c.Str("since"), c.Str("until"), c.Bool("show_timestamps", false), app.SettingsOf(c.DB, server).Bool("is_swarm_manager"))
 	logs, err := remote.Run(c.R.Context(), c.Remote, server, cmd)
 	if err != nil {
 		c.Fail(500, "Failed to get database logs.")

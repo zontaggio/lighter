@@ -56,7 +56,10 @@ func New(a *app.App, s *api.Server) *Server {
 	return newServer(a, s, http.NewServeMux())
 }
 func newServer(a *app.App, s *api.Server, mux pageMux) *Server {
-	w := &Server{App: a, api: s, mux: mux, terminals: terminal.New(a), RootWindowEnds: time.Now().Add(account.SetupWindow)}
+	w := &Server{App: a, api: s, mux: mux, terminals: terminal.New(a)}
+	if a.DB.Count("users", "1") == 0 {
+		w.RootWindowEnds = time.Now().Add(account.SetupWindow)
+	}
 	w.mux.HandleFunc("GET /assets/{name}", serveAsset)
 	for _, icon := range strings.Fields("site.webmanifest favicon.ico apple-touch-icon.png icon-192.png icon-512.png icon-maskable-512.png") {
 		w.mux.HandleFunc("GET /"+icon, func(w http.ResponseWriter, r *http.Request) {
@@ -232,6 +235,7 @@ func errorBody(message string) []any {
 func signedIn(c *api.Ctx) bool { return c.Session != nil && c.Session.User >= 0 }
 
 type frame struct {
+	UpdateAvailable                     bool
 	TeamID                              int64
 	Page                                *Page
 	Instance, Theme, TeamName, UserName string
@@ -258,6 +262,7 @@ func (s *Server) write(c *api.Ctx, status int, p *Page) {
 	if p.Plain || !signedIn(c) || c.Team < 0 {
 		name = "plain"
 	} else {
+		f.UpdateAvailable = c.Actor.InstanceAdmin() && s.Settings().Bool("new_version_available")
 		s.navigation(c, &f)
 		if len(p.Crumbs) > 0 && p.Crumbs[0].URL == "/projects" {
 			for _, project := range s.visible(c, "projects", "team_id=? ORDER BY name COLLATE NOCASE,id", c.Team) {
@@ -407,7 +412,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		for {
 			select {
 			case m, ok := <-messages:
-				if !ok {
+				if !ok || !s.api.Sessions.StillOnTeam(c.Session) {
 					return
 				}
 				send("", m)

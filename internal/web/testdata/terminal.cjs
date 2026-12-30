@@ -46,5 +46,12 @@ async function run() {
   assert.equal(source.closed, true)
   assert.equal(state.textContent, 'The connection was lost.')
   assert.deepEqual(calls.at(-1), ['DELETE', '/api/ui/terminal/new'])
+  const closed = source
+  field.change()
+  resolveStart({ ok: false, data: { message: 'Unauthorized' } })
+  await tick()
+  assert.equal(state.textContent, 'Unauthorized')
+  assert.equal(source, closed)
+  assert.equal(source.closed, true)
 }
 run().catch(e => { console.error(e); process.exitCode = 1 })

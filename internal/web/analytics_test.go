@@ -14,11 +14,13 @@ func TestTrafficAnalytics(t *testing.T) {
 	b := x.root()
 	b.sees("/analytics", "No traffic data", "Set up on localhost", "Dismiss")
 	b.sees(pages["application"]+"/analytics", "Traffic analytics is not enabled", "Enable Sentinel traffic analytics")
-	x.app.DB.Exec("UPDATE server_settings SET is_build_server=1")
-	if _, page := b.open("/analytics"); strings.Contains(page, "can start collecting traffic analytics") {
-		t.Fatal("build server")
+	for _, field := range []string{"is_build_server", "is_swarm_manager", "is_swarm_worker"} {
+		x.app.DB.Exec("UPDATE server_settings SET " + field + "=1")
+		if _, page := b.open("/analytics"); strings.Contains(page, "Set up on localhost") {
+			t.Fatal(field)
+		}
+		x.app.DB.Exec("UPDATE server_settings SET " + field + "=0")
 	}
-	x.app.DB.Exec("UPDATE server_settings SET is_build_server=0")
 	x.app.DB.Exec("UPDATE server_settings SET is_reachable=1,is_traffic_analytics_enabled=1,traffic_ip_mode='off'")
 	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
 		return remote.Result{Stdout: `{"overview":{"requests":100,"status":{"s4xx":2,"s5xx":1},"bytes_in":8,"bytes_out":22,"latency":{"p95":0.23}},"paths":[{"path":"/docs","requests":40}],"breakdowns":{"country":[{"value":"BR","requests":20}],"city":[{"value":"DE|BE|Berlin","requests":5,"lat":52.52,"lon":13.405},{"value":"bad","requests":3}],"useragent":[{"value":"docker/22","requests":4},{"value":"podman/6","requests":2},{"value":"Firefox","requests":1}],"ip":[{"value":"hidden-address"}]},"series":[{"bucket":10000,"requests":50}]}`}

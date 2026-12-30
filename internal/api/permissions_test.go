@@ -276,8 +276,22 @@ func TestScopedBackup(t *testing.T) {
 	if d.One("scheduled_database_backups", "database_id=?", f.row.ID()).Bool("save_s3") {
 		t.Fatal("saved unauthorized S3 destination")
 	}
+	scoped := f.token
+	f.call("POST", "/backups", `{"frequency":"daily","save_s3":true,"s3_storage_uuid":"`+storage.UUID()+`"}`, 403)
 	f.token = root
-	f.call("PATCH", path, `{"save_s3":true}`, 200)
+	f.call("PATCH", path, `{"save_s3":true,"disable_local_backup":true}`, 200)
+	other := d.Create("s3_storages", card{"team_id": 0, "name": "other", "key": "example", "secret": "secret", "bucket": "other", "region": "us-east-1", "endpoint": "https://example.org", "is_usable": true})
+	f.token = scoped
+	f.call("PATCH", path, `{"s3_storage_uuids":["`+storage.UUID()+`"]}`, 200)
+	f.call("PATCH", path, `{"s3_storage_uuids":["`+storage.UUID()+`","`+other.UUID()+`"]}`, 403)
+	if d.Value("SELECT count(*) FROM scheduled_database_backup_s3_storage") != int64(1) {
+		t.Fatal("added storage")
+	}
+	f.call("PATCH", path, `{"save_s3":false}`, 200)
+	if d.ByUUID("scheduled_database_backups", created["uuid"].(string)).Bool("disable_local_backup") {
+		t.Fatal("local backup still disabled")
+	}
+	f.call("PATCH", path, `{"disable_local_backup":true}`, 422)
 }
 
 func TestBackupStorageReferences(t *testing.T) {
@@ -525,5 +539,80 @@ func TestMassAssignment(t *testing.T) {
 	f.path = "/api/v1/team"
 	for _, key := range []string{"id", "use_instance_email_settings", "resend_api_key"} {
 		f.call("PATCH", "", `{"scan_images_on_new_servers":true,"`+key+`":"999"}`, 422)
+	}
+}
+
+func TestResourceSettings(t *testing.T) {
+	f := commonFixture(t, "standalone_postgresqls")
+	d := f.DB
+	host := d.Find("servers", 0)
+	f.call("PATCH", "", `{"is_log_drain_enabled":true}`, 422)
+	d.Update(app.SettingsOf(d, host), card{"is_logdrain_newrelic_enabled": true})
+	f.call("PATCH", "", `{"is_log_drain_enabled":true,"include_coolify_default_variables":false}`, 200)
+	if db := d.Find(f.row.T.Name, f.row.ID()); !db.Bool("is_log_drain_enabled") || db.Bool("include_coolify_default_variables") {
+		t.Fatal("database settings")
+	}
+	f.call("POST", "/backups", `{"frequency":"daily","disable_local_backup":true}`, 422)
+	f.path = "/api/v1/servers/" + host.UUID()
+	for _, body := range []string{`{"wildcard_domain":"not a url"}`, `{"server_timezone":null}`, `{"server_timezone":""}`, `{"server_timezone":["Europe/Berlin"]}`, `{"server_timezone":"Mars/Olympus"}`, `{"backup_compression_cpu_percentage":30}`} {
+		f.call("PATCH", "", body, 422)
+	}
+	f.call("PATCH", "", `{"wildcard_domain":"https://apps.example.com","server_timezone":"Europe/Berlin","backup_compression_cpu_percentage":50}`, 201)
+	if st := app.SettingsOf(d, host); st.Str("wildcard_domain") != "https://apps.example.com" || st.Str("server_timezone") != "Europe/Berlin" || st.Int("backup_compression_cpu_percentage") != 50 {
+		t.Fatal("server settings")
+	}
+	f.call("PATCH", "", `{"wildcard_domain":null}`, 201)
+	if !app.SettingsOf(d, host).Null("wildcard_domain") {
+		t.Fatal("wildcard")
+	}
+	for _, page := range []any{"<h1>Not here</h1>", nil} {
+		if f.call("PATCH", "/proxy", string(store.AppendJSON(nil, card{"proxy_error_page": page})), 200).(card)["proxy_error_page"] != page || d.Find("servers", 0).Get("proxy_error_page") != page {
+			t.Fatal(page)
+		}
+	}
+	f.path = "/api/v1/applications/public"
+	body := card{"project_uuid": d.One("projects", "1").UUID(), "environment_uuid": d.One("environments", "1").UUID(), "server_uuid": host.UUID(), "git_repository": "https://gitlab.com/acme/example", "git_branch": "main", "build_pack": "dockerfile", "ports_exposes": "3000", "dockerfile_target_build": "production"}
+	created := f.call("POST", "", string(store.AppendJSON(nil, body)), 201).(card)
+	if d.One("applications", "uuid=?", created["uuid"]).Str("dockerfile_target_build") != "production" {
+		t.Fatal("target")
+	}
+	svc := commonFixture(t, "services")
+	svc.call("PATCH", "", `{"include_coolify_default_variables":false}`, 200)
+	if svc.DB.Find("services", svc.row.ID()).Bool("include_coolify_default_variables") {
+		t.Fatal("service settings")
+	}
+	part := svc.DB.Create("service_applications", card{"service_id": svc.row.ID(), "name": "web", "image": "nginx", "fqdn": "https://example.com"})
+	path := "/applications/" + part.UUID()
+	svc.call("PATCH", path, `{"redirect":"sometimes"}`, 422)
+	svc.call("PATCH", path, `{"redirect":"www"}`, 422)
+	svc.call("PATCH", path, `{"url":"https://example.com,https://www.example.com","redirect":"www"}`, 200)
+	if svc.DB.Find(part.T.Name, part.ID()).Str("redirect") != "www" {
+		t.Fatal("redirect")
+	}
+}
+
+func TestPlacementDestinations(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	host := d.Create("servers", card{"name": "second", "ip": "192.0.2.77", "team_id": 0, "private_key_id": 0})
+	dest := d.Create("standalone_dockers", card{"name": "second", "network": "second", "server_id": host.ID()})
+	input := `{"destination_uuid":"` + dest.UUID() + `"}`
+	root := f.token
+	f.token, _ = CreateToken(d, 0, 0, "scoped", []string{"read", "write", "deploy"}, card{"scopes": []card{{"scope": "project", "uuid": d.One("projects", "1").UUID()}}})
+	f.call("POST", "/destinations", input, 403)
+	f.call("POST", "/clone", input, 403)
+	f.token = root
+	d.Update(f.row, card{"build_pack": "dockercompose"})
+	f.call("POST", "/destinations", input, 422)
+	d.Update(f.row, card{"build_pack": "dockerimage"})
+	volume := `{"type":"persistent","name":"data","mount_path":"/data"}`
+	f.call("POST", "/storages", volume, 201)
+	f.call("POST", "/destinations", input, 422)
+	d.Delete(d.One("local_persistent_volumes", "1"))
+	f.call("POST", "/destinations", input, 201)
+	f.call("POST", "/storages", volume, 422)
+	rows := f.call("GET", "/destinations", "", 200).([]any)
+	if len(rows) != 2 || rows[0].(card)["is_primary"] != true || rows[1].(card)["uuid"] != dest.UUID() || d.Count("local_persistent_volumes", "1") != 0 {
+		t.Fatal(rows)
 	}
 }

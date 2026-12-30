@@ -212,6 +212,13 @@ func positions(c *Ctx, e *store.Row, rows []*store.Row) (int, any) {
 		c.Check(nil, valid.Rules{"positions": {"required", "array", "max:1000"}})
 	}
 	c.Check(nil, valid.Rules{"positions.*": {"required", "array"}, "positions.*.x": coord, "positions.*.y": coord})
+	if e == nil {
+		for _, r := range rows {
+			if _, ok := positions[r.UUID()]; ok {
+				c.Authorize("update", r)
+			}
+		}
+	}
 	saved := card{}
 	c.DB.Tx(func(d *store.DB) error {
 		if e != nil {
@@ -229,7 +236,6 @@ func positions(c *Ctx, e *store.Row, rows []*store.Row) (int, any) {
 			}
 			clean := card{"x": store.ToInt(pos["x"]), "y": store.ToInt(pos["y"])}
 			if e == nil {
-				c.Authorize("update", r)
 				d.Update(r, card{"canvas_position": clean})
 			}
 			saved[r.UUID()] = clean
@@ -455,7 +461,7 @@ func canvasPayload(c *Ctx, section, scope string, edit bool, project, environmen
 					z[k] = settings.Bool(k)
 				}
 			}
-			if project == nil {
+			if project == nil && server == nil {
 				z["position"] = r.Get("canvas_position")
 			}
 		}
@@ -562,7 +568,7 @@ func canvasPayload(c *Ctx, section, scope string, edit bool, project, environmen
 		n["link"] = base + "/" + store.String(n["type"]) + "/" + r.UUID()
 		if environment == nil {
 			n["context"] = e.Str("name")
-			n["context_link"] = base
+			n["context_link"] = "/project/" + p.UUID() + "/environment/" + e.UUID()
 		}
 		if owner != nil {
 			before := len(links)

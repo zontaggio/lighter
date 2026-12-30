@@ -149,6 +149,12 @@ func TestMCPLogs(t *testing.T) {
 	if !strings.Contains(command, "docker logs -n 6 --timestamps --since '2h' 'old'") {
 		t.Fatal(command)
 	}
+	for n, want := range map[int]string{-1: "101", 0: "101", 501: "501"} {
+		check("application", r, card{"lines": n}, `"returned_lines":2`)
+		if !strings.Contains(command, "timeout -k 5s 30s docker logs -n "+want+" ") {
+			t.Fatal(n, command)
+		}
+	}
 	rows += "\n" + `{"ID":"new","State":"running","Labels":"com.docker.compose.service=web"}`
 	check("application", r, card{"lines": 1, "until": "2026-12-17T22:00:00Z"}, `"truncated":true`, `"first_timestamp":"2026-12-17T21:00:01Z"`, "password=")
 	if !strings.Contains(command, "--until '2026-12-17T22:00:00Z' 'new' 2>&1 | tail -n 2") {
@@ -744,6 +750,13 @@ func TestRestoreServerIP(t *testing.T) {
 		d.Update(h, card{"ip_previous": "192.0.2.15"})
 		call := func() string {
 			return invoke("manage_server", card{"action": "restore_previous_ip", "uuid": h.UUID()}, 200)
+		}
+		if team == 0 {
+			taken := d.Create("servers", card{"team_id": other.ID(), "name": "taken", "ip": h.Str("ip_previous"), "private_key_id": 0})
+			if result := call(); !strings.Contains(result, "cannot be restored") || d.Find("servers", h.ID()).Str("ip") != "1.2.3.4" {
+				t.Fatal(result)
+			}
+			d.Update(taken, card{"ip": "192.0.2.16"})
 		}
 		result := call()
 		if team != 0 {

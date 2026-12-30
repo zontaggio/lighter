@@ -916,6 +916,10 @@ func TestImportFileCheck(t *testing.T) {
 	for _, source := range []string{"server", "s3"} {
 		member.refused(403, "", "POST", action, body{"source": source, "path": "invalid"})
 	}
+	bucket := d.Create("s3_storages", body{"name": "bucket", "team_id": 0, "type": "s3", "endpoint": "https://example.org", "region": "us-east-1", "bucket": "Legacy-Bucket", "key": "test", "secret": "test", "is_usable": true})
+	for _, p := range []string{"../db.sql", "bad;db.sql", "bad\ndb.sql", "bad'file.sql", "bad\\file.sql", "a|b.sql", "bad$var.sql", "bad\x00file.sql"} {
+		b.refused(422, "S3 path", "POST", action, body{"source": "s3", "s3_storage_uuid": bucket.UUID(), "path": p})
+	}
 	for _, p := range []string{"../tmp", "/tmp/../etc/test.sql", "/bad;echo", "relative.sql", "/etc/$VAR", "/bad|command"} {
 		b.refused(422, "path", "POST", action, body{"path": p})
 	}

@@ -240,6 +240,21 @@ func TestTaskApplicationContainers(t *testing.T) {
 func TestPeriodicUnique(t *testing.T) {
 	a := apptest.New(t)
 	Register(a)
+	for _, kind := range []string{"release_orphaned_records", "revalidate_unusable_s3_storages"} {
+		a.Jobs.Register(kind, app.Kind{})
+		count := 0
+		for _, job := range entries(a, store.Now()) {
+			if job.kind == kind {
+				count++
+				if job.next.Minute() != 0 || job.cron.Next(job.next).Sub(job.next) != time.Hour {
+					t.Fatal(kind, job.next)
+				}
+			}
+		}
+		if count != 1 {
+			t.Fatal(kind, count)
+		}
+	}
 	cron, _ := Parse("every_minute")
 	now := time.Now().UTC().Truncate(time.Minute)
 	e := entry{"periodic", "prune_audit", -1, cron, time.UTC, now}

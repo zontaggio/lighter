@@ -161,6 +161,7 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 		want                               int
 	}{
 		{upload, "test.php.sql", "0", "10", "2", "test", 422},
+		{upload, "test.sql", "0", "3", "2", "test", 422},
 		{upload, "test.sql", "0", "10737418241", "2", "test", 422},
 		{upload, "test.sql", "0", "", "2", "test", 422},
 		{upload, "test.sql", "0", "10", "2", "SELECT ", 200},

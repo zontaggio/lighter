@@ -3,6 +3,7 @@ package store
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestImport(t *testing.T) {
@@ -75,6 +76,8 @@ func TestImportedVariables(t *testing.T) {
 			d.Exec("UPDATE environment_variables SET comment='keep' WHERE id=?", v.ID())
 		}
 	}
+	d.Exec("UPDATE environment_variables SET updated_at=? WHERE resourceable_id=1 AND is_preview=0 AND comment='keep'", Now().Add(time.Minute))
+	d.Create("environment_variables", map[string]any{"resourceable_type": "App\\Models\\StandaloneRedis", "resourceable_id": 1, "key": "REDIS_USERNAME", "value": "older edit", "uuid": NewID()})
 	d.deduplicateVariables()
 	if d.Count("environment_variables", "1") != 4 || d.Count("environment_variables", "comment='keep'") != 4 {
 		t.Fatal("wrong copies retained")

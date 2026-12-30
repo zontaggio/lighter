@@ -266,3 +266,23 @@ func TestTrafficCache(t *testing.T) {
 		t.Fatal("missing route not cached")
 	}
 }
+
+func TestCanvasUsage(t *testing.T) {
+	for _, age := range []time.Duration{2 * time.Minute, 11 * time.Minute} {
+		a := apptest.New(t)
+		c := SentinelClient{a, a.DB.Find("servers", 0)}
+		a.DB.Update(app.SettingsOf(a.DB, c.Server), map[string]any{"is_metrics_enabled": true, "is_reachable": true})
+		now := time.Now()
+		a.Remote = &apptest.Remote{Reply: func(string) remote.Result {
+			return remote.Result{Stdout: `[{"time":` + store.String(now.Add(-age).UnixMilli()) + `,"percent":16,"usedPercent":42.36,"mount":"/"},{"time":` + store.String(now.Add(-age+time.Second).UnixMilli()) + `,"usedPercent":99,"mount":"/boot"}]`}
+		}}
+		got := c.Usage(t.Context())
+		var disk any
+		if age < 10*time.Minute {
+			disk = 42.4
+		}
+		if got["cpu"] != nil || got["memory"] != nil || got["disk"] != disk {
+			t.Fatal(age, got)
+		}
+	}
+}

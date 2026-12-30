@@ -32,6 +32,10 @@ func TestDeployTargets(t *testing.T) {
 			target, key = "production", "message"
 			tag := f.DB.Create("tags", map[string]any{"name": target, "team_id": 0})
 			f.DB.Create("taggables", map[string]any{"tag_id": tag.ID(), "taggable_id": f.row.ID(), "taggable_type": app.Class("applications")})
+			team := f.DB.Create("teams", card{"name": "other"})
+			project := f.DB.Create("projects", card{"team_id": team.ID(), "name": "other"})
+			foreign := f.DB.Create("applications", card{"environment_id": f.DB.One("environments", "project_id=?", project.ID()).ID(), "name": "foreign", "build_pack": "dockerimage", "git_repository": "", "git_branch": "", "destination_id": 0, "destination_type": app.Class("standalone_dockers")})
+			f.DB.Create("taggables", card{"tag_id": tag.ID(), "taggable_id": foreign.ID(), "taggable_type": app.Class("applications")})
 			for _, name := range []string{"1.0", "1.00"} {
 				f.DB.Create("tags", map[string]any{"team_id": 0, "name": name})
 			}
@@ -43,7 +47,7 @@ func TestDeployTargets(t *testing.T) {
 			ids[i] = target
 		}
 		out := call(ids, 200)
-		if len(out[key].([]any)) != 1 || f.DB.Count(deploymentTable, "application_id=?", f.row.ID()) != 1 {
+		if len(out[key].([]any)) != 1 || f.DB.Count(deploymentTable, "application_id=?", f.row.ID()) != 1 || f.DB.Count(deploymentTable, "1") != 1 {
 			t.Fatal(out)
 		}
 	}
