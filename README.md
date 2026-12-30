@@ -7,7 +7,23 @@ rewritten as one Go program with SQLite: no PHP, no Postgres, no Redis, no Node.
 
 A *jangada* is the light sailing raft of Brazil's northeast.
 
-<!-- numbers -->
+Both versions on the same machine, one after the other, with 20 projects and 100 applications:
+
+| | Coolify 4.7.13 | Jangada |
+|---|---:|---:|
+| Memory, idle | 422 MiB | 15 MiB |
+| Memory, after the load below | 596 MiB | 105 MiB |
+| CPU while nobody uses it | 2.5% of a core | 0.06% |
+| Docker images, unpacked | 1,325 MB | 40 MB |
+| Write through the API | 26 ms | 1.5 ms |
+| `GET /projects`, median | 8.0 ms | 0.12 ms |
+| `GET /applications` with 100 of them, median | 74 ms | 4.8 ms |
+| Dashboard page, median | 45 ms | 1.3 ms |
+| `GET /projects` with 20 clients | 640 per second | 24,500 per second |
+| Deployment of a small image | 9.5 s | 7.9 s |
+
+A deployment is mostly Docker's work and varies by seconds between runs, so expect no gain there. The pages are not the same HTML. All
+results are in [bench/results](bench/results), and `bench/bench.py` measures them.
 
 ## Install
 

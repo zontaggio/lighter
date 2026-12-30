@@ -5,8 +5,8 @@ Each one has the facts that led to it. The measurements are in `bench/results`, 
 ## 1. One Go program instead of PHP, Node, and nginx
 
 Official Coolify runs PHP-FPM, Horizon, a scheduler, Reverb, a Node terminal server, and nginx in one container of 841 MB. Idle, that
-container uses 382 MiB; with Postgres and Redis, 420 MiB. Every request starts the framework again: `GET /api/v1/version`, which does
-almost nothing, takes 7 ms.
+container uses 385 MiB; with Postgres and Redis, 422 MiB. Every request starts the framework again: `GET /api/v1/version`, which does
+almost nothing, takes 8 ms. The Go program uses 15 MiB and takes 0.1 ms.
 
 Go or Rust would both remove that. Go won because the work is SSH, HTTP, YAML, and text, where the standard library and `x/crypto/ssh`
 cover nearly everything, builds take seconds, and more people who run servers can read it. Rust would save a few more megabytes,
@@ -22,7 +22,8 @@ are what holds the copy to the original.
 - There is one process, so there is one writer, and a write is short: it does not wait for a network.
 - Upstream uses `pg_advisory_xact_lock` in two models. A write transaction (`BEGIN IMMEDIATE`) does the same here.
 - The test suite of upstream runs on SQLite already, so its queries do not depend on Postgres.
-- A query is a function call instead of a round trip. That is why a page can ask for many small things and still be fast.
+- A query is a function call instead of a round trip. That is why a page can ask for many small things and still
+  be fast: a write through the API takes 1.5 ms instead of 26.
 
 WAL mode, one connection that writes, and up to eight that read. A backup is `VACUUM INTO`, one file. What it rules out: two instances
 of the program on one database. Coolify does not offer that either.
@@ -37,7 +38,7 @@ WebSocket broadcast. With one process, a map with a mutex does the work of the l
 
 The queue must not be forgotten. Jobs are rows in SQLite, so a job and the change that caused it are one transaction: upstream can store
 a deployment and lose its job, or run a job before the row is there. Workers are goroutines and cost nothing while they wait. Official
-Coolify uses 2.3% of a core while nobody uses it, mostly for polling Redis.
+Coolify uses 2.5% of a core while nobody uses it, mostly for polling Redis; this program uses 0.06%.
 
 ## 4. Pages from the server, live by server-sent events
 

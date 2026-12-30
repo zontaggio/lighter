@@ -21,12 +21,12 @@ import (
 
 // target answers the calls of a transfer. An answer 0 means that the request did not arrive.
 type target struct {
-	check, check2, imported, state func() (int, string)
-	calls                          []string
-	query                          url.Values
-	bundle                         payload
-	export                         string
-	tokens                         map[string]bool
+	check, imported, state func() (int, string)
+	calls                  []string
+	query                  url.Values
+	bundle                 payload
+	export                 string
+	tokens                 map[string]bool
 }
 
 func (g *target) RoundTrip(r *http.Request) (*http.Response, error) {
