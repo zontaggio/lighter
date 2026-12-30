@@ -388,7 +388,7 @@ func TestHostFindings(t *testing.T) {
 		t.Error("wrong kernel or severity order")
 	}
 	b.sees(path+"?other=1", "test-a", "test-b", "test-c", "Copy IDs", "Download CSV")
-	if status, ids := b.open(path + "/export/txt?search=ALIAS-b"); status != 200 || ids != "test-b\n" {
+	if status, ids := b.open(path + "/export/ids?search=ALIAS-b"); status != 200 || ids != "test-b\n" {
 		t.Error(status, ids)
 	}
 	_, page = b.open(path + "?search=ALIAS-b")

@@ -10,7 +10,7 @@ import (
 
 	"jangada/internal/access"
 	"jangada/internal/app"
-	"jangada/internal/deploy"
+	"jangada/internal/imagescan"
 	"jangada/internal/remote"
 	"jangada/internal/server"
 	"jangada/internal/store"
@@ -63,7 +63,7 @@ func RegistryRows(raw string) []any {
 	json.Unmarshal([]byte(raw), &config)
 	byHost := map[string]any{}
 	add := func(name, source string, user any) {
-		host := deploy.NormalizeRegistry(name)
+		host := imagescan.NormalizeRegistry(name)
 		if registryHost.MatchString(host) && byHost[host] == nil {
 			byHost[host] = map[string]any{"registry": host, "username": user, "logged_in": true, "source": source, "used_by": []any{}}
 		}
@@ -93,11 +93,11 @@ func registries(c *Ctx) (int, any) {
 	if c.R.Method == "POST" {
 		requireServerDeploy(c, "")
 	}
-	name := deploy.NormalizeRegistry(c.Param("registry"))
+	name := imagescan.NormalizeRegistry(c.Param("registry"))
 	const invalid = "Enter a registry host, for example ghcr.io or registry.example.com:5000."
 	if c.R.Method == "POST" && c.Param("registry") == "" {
 		c.NeedJSON()
-		name = deploy.NormalizeRegistry(c.Str("registry"))
+		name = imagescan.NormalizeRegistry(c.Str("registry"))
 		if _, ok := c.In["registry"].(string); ok {
 			c.In["registry"] = name
 		}
@@ -160,7 +160,7 @@ func registryUsage(c *Ctx, h *store.Row, rows []any) []any {
 		}
 		host := "docker.io"
 		if first, _, ok := strings.Cut(image, "/"); ok && (strings.ContainsAny(first, ".:") || first == "localhost") {
-			host = deploy.NormalizeRegistry(first)
+			host = imagescan.NormalizeRegistry(first)
 		}
 		id := host + "|" + kind + "|" + r.UUID()
 		if seen[id] {

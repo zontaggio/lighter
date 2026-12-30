@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -154,6 +155,28 @@ func TestJobsRetryAndRunOnce(t *testing.T) {
 	a.Jobs.Drain()
 	if len(runs) != 0 || a.DB.Value("SELECT count(*) FROM jobs") != int64(0) {
 		t.Error("the job ran too often, or it is still stored")
+	}
+}
+
+// A job that waits for something runs again with new args. Its key stays, and Tries does not count.
+func TestJobRunsLater(t *testing.T) {
+	a := start(t)
+	runs := make(chan string, 9)
+	a.Jobs.Register("waits", Kind{Tries: 1, Run: func(j Job) error {
+		runs <- fmt.Sprint(j.Attempt, j.Args["done"], a.DB.Value("SELECT count(*) FROM jobs WHERE key = 'k'"))
+		if j.Attempt < 3 {
+			return Later{After: time.Millisecond, Args: map[string]any{"done": j.Attempt}}
+		}
+		return nil
+	}})
+	a.Jobs.PushOnce("k", "waits", nil)
+	a.Jobs.Start()
+	if one, two, three := <-runs, <-runs, <-runs; one != "1 <nil> 1" || two != "2 1 1" || three != "3 2 1" {
+		t.Error(one, two, three)
+	}
+	a.Jobs.Drain()
+	if a.DB.Value("SELECT count(*) FROM jobs") != int64(0) {
+		t.Error("the job is still stored")
 	}
 }
 

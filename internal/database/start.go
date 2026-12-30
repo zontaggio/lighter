@@ -16,6 +16,7 @@ import (
 	"jangada/internal/doc"
 	"jangada/internal/dockeropts"
 	"jangada/internal/env"
+	"jangada/internal/imagescan"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -134,8 +135,12 @@ func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startO
 	if server.Str("user") != "root" {
 		pull = `DOCKER_CONTEXT=default DOCKER_CONFIG="$(find "$HOME/.docker/config.json" -maxdepth 0 -exec dirname {} \; 2>/dev/null)" ` + pull
 	}
+	pulling := "Pulling " + r.Str("image") + " image."
+	if build := imagescan.PinFor(imagescan.TakePins(a, r, nil), r.Str("image")); build != "" {
+		pulling, pull = "Pulling the scanned build of "+r.Str("image")+".", imagescan.PullPinned(server, r.Str("image"), build)
+	}
 	readme := "Resource name: " + r.Str("name") + "\nLatest Deployment Date: " + store.Now().Format("2006-01-02 15:04:05")
-	s.add(write(path, doc.Dump(compose, 10, 4)), "echo "+remote.Quote(readme)+" | tee "+s.dir+"/README.md > /dev/null", "echo "+remote.Quote("Pulling "+r.Str("image")+" image."), pull)
+	s.add(write(path, doc.Dump(compose, 10, 4)), "echo "+remote.Quote(readme)+" | tee "+s.dir+"/README.md > /dev/null", "echo "+remote.Quote(pulling), pull)
 	s.add(s.after...)
 	s.add(app.DockerStop(a.DB, server, 30, id)+" 2>/dev/null || true", "docker rm -f "+id+" 2>/dev/null || true", cmd+" up -d", "echo 'Database started.'")
 	runner := a.Remote
@@ -151,6 +156,7 @@ func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startO
 		}
 		return errors.New(env.RedactText(err.Error(), known, locked))
 	}
+	imagescan.ScanAfterStart(a, r)
 	ConfigurationChanged(a, r, true)
 	state := remote.Try(ctx, a.Remote, server, "docker container inspect "+remote.Quote(id)+" --format '{{json .}}'")
 	var info struct {

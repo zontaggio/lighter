@@ -74,6 +74,7 @@ type App struct {
 	ValidateStorage func(context.Context, *App, *store.Row) error
 	ServerProgress  sync.Map // server checks, cached addresses and validation progress
 	SentinelCache   sync.Map // server UUID to the cached Sentinel responses for this instance
+	ImageScans      sync.Map // state of the image scanner by server or resource
 	settings        atomic.Pointer[store.Row]
 
 	// OpenShell starts a command with a terminal on a server.
@@ -102,6 +103,7 @@ func New(c Config) (*App, error) {
 	a.Jobs = NewJobs(a)
 	db.Exec("CREATE TABLE IF NOT EXISTS git_provider_keys (hosts TEXT PRIMARY KEY, lines TEXT NOT NULL)")
 	db.Exec("CREATE TABLE IF NOT EXISTS transfer_webhooks (kind TEXT, uuid TEXT, seen_at INTEGER, PRIMARY KEY(kind,uuid))")
+	db.Exec("CREATE TABLE IF NOT EXISTS image_scan_state (name TEXT PRIMARY KEY, value TEXT NOT NULL, until INTEGER NOT NULL)")
 	db.On("instance_settings", func(_ *store.DB, _ store.Event, _ *store.Row) { a.settings.Store(nil) })
 	a.hooks()
 	a.seed()

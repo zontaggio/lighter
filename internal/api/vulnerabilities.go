@@ -28,6 +28,7 @@ func (s *Server) vulnerabilityRoutes() {
 			}
 			search := strings.ToLower(c.Str("search"))
 			findings := slices.DeleteFunc(result.Findings, func(f imagescan.Fields) bool {
+				delete(f, "summary")
 				if !states(f["state"]) || !severities(f["severity"]) || c.Filled("image") && f["image_ref"] != c.Str("image") {
 					return true
 				}

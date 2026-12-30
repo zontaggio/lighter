@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -30,6 +31,15 @@ type Kind struct {
 	Backoff time.Duration // wait before the next try
 	Timeout time.Duration // default 1 hour
 }
+
+// Later ends a run that has to wait for something, such as a lock. The job runs again after a while with these args and
+// a higher Attempt, whatever Tries says; it keeps its key until then.
+type Later struct {
+	After time.Duration
+	Args  map[string]any
+}
+
+func (l Later) Error() string { return "runs again in " + l.After.String() }
 
 // Jobs is a queue in the database with workers in this process. It replaces Redis and Horizon. A job is stored
 // before it runs, so a restart continues it. Nothing polls: a new job wakes the queue, and a timer waits for the
@@ -171,8 +181,12 @@ func (q *Jobs) run(id int64, name, raw string, attempt int) {
 			return kind.Run(Job{ctx, args, attempt})
 		}()
 		cancel()
+		var later Later
 		switch {
 		case q.ctx.Err() != nil: // the process stops: the row stays and the next start runs the job again
+		case errors.As(err, &later):
+			raw, _ := json.Marshal(later.Args)
+			q.app.DB.Exec("UPDATE jobs SET attempt = ?, run_at = ?, args = ? WHERE id = ?", attempt, time.Now().Add(later.After).UnixMilli(), string(raw), id)
 		case err != nil && attempt < kind.Tries:
 			q.app.DB.Exec("UPDATE jobs SET attempt = ?, run_at = ? WHERE id = ?", attempt, time.Now().Add(kind.Backoff).UnixMilli(), id)
 		default:
@@ -205,7 +219,12 @@ func (q *Jobs) Drain() {
 	if !q.started {
 		q.Start()
 	}
-	for q.app.DB.Value("SELECT 1 FROM jobs WHERE run_at <= ? LIMIT 1", time.Now().UnixMilli()) != nil {
+	for {
+		// The clock is read after the row: a job may queue another one during the query.
+		next := q.app.DB.Value("SELECT min(run_at) FROM jobs")
+		if next == nil || store.ToInt(next) > time.Now().UnixMilli() {
+			return
+		}
 		time.Sleep(2 * time.Millisecond)
 	}
 }

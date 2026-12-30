@@ -17,6 +17,7 @@ import (
 	"jangada/internal/doc"
 	"jangada/internal/env"
 	"jangada/internal/git"
+	"jangada/internal/imagescan"
 	"jangada/internal/remote"
 )
 
@@ -123,6 +124,7 @@ func (d *deployment) build() {
 		fail("Invalid image name.")
 	}
 	if inline && d.q.Bool("restart_only") && d.cached() {
+		d.reused = true
 		d.workdir()
 		return
 	}
@@ -133,11 +135,13 @@ func (d *deployment) build() {
 	}
 	if !inline {
 		if d.pack != "dockerfile" && d.cached() {
+			d.reused = true
 			d.workdir()
 			return
 		}
 		d.checkout(o)
 		if d.pack == "dockerfile" && d.cached() {
+			d.reused = true
 			return
 		}
 		if !d.s.Bool("is_preserve_repository_enabled") {
@@ -260,6 +264,9 @@ func (d *deployment) sourceEnv() string {
 
 func (d *deployment) dockerBuild(file string, vars, plan *doc.Map) string {
 	raw := d.helper("cat " + file)
+	if d.pack == "dockerfile" {
+		d.gate.Base = imagescan.BaseImage(raw, d.r.Str("dockerfile_target_build"))
+	}
 	var args, inject, empty, mounts []string
 	secret := d.s.Bool("use_build_secrets")
 	for _, k := range vars.Keys() {

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"jangada/internal/app"
+	"jangada/internal/imagescan"
 	"jangada/internal/store"
 )
 
@@ -79,6 +80,7 @@ func TestAfterCommitFailure(t *testing.T) {
 		}
 	})
 	d := deployment{a: a, r: r, server: db.Find("servers", 0), q: db.One(queues, "deployment_uuid='first'")}
+	d.gate = imagescan.Gate{App: a, Queue: d.q, Row: r, Server: d.server}
 	if db.One(queues, "deployment_uuid='next'").Str("status") != "queued" {
 		t.Fatal("expected queued deployment")
 	}

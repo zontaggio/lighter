@@ -125,6 +125,9 @@ func deploymentDetail(x *place) []any {
 	if reason := text(gate["headline_plain"]); reason != "" {
 		out = append(out, Alert{"warn", reason})
 	}
+	if next, ok := gate["action"].(body); ok {
+		out = append(out, Text(text(next["sentence"])))
+	}
 	debug := x.R.URL.Query().Get("debug") == "true"
 	if x.can("update") {
 		settings := x.DB.One("application_settings", "application_id=?", x.Row.ID())

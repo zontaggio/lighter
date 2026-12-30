@@ -95,11 +95,32 @@ func relevant(f Fields, medium bool) bool {
 	return signal(f) > 0 || severity == "critical" || severity == "high" || severity == "medium" && (medium || number(f["epss"]) >= .1)
 }
 
+// keys are the names of a problem in lower case, its own first.
+func keys(f Fields) []string {
+	out := []string{strings.ToLower(store.String(f["id"]))}
+	for _, alias := range list(f["aliases"]) {
+		if id := strings.ToLower(store.String(alias)); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 type Decision struct {
 	Blocked, ScanRan, BaselineMissing bool
 	Error, Headline, HeadlinePlain    string
 	New, Carried                      []Fields
 	EOL                               Fields
+}
+
+// skip is the decision without a result: the rules tell whether the deployment goes on.
+func (p Policy) skip(code, message string) Decision {
+	d := Decision{Error: code, Blocked: p.OnError == "block", New: []Fields{}, Carried: []Fields{}, Headline: "Scan skipped: " + message}
+	if d.Blocked {
+		d.Headline = "Deploy blocked: " + message
+	}
+	d.HeadlinePlain = d.Headline
+	return d
 }
 
 // Evaluate compares the complete report with the last running image. Missing
@@ -109,51 +130,32 @@ func (p Policy) Evaluate(next, running *Report, baselineMissing bool) Decision {
 	if p.Mode != "strict" && p.Mode != "on" {
 		return d
 	}
-	if next == nil || next.Truncated {
-		d.ScanRan = false
-		d.Blocked = p.OnError == "block"
-		d.Error = "unknown"
-		message := "The scan could not run."
-		if next != nil {
-			d.Error = "truncated"
-			message = "The scan result was too large to read completely."
-		}
-		d.Headline = "Scan skipped: " + message
-		if d.Blocked {
-			d.Headline = "Deploy blocked: " + message
-		}
-		d.HeadlinePlain = d.Headline
-		return d
+	if next == nil {
+		return p.skip("unknown", Message("unknown", nil))
 	}
-	ids := func(f Fields) []string {
-		out := []string{strings.ToLower(store.String(f["id"]))}
-		for _, alias := range list(f["aliases"]) {
-			if id := strings.ToLower(store.String(alias)); id != "" {
-				out = append(out, id)
-			}
-		}
-		return out
+	if next.Truncated {
+		return p.skip("truncated", Message("truncated", nil))
 	}
 	existing, seen := map[string]bool{}, map[string]bool{}
 	if running != nil {
 		for _, f := range running.Findings {
-			for _, id := range ids(f) {
+			for _, id := range keys(f) {
 				existing[id] = true
 			}
 		}
 	}
 	d.BaselineMissing = baselineMissing && p.Mode == "on"
 	for _, f := range next.Findings {
-		keys := ids(f)
-		if seen[keys[0]] || !relevant(f, p.CountMedium) || ignore(f, p.Ignores) != nil {
+		names := keys(f)
+		if seen[names[0]] || !relevant(f, p.CountMedium) || ignore(f, p.Ignores) != nil {
 			continue
 		}
-		seen[keys[0]] = true
+		seen[names[0]] = true
 		sig := signal(f)
 		if sig == 0 && (p.Mode != "strict" || f["fixState"] != "fixed" || store.String(f["fixedIn"]) == "") {
 			continue
 		}
-		if p.Mode == "on" && (baselineMissing || slices.ContainsFunc(keys, func(id string) bool { return existing[id] })) {
+		if p.Mode == "on" && (baselineMissing || slices.ContainsFunc(names, func(id string) bool { return existing[id] })) {
 			d.Carried = append(d.Carried, f)
 		} else {
 			d.New = append(d.New, f)

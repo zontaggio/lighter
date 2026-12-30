@@ -14,6 +14,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/doc"
+	"jangada/internal/imagescan"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 )
@@ -141,6 +142,31 @@ func TestExpiredReservation(t *testing.T) {
 		if len(f.Calls()) != 0 || a.DB.Find("activity_log", x.ID()).Map("properties")["status"] != "error" {
 			t.Fatal(status)
 		}
+	}
+}
+
+// A start uses the build that the image scanner chose once, and queues a scan.
+func TestScannedStart(t *testing.T) {
+	a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "test", "image": "postgres:17"})
+	a.Jobs.Register("notify", app.Kind{Run: func(app.Job) error { return nil }})
+	imagescan.Register(a)
+	a.DB.Update(a.DB.One("server_settings", "server_id = 0"), map[string]any{"is_image_scan_enabled": true})
+	digest := "sha256:" + strings.Repeat("a", 64)
+	x := &imagescan.Action{Type: "pull_latest", Button: true, Parts: []imagescan.Part{{Owner: r, Image: "postgres:17", Digest: digest}}}
+	if err := imagescan.Update(a, r, x, func(*store.DB) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Pulling the scanned build of postgres:17.", "Pulling postgres:17 image."} {
+		if err := Start(t.Context(), a, r); err != nil {
+			t.Fatal(err)
+		}
+		calls := strings.Join(f.Calls(), "\n")
+		if !strings.Contains(calls, want) || strings.Contains(calls, "@"+digest) == strings.Contains(calls, "docker-compose.yml pull") {
+			t.Error("wrong pull:", want)
+		}
+	}
+	if a.DB.Value("SELECT count(*) FROM jobs WHERE kind = 'scan_resource_images'") != int64(2) {
+		t.Error("no scan after the start")
 	}
 }
 

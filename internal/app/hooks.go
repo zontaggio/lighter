@@ -572,6 +572,10 @@ func DeleteBelongings(d *store.DB, r *store.Row) {
 	d.Exec("DELETE FROM environment_variables WHERE resourceable_type = ? AND resourceable_id = ?", class, id)
 	d.Exec("DELETE FROM taggables WHERE taggable_type = ? AND taggable_id = ?", class, id)
 	d.Exec("DELETE FROM scheduled_database_backups WHERE database_type = ? AND database_id = ?", class, id)
+	d.Exec("DELETE FROM image_scan_policies WHERE scope_type = ? AND scope_id = ?", class, id)
+	for _, t := range []string{"image_scans", "image_scan_ignores", "image_scan_notification_states"} {
+		d.Exec("DELETE FROM "+t+" WHERE resource_type = ? AND resource_id = ?", class, id)
+	}
 	switch r.T.Name {
 	case "applications":
 		d.Exec("DELETE FROM scheduled_tasks WHERE application_id = ?", id)

@@ -1,12 +1,11 @@
 package web
 
 import (
-	"encoding/csv"
-	"encoding/json"
 	"strings"
 	"testing"
 
 	"jangada/internal/app"
+	"jangada/internal/apptest"
 	"jangada/internal/imagescan"
 	"jangada/internal/store"
 )
@@ -38,8 +37,6 @@ func TestImageScanPages(t *testing.T) {
 	}
 	page := pages["application"] + "/vulnerabilities"
 	b.sees(page, "web:v1", "CVE-2025-1234", "sample-package", "Copy as Markdown table", "Copy IDs", "Download CSV")
-	b.sees(page+"/export/md", "[GHSA-test](https://github.com/advisories/GHSA-test)")
-	b.sees("/vulnerabilities/export/csv", "web", "last_checked")
 	if status, _ := b.open(strings.Replace(page, "/environment/", "/environment/wrong", 1) + "/export/json"); status != 404 {
 		t.Fatal("wrong environment", status)
 	}
@@ -80,43 +77,165 @@ func TestImageScanPages(t *testing.T) {
 	}
 }
 
-func TestFindingExports(t *testing.T) {
-	resource := body{"type": "application", "name": "web", "uuid": "u1"}
-	f := body{"id": "CVE-2024-0001", "severity": "high", "aliases": []any{"CVE-2024-0001", "GHSA-aaaa-bbbb-cccc"}, "package": "a|b", "version": "3.0.1", "fixed_in": "3.0.2", "state": "fixed", "kev": true, "title": "@SUM(1)"}
-	render := func(format string, rows ...body) string {
-		var s strings.Builder
-		if err := writeReport(&s, format, resource, rows); err != nil {
+func TestScanActions(t *testing.T) {
+	x := start(t)
+	pages, db, b := x.resources(), x.app.DB, x.root()
+	digest := func(n string) string { return "sha256:" + strings.Repeat(n, 64) }
+	db.Update(db.One("server_settings", "server_id = 0"), body{"is_image_scan_enabled": true, "is_reachable": true, "is_usable": true})
+	db.Exec("UPDATE application_settings SET is_image_scan_enabled = 1")
+	app1, pg, blog := db.One("applications", "name='web'"), db.One("standalone_postgresqls", "name='pg'"), db.One("services", "name='blog'")
+	db.Update(blog, body{"docker_compose_raw": "services:\n  web:\n    image: nginx:1\n"})
+	part := db.Create("service_applications", body{"name": "web", "service_id": blog.ID(), "image": "nginx:1"})
+	entry := func(ref string) body {
+		return body{"status": "ok", "checked_at": store.Now().Format("2006-01-02T15:04:05Z07:00"), "entries": []any{body{"kind": "line", "ref": ref, "digest": digest("2"), "better": true, "fixed_ids": []any{"CVE-2025-1234"}}}}
+	}
+	for r, refs := range map[*store.Row][2]string{app1: {"nginx:alpine", "nginx:1.29"}, pg: {"postgres:17", "postgres:17.9"}, part: {"nginx:1", "nginx:1.29"}} {
+		db.Create("image_scans", body{"server_id": 0, "image_id": digest("1"), "resource_type": app.Class(r.T.Name), "resource_id": r.ID(), "status": "completed", "image_ref": refs[0], "scanned_at": store.Now(), "grype_db_built_at": store.Now(), "candidates": entry(refs[1]), "findings": imagescan.Parse(`{"id":"CVE-2025-1234","pkg":"lib","sev":"high","kev":true}`, 5).Findings})
+	}
+	const path = "/ui/image-scanning/"
+	key := func(r *store.Row) body { return body{"key": imagescan.Load(db, 0, r).Actions[0].Key()} }
+	jobs := func(kind string) any { return db.Value("SELECT count(*) FROM jobs WHERE kind = ?", kind) }
+	member := x.user("reader@example.com")
+	db.Exec("INSERT INTO team_user (team_id, user_id, role) VALUES (0, ?, 'member')", member.ID())
+	other := x.login(x.user("stranger@example.com").Str("email"), rootPassword)
+
+	for r, want := range map[*store.Row]string{app1: "Update to 1.29.", pg: "Update to 17.9.", blog: "Update to 1.29."} {
+		out := b.must("GET", "/v1/"+map[string]string{"applications": "applications", "services": "services", pg.T.Name: "databases"}[r.T.Name]+"/"+r.UUID()+"/vulnerabilities", nil)
+		security, _ := out["security"].(body)
+		if findings, _ := out["findings"].([]any); len(findings) != 1 || security["status"] != "update_now" || security["action"] != want {
+			t.Error(r.T.Name, out)
+		}
+	}
+	b.sees(pages["application"]+"/vulnerabilities", "Update now", "This image has a security problem that attackers are using. Update to 1.29 to fix it.", "Update image", "Scan now")
+	other.refused(404, "", "POST", path+"application/"+app1.UUID()+"/update", key(app1))
+	b.refused(409, "no longer offered", "POST", path+"application/"+app1.UUID()+"/update", body{"key": "old"})
+	b.must("POST", path+"application/"+app1.UUID()+"/update", key(app1))
+	if got := db.Find("applications", app1.ID()).Str("docker_registry_image_tag"); got != "1.29" || !db.Exists("application_deployment_queues", "application_id = ?", app1.ID()) {
+		t.Error("no deployment of the new version", got)
+	}
+	b.must("POST", path+"database/"+pg.UUID()+"/update", key(pg))
+	b.must("POST", path+"service/"+blog.UUID()+"/update", key(blog))
+	if db.Find(pg.T.Name, pg.ID()).Str("image") != "postgres:17.9" || jobs("database_restart") != int64(1) || !strings.Contains(db.Find("services", blog.ID()).Str("docker_compose_raw"), "nginx:1.29") || jobs("restart_service") != int64(1) {
+		t.Error("the new versions do not start")
+	}
+
+	b.must("POST", path+"database/"+pg.UUID()+"/scan", body{})
+	b.refused(409, "already running", "POST", path+"database/"+pg.UUID()+"/scan", body{})
+	b.sees(pages["database"]+"/vulnerabilities", "A scan is running: queued.")
+	b.refused(404, "", "POST", path+"team/current/scan", body{})
+
+	// A build runs again with the commit that runs now.
+	rebuild := path + "application/" + app1.UUID() + "/rebuild"
+	b.refused(409, "Deploy the app first.", "POST", rebuild, body{})
+	db.Exec("DELETE FROM application_deployment_queues")
+	db.Update(app1, body{"build_pack": "nixpacks"})
+	q := db.Create("application_deployment_queues", body{"application_id": app1.ID(), "deployment_uuid": "done", "status": "finished", "server_id": 0, "destination_id": 0, "commit": "HEAD"})
+	b.refused(409, "which commit runs now", "POST", rebuild, body{})
+	db.Update(q, body{"commit": "abc123"})
+	b.must("POST", rebuild, body{})
+	if !db.Exists("application_deployment_queues", "\"commit\" = 'abc123' AND force_rebuild = 1") {
+		t.Error("no rebuild")
+	}
+
+	db.Update(app1, body{"build_pack": "dockercompose", "docker_compose_raw": "services:\n  web:\n    image: nginx:1\n", "docker_compose_image_overrides": body{"web": body{"from": "nginx:1", "to": "nginx:2"}}})
+	b.sees(pages["application"]+"/vulnerabilities", "Runs nginx:2 instead of nginx:1 of the compose file.")
+	b.must("DELETE", path+"application/"+app1.UUID()+"/override/web", nil)
+	b.refused(404, "", "DELETE", path+"application/"+app1.UUID()+"/override/web", nil)
+
+	server := db.Find("servers", 0)
+	b.must("POST", path+"server/"+server.UUID()+"/scan", body{})
+	b.sees(pages["server"]+"/security/host-vulnerabilities", "A scan is running.")
+	b.must("POST", path+"server/"+server.UUID()+"/scanner", body{})
+	b.sees(pages["server"]+"/image-scanning", "Pulling", "Delete scanner data")
+	other.refused(404, "", "DELETE", path+"server/"+server.UUID()+"/scanner", nil)
+	b.must("DELETE", path+"server/"+server.UUID()+"/scanner", nil)
+	b.refused(409, "Turn on image scanning first.", "POST", path+"server/"+server.UUID()+"/scanner", body{})
+	b.refused(409, "Turn on image scanning for this server first.", "POST", path+"server/"+server.UUID()+"/scan", body{})
+	b.refused(409, "Image scanning is off", "POST", path+"service/"+blog.UUID()+"/scan", body{})
+}
+
+func TestScanExport(t *testing.T) {
+	x := start(t)
+	pages, db, b := x.resources(), x.app.DB, x.root()
+	db.Update(db.One("server_settings", "server_id = 0"), body{"is_image_scan_enabled": true, "is_reachable": true, "is_usable": true,
+		"patch_check_result": body{"package_manager": "apt", "updates": []any{body{"package": "libbrotli-dev", "new_version": "1.1.0-2+deb13u1"}}}})
+	db.Exec("UPDATE application_settings SET is_image_scan_enabled = 1")
+	r := db.One("applications", "name='web'")
+	db.Create("image_scans", body{"server_id": 0, "image_id": "demo", "resource_type": app.Class("applications"), "resource_id": r.ID(), "status": "completed", "image_ref": "nginx:1.27", "scanned_at": store.Now(), "findings": imagescan.Parse(
+		`{"id":"CVE-2024-0001","pkg":"openssl","ver":"3.0.1","sev":"critical","kev":true,"fix":"fixed","sugg":"3.0.2","desc":"A bug."}
+{"id":"CVE-2024-0002","pkg":"curl","ver":"8.0.0","sev":"low","fix":"fixed","sugg":"8.0.1"}
+{"id":"CVE-2024-0003","pkg":"zlib","ver":"1.3","sev":"high"}`, 5).Findings})
+	db.Create("server_host_scans", body{"server_id": 0, "scanned_at": store.Now(), "findings": []any{
+		body{"id": "CVE-2026-111497", "severity": "critical", "package": "libbrotli-dev", "version": "1.1.0-2+b7", "fixedIn": "1.1.0-2+deb13u1", "kev": true},
+		body{"id": "CVE-2026-2000", "severity": "low", "package": "curl", "version": "8.0.0"}}})
+	page, host := pages["application"]+"/vulnerabilities", pages["server"]+"/security/host-vulnerabilities"
+	b.sees(page, `Export the 3 findings in this list`, "Copy as Markdown table", "Copy IDs", "Download CSV", "Download JSON", "Copied 3 findings as Markdown.")
+	b.sees(page+"?state=no_fix", `Export the 1 finding in this list`, page+`/export/csv?state=no_fix`)
+	b.sees(host, `Export the 2 findings in this list`, "Update available: 1.1.0-2&#43;deb13u1")
+	b.sees("/vulnerabilities?status=check_needed", `Export the 1 resource in this list`)
+	if _, html := b.open("/vulnerabilities"); strings.Contains(html, "Copy IDs") {
+		t.Error("a list of resources has no IDs")
+	}
+
+	server := db.Find("servers", 0).Str("name")
+	for path, want := range map[string]string{
+		page + "/export/markdown?state=fixed":                         "(2 findings, Fix available upstream)**",
+		page + "/export/markdown":                                     "| [CVE-2024-0001](https://nvd.nist.gov/vuln/detail/CVE-2024-0001) | Critical, known exploited | openssl | 3.0.1 | 3.0.2 |",
+		page + "/export/csv?state=fixed":                              "CVE-2024-0001,Critical,yes,openssl,3.0.1,3.0.2,,nginx:1.27,Fix available upstream,",
+		page + "/export/json?severity=low":                            `"count": 1,`,
+		host + "/export/markdown":                                     "Vulnerabilities of the server " + server + " (2 findings)",
+		host + "/export/markdown?search=brot":                         "| [CVE-2026-111497](https://nvd.nist.gov/vuln/detail/CVE-2026-111497) | Critical, known exploited | libbrotli-dev | 1.1.0-2+b7 | 1.1.0-2+deb13u1 |",
+		host + "/export/csv":                                          "CVE-2026-2000,Low,no,curl,",
+		"/vulnerabilities/export/markdown":                            "| Resource | Project / Environment | Server | Status | Action |",
+		"/vulnerabilities/export/csv":                                 "resource,type,project,environment,server,status,action,images,checked_at,url\nweb,application,",
+		"/vulnerabilities/export/json":                                `"resources": [`,
+		pages["server"] + "/security/vulnerabilities/export/markdown": "**Security of " + server + " (",
+	} {
+		if status, text := b.open(path); status != 200 || !strings.Contains(text, want) {
+			t.Error(path, status, text)
+		}
+	}
+	for path, want := range map[string]string{page + "/export/ids?severity=low": "CVE-2024-0002\n", page + "/export/ids?state=no_fix": "CVE-2024-0003\n", host + "/export/ids?search=CURL": "CVE-2026-2000\n"} {
+		if _, text := b.open(path); text != want {
+			t.Errorf("%s: %q", path, text)
+		}
+	}
+	for path, name := range map[string]string{page: "web-vulnerabilities-", host: slug(server) + "-host-vulnerabilities-", "/vulnerabilities": "-security-"} {
+		res, err := b.http.Get(b.url + path + "/export/csv")
+		if err != nil {
 			t.Fatal(err)
 		}
-		return s.String()
+		res.Body.Close()
+		if got := res.Header.Get("Content-Disposition"); !strings.HasPrefix(got, "attachment;") || !strings.Contains(got, name+store.Now().Format("2006-01-02")+".csv") {
+			t.Error(got)
+		}
 	}
-	if md := render("md", f); !strings.Contains(md, "| ID | Severity | Package | Version | Fixed in |\n") || !strings.Contains(md, "| a\\|b |") {
-		t.Fatal(md)
+	for _, path := range []string{page + "/export/html", "/vulnerabilities/export/ids"} {
+		if status, _ := b.open(path); status != 404 {
+			t.Error(status, path)
+		}
 	}
-	g := body{"id": "ALPINE-1", "severity": "high", "package": "openssl", "version": "3.0.1", "image_ref": "redis:7", "ignore": body{"reason": "Not used | test\nonly"}}
-	if md := render("md", f, g); !strings.Contains(md, "| Image | Ignored because |") || !strings.Contains(md, "| ALPINE-1 | High | openssl | 3.0.1 |  | redis:7 | Not used \\| test only |") {
-		t.Fatal(md)
+	member := x.user("reader@example.com")
+	db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", member.ID())
+	m := x.login("reader@example.com", rootPassword)
+	m.must("POST", "/ui/team/switch", body{"team": 0})
+	if status, _ := m.open(host + "/export/markdown"); status != 403 {
+		t.Error("a member exports the packages of a server", status)
 	}
-	if render("txt", f, f, g) != "CVE-2024-0001\nALPINE-1\n" || render("txt") != "" {
-		t.Error("ID list")
+	if status, _ := m.open(page + "/export/ids"); status != 200 {
+		t.Error("a member reads the findings of a resource", status)
 	}
-	f["package"] = "=HYPERLINK(123)"
-	csvRows, err := csv.NewReader(strings.NewReader(render("csv", f))).ReadAll()
-	if err != nil || len(csvRows) != 2 || len(csvRows[1]) != 16 {
-		t.Fatal(err, csvRows)
+	db.Exec("DELETE FROM team_user WHERE team_id = 0 AND user_id = ?", member.ID())
+	if status, _ := m.open(page + "/export/ids"); status != 404 && status != 302 {
+		t.Error("access ended", status)
 	}
-	if r := csvRows[1]; r[3] != "'=HYPERLINK(123)" || r[8] != "Fix available upstream" || r[11] != "GHSA-aaaa-bbbb-cccc" || r[15] != "'@SUM(1)" {
-		t.Error(r)
-	}
-	var report struct {
-		Resource body
-		Count    int
-		Findings []body
-	}
-	if err := json.Unmarshal([]byte(render("json", f)), &report); err != nil || report.Count != 1 || report.Resource["name"] != "web" || len(report.Findings) != 1 {
-		t.Fatal(err)
-	}
-	if r := report.Findings[0]; r["ignored"] != nil || r["known_exploited"] != true || r["fixed_in"] != "3.0.2" || r["url"] != "https://nvd.nist.gov/vuln/detail/CVE-2024-0001" {
-		t.Error(r)
+
+	fake := &apptest.Remote{}
+	x.app.Remote = fake
+	jobs := "/ui" + pages["server"] + "/jobs/update_packages"
+	b.refused(422, "No packages selected", "POST", jobs, body{"package": "curl"})
+	b.must("POST", jobs, body{"package": "libbrotli-dev"})
+	if calls := strings.Join(fake.Calls(), "\n"); !strings.Contains(calls, "install --only-upgrade 'libbrotli-dev'") {
+		t.Error(calls)
 	}
 }

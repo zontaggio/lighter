@@ -115,7 +115,7 @@ func TestPreviewComment(t *testing.T) {
 		if req.Method == "PATCH" {
 			var body map[string]string
 			json.NewDecoder(req.Body).Decode(&body)
-			if !strings.Contains(body["body"], "https://preview.example.org") {
+			if !strings.Contains(body["body"], "https://preview.example.org") || !strings.Contains(body["body"], "Image scan: passed.") {
 				t.Error(body)
 			}
 		}
@@ -127,7 +127,7 @@ func TestPreviewComment(t *testing.T) {
 	if db.Find("application_previews", p.ID()).Int("pull_request_issue_comment_id") != 42 {
 		t.Fatal("missing comment ID")
 	}
-	db.Update(q, map[string]any{"status": "finished"})
+	db.Update(q, map[string]any{"status": "finished", "scan_gate_result": map[string]any{"scan_ran": true}})
 	if err := g.comment(); err != nil {
 		t.Fatal(err)
 	}

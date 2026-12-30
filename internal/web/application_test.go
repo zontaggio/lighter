@@ -225,8 +225,8 @@ func TestApplicationReaders(t *testing.T) {
 	}
 	retry := ui + "/deployment/" + id + "/retry"
 	reader.refused(403, "", "POST", retry, nil)
-	db.Update(q, body{"status": "failed", "scan_gate_result": body{"blocked": true, "headline_plain": "blocked image"}})
-	root.sees(path+"/deployment/"+id, "Deploy anyway", "blocked image")
+	db.Update(q, body{"status": "failed", "scan_gate_result": body{"blocked": true, "headline_plain": "blocked image", "action": body{"sentence": "Update to 1.29."}}})
+	root.sees(path+"/deployment/"+id, "Deploy anyway", "blocked image", "Update to 1.29.")
 	out := root.must("POST", retry, nil)
 	root.sees(path+"/deployment/"+text(out["deployment_uuid"]), "Bypassed")
 	root.refused(409, "newer deployment", "POST", retry, nil)

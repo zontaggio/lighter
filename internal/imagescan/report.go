@@ -5,13 +5,11 @@ import (
 	"cmp"
 	"encoding/json"
 	"jangada/internal/app"
-	servers "jangada/internal/server"
 	"jangada/internal/store"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type Fields = map[string]any
@@ -199,6 +197,8 @@ type Result struct {
 	Off              any
 	Images, Findings []Fields
 	Security         Fields
+	Headline         string
+	Actions          []*Action
 	Total, Updates   int
 }
 
@@ -218,175 +218,40 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 	} else if r.T.Name == "applications" && !db.Exists("application_settings", "application_id = ? AND is_image_scan_enabled = 1", r.ID()) {
 		result.Off = "application"
 	}
-	owners := Owners(db, r)
-	status := "not_checked"
-	var reason, action, checked, eol any
-	actions := []any{}
-	var plans []*plan
-	var fixedSignals, unfixedSignals, fixedKEV, unfixedKEV, builder, critical, high, medium int
-	var oldest time.Time
-	var checkReason string
-	reasons := []string{"truncated", "stale", "db_outdated", "versions_unchecked"}
-	for _, owner := range owners {
-		if result.Off != nil {
+	all := &state{}
+	for _, owner := range Owners(db, r) {
+		service := owner.T.Name == "service_applications" || owner.T.Name == "service_databases"
+		if result.Off != nil || service && configured(db, owner) == "" {
 			continue
 		}
 		scans := Current(db, owner)
-		result.Total += len(scans)
 		policy := Resolve(db, team, owner)
+		if len(scans) == 0 {
+			all.images++
+		}
+		all.images += uncheckedImages(db, owner, scans)
 		for _, s := range scans {
-			summary := s.Map("summary")
-			state := "ok"
-			if summary["eol_distro"] != nil {
-				eol = summary["eol_distro"]
-			} else if summary["eol"] != nil {
-				eol = summary["eol"]
-			}
-			if checked == nil || s.Time("scanned_at").Before(oldest) {
-				oldest = s.Time("scanned_at")
-				checked = iso(s, "scanned_at")
-			}
-			seen := map[string]bool{}
-			var survived []any
-			loaded := false
-			distro, _ := summary["eol_distro"].(Fields)
-			if distro != nil {
-				candidate := recommendation(owner, s, nil, nil)
-				eol = Fields{"name": distro["name"], "version": distro["version"], "fixed": candidate != nil}
-				if candidate != nil {
-					plans = addAction(plans, candidate, nil, distro)
-					state = "update_available"
-					critical++
-				}
-			}
-			for _, item := range s.List("findings") {
-				f, ok := item.(Fields)
-				if !ok {
-					continue
-				}
-				aliases := list(f["aliases"])
-				if aliases == nil {
-					aliases = []any{}
-				}
-				id := display(store.String(f["id"]), aliases)
-				link := AdvisoryURL(id)
-				ignored := ignore(f, policy.Ignores)
-				fix := "no_fix"
-				if f["fixedIn"] != nil && f["fixedIn"] != "" {
-					fix = "fixed"
-				}
-				if ignored != nil {
-					fix = "ignored"
-				} else if relevant(f, policy.CountMedium) && !seen[strings.ToLower(store.String(f["id"]))] {
-					seen[strings.ToLower(store.String(f["id"]))] = true
-					candidate := recommendation(owner, s, f, survived)
-					if candidate["type"] == "rebuild" && !loaded {
-						survived = survivedRebuild(db, s)
-						loaded = true
-						candidate = recommendation(owner, s, f, survived)
-					}
-					if candidate != nil {
-						plans = addAction(plans, candidate, f, nil)
-						fix = "fixed"
-						switch f["severity"] {
-						case "critical":
-							critical++
-						case "high":
-							high++
-						case "medium":
-							medium++
-						}
-						if signal(f) > 0 {
-							fixedSignals++
-							if f["kev"] == true {
-								fixedKEV++
-							}
-							state = "update_now"
-						} else if state != "update_now" {
-							state = "update_available"
-						}
-					} else if signal(f) > 0 {
-						unfixedSignals++
-						if f["kev"] == true {
-							unfixedKEV++
-						}
-						if s.Bool("builds_image") && slices.Contains([]string{"nixpacks", "railpack", "static"}, owner.Str("build_pack")) && slices.Contains([]string{"apk", "deb", "rpm"}, strings.ToLower(store.String(f["type"]))) && f["fixState"] == "fixed" && store.String(f["fixedIn"]) != "" {
-							builder++
-						}
-						if state == "ok" {
-							state = "no_fix"
-						}
-					}
-				}
-				result.Findings = append(result.Findings, Fields{"id": f["id"], "display_id": id, "aliases": aliases, "title": f["title"], "severity": f["severity"], "package": f["package"], "version": f["version"], "package_type": f["type"], "fixed_in": f["fixedIn"], "state": fix, "ignore": ignored, "kev": f["kev"] == true, "epss": f["epss"], "risk": f["risk"], "cvss_score": f["cvssScore"], "advisory_url": link, "image_ref": s.Str("image_ref"), "owner_uuid": owner.UUID()})
-			}
-			why := ""
-			switch {
-			case summary["truncated"] == true:
-				why = "truncated"
-			case s.Time("scanned_at").Before(store.Now().Add(-48 * time.Hour)):
-				why = "stale"
-			case !s.Null("grype_db_built_at") && s.Time("grype_db_built_at").Before(s.Time("scanned_at").AddDate(0, 0, -5)):
-				why = "db_outdated"
-			case (len(seen) > 0 || distro != nil) && !versionsChecked(owner, s):
-				why = "versions_unchecked"
-			}
-			if why != "" {
-				state = "check_needed"
-				if checkReason == "" || slices.Index(reasons, why) < slices.Index(reasons, checkReason) {
-					checkReason = why
-				}
-			}
+			one := inspect(db, s, owner, policy)
+			state, _ := one.status()
+			result.Total++
 			if strings.HasPrefix(state, "update_") {
 				result.Updates++
 			}
-			if slices.Index(Statuses, state) < slices.Index(Statuses, status) {
-				status = state
+			all.add(one)
+			result.Images = append(result.Images, Fields{"scan_uuid": s.UUID(), "owner_uuid": owner.UUID(), "image_ref": s.Str("image_ref"), "scan_status": s.Str("status"), "error_code": s.Get("error_code"), "scanned_at": iso(s, "scanned_at"), "truncated": s.Map("summary")["truncated"] == true, "security_status": state})
+			for _, f := range storedReport(s).Findings {
+				result.Findings = append(result.Findings, finding(f, one, policy, s.Str("image_ref"), owner.UUID()))
 			}
-			result.Images = append(result.Images, Fields{"scan_uuid": s.UUID(), "owner_uuid": owner.UUID(), "image_ref": s.Str("image_ref"), "scan_status": s.Str("status"), "error_code": s.Get("error_code"), "scanned_at": checked, "truncated": summary["truncated"] == true, "security_status": state})
 		}
 	}
-	if status == "not_checked" {
-		reason = "not_scanned"
-		action = "This image has not been scanned yet."
-		if result.Off != nil {
-			reason = result.Off
-			action = map[any]string{"server": "Image scanning is off for this server.", "application": "Image scanning is off for this app."}[reason]
-		}
+	if r.T.Name == "services" {
+		all.actions = merge(all.actions)
 	}
-	slices.SortStableFunc(plans, rank)
-	for _, p := range plans {
-		if server != nil && servers.Transferred(server) {
-			p.action["button"] = false
-		}
-		actions = append(actions, p.action)
+	sortActions(all.actions)
+	result.Security, result.Headline, result.Actions = all.security(result.Off), all.headline(), all.actions
+	if result.Off != nil {
+		result.Headline = store.String(result.Security["action"])
 	}
-	problems, exploits := 0, 0
-	switch {
-	case fixedSignals > 0:
-		problems, exploits = fixedSignals, fixedKEV
-		first := plans[0]
-		action = headline("update_now", first.action, problems, first.signal, exploits, critical, high, medium) + first.eol
-	case len(plans) > 0:
-		problems = critical + high + medium
-		first := plans[0]
-		action = headline("update_available", first.action, first.critical+first.high+first.medium, 0, unfixedSignals, first.critical, first.high, first.medium) + first.eol
-	case unfixedSignals > 0:
-		problems, exploits = unfixedSignals, unfixedKEV
-		action = headline("no_fix", Fields{"builder": builder == unfixedSignals}, problems, 0, exploits, 0, 0, 0)
-	case status == "ok":
-		action = "No action needed."
-	}
-	if checkReason != "" {
-		status, reason = "check_needed", checkReason
-		ago := "a while ago"
-		if !oldest.IsZero() {
-			ago = strconv.Itoa(int(store.Now().Sub(oldest).Hours()/24)) + " days ago"
-		}
-		action = "Jangada needs to check this image again: " + map[string]string{"truncated": "the scan result was too large to read completely", "stale": "the last check was " + ago, "db_outdated": "the vulnerability database is out of date", "versions_unchecked": "Jangada has not checked for newer versions yet"}[checkReason] + "."
-	}
-	label := map[string]string{"ok": "No action needed", "not_checked": "Not checked", "update_now": "Update now", "update_available": "Security update", "no_fix": "No fix yet", "check_needed": "Check needed"}[status]
-	result.Security = Fields{"status": status, "label": label, "action": action, "check_reason": reason, "problem_count": problems, "exploited_count": fixedSignals + unfixedSignals, "any_exploited": exploits > 0, "critical_count": critical, "high_count": high, "medium_count": medium, "eol": eol, "checked_at": checked, "actions": actions}
 	slices.SortStableFunc(result.Findings, func(x, y Fields) int {
 		if x["kev"] != y["kev"] {
 			if x["kev"] == true {
@@ -399,14 +264,40 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 	return result
 }
 
-func AdvisoryURL(id string) any {
-	if advisory.MatchString(id) {
-		if strings.HasPrefix(id, "CVE-") {
-			return "https://nvd.nist.gov/vuln/detail/" + id
-		}
-		if strings.HasPrefix(id, "GHSA-") {
-			return "https://github.com/advisories/" + id
-		}
+func advisoryURL(id string) any {
+	switch {
+	case !advisory.MatchString(id):
+	case strings.HasPrefix(id, "CVE-"):
+		return "https://nvd.nist.gov/vuln/detail/" + id
+	case strings.HasPrefix(id, "GHSA-"):
+		return "https://github.com/advisories/" + id
 	}
 	return nil
+}
+
+// HostFindings returns the stored findings of a server like those of a resource.
+func HostFindings(scan *store.Row) (out []Fields) {
+	for _, v := range scan.List("findings") {
+		if f, ok := v.(Fields); ok {
+			out = append(out, finding(f, &state{}, Policy{}, "", ""))
+		}
+	}
+	return out
+}
+
+func finding(f Fields, s *state, policy Policy, image, owner string) Fields {
+	aliases := list(f["aliases"])
+	if aliases == nil {
+		aliases = []any{}
+	}
+	id := display(store.String(f["id"]), aliases)
+	state := "no_fix"
+	if fixable(f) || s.fixed[keys(f)[0]] {
+		state = "fixed"
+	}
+	ignored := ignore(f, policy.Ignores)
+	if ignored != nil {
+		state = "ignored"
+	}
+	return Fields{"id": f["id"], "display_id": id, "aliases": aliases, "title": f["title"], "severity": f["severity"], "package": f["package"], "version": f["version"], "package_type": f["type"], "fixed_in": f["fixedIn"], "state": state, "ignore": ignored, "kev": f["kev"] == true, "epss": f["epss"], "risk": f["risk"], "cvss_score": f["cvssScore"], "advisory_url": advisoryURL(id), "image_ref": image, "owner_uuid": owner, "summary": f["summary"]}
 }

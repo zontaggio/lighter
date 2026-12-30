@@ -14,7 +14,7 @@
 {{- if .URL}}<a class="button {{.Kind}}" href="{{.URL}}"{{with .Name}} aria-label="{{.}}"{{end}}>{{.Label}}</a>
 {{- else}}<button type="button" class="{{.Kind}}"{{template "act" .}}>{{template "Picture" .Image}}{{.Label}}</button>{{end}}{{end}}
 
-{{define "act"}}{{with .Name}} aria-label="{{.}}"{{end}}{{with .Title}} title="{{.}}"{{end}}{{if .Off}} disabled title="{{.Off}}"{{end}}{{with .Opens}} data-opens="{{.}}"{{end}}
+{{define "act"}}{{with .Name}} aria-label="{{.}}"{{end}}{{with .Title}} title="{{.}}"{{end}}{{if .Off}} disabled title="{{.Off}}"{{end}}{{with .Opens}} data-opens="{{.}}"{{end}}{{with .Copy}} data-copy="{{.}}"{{end}}
 {{- if .Action}} data-method="{{method .Action}}" data-action="{{path .Action}}"{{with .Body}} data-body="{{json .}}"{{end}}{{end}}
 {{- with .Done}} data-done="{{.}}"{{end}}{{with .Then}} data-then="{{.}}"{{end}}{{with .Pick}} data-pick="{{.}}"{{end}}{{with .Confirm}} data-confirm="{{json .}}"{{end}}{{end}}
 

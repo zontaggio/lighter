@@ -162,6 +162,26 @@ function show(it) {
   return new Promise(done => { dialog.onclose = () => { document.body.append($('#toasts')); dialog.remove(); done() } })
 }
 
+// copyText also works on a page without HTTPS, where there is no clipboard object.
+async function copyText(text) {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text)
+  const area = el('textarea', { value: text })
+  document.body.append(area)
+  area.select()
+  const copied = document.execCommand('copy')
+  area.remove()
+  if (!copied) throw new Error()
+}
+
+async function copyFrom(url, done) {
+  try {
+    const answer = await fetch(url)
+    if (!answer.ok) throw new Error()
+    await copyText(await answer.text())
+    toast(done)
+  } catch { toast('Could not copy the list.', true) }
+}
+
 async function act(button, extra) {
   const d = button.dataset
   button.setAttribute('aria-busy', 'true')
@@ -624,29 +644,6 @@ function shut(except) {
   }
 }
 
-document.addEventListener('click', async event => {
-  const button = event.target.closest('[data-copy-report]')
-  if (!button) return
-  button.disabled = true
-  try {
-    const reply = await fetch(button.dataset.copyReport, { redirect: 'error' })
-    if (!reply.ok || !reply.headers.get('content-disposition')?.startsWith('attachment')) throw new Error()
-    const value = await reply.text()
-    if (navigator.clipboard) await navigator.clipboard.writeText(value)
-    else {
-      const area = el('textarea', { value, readOnly: true })
-      button.after(area)
-      area.select()
-      const ok = document.execCommand('copy')
-      area.remove()
-      if (!ok) throw new Error()
-    }
-    button.closest('dialog')?.close()
-    toast(button.dataset.copyReport.includes('/export/md') ? 'Copied ' + button.dataset.count + ' as Markdown.' : 'Copied IDs.')
-  } catch { toast('Could not copy this report.', true) }
-  finally { button.disabled = false }
-})
-
 document.addEventListener('click', e => {
   const t = e.target.closest('button, a, [role=option]')
   const opener = t?.matches('.menu > button, .listbox > button') ? t : null
@@ -696,6 +693,7 @@ document.addEventListener('click', e => {
   if (t.matches('[role=option]')) return choose(t)
   if (t.closest('.menu')) shut()
   if ('close' in d) t.closest('dialog').close()
+  if (d.copy) copyFrom(d.copy, d.done)
   if ('nav' in d && document.body.classList.toggle('nav-open')) $('body > nav a')?.focus()
   if ('fold' in d) {
     const box = t.nextElementSibling
@@ -947,15 +945,7 @@ function logViewer(log, tools) {
   const contents = () => rows.map(r => r.text).join('\n')
   $('[data-logcopy]', tools).onclick = async () => {
     try {
-      if (navigator.clipboard) await navigator.clipboard.writeText(contents())
-      else {
-        const area = el('textarea', { value: contents() })
-        tools.append(area)
-        area.select()
-        const copied = document.execCommand('copy')
-        area.remove()
-        if (!copied) throw new Error()
-      }
+      await copyText(contents())
       toast('Log copied.')
     } catch { toast('Could not copy the log. Use Download to save it.', true) }
   }

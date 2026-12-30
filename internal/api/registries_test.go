@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
-	"jangada/internal/deploy"
+	"jangada/internal/imagescan"
 	"strings"
 	"testing"
 )
@@ -37,7 +37,7 @@ func TestRegistryHosts(t *testing.T) {
 	}
 	for _, host := range strings.Fields("ghcr.io localhost registry.example.com:5000 192.0.2.10:5000 [2a01:4f8::1] [2a01:4f8::1]:5000 [::ffff:192.0.2.1]:5000") {
 		rows := RegistryRows(`{"auths":{"` + host + `":[]}}`)
-		if len(rows) != 1 || rows[0].(card)["registry"] != host || deploy.RegistryFromImage(host+"/team/app:1") != host {
+		if len(rows) != 1 || rows[0].(card)["registry"] != host || imagescan.RegistryFromImage(host+"/team/app:1") != host {
 			t.Error(host)
 		}
 	}

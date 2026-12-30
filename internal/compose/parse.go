@@ -506,5 +506,31 @@ func (p *parser) render(name string, s *doc.Map) error {
 		}
 		s.Set("image", p.r.UUID()+"_"+name+":"+tag)
 	}
+	if !p.service && s.Has("image") {
+		s.Set("image", ImageOverride(p.r, name, s.Str("image")))
+	}
 	return nil
+}
+
+// ImageOverride returns the image that a security update chose for a service of the Compose file, as long as the file
+// still names the image that it replaced.
+func ImageOverride(r *store.Row, service, image string) string {
+	o, _ := r.Map("docker_compose_image_overrides")[service].(map[string]any)
+	if to := store.String(o["to"]); to != "" && strings.TrimSpace(store.String(o["from"])) == strings.TrimSpace(image) {
+		return to
+	}
+	return image
+}
+
+// ImageOverrides returns the overrides that still apply.
+func ImageOverrides(r *store.Row) map[string]any {
+	out := map[string]any{}
+	m, _ := doc.ParseMap(r.Str("docker_compose_raw"))
+	services := m.Map("services")
+	for name, v := range r.Map("docker_compose_image_overrides") {
+		if image := services.Map(name).Str("image"); image != "" && ImageOverride(r, name, image) != image {
+			out[name] = v
+		}
+	}
+	return out
 }

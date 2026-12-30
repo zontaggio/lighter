@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -122,6 +123,13 @@ func (d *deployment) composePack() {
 	source := d.r
 	if d.pr == 0 {
 		d.a.DB.Update(d.r, map[string]any{"docker_compose_raw": raw})
+		if d.pr == 0 && !d.r.Null("docker_compose_image_overrides") {
+			var active any // an image that the file now names itself ends its override
+			if left := compose.ImageOverrides(d.r); len(left) > 0 {
+				active = left
+			}
+			d.a.DB.Update(d.r, map[string]any{"docker_compose_image_overrides": active})
+		}
 	} else {
 		source = d.a.DB.Find("applications", d.r.ID()).Set("docker_compose_raw", raw)
 	}
@@ -262,13 +270,7 @@ func (d *deployment) composePack() {
 	if len(pulls) > 0 {
 		d.helper(cmd + " pull --ignore-buildable " + strings.Join(pulls, " "))
 	}
-	var selected []string
-	for _, key := range services.Keys() {
-		if image := services.Map(key).Str("image"); image != "" {
-			selected = append(selected, image)
-		}
-	}
-	d.checkGate(selected)
+	d.scanCompose(m, file)
 	d.startDeploy()
 	d.old()
 	d.log("Starting new application.", "stdout", "")
@@ -304,6 +306,59 @@ var (
 	composeBuild       = regexp.MustCompile(` (?:builder build|buildx build|build)(?:\s|$)`)
 	noCacheFlag        = regexp.MustCompile(`(?:^|\s)--no-cache(?:[\s=]|$)`)
 )
+
+// scanCompose checks the image of each service before the running containers stop. Compose must not pull another image
+// for a service that was checked.
+func (d *deployment) scanCompose(m *doc.Map, file string) {
+	d.stayBlocked()
+	services := m.Map("services")
+	names := d.gate.Images(services)
+	images := slices.Compact(slices.Sorted(maps.Values(names)))
+	d.started = images
+	if d.r.Blank("docker_compose_custom_build_command") {
+		d.pins("Pulling the scanned builds of the security update.", images...)
+	}
+	if !d.gate.Applies() {
+		return
+	}
+	check := func(err error) {
+		if err != nil {
+			d.blocked(err)
+		}
+	}
+	if !d.r.Blank("docker_compose_custom_build_command") || !d.r.Blank("docker_compose_custom_start_command") {
+		check(d.gate.Skip("custom_command"))
+		return
+	}
+	local := map[string]bool{}
+	for _, image := range images {
+		d.gate.Local = false
+		_, err := d.gate.Check(d.ctx, image)
+		check(err)
+		local[image] = d.gate.Local
+	}
+	if len(names) < services.Len() {
+		check(d.gate.Skip("unknown"))
+	}
+	if d.s.Bool("is_raw_compose_deployment_enabled") {
+		return
+	}
+	changed := false
+	for name, image := range names {
+		if local[image] {
+			services.Map(name).Set("pull_policy", "never")
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	d.compose = doc.Dump(m, 10, 4)
+	d.call(d.builder, "docker exec "+d.id+" rm -f "+file, false)
+	if err := remote.Input(d.ctx, d.a.Remote, d.builder, sudo(d.builder, "docker exec -i "+d.id+" tee "+file+" > /dev/null"), d.compose); err != nil {
+		fail(err.Error())
+	}
+}
 
 func (d *deployment) custom(cmd, file, envFile string) string {
 	return "cd " + d.work + " && " + composeFlags(cmd, file, envFile, d.work)

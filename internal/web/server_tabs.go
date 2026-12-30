@@ -77,6 +77,8 @@ func (s *Server) serverTabs() {
 					table.Rows = append(table.Rows, Row{Cells: []any{r.Str("created_at"), r.Str("finished_at"), statusBadge(r.Str("status")), r.Str("message")}})
 				}
 				out = append(out, Button{Label: "Run cleanup", Action: "POST " + path + "/run", Confirm: &Confirm{Title: "Remove unused Docker data?", Checks: []Field{{Name: "delete_unused_volumes", Label: "Delete unused volumes"}, {Name: "delete_unused_networks", Label: "Delete unused networks"}}}}, table)
+			case "image-scanning":
+				out = append(out, scannerCard(x)...)
 			case "sentinel":
 				if problem := server.SentinelProblem(x.App, x.Row); problem != "" {
 					out = append(out, Alert{"warn", store.String(problem)})
@@ -200,18 +202,12 @@ func (s *Server) hostJob(c *api.Ctx) (int, any) {
 		args["old_private_key_id"] = old.ID()
 		args["new_private_key_id"] = next.ID()
 	case "update_packages":
-		manager := store.String(st.Map("patch_check_result")["package_manager"])
-		var selected []string
-		if c.Has("package") {
-			updates, _ := st.Map("patch_check_result")["updates"].([]any)
-			for _, raw := range updates {
-				if m, ok := raw.(map[string]any); ok && m["package"] == c.Str("package") {
-					selected = []string{c.Str("package")}
-					break
-				}
-			}
+		data := st.Map("patch_check_result")
+		var packages []string
+		if _, ok := server.PackageUpdate(data, c.Str("package")); ok {
+			packages = []string{c.Str("package")}
 		}
-		if err := server.UpdatePackage(c.R.Context(), c.App, h, manager, selected, !c.Has("package")); err != nil {
+		if err := server.UpdatePackage(c.R.Context(), c.App, h, store.String(data["package_manager"]), packages, !c.Has("package")); err != nil {
 			c.Fail(422, err.Error())
 		}
 		kind = "server_patch_check"

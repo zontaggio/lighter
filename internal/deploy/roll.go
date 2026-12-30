@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"jangada/internal/app"
+	"jangada/internal/doc"
+	"jangada/internal/imagescan"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 )
@@ -114,14 +116,84 @@ func (d *deployment) startDeploy() {
 		fail("Deployment cancelled.")
 	}
 }
+
+// pins pulls the exact builds of a security update and gives them the tags that the start uses.
+func (d *deployment) pins(text string, images ...string) bool {
+	if d.pr != 0 || d.q.Bool("rollback") {
+		return false
+	}
+	found := false
+	pins := imagescan.TakePins(d.a, d.r, d.server)
+	for _, image := range images {
+		if pull := imagescan.PinFor(pins, image); pull != "" {
+			if !found {
+				d.log(text, "stdout", "")
+			}
+			found = true
+			d.host(imagescan.PullPinned(d.server, image, pull))
+		}
+	}
+	return found
+}
+
+// stayBlocked stops a deployment that the gate blocked before, for example when it runs again after a restart.
+func (d *deployment) stayBlocked() {
+	if d.q.Map("scan_gate_result")["blocked"] == true && d.q.Blank("scan_gate_bypassed_by") {
+		fail("Image scan blocked deployment.")
+	}
+}
+
+// scan runs the gate for the image of the deployment. It returns true when the start must not pull: the compose file
+// names the exact image that was scanned.
+func (d *deployment) scan() bool {
+	d.stayBlocked()
+	remote := d.pack == "dockerimage"
+	ready := remote && d.pins("Pulling the scanned build of "+d.image+".", d.image)
+	d.gate.Pull = remote && d.pr == 0 && !ready
+	if !remote && d.builder != d.server {
+		d.gate.Server, d.gate.Built = d.builder, true
+	}
+	start, err := d.gate.Check(d.ctx, d.image)
+	if err != nil {
+		d.blocked(err)
+	}
+	if start != "" && (remote || d.builder != d.server || d.swarm) {
+		m, err := doc.ParseMap(d.compose)
+		if err != nil {
+			fail(err.Error())
+		}
+		for _, name := range m.Map("services").Keys() {
+			m.Map("services").Map(name).Set("image", start)
+		}
+		d.compose = doc.Dump(m, 10, 4)
+		d.log("Image scan: the deployment starts "+start+".", "stdout", "")
+		if d.gate.Scanned[d.image] {
+			d.gate.Scanned[start] = true
+		}
+		d.image, ready = start, true
+	}
+	d.started = []string{d.image}
+	return ready
+}
+
+// blocked stops the deployment. The gate has logged its own decision already, but not another error.
+func (d *deployment) blocked(err error) {
+	if d.q.Map("scan_gate_result")["blocked"] == true {
+		fail("")
+	}
+	fail(err.Error())
+}
+
 func (d *deployment) roll() {
 	if d.pr != 0 {
-		if d.pack == "dockerimage" || d.builder != d.server {
-			d.host("docker pull " + remote.Quote(d.image))
+		if pull := "docker pull " + remote.Quote(d.image); d.pack == "dockerimage" {
+			d.pull(func() { d.host(pull) })
+		} else if d.builder != d.server {
+			d.host(pull)
 		}
 		d.inspectLabels(d.image)
 	}
-	d.checkGate([]string{d.image})
+	pinned := d.scan()
 	d.startDeploy()
 	file := d.work + "/docker-compose.yaml"
 	d.call(d.builder, "docker exec "+d.id+" rm -f "+file, false)
@@ -160,8 +232,8 @@ func (d *deployment) roll() {
 	compose := "docker compose --project-name " + d.name + " --project-directory " + dir
 	prefix, pull := "", ""
 	if d.pack == "dockerimage" {
-		if d.pr == 0 {
-			d.helper(compose + " pull")
+		if d.pr == 0 && !pinned && !d.gate.Local {
+			d.pull(func() { d.helper(compose + " pull") })
 		}
 	} else {
 		compose += " -f " + dir + "/docker-compose.yaml"
@@ -172,7 +244,7 @@ func (d *deployment) roll() {
 		}
 	}
 	if d.builder != d.server {
-		if d.pr == 0 {
+		if d.pr == 0 && !pinned {
 			pull = " --pull always"
 		}
 		if d.server.Str("user") != "root" {
@@ -209,6 +281,19 @@ func (d *deployment) roll() {
 	for _, name := range d.old() {
 		d.stop(name)
 	}
+}
+
+// pull starts the image that is on the server when no registry has it: it was built there or loaded from a file.
+func (d *deployment) pull(run func()) {
+	defer func() {
+		if e := recover(); e != nil {
+			if d.call(d.server, "docker image inspect --format '{{.Id}}' "+remote.Quote(d.image)+" 2>/dev/null", true) == "" {
+				panic(e)
+			}
+			d.log("Could not pull the image ("+d.image+") from the registry. Using the image that is already on the server.", "stderr", "")
+		}
+	}()
+	run()
 }
 
 // Traefik continues balancing between healthy replicas until Docker reports

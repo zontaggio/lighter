@@ -142,7 +142,7 @@ func (x *site) estate(team, user int64) map[string]string {
 
 // constants are parameters that name no row.
 var constants = map[string]string{"{kind}": "application", "{scope}": "application", "{provider}": "github", "{op}": "list", "{action}": "refresh",
-	"{operation}": "restart", "{key}": "sponsor", "{registry}": "ghcr.io", "{owner}": "a", "{repo}": "b", "{format}": "spdx", "{reportFormat}": "csv"}
+	"{operation}": "restart", "{key}": "sponsor", "{registry}": "ghcr.io", "{owner}": "a", "{repo}": "b", "{format}": "spdx", "{as}": "csv", "{service}": "web"}
 
 // fill puts rows into a path. The first parameter that names a row comes from parent, the others from child.
 func fill(t *testing.T, path string, parent, child map[string]string) (url string, names int) {

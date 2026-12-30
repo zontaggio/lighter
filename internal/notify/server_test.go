@@ -160,6 +160,28 @@ func TestServerNotifications(t *testing.T) {
 			check("html", n.mail.html, row.Mail.HTML)
 		})
 	}
+	d.Update(r, data{"name": "*bold* & [link](https://evil.example)"})
+	n, err := render(a, app.Job{Args: data{"team": 0, "event": "vulnerability_digest", "resources": []any{data{"resource_type": app.Class("applications"), "resource_id": r.ID(), "status": "check_needed"}},
+		"ignores": []any{data{"id": "CVE-2026-0300", "package": "curl", "resource": nil, "expires_at": "2027-01-02"}}, "servers": []any{0, 999}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string][2]string{
+		"discord":  {n.discord, "\\*bold\\* & \\[link\\]\\(https://evil.example\\)](https://example.com/"},
+		"slack":    {n.slack, "|*bold* &amp; [link](https://evil.example)>: Check needed.\nAn ignore ends within 7 days.\nImage scans failed for 2 days on example.\n\n<"},
+		"pushover": {n.push, ">*bold* &amp; [link](https://evil.example)</a>"},
+		"telegram": {n.telegram, "\nAn ignore ends within 7 days.\nImage scans failed for 2 days on example."},
+		"ignore":   {n.mail.html, "<li>CVE-2026-0300 in curl on all resources, ends on 2027-01-02</li>"},
+		"server":   {n.mail.html, "<h2>Servers whose scans failed for 2 days</h2>\n<ul>\n<li><a href=\"https://example.com/server/server-id\">example</a></li>"},
+		"webhook":  {string(store.AppendJSON(nil, n.webhook)), `"servers_failing":[{"name":"example","url":"https://example.com/server/server-id"}]`},
+	} {
+		if !strings.Contains(tc[0], tc[1]) {
+			t.Errorf("%s: %s", name, tc[0])
+		}
+	}
+	if n.webhook["ignores_ending"] != true || strings.Contains(n.slack+n.telegram, "CVE-") {
+		t.Error("chats name no problems", n.slack)
+	}
 	if lines.Err() != nil || count != 32 {
 		t.Fatal(count, lines.Err())
 	}

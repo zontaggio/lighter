@@ -2,6 +2,7 @@ package api
 
 import (
 	"jangada/internal/app"
+	"jangada/internal/imagescan"
 	"jangada/internal/schedule"
 	"jangada/internal/server"
 	"jangada/internal/store"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 var settingRules = map[string]valid.Rules{
@@ -19,6 +21,34 @@ var settingRules = map[string]valid.Rules{
 	"cloudflare-tunnel": {"is_cloudflare_tunnel": {"required", "boolean"}},
 	"log-drains":        {"is_logdrain_newrelic_enabled": {"boolean"}, "logdrain_newrelic_license_key": {"nullable", "string", drainValue}, "logdrain_newrelic_base_uri": {"nullable", "url"}, "is_logdrain_axiom_enabled": {"boolean"}, "logdrain_axiom_dataset_name": {"nullable", "string", drainValue}, "logdrain_axiom_api_key": {"nullable", "string", drainValue}, "logdrain_axiom_domain": {"nullable", "string", valid.Func(validHost)}, "is_logdrain_custom_enabled": {"boolean"}, "logdrain_custom_config": {"nullable", "string"}, "logdrain_custom_config_parser": {"nullable", "string"}, "is_logdrain_cloudwatch_enabled": {"boolean"}, "logdrain_cloudwatch_region": {"nullable", "string", "max:64", regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-\d+$`)}, "logdrain_cloudwatch_group": {"nullable", "string", regexp.MustCompile(`^[._/#A-Za-z0-9-]{1,512}$`)}, "logdrain_cloudwatch_stream_prefix": {"nullable", "string", "max:256", regexp.MustCompile(`^[A-Za-z0-9_./#-]*$`)}},
 }
+
+func joined(options []float64, sep string) string {
+	var out []string
+	for _, v := range options {
+		out = append(out, store.String(v))
+	}
+	return strings.Join(out, sep)
+}
+
+func scannerEvents(c *Ctx, st *store.Row) (events []string) {
+	for _, limit := range []string{"memory_mb", "syft_timeout", "grype_timeout", "cpus"} {
+		if c.Has("image_scan_" + limit) {
+			events = append(events, "image_scanner_"+strings.TrimSuffix(limit, "_mb")+"_changed")
+		}
+	}
+	if c.Has("is_image_scan_enabled") {
+		events = append(events, "image_scanning_"+map[bool]string{true: "enabled", false: "disabled"}[st.Bool("is_image_scan_enabled")])
+	}
+	return events
+}
+
+func optionalText(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
 var drainValue = regexp.MustCompile("^[a-zA-Z0-9_.-]+$")
 
 func (s *Server) serverSettingsRoutes() {
@@ -47,11 +77,19 @@ func (s *Server) serverSettingsRoutes() {
 				} else {
 					c.NeedJSON()
 				}
-				c.Check(fields, rules, valid.Messages{"is_cloudflare_tunnel.required": "This field is required.", "image_scan_cpus.in": "This server allows: 0.5, 1, 2, 4. A higher limit is more than the CPU count of the server.", "image_scan_memory_mb.in": "This server allows: 1024, 2048, 4096, 8192. A higher limit is more than the memory of the server."})
+				rules, memory, cpus := rules, imagescan.MemoryOptions(host), imagescan.CPUOptions(host)
+				if name == "image-scanning" { // a container with more than the server has does not start
+					rules = maps.Clone(rules)
+					rules["image_scan_memory_mb"], rules["image_scan_cpus"] = []any{"integer", "in:" + joined(memory, ",")}, []any{"numeric", "in:" + joined(cpus, ",")}
+				}
+				c.Check(fields, rules, valid.Messages{"is_cloudflare_tunnel.required": "This field is required.", "image_scan_cpus.in": "This server allows: " + joined(cpus, ", ") + ". A higher limit is more than the CPU count of the server.", "image_scan_memory_mb.in": "This server allows: " + joined(memory, ", ") + ". A higher limit is more than the memory of the server."})
 				if c.Has("docker_cleanup_frequency") {
 					if _, e := schedule.Parse(c.Str("docker_cleanup_frequency")); e != nil {
 						panic(app.Invalid("docker_cleanup_frequency", "Invalid Cron / Human expression for Docker Cleanup Frequency."))
 					}
+				}
+				if name == "image-scanning" && server.Transferred(host) && (len(c.In) > 1 || !c.Has("is_image_scan_enabled") || c.Bool("is_image_scan_enabled", false)) {
+					c.Fail(409, "This server is managed by another Jangada instance.")
 				}
 				st.Fill(c.Only(fields...))
 				if name == "log-drains" {
@@ -80,7 +118,13 @@ func (s *Server) serverSettingsRoutes() {
 					c.Jobs.Push(kind, map[string]any{"server": host.ID()})
 				}
 				if len(changed) > 0 {
-					c.Audit("api.server."+strings.ReplaceAll(name, "-", "_")+".updated", map[string]any{"server_uuid": host.UUID(), "team_id": c.Team, "changed_fields": changed})
+					events := []string{strings.ReplaceAll(name, "-", "_") + ".updated"}
+					if name == "image-scanning" {
+						events = scannerEvents(c, st)
+					}
+					for _, event := range events {
+						c.Audit("api.server."+event, map[string]any{"server_uuid": host.UUID(), "server_name": host.Str("name"), "team_id": c.Team, "changed_fields": changed})
+					}
 				}
 			}
 			shown := pick([]*store.Row{st}, fields...)[0]
@@ -91,8 +135,10 @@ func (s *Server) serverSettingsRoutes() {
 				v["sentinel_updated_at"] = cookedTime(host, "sentinel_updated_at")
 				v["is_sentinel_enabled"] = st.Bool("is_sentinel_enabled")
 			case "image-scanning":
-				for _, k := range []string{"scanner_state", "scanner_failed_step", "scanner_built_at", "scanner_disk_used_bytes"} {
-					v[k] = nil
+				scanner := imagescan.ScannerOf(c.App, host)
+				v["scanner_state"], v["scanner_failed_step"], v["scanner_built_at"], v["scanner_disk_used_bytes"] = optionalText(scanner.State), optionalText(scanner.Failed), nil, scanner.Disk
+				if !scanner.Built.IsZero() {
+					v["scanner_built_at"] = scanner.Built.Format(time.RFC3339)
 				}
 			case "cloudflare-tunnel":
 				enabled := st.Bool("is_cloudflare_tunnel")

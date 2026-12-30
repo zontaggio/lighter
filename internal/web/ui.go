@@ -120,6 +120,7 @@ type Button struct {
 	Kind    string // "", "primary", "danger", "plain", "link"
 	URL     string // a link
 	Opens   string // the id of a dialog
+	Copy    string // the address of a text for the clipboard
 	Action  string
 	Body    map[string]any
 	Done    string

@@ -41,6 +41,10 @@ type deployment struct {
 	builtins, serviceNames                               *doc.Map
 	batch                                                int
 	persisted, skipCleanup, additional, swarm, rolledOut bool
+
+	gate    imagescan.Gate
+	reused  bool     // the image of an earlier build runs again
+	started []string // the images to scan after the start
 }
 
 func Register(a *app.App) {
@@ -137,6 +141,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	d.dir = path.Join(a.BasePath, "applications", d.name)
 	d.values = env.New(db, r)
 	d.values.Server = server
+	d.gate = imagescan.Gate{App: a, Queue: q, Row: r, Server: server, Log: func(text, stream string) { d.log(text, stream, "") }}
 	d.vars = db.All("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND is_preview = ? ORDER BY id", app.Class("applications"), r.ID(), d.pr != 0)
 	if d.pr != 0 && (d.preview == nil || !d.preview.Bool("is_same_repository")) {
 		d.vars = d.forkVariables()
@@ -160,10 +165,12 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 		} else if failure != nil {
 			err = errors.New(failed)
 			message := strings.TrimSpace(fmt.Sprint(failure))
-			if message == "" {
+			if message == "" && q.Map("scan_gate_result")["blocked"] != true { // the scan gate has logged its reasons
 				message = "Deployment failed without an error message."
 			}
-			d.log(message, "stderr", "")
+			if message != "" {
+				d.log(message, "stderr", "")
+			}
 		}
 		if db.Value("SELECT status FROM application_deployment_queues WHERE id = ?", q.ID()) == "cancelled-by-user" {
 			return
@@ -263,8 +270,13 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 		if hash, ok := strings.CutPrefix(tag, "sha256-"); ok {
 			d.image = r.Str("docker_registry_image_name") + "@sha256:" + hash
 		}
-		if pinned := store.String(q.Map("scan_gate_result")["repo_digest"]); pinned != "" {
+		pinned := store.String(q.Map("scan_gate_result")["repo_digest"])
+		if parent := db.One(queues, "deployment_uuid = ? AND application_id = ? AND scan_gate_bypassed_by IS NOT NULL", q.Str("parent_deployment_uuid"), r.ID()); pinned == "" && parent != nil {
+			pinned = store.String(parent.Map("scan_gate_result")["repo_digest"])
+		}
+		if pinned != "" {
 			d.image = pinned
+			d.log("Image scan: the deployment starts the blocked image "+pinned+".", "stdout", "")
 		}
 		d.workdir()
 	} else {
@@ -444,18 +456,6 @@ func (d *deployment) workdir() {
 	mkdir(d.builder)
 }
 
-func (d *deployment) checkGate(images []string) {
-	if !d.q.Null("scan_gate_bypassed_by") {
-		return
-	}
-	if err := imagescan.CheckImageGate(d.ctx, d.a, d.q, images); err != nil {
-		fail(err.Error())
-	}
-	if store.ToBool(d.a.DB.Find(queues, d.q.ID()).Map("scan_gate_result")["blocked"]) {
-		fail("Image scan blocked deployment.")
-	}
-}
-
 var transientHost = regexp.MustCompile(`^(?:backup-of-|s3-restore-|coolify-(?:proxy|sentinel|proxy-error-pages)$)|-(?:[0-9]{8}T[0-9]{6}|[0-9]{12}|pr-[0-9]+)$`)
 
 // A transient helper name invalidates every cached BuildKit RUN step.
@@ -507,6 +507,12 @@ func (d *deployment) complete(status string, initial map[string]any) {
 	if err := db.Tx(func(tx *store.DB) error {
 		current := tx.Find(queues, q.ID())
 		if current != nil && current.Str("status") == "in_progress" {
+			if status == "finished" {
+				if (d.reused || d.additional) && !q.Bool("rollback") {
+					d.started = nil // scanned before
+				}
+				d.gate.Finish(tx, d.server, d.started)
+			}
 			tx.Update(current, map[string]any{"status": status})
 			if status == "finished" {
 				saveConfiguration(tx, r, current, initial)

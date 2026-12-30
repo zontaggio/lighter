@@ -11,15 +11,15 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/compose"
 	"jangada/internal/doc"
+	"jangada/internal/imagescan"
 	"jangada/internal/remote"
 	"jangada/internal/resource"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
 
-// TakeImagePins consumes the image tags and fully qualified digest references
-// selected by the image scanner for the next start of this service.
-var TakeImagePins func(*app.App, *store.Row) map[string]string
+// TakeImagePins uses up the exact builds that the image scanner chose for the next start of this service.
+var TakeImagePins = func(a *app.App, r *store.Row) map[string]string { return imagescan.TakePins(a, r, nil) }
 
 func Register(a *app.App) {
 	registerStatus(a)
@@ -235,7 +235,7 @@ func start(ctx context.Context, a *app.App, r, part *store.Row, latest, force, r
 	}
 	if TakeImagePins != nil {
 		for tag, pull := range TakeImagePins(a, r) {
-			commands = append(commands, "echo "+q("Pulling the scanned build of "+tag+"."), "docker pull "+q(pull)+" && docker tag "+q(pull)+" "+q(tag)+" || docker pull "+q(tag))
+			commands = append(commands, "echo "+q("Pulling the scanned build of "+tag+"."), imagescan.PullPinned(server, tag, pull))
 		}
 	}
 	if parsed.Map("networks").Len() > 0 {

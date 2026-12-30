@@ -60,8 +60,24 @@ func UpdatePackage(ctx context.Context, a *app.App, s *store.Row, manager string
 	if !all {
 		commands[len(commands)-1] += " " + strings.Join(args, " ")
 	}
-	_, err := remote.Run(ctx, a.Remote, s, commands...)
-	return err
+	if _, err := remote.Run(ctx, a.Remote, s, commands...); err != nil {
+		return err
+	}
+	if a.Jobs.Has("scan_host_packages") && app.SettingsOf(a.DB, s).Bool("is_image_scan_enabled") {
+		queueCheck(a, s, "scan_host_packages")
+	}
+	return nil
+}
+
+// PackageUpdate returns the version that the last check found for one package. Pacman only updates everything.
+func PackageUpdate(check map[string]any, name string) (version string, found bool) {
+	updates, _ := check["updates"].([]any)
+	for _, v := range updates {
+		if m, _ := v.(map[string]any); m["package"] == name && check["package_manager"] != "pacman" {
+			return store.String(m["new_version"]), true
+		}
+	}
+	return "", false
 }
 
 var aptUpdate = regexp.MustCompile(`^(.+?)/(\S+)\s+(\S+)\s+(\S+)\s+\[upgradable from: (.+?)\]`)

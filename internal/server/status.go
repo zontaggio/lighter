@@ -282,7 +282,9 @@ func Owner(labels map[string]string, kind string, rows []*store.Row) *store.Row 
 	}
 	return nil
 }
-func servicePart(parts []*store.Row, l map[string]string) *store.Row {
+
+// ServicePart returns the application or database of a service that a container runs.
+func ServicePart(parts []*store.Row, l map[string]string) *store.Row {
 	table := "service_applications"
 	if l["coolify.service.subType"] == "database" {
 		table = "service_databases"
@@ -369,7 +371,7 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 				row = previews[r.ID()][pr]
 			}
 		} else if service := Owner(l, "service", services); service != nil {
-			row = servicePart(parts[service.ID()], l)
+			row = ServicePart(parts[service.ID()], l)
 		} else {
 			row = databases[l["com.docker.compose.service"]]
 		}

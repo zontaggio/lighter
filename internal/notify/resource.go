@@ -478,6 +478,10 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 	return nil
 }
 
+var discordMark = regexp.MustCompile(`([\\*_~|>\[\]()#` + "`" + `])`)
+
+func discordText(s string) string { return discordMark.ReplaceAllString(s, `\$1`) }
+
 func (n notice) security(a *app.App, j app.Job, base string) (notice, error) {
 	url := base + "/vulnerabilities"
 	text := ""
@@ -495,10 +499,16 @@ func (n notice) security(a *app.App, j app.Job, base string) (notice, error) {
 	var body strings.Builder
 	subject := ""
 	if j.Str("event") == "vulnerability_digest" {
-		body.WriteString("<p>Changes in the security status of your resources since the last digest.</p>\n<h2>Resources</h2>\n")
+		body.WriteString("<p>Changes in the security status of your resources since the last digest.</p>\n")
 		n.title = "Daily security digest"
 		n.level = "warning"
-		items := []data{}
+		items, ends := []data{}, false
+		line := func(slack, discord, push, plain string) {
+			if text != "" {
+				n.slack, n.discord, n.push, text = n.slack+"\n", n.discord+"\n", n.push+"\n", text+"\n"
+			}
+			n.slack, n.discord, n.push, text = n.slack+slack, n.discord+discord, n.push+push, text+plain
+		}
 		rows, _ := j.Args["resources"].([]any)
 		for _, raw := range rows {
 			v, _ := raw.(data)
@@ -517,24 +527,60 @@ func (n notice) security(a *app.App, j app.Job, base string) (notice, error) {
 				}
 			}
 			detail := ": " + badge + "."
-			if text != "" {
-				n.slack += "\n"
-				n.discord += "\n"
-				n.push += "\n"
-				text += "\n"
+			line("• <"+link+"|"+mailText(name)+">"+detail, "• ["+discordText(name)+"]("+link+")"+detail, "• <a href='"+html.EscapeString(link)+"'>"+mailText(name)+"</a>"+mailText(detail), "• "+name+detail+"\n  "+link)
+			if len(items) == 1 {
+				body.WriteString("<h2>Resources</h2>\n")
 			}
-			n.slack += "• <" + link + "|" + name + ">" + detail
-			n.discord += "• [" + name + "](" + link + ")" + detail
-			n.push += "• <a href='" + html.EscapeString(link) + "'>" + mailText(name) + "</a>" + mailText(detail)
-			text += "• " + name + detail + "\n  " + link
 			fmt.Fprintf(&body, "<h3><a href=\"%s\">%s</a></h3>\n<p>%s.</p>\n", html.EscapeString(link), mailText(name), mailText(badge))
 		}
-		if len(items) == 0 {
+		if ignores, _ := j.Args["ignores"].([]any); len(ignores) > 0 {
+			ending := "Some ignores end within 7 days."
+			if len(ignores) == 1 {
+				ending = "An ignore ends within 7 days."
+			}
+			line(ending, ending, ending, ending)
+			body.WriteString("<h2>Ignores that end within 7 days</h2>\n<ul>\n")
+			for _, raw := range ignores {
+				v, _ := raw.(data)
+				subject, on := store.String(v["id"]), "all resources"
+				if pkg := store.String(v["package"]); subject == "" {
+					subject = "Package " + pkg
+				} else if pkg != "" {
+					subject += " in " + pkg
+				}
+				if name := store.String(v["resource"]); name != "" {
+					on = name
+				}
+				fmt.Fprintf(&body, "<li>%s on %s, ends on %s</li>\n", mailText(subject), mailText(on), store.String(v["expires_at"]))
+			}
+			body.WriteString("</ul>\n")
+			ends = true
+		}
+		failing := []data{}
+		ids, _ := j.Args["servers"].([]any)
+		for _, id := range ids {
+			r := a.DB.Find("servers", id)
+			if r == nil || r.Int("team_id") != j.Int("team") {
+				continue
+			}
+			name, link := r.Str("name"), base+"/server/"+r.UUID()
+			const failed = "Image scans failed for 2 days on "
+			line(failed+mailText(name)+".", failed+discordText(name)+".", failed+mailText(name)+".", failed+name+".")
+			failing = append(failing, data{"name": name, "url": link})
+			if len(failing) == 1 {
+				body.WriteString("<h2>Servers whose scans failed for 2 days</h2>\n<ul>\n")
+			}
+			fmt.Fprintf(&body, "<li><a href=\"%s\">%s</a></li>\n", html.EscapeString(link), mailText(name))
+		}
+		if len(failing) > 0 {
+			body.WriteString("</ul>\n")
+		}
+		if text == "" {
 			return n, errors.New("unknown digest resources")
 		}
 		n.slack += "\n\n<" + url + "|Open security status>"
 		n.discord += "\n\n[Open security status](" + url + ")"
-		n.webhook = data{"success": false, "message": n.title, "event": "image_vulnerabilities_digest", "url": url, "resources": items, "ignores_ending": false, "servers_failing": []any{}}
+		n.webhook = data{"success": false, "message": n.title, "event": "image_vulnerabilities_digest", "url": url, "resources": items, "ignores_ending": ends, "servers_failing": failing}
 	} else {
 		r := resolve(j.Args)
 		if r == nil {
@@ -566,8 +612,8 @@ func (n notice) security(a *app.App, j app.Job, base string) (notice, error) {
 		n.webhook = data{"success": false, "message": n.title, "event": "image_exploited_problem", "resource_name": r.Str("name"), "resource_uuid": r.UUID(), "url": url, "status": status, "text": text, "action": action}
 		name := r.Str("name")
 		detail := strings.TrimPrefix(text, name+": ")
-		n.discord = "[" + name + "](" + url + "): " + detail
-		n.slack = "<" + url + "|" + name + ">: " + detail
+		n.discord = "[" + discordText(name) + "](" + url + "): " + detail
+		n.slack = "<" + url + "|" + mailText(name) + ">: " + detail
 		n.push = html.EscapeString(text)
 		subject = ": " + name
 		if j.Int("count") == 1 {
