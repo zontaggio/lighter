@@ -431,6 +431,11 @@ func TestApplicationControls(t *testing.T) {
 		}
 	}
 	b.must("PATCH", endpoint, body{"build_pack": "railpack"})
+	b.sees(path+"/advanced", "rolling_update_drain_seconds")
+	b.must("PATCH", endpoint, body{"rolling_update_drain_seconds": 17})
+	if d.One("application_settings", "application_id=?", r.ID()).Int("rolling_update_drain_seconds") != 17 {
+		t.Fatal("drain time lost")
+	}
 	for _, tc := range []struct {
 		tab, key string
 		value    any

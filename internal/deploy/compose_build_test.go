@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestComposeSecrets(t *testing.T) {
@@ -464,5 +465,52 @@ func TestTraefikDrain(t *testing.T) {
 	r.Set("ports_mappings", "8080:80")
 	if d.drainHealth() {
 		t.Fatal("port mappings prevent a rolling update")
+	}
+}
+
+type drainClock struct {
+	*apptest.Remote
+	elapsed time.Duration
+}
+
+func (f *drainClock) Sleep(d time.Duration) { f.elapsed += d }
+
+func TestDrainTiming(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{})
+	d := deployment{a: a, r: r, ctx: t.Context(), s: a.DB.One("application_settings", "application_id=?", r.ID()), server: a.DB.Find("servers", 0), q: a.DB.One(queues, ""), container: "new"}
+	a.DB.Update(d.q, map[string]any{"status": "in_progress"})
+	for _, tc := range []struct {
+		seconds int
+		old     []string
+		labels  string
+		wait    int
+	}{
+		{17, []string{"old", "older"}, "{}\n{}\n{}", 17}, {0, []string{"old"}, "{}\n{}", 0}, {12, nil, "{}", 0}, {10, []string{"old"}, "{}\n{\"traefik.x\":\"old\"}", 0},
+	} {
+		f := &drainClock{Remote: &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: tc.labels} }}}
+		a.Remote = f
+		d.s.Set("rolling_update_drain_seconds", tc.seconds)
+		d.drain(tc.old)
+		if f.elapsed != time.Duration(tc.wait)*time.Second {
+			t.Error(tc, f.elapsed)
+		}
+	}
+}
+
+func TestOversizedCompose(t *testing.T) {
+	a, r := setup(t)
+	a.DB.Update(r, map[string]any{"git_repository": "https://example.org/org/app", "build_pack": "dockercompose", "docker_compose_location": "/compose.yaml"})
+	a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "git cat-file blob") {
+			if !strings.Contains(cmd, "git cat-file -s") || !strings.Contains(cmd, "5242880") {
+				t.Error("unbounded blob")
+			}
+			return remote.Result{Stdout: "__COOLIFY_COMPOSE_TOO_LARGE__"}
+		}
+		return remote.Result{}
+	}}
+	if _, err := LoadCompose(t.Context(), a, r); err == nil || !strings.Contains(err.Error(), "5 MiB") {
+		t.Fatal(err)
 	}
 }

@@ -138,10 +138,18 @@ func (c SentinelClient) History(ctx context.Context, metric, span string) (map[s
 var trafficKey = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
 
 func (c SentinelClient) Traffic(ctx context.Context, scope, key, report, span string, limit int) (any, error) {
+	endpoint, err := trafficEndpoint(scope, key, report, span, limit)
+	if err != nil {
+		return nil, err
+	}
+	return SentinelQuery(ctx, c.App, c.Server, endpoint, nil)
+}
+
+func trafficEndpoint(scope, key, report, span string, limit int) (string, error) {
 	path := "/traffic/"
 	if key != "" {
 		if !trafficKey.MatchString(key) || key == "." || strings.Contains(key, "..") || scope != "app" && scope != "resource" {
-			return nil, errors.New("Invalid traffic analytics app key.")
+			return "", errors.New("Invalid traffic analytics app key.")
 		}
 		path = "/" + scope + "/" + key + path
 	}
@@ -158,7 +166,7 @@ func (c SentinelClient) Traffic(ctx context.Context, scope, key, report, span st
 	case "overview":
 	case "apps", "attribution":
 		if key != "" {
-			return nil, errors.New("Expected server scope.")
+			return "", errors.New("Expected server scope.")
 		}
 		q = nil
 	case "series":
@@ -175,11 +183,14 @@ func (c SentinelClient) Traffic(ctx context.Context, scope, key, report, span st
 	default:
 		dim, ok := strings.CutPrefix(report, "breakdown/")
 		if !ok || !slices.Contains(strings.Fields("status method country city referer browser os device protocol scheme tls cache bot agent ip useragent"), dim) {
-			return nil, errors.New("Invalid traffic analytics dimension.")
+			return "", errors.New("Invalid traffic analytics dimension.")
 		}
 		q.Set("limit", strconv.Itoa(limit))
 	}
-	return SentinelQuery(ctx, c.App, c.Server, path+report, q)
+	if len(q) == 0 {
+		return path + report, nil
+	}
+	return path + report + "?" + q.Encode(), nil
 }
 
 // Report presents the current measurements and time window used by get_server_metrics.
@@ -370,17 +381,25 @@ func (c SentinelClient) TrafficDashboards(ctx context.Context, key, span string)
 		seen[key] = true
 	}
 	var result []map[string]any
-	for _, name := range slices.Sorted(maps.Keys(seen)) {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	names := slices.Sorted(maps.Keys(seen))
+	for batch := range slices.Chunk(names, 32) {
+		var paths []string
+		for _, name := range batch {
+			endpoint, e := trafficEndpoint("app", name, "dashboard", span, 50)
+			if e != nil {
+				return nil, e
+			}
+			paths = append(paths, endpoint)
 		}
-		value, e := c.Traffic(ctx, "app", name, "dashboard", span, 50)
+		responses, e := c.fetch(ctx, paths)
 		if e != nil {
-			err = e
-			continue
+			return nil, e
 		}
-		if v, ok := value.(map[string]any); ok && v["overview"] != nil {
-			result = append(result, v)
+		for _, endpoint := range paths {
+			var v map[string]any
+			if json.Unmarshal([]byte(responses[endpoint]), &v) == nil && v["overview"] != nil {
+				result = append(result, v)
+			}
 		}
 	}
 	if len(result) > 0 {

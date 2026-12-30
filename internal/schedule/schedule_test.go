@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"jangada/internal/apptest"
 	"jangada/internal/notify"
 	"jangada/internal/remote"
+	"jangada/internal/store"
 )
 
 func TestCron(t *testing.T) {
@@ -336,6 +338,35 @@ func TestServingContainer(t *testing.T) {
 		got, err := containers(a, app.Job{Context: t.Context()}, a.DB.Find("servers", 0), r, task)
 		if err != nil || strings.Join(got, ",") != tc.want {
 			t.Fatal(tc, got, err)
+		}
+	}
+}
+
+func TestTaskOutputLimit(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	p := d.Create("projects", args{"team_id": 0, "name": "demo"})
+	env := d.One("environments", "project_id = ?", p.ID())
+	svc := d.Create("services", args{"docker_compose_raw": "services: {}", "name": "web", "environment_id": env.ID(), "server_id": 0, "destination_id": 0, "destination_type": app.Class("standalone_dockers")})
+
+	d.Create("service_applications", args{"service_id": svc.ID(), "name": "api", "image": "test", "status": "running:healthy"})
+	row := d.New("scheduled_tasks", args{"command": "echo example", "use_shell": true})
+	h := d.Find("servers", 0)
+	h.Set("user", "root")
+	for _, n := range []int{5242880, 5242881} {
+		a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if !strings.Contains(cmd, "head -c 5242881") {
+				t.Fatal("missing remote cap")
+			}
+			out, err := exec.Command("bash", "-c", "docker(){ head -c "+store.String(n)+" /dev/zero | tr '\\000' x; }; "+cmd).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return remote.Result{Stdout: string(out)}
+		}}
+		state, out := execute(a, app.Job{Context: t.Context()}, h, svc, row)
+		if state != "success" || strings.Count(out, "x") != 5242880 || strings.Contains(out, "truncated") != (n > 5242880) {
+			t.Fatal(state, n, len(out))
 		}
 	}
 }

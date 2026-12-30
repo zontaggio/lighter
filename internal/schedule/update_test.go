@@ -128,6 +128,61 @@ func TestFeedRetry(t *testing.T) {
 	}
 }
 
+func TestChannelMigration(t *testing.T) {
+	a := apptest.New(t)
+	a.UpdateSettings(args{"update_channel": "stable", "previous_update_channel": "nightly"})
+	for _, tc := range []struct{ stable, nightly, want string }{
+		{"4.5.1", "4.6.0-beta.2.20261028.1", "4.6.0-beta.2.20261028.1"},
+		{"4.6.0", "4.7.0-alpha.0.20261101.1", "4.6.0"},
+		{"4.5.1", "4.7.0-alpha.0.20261101.1", "4.5.1"},
+	} {
+		raw := []byte(`{"stable":{"coolify":{"version":"` + tc.stable + `"}},"nightly":{"coolify":{"version":"` + tc.nightly + `"}}}`)
+		if v := releaseFor(raw, a.Settings(), "4.6.0-beta.1.20261027.3").Coolify.Version; v != tc.want {
+			t.Error(v, tc)
+		}
+	}
+	if CachedVersion(a) != "0.0.0" {
+		t.Fatal("missing cache")
+	}
+	for _, v := range []string{"4.0.0", app.Version} {
+		if err := os.WriteFile(filepath.Join(a.DataDir, "versions.json"), []byte(`{"stable":{"coolify":{"version":"`+v+`"}}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		a.UpdateSettings(args{"new_version_available": true})
+		if CachedVersion(a) != v || a.Settings().Bool("new_version_available") {
+			t.Fatal("stale update", v)
+		}
+	}
+	a.UpdateSettings(args{"update_channel": "custom", "update_custom_tag": "pr-1234", "docker_registry_url": "docker.io"})
+	a.VersionsURL = "https://example.test/releases"
+	a.UpdateURL = "https://example.test/upgrade"
+	posts := 0
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.Method == "POST" {
+			posts++
+			b, _ := io.ReadAll(r.Body)
+			if string(b) != `{"channel":"custom","registry":"ghcr.io","version":"pr-1234"}` {
+				t.Error(string(b))
+			}
+		}
+		return 200, `{"stable":{"coolify":{"version":"9.9.9"}}}`
+	})
+	j := app.Job{Context: t.Context()}
+	if err := update(a, j, "update_coolify"); err != nil || posts != 0 || a.Settings().Bool("new_version_available") {
+		t.Fatal("automatic pin", err)
+	}
+	j.Args = args{"manual": true}
+	if err := update(a, j, "update_coolify"); err != nil || posts != 1 {
+		t.Fatal("manual pin", err)
+	}
+	for _, tag := range []string{"", "bad/tag", "-flag", strings.Repeat("x", 129)} {
+		a.UpdateSettings(args{"update_custom_tag": tag})
+		if update(a, j, "update_coolify") == nil || posts != 1 {
+			t.Fatal(tag)
+		}
+	}
+}
+
 func TestHelperVersion(t *testing.T) {
 	a := apptest.New(t)
 	a.HelperVersion = "1.0.19"

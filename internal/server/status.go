@@ -562,3 +562,64 @@ func ResourceCounts(db *store.DB, team int64) map[int64]int64 {
 	}
 	return counts
 }
+
+// RefreshStarted updates just the containers of a start before its completion
+// event. Missing containers may still be starting, so retain their last status.
+func RefreshStarted(ctx context.Context, a *app.App, h, r *store.Row, parts []*store.Row) {
+	if h == nil || Transferred(h) {
+		return
+	}
+	team, ok := a.TeamOf(a.DB, r)
+	if !ok || team != h.Int("team_id") {
+		return
+	}
+	service := r.T.Name == "services"
+	cmd := "docker container inspect " + remote.Quote(r.UUID()) + " --format '{{json .}}'"
+	if service {
+		cmd = "sh -c " + remote.Quote("ids=$(docker ps -aq --filter "+remote.Quote("label=coolify.serviceUuid="+r.UUID())+"); [ -z \"$ids\" ] || docker container inspect $ids --format '{{json .}}'")
+	}
+	for attempt := 1; attempt <= 8 && ctx.Err() == nil; attempt++ {
+		output := remote.Try(ctx, a.Remote, h, cmd)
+		if output == "" {
+			return
+		}
+		grouped := map[*store.Row][]string{}
+		waiting := false
+		for line := range strings.SplitSeq(output, "\n") {
+			var c Container
+			if json.Unmarshal([]byte(line), &c) != nil || c.State.Status == "" {
+				continue
+			}
+			item := r
+			if service {
+				labels := c.Config.Labels
+				if labels["coolify.serviceUuid"] != r.UUID() || labels["com.docker.compose.service"] == "" || store.ToBool(labels["com.docker.compose.oneoff"]) {
+					continue
+				}
+				item = ServicePart(parts, labels)
+				if item == nil || item.Int("service_id") != r.ID() {
+					continue
+				}
+			} else if c.Name != "/"+r.UUID() {
+				continue
+			}
+			grouped[item] = append(grouped[item], c.status())
+			waiting = waiting || c.State.Health.Status == "starting"
+		}
+		for item, statuses := range grouped {
+			values := map[string]any{"status": statuses[0]}
+			if service {
+				if len(statuses) > 1 {
+					values["status"] = aggregate(statuses, true)
+				}
+			} else if attempt == 1 {
+				values["started_at"] = store.Now()
+			}
+			a.DB.Update(item, values)
+		}
+		if !waiting || attempt == 8 {
+			return
+		}
+		a.Remote.Sleep(2 * time.Second)
+	}
+}

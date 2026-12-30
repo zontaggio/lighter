@@ -55,7 +55,7 @@ func Redact(v any, key string) any {
 	}
 	switch x := v.(type) {
 	case string:
-		return urlCredentials.ReplaceAllString(x, "$1")
+		return redactText(urlCredentials.ReplaceAllString(x, "$1"), nil, nil, false)
 	case map[string]any:
 		out := map[string]any{}
 		for k, item := range x {

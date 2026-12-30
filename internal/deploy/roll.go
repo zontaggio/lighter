@@ -267,8 +267,15 @@ func (d *deployment) roll() {
 	if d.r.Bool("health_check_enabled") || d.r.Bool("custom_healthcheck_found") {
 		d.health()
 	}
+	d.drain(d.old())
+	for _, name := range d.old() {
+		d.stop(name)
+	}
+}
+
+func (d *deployment) drain(names []string) {
 	seconds := min(max(d.s.Int("rolling_update_drain_seconds"), 0), 300)
-	if names := d.old(); seconds > 0 && len(names) > 0 {
+	if seconds > 0 && len(names) > 0 {
 		cmd := "docker inspect --format '{{json .Config.Labels}}' " + remote.Quote(d.container)
 		for _, name := range names {
 			cmd += " " + remote.Quote(name)
@@ -284,9 +291,6 @@ func (d *deployment) roll() {
 			d.log(fmt.Sprintf("Waiting %d seconds for the proxy to send traffic to the new container.", seconds), "stdout", "")
 			d.a.Remote.Sleep(time.Duration(seconds) * time.Second)
 		}
-	}
-	for _, name := range d.old() {
-		d.stop(name)
 	}
 }
 

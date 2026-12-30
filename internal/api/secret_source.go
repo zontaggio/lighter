@@ -5,6 +5,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"jangada/internal/app"
 	"jangada/internal/env"
@@ -105,15 +106,16 @@ func SecretSource(c *Ctx, r *store.Row) (int, any) {
 		c.NeedJSON()
 		c.Check([]string{"key"}, valid.Rules{"key": {"required|string|max:255"}}, commonRequired)
 	}
+	if action == "keys" {
+		keys := secretKeys(c, link)
+		audit("keys_viewed", map[string]any{"key_count": len(keys)})
+		return 200, map[string]any{"keys": append([]string{}, keys...)}
+	}
 	secrets, err := integration.FetchSecrets(c.DB, link)
 	if err != nil {
 		c.Fail(400, "Could not fetch keys: "+err.Error())
 	}
 	keys := slices.Sorted(maps.Keys(secrets))
-	if action == "keys" {
-		audit("keys_viewed", map[string]any{"key_count": len(keys)})
-		return 200, map[string]any{"keys": append([]string{}, keys...)}
-	}
 	if single {
 		key := c.Str("key")
 		if _, ok := secrets[key]; !ok {
@@ -148,4 +150,34 @@ func SecretSource(c *Ctx, r *store.Row) (int, any) {
 	}
 	audit("references_imported", map[string]any{"secret_keys": imported, "key_count": len(imported), "skipped_key_count": len(skipped)})
 	return 200, map[string]any{"imported": imported, "skipped": skipped}
+}
+
+// Public API requests and imports always read the live source.
+func secretKeys(c *Ctx, link *store.Row) []string {
+	var key struct {
+		link, token       int64
+		settings, updated string
+	}
+	if c.Session != nil {
+		token := c.need(c.DB.One("integration_tokens", "team_id=? AND id=?", c.Team, link.Int("integration_token_id")), "Integration token not found.")
+		key.link, key.token = link.ID(), token.ID()
+		key.settings, key.updated = string(store.AppendJSON(nil, link.Get("settings"))), token.Str("updated_at")
+		if cached, ok := c.API.secretKeys.Load(key); ok {
+			return *cached.(*[]string)
+		}
+		if n, _ := c.Limits.Hit("secret-manager-keys:"+c.Actor.User.Str("id"), time.Minute); n > 10 {
+			c.Fail(429, "Too many secret manager key requests. Try again in a minute.")
+		}
+	}
+	values, err := integration.FetchSecrets(c.DB, link)
+	if err != nil {
+		c.Fail(400, "Could not fetch keys: "+err.Error())
+	}
+	keys := slices.Sorted(maps.Keys(values))
+	if c.Session != nil {
+		cache := &c.API.secretKeys
+		cache.Store(key, &keys)
+		time.AfterFunc(time.Minute, func() { cache.CompareAndDelete(key, &keys) })
+	}
+	return keys
 }

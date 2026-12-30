@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestIntegrationLifecycle(t *testing.T) {
@@ -17,6 +18,11 @@ func TestIntegrationLifecycle(t *testing.T) {
 	calls := 0
 	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
 		calls++
+		if calls == 2 {
+			if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) < 119*time.Second {
+				t.Error("provider timeout clipped")
+			}
+		}
 		if r.URL.Path != "/v1/auth/token/lookup-self" {
 			t.Fatal(r.URL.Path)
 		}
@@ -34,6 +40,7 @@ func TestIntegrationLifecycle(t *testing.T) {
 		}
 		return out
 	}
+	a.HTTP.Timeout = 30 * time.Second
 	var created struct{ UUID string }
 	json.Unmarshal([]byte(request("POST", "", `{"provider":"vault","token":"test-credential","name":"vault","metadata":{"base_url":"https://example.com"}}`, 201)), &created)
 	path := "/" + created.UUID
@@ -44,7 +51,30 @@ func TestIntegrationLifecycle(t *testing.T) {
 	if calls != 1 {
 		t.Fatal("unexpected credential validation", calls)
 	}
+	request("PATCH", path, `{"metadata":{"namespace":"other"}}`, 422)
+	for _, timeout := range []string{"0", "301"} {
+		request("PATCH", path, `{"metadata":{"timeout":`+timeout+`}}`, 422)
+	}
+	request("PATCH", path, `{"token":"","metadata":{"timeout":120}}`, 200)
+	if calls != 2 || a.DB.ByUUID("integration_tokens", created.UUID).Str("token") != "test-credential" {
+		t.Fatal("timeout did not preserve credential")
+	}
+	request("PATCH", path, `{"token":"new-test-credential","metadata":{"namespace":"prod","base_url":"https://other.example.com"}}`, 200)
+	if calls != 3 {
+		t.Fatal("replacement was not validated")
+	}
 	request("POST", path+"/sync-zones", "", 422)
 	request("DELETE", path, "", 200)
 	request("GET", path, "", 404)
+	if !a.DB.Exists("audit_events", "event='api.integration_token.deleted'") || a.DB.Exists("audit_events", "metadata LIKE '%test-credential%'") {
+		t.Error("unsafe deletion audit")
+	}
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { calls++; return 200, `{"accessToken":"fixture"}` })
+	json.Unmarshal([]byte(request("POST", "", `{"name":"inf","provider":"infisical","token":"test-credential","metadata":{"client_id":"test","base_url":"https://example.com"}}`, 201)), &created)
+	for _, patch := range []string{`{"metadata":{"base_url":"https://other.example.com"}}`, `{"metadata":{"client_id":"other"}}`} {
+		request("PATCH", "/"+created.UUID, patch, 422)
+	}
+	if calls != 4 {
+		t.Fatal("stored credential sent after identity change")
+	}
 }

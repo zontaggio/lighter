@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"jangada/internal/access"
@@ -35,9 +36,10 @@ type Sent struct{}
 
 type Server struct {
 	*app.App
-	Sessions *session.Store
-	routes   router
-	used     lastUsed
+	Sessions   *session.Store
+	routes     router
+	used       lastUsed
+	secretKeys sync.Map // browser autocomplete names only, for one minute
 }
 
 func New(a *app.App) *Server {

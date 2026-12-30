@@ -14,6 +14,7 @@ import (
 	"jangada/internal/imagescan"
 	"jangada/internal/remote"
 	"jangada/internal/resource"
+	host "jangada/internal/server"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -273,6 +274,9 @@ func start(ctx context.Context, a *app.App, r, part *store.Row, latest, force, r
 		}
 	}()
 	_, err = remote.Run(ctx, a.Remote, server, commands...)
+	if err == nil {
+		host.RefreshStarted(ctx, a, server, r, parts)
+	}
 	if err == nil && a.Jobs.Has("scan_resource_images") && app.SettingsOf(a.DB, server).Bool("is_image_scan_enabled") {
 		a.Jobs.PushAt(store.Now().Add(30*time.Second), "", "scan_resource_images", map[string]any{"table": "services", "id": r.ID(), "after_start": true})
 	}

@@ -550,6 +550,21 @@ func TestAuditSecrets(t *testing.T) {
 	}
 }
 
+func TestAllowlist(t *testing.T) {
+	for _, tc := range []struct {
+		ip, list string
+		want     bool
+	}{
+		{"192.0.2.3", "192.0.2.3", true}, {"192.0.2.3", "  ,invalid,192.0.2.0/30,::1", true}, {"192.0.2.4", "192.0.2.0/30", false}, {"192.0.2.1", "192.0.2.1/32", true}, {"::1", "0.0.0.0", true}, {"2001:db8::1", "::/0", true}, {"2001:db8::a", "192.0.2.1,2001:db8::/124", true}, {"2001:db8::10", "2001:db8::/124", false}, {"::1", "::1/128", true}, {"::1", "::1/129,::/-1", false}, {"::1", "::1", true},
+		// Only the bare wildcard or a genuine /0 opens the list to everyone.
+		{"192.0.2.1", "0.0.0.0/24", false}, {"192.0.2.1", "0.0.0.0/invalid", false}, {"192.0.2.1", "0.0.0.0/0", true},
+	} {
+		if InList(tc.ip, tc.list) != tc.want {
+			t.Error(tc)
+		}
+	}
+}
+
 func TestPublicIPs(t *testing.T) {
 	a := start(t)
 	for _, tc := range []struct{ old4, old6, got4, got6, want4, want6 string }{

@@ -15,8 +15,7 @@ import (
 )
 
 func Transferred(s *store.Row) bool {
-	t, _ := s.Map("server_metadata")["transfer"].(map[string]any)
-	return t["status"] == "transferred"
+	return remote.Transferred(s)
 }
 func RestoreIP(db *store.DB, s *store.Row) bool {
 	restored := false

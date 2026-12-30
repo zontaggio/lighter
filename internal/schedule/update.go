@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -108,32 +109,69 @@ func replaceFile(path string, raw []byte) error {
 }
 
 type release struct {
+	Channel string
 	Coolify struct{ Version string }
 	Helper  struct{ Version string }
 }
 
 func selectRelease(raw []byte, s *store.Row) release {
+	return releaseFor(raw, s, app.Version)
+}
+func releaseFor(raw []byte, s *store.Row, running string) release {
 	var channels map[string]release
 	if json.Unmarshal(raw, &channels) != nil {
 		return release{}
 	}
 	order := []string{"stable", "preview", "nightly"}
 	chosen := channels["stable"]
-	current, _, _ := strings.Cut(app.Version, "-")
+	chosen.Channel = "stable"
+	current, _, _ := strings.Cut(running, "-")
 	for i, ch := range order {
 		r := channels[ch]
 		if app.NewerVersion(r.Coolify.Version, chosen.Coolify.Version) && (i <= slices.Index(order, s.Str("update_channel")) || i <= slices.Index(order, s.Str("previous_update_channel")) && app.NewerVersion(current, r.Coolify.Version)) {
 			chosen = r
+			chosen.Channel = ch
 		}
 	}
 	return chosen
 }
+func TargetVersion(a *app.App) string {
+	settings := a.Settings()
+	if settings.Str("update_channel") == "custom" {
+		return settings.Str("update_custom_tag")
+	}
+	raw, _ := os.ReadFile(filepath.Join(a.DataDir, "versions.json"))
+	return selectRelease(raw, settings).Coolify.Version
+}
+
+var imageTag = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+
+// CachedVersion also clears the availability flag left by the previous binary.
+func CachedVersion(a *app.App) string {
+	v := TargetVersion(a)
+	if v == "" {
+		return "0.0.0"
+	}
+	if a.Settings().Bool("new_version_available") && !app.NewerVersion(v, app.Version) {
+		a.UpdateSettings(args{"new_version_available": false})
+	}
+	return v
+}
+
 func update(a *app.App, j app.Job, kind string) error {
 	file := filepath.Join(a.DataDir, "versions.json")
 	old, _ := os.ReadFile(file)
 	settings := a.Settings()
 	r := selectRelease(old, settings)
-	if kind != "check_helper_image" {
+	pinned := settings.Str("update_channel") == "custom"
+	manualPin := pinned && kind == "update_coolify" && j.Bool("manual")
+	if manualPin {
+		r.Coolify.Version = settings.Str("update_custom_tag")
+		if !imageTag.MatchString(r.Coolify.Version) {
+			return errors.New("invalid custom image tag")
+		}
+		r.Channel = "custom"
+	} else if kind != "check_helper_image" {
 		raw, err := fetch(a, j, "GET", a.VersionsURL, nil)
 		if err != nil {
 			return err
@@ -163,7 +201,7 @@ func update(a *app.App, j app.Job, kind string) error {
 	if len(changes) > 0 {
 		a.UpdateSettings(changes)
 	}
-	if kind == "update_coolify" && available && (j.Bool("manual") || settings.Bool("is_auto_update_enabled")) && settings.Str("auto_update_target_version") != r.Coolify.Version {
+	if kind == "update_coolify" && (available || manualPin) && (j.Bool("manual") || settings.Bool("is_auto_update_enabled") && settings.Str("auto_update_target_version") != r.Coolify.Version) {
 		if settings.Bool("is_backup_before_update_enabled") {
 			if b := a.DB.One("scheduled_database_backups", "team_id=0 AND database_id=0 AND database_type='instance' AND enabled=1"); b != nil {
 				if err := a.Jobs.RunStep(j.Context, "database_backup", args{"id": b.ID()}); err != nil {
@@ -171,7 +209,11 @@ func update(a *app.App, j app.Job, kind string) error {
 				}
 			}
 		}
-		raw, _ := json.Marshal(args{"version": r.Coolify.Version, "channel": settings.Str("update_channel"), "registry": settings.Str("docker_registry_url")})
+		registry := settings.Str("docker_registry_url")
+		if manualPin {
+			registry = "ghcr.io"
+		}
+		raw, _ := json.Marshal(args{"version": r.Coolify.Version, "channel": r.Channel, "registry": registry})
 		if _, err := fetch(a, j, "POST", a.UpdateURL, raw); err != nil {
 			return err
 		}

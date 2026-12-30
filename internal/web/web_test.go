@@ -912,8 +912,13 @@ func TestTeamMenu(t *testing.T) {
 
 func TestReminders(t *testing.T) {
 	x := start(t)
+	const releaseNotice = "announcement:4.7.13"
+	if !x.app.DB.Exists("user_changelog_reads", "user_id=? AND release_tag=?", x.user("new@example.org").ID(), releaseNotice) {
+		t.Fatal("new account sees the installed release")
+	}
+	x.app.DB.Exec("DELETE FROM user_changelog_reads WHERE user_id=0 AND release_tag=?", releaseNotice)
 	b := x.root()
-	b.sees("/", "Safer database imports", "Support Coolify", "Set up notifications")
+	b.sees("/", "Safer database imports", "Support Coolify", "Set up notifications", "View full changelog", "Got it", "/changelog")
 	for _, k := range []string{"release", "sponsor", "notifications"} {
 		b.must("POST", "/ui/reminders/"+k, nil)
 	}
@@ -925,6 +930,22 @@ func TestReminders(t *testing.T) {
 	}
 	if !x.app.DB.Exists("user_changelog_reads", "user_id=0 AND release_tag=?", releaseNotice) {
 		t.Fatal("not read")
+	}
+	if x.app.DB.Exists("user_changelog_reads", "user_id=0 AND release_tag='v4.7.13'") {
+		t.Fatal("dismissal marked the full release read")
+	}
+	previous := app.Version
+	defer func() { app.Version = previous; delete(app.Announcements, "4.8.2") }()
+	app.Version = "4.8.1"
+	if _, page := b.open("/"); strings.Contains(page, "Got it") {
+		t.Fatal("missing announcement")
+	}
+	app.Version = "4.8.2"
+	app.Announcements[app.Version] = app.Announcements[previous]
+	b.sees("/", "Got it")
+	b.must("POST", "/ui/reminders/release", nil)
+	if _, page := b.open("/"); strings.Contains(page, "Got it") {
+		t.Fatal("dismissed twice")
 	}
 }
 
@@ -1559,4 +1580,47 @@ func TestEmptyScenes(t *testing.T) {
 			t.Errorf("%s: %v %s", scene, err, html)
 		}
 	}
+}
+
+func TestStaleChallenge(t *testing.T) {
+	x := start(t)
+	guest := x.browser()
+	guest.redirects("/two-factor-challenge", "/login")
+	root := x.root()
+	root.redirects("/two-factor-challenge", "/")
+	if got := root.must("POST", "/ui/two-factor", body{"code": "000000"}); got["redirect"] != "/" {
+		t.Fatal(got)
+	}
+	x.app.DB.Exec("UPDATE users SET force_password_reset=1 WHERE id=0")
+	root.redirects("/two-factor-challenge", "/")
+}
+
+func TestTwoFactorSwitch(t *testing.T) {
+	x := start(t)
+	root := x.root()
+	db := x.app.DB
+	team := func(name string, required, member bool) int64 {
+		r := db.Create("teams", body{"name": name, "is_two_factor_required": required, "show_boarding": false})
+		if member {
+			db.Create("team_user", body{"team_id": r.ID(), "user_id": 0, "role": "member"})
+		}
+		return r.ID()
+	}
+	open, locked, foreign := team("Available", false, true), team("Restricted", true, true), team("Hidden", false, false)
+	db.Exec("UPDATE teams SET is_two_factor_required=1 WHERE id=0")
+	root.sees("/select-team", "Available")
+	for _, id := range []int64{locked, foreign} {
+		if root.must("POST", "/ui/team/switch", body{"team": id})["redirect"] != "/two-factor-required" {
+			t.Error(id)
+		}
+		root.sees("/two-factor-required", "Root Team")
+	}
+	root.must("POST", "/ui/team/switch", body{"team": open})
+	root.sees("/projects", "Available")
+	root.refused(403, "", "PATCH", "/ui/team", body{"is_two_factor_required": true})
+	root.must("POST", "/ui/team/switch", body{"team": 0})
+	root.redirects("/projects", "/two-factor-required")
+	root.refused(403, "requires two-factor", "PATCH", "/ui/team", body{"is_two_factor_required": false})
+	db.Exec("UPDATE users SET force_password_reset=1 WHERE id=0")
+	root.redirects("/two-factor-required", "/force-password-reset")
 }

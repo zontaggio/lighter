@@ -100,7 +100,7 @@ func proxySettings(c *Ctx) (int, any) {
 		p = map[string]any{"redirect_enabled": true}
 	}
 	resolver := st.Str("traefik_certificate_resolver")
-	if resolver == "" {
+	if resolver == "" && c.Session == nil {
 		resolver = "letsencrypt"
 	}
 	result := map[string]any{"proxy_type": p["type"], "status": p["status"], "redirect_enabled": p["redirect_enabled"], "redirect_url": p["redirect_url"], "proxy_error_page": host.Get("proxy_error_page"), "generate_exact_labels": st.Bool("generate_exact_labels"), "traefik_certificate_resolver": resolver}

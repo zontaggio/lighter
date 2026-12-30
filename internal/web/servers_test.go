@@ -71,6 +71,13 @@ func TestServerTabs(t *testing.T) {
 	path := "/server/" + id
 	apiPath := "/servers/" + id
 	ui := "/ui" + path
+	b.refused(422, "", "PATCH", apiPath+"/proxy", body{"traefik_certificate_resolver": "abc.acme=evil"})
+	for _, resolver := range []string{"", "custom", "letsencrypt"} {
+		b.must("PATCH", apiPath+"/proxy", body{"traefik_certificate_resolver": resolver})
+		if got := app.SettingsOf(x.app.DB, x.app.DB.ByUUID("servers", id)); got.Str("traefik_certificate_resolver") != resolver || resolver == "" && !got.Null("traefik_certificate_resolver") {
+			t.Error(resolver)
+		}
+	}
 	for _, test := range []struct {
 		tab  string
 		data body
@@ -872,4 +879,27 @@ func TestLocalDetails(t *testing.T) {
 	b.must("POST", "/ui"+path+"/jobs/server_connection_check", body{})
 	x.app.Jobs.Drain()
 	b.sees(path, "Alpine Linux", "Refresh server details", "2.30.1")
+}
+
+func TestDynamicLimits(t *testing.T) {
+	x := start(t)
+	id, _ := x.shells("running false")
+	f := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "ls -1"):
+			if !strings.Contains(cmd, "head -n 100") {
+				t.Error("file count")
+			}
+			return remote.Result{Stdout: "big.yml\na.yml\nb.yml\nc.yml\nd.yml\ne.yml\nf.yml"}
+		case strings.Contains(cmd, "head -c 1048577"):
+			size := 1 << 20
+			if strings.Contains(cmd, "big.yml") {
+				size++
+			}
+			return remote.Result{Stdout: strings.Repeat("x", size)}
+		}
+		return remote.Result{}
+	}}
+	x.app.Remote = f
+	x.root().sees("/server/"+id+"/proxy/dynamic", "Cannot preview big.yml", "Cannot preview f.yml")
 }

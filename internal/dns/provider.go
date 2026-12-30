@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"jangada/internal/app"
+	"jangada/internal/remote"
 	"jangada/internal/store"
 )
 
@@ -156,6 +157,9 @@ func Change(ctx context.Context, a *app.App, r *store.Row, team int64, req Reque
 // TunnelRecord points the SSH hostname at a Cloudflare tunnel. Unlike a
 // resource address, it must be proxied and is not an IP of the server.
 func (z Zone) TunnelRecord(ctx context.Context, a *app.App, h *store.Row, req Request, id string) error {
+	if remote.Transferred(h) || remote.Transferred(a.DB.Find("servers", h.ID())) {
+		return errors.New("cannot change a transferred tunnel")
+	}
 	unlock, err := lock(h.Int("team_id"), req.Host)
 	if err != nil {
 		return err

@@ -4,7 +4,6 @@ package database
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 	"jangada/internal/env"
 	"jangada/internal/imagescan"
 	"jangada/internal/remote"
+	host "jangada/internal/server"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -158,20 +158,7 @@ func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startO
 	}
 	imagescan.ScanAfterStart(a, r)
 	ConfigurationChanged(a, r, true)
-	state := remote.Try(ctx, a.Remote, server, "docker container inspect "+remote.Quote(id)+" --format '{{json .}}'")
-	var info struct {
-		State struct {
-			Status string
-			Health struct{ Status string }
-		}
-	}
-	if json.Unmarshal([]byte(state), &info) == nil && info.State.Status != "" {
-		status := info.State.Status
-		if info.State.Health.Status != "" {
-			status += ":" + info.State.Health.Status
-		}
-		a.DB.Update(r, map[string]any{"status": status, "started_at": store.Now()})
-	}
+	host.RefreshStarted(ctx, a, server, r, nil)
 	if r.Has("is_public") && r.Bool("is_public") {
 		return Proxy(ctx, a, r)
 	}

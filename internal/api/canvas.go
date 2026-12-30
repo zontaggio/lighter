@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"jangada/internal/access"
@@ -39,6 +40,15 @@ func (s *Server) ServeCanvas(w http.ResponseWriter, r *http.Request) {
 	if c.Session == nil || c.Session.User < 0 {
 		c.Fail(401, "Your session has ended. Log in again.")
 	}
+	// An open canvas can belong to a different team than the active tab.
+	// Re-check membership and setup for this request without switching the session.
+	if target := r.Header.Get("X-Canvas-Team"); target != "" {
+		id, err := strconv.ParseInt(target, 10, 64)
+		if err != nil || id < 0 || !c.Actor.Member(id) {
+			c.Fail(401, "Unauthorized")
+		}
+		c.setTeam(id)
+	}
 	if team := r.URL.Query().Get("team"); team != "" && team != fmt.Sprint(c.Team) {
 		c.Fail(403, "The current team changed. Reload the page.")
 	}
@@ -57,6 +67,8 @@ func (s *Server) ServeCanvas(w http.ResponseWriter, r *http.Request) {
 
 var canvasRoutes = func() router {
 	routes := Server{}
+	routes.on("GET /projects", "", listProjects)
+	routes.on("POST /projects", "", createProject)
 	for _, path := range []string{"/projects", "/servers", "/dashboard", "/projects/{uuid}", "/servers/{uuid}", "/projects/{uuid}/environments/{environment}", "/tags", "/shared-variables/team", "/shared-variables/{scope}/{uuid}"} {
 		p := path + "/canvas"
 		routes.on("GET "+p, "", canvas)

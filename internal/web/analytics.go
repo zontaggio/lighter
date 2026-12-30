@@ -2,6 +2,7 @@ package web
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -106,6 +107,26 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 	fields := []any{Field{Name: "range", Label: "Period", Type: "select", Value: span, Options: []Option{{Value: "24h", Label: "Last 24 hours"}, {Value: "7d", Label: "Last 7 days"}, {Value: "30d", Label: "Last 30 days"}}}}
 	var servers []*store.Row
 	key := ""
+	resources := map[string]*store.Row{}
+	if scope == nil && !compact {
+		selector := Field{Name: "resource", Label: "Resource", Type: "select", Value: q.Get("resource"), Options: []Option{{Label: "All resources"}}}
+		for _, item := range api.Resources(c) {
+			if item.T.Name != "applications" && item.T.Name != "services" {
+				continue
+			}
+			resources[item.UUID()] = item
+			selector.Options = append(selector.Options, Option{Value: item.UUID(), Label: item.Str("name")})
+		}
+		fields = append(fields, selector)
+		if id := q.Get("resource"); id != "" {
+			scope = resources[id]
+			if scope == nil {
+				c.Fail(404, "Resource not found.")
+			}
+		}
+	} else if scope != nil && scope.T.Name != "servers" {
+		resources[scope.UUID()] = scope
+	}
 	if scope == nil {
 		servers = c.DB.All("servers", "team_id=? AND id IN (SELECT server_id FROM server_settings WHERE is_traffic_analytics_enabled=1) ORDER BY name", c.Team)
 		if !compact {
@@ -142,6 +163,7 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 	var total trafficTotals
 	series := map[int64]*trafficTotals{}
 	groups := map[string]map[string]*trafficTotals{}
+	leaders := map[string]*trafficTotals{}
 	loaded := 0
 	for _, r := range servers {
 		client := server.SentinelClient{App: c.App, Server: r}
@@ -169,6 +191,21 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 			if compact {
 				continue
 			}
+			if key == "" && len(resources) > 0 {
+				apps, _ := bundle["apps"].([]any)
+				for _, item := range apps {
+					entry, _ := item.(body)
+					id, _, _ := strings.Cut(store.String(entry["uuid"]), "-")
+					if resources[id] == nil {
+						continue
+					}
+					overview, _ := entry["overview"].(body)
+					if leaders[id] == nil {
+						leaders[id] = &trafficTotals{}
+					}
+					leaders[id].add(overview)
+				}
+			}
 			breakdown, _ := bundle["breakdowns"].(body)
 			settings := app.SettingsOf(c.DB, r)
 			for _, dim := range strings.Fields("paths status country city referer browser os device protocol cache agent ip useragent") {
@@ -184,6 +221,14 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 					label := store.String(m["value"])
 					if dim == "paths" {
 						label = store.String(m["path"])
+						if name := store.String(m["app"]); label != "" && label != "__other__" && name != "" {
+							id, suffix, _ := strings.Cut(name, "-")
+							if item := resources[id]; item != nil {
+								if domain := trafficDomain(c.DB, item, suffix); domain != "" {
+									label = domain + label
+								}
+							}
+						}
 					}
 					if dim == "city" {
 						if store.ToInt(m["requests"]) <= 0 {
@@ -223,6 +268,25 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 	}
 	if compact {
 		return append(parts, Link{Label: "View analytics", URL: "/analytics?range=" + span})
+	}
+	if len(leaders) > 0 {
+		ids := slices.Sorted(maps.Keys(leaders))
+		slices.SortStableFunc(ids, func(a, b string) int { return cmp.Compare(leaders[b].requests, leaders[a].requests) })
+		table := Table{Head: []string{"Resource", "Requests", "Bytes sent"}}
+		for _, id := range ids {
+			item := resources[id]
+			e := c.DB.Find("environments", item.Int("environment_id"))
+			if e == nil {
+				continue
+			}
+			p := c.DB.Find("projects", e.Int("project_id"))
+			if p == nil || p.Int("team_id") != c.Team {
+				continue
+			}
+			link := Link{Label: item.Str("name"), URL: resourceURL(p, e, item) + "/analytics?range=" + span}
+			table.Rows = append(table.Rows, Row{Cells: []any{link, text(leaders[id].requests), text(leaders[id].out)}})
+		}
+		parts = append(parts, table)
 	}
 	if len(series) > 0 {
 		table := Table{Head: []string{"Time (UTC)", "Requests", "Errors", "Bandwidth (bytes)"}}
@@ -381,6 +445,35 @@ func flag(code string) string {
 		return "🌐"
 	}
 	return string([]rune{0x1F1E6 + rune(code[0]-'A'), 0x1F1E6 + rune(code[1]-'A')})
+}
+
+// Sentinel keys append a preview number and/or Compose service name to a UUID.
+func trafficDomain(db *store.DB, r *store.Row, suffix string) string {
+	if r.T.Name == "services" {
+		r = db.One("service_applications", "service_id=? AND name=?", r.ID(), suffix)
+	} else {
+		pr, name, _ := strings.Cut(strings.TrimPrefix(suffix, "pr-"), "-")
+		if n, err := strconv.Atoi(pr); err == nil && n > 0 {
+			r = db.One("application_previews", "application_id=? AND pull_request_id=?", r.ID(), n)
+			suffix = name
+		}
+	}
+	if r == nil {
+		return ""
+	}
+	raw := r.Str("fqdn")
+	if suffix != "" && r.Has("docker_compose_domains") {
+		var domains map[string]struct{ Domain string }
+		if json.Unmarshal([]byte(r.Str("docker_compose_domains")), &domains) == nil && domains[suffix].Domain != "" {
+			raw = domains[suffix].Domain
+		}
+	}
+	first, _, _ := strings.Cut(raw, ",")
+	u, err := url.Parse(strings.TrimSpace(first))
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 var countryCodes = func() map[string]string {

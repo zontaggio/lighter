@@ -183,6 +183,26 @@ func TestValidationMarkup(t *testing.T) {
 	}
 }
 
+func TestStaleRestore(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	s := d.Find("servers", 0)
+	d.Update(s, payload{"ip": "1.2.3.4", "ip_previous": "192.0.2.21", "port": 22})
+	other := d.Create("servers", payload{"team_id": 0, "name": "occupied", "ip": "192.0.2.21", "port": 22, "private_key_id": 0})
+	if RestoreIP(d, s) {
+		t.Fatal("duplicate SSH address restored")
+	}
+	d.Update(other, payload{"port": 2222})
+	d.Update(d.Find("servers", 0), payload{"ip": "192.0.2.22"})
+	if RestoreIP(d, s) || d.Find("servers", 0).Str("ip") != "192.0.2.22" {
+		t.Fatal("overwrote concurrent edit")
+	}
+	d.Update(d.Find("servers", 0), payload{"ip": "1.2.3.4"})
+	if !RestoreIP(d, s) {
+		t.Fatal("different SSH ports must not conflict")
+	}
+}
+
 func TestConcurrentIPRestore(t *testing.T) {
 	d := apptest.New(t).DB
 	const ip = "203.0.113.10"

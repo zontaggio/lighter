@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/base64"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -495,5 +496,117 @@ func TestCreationTags(t *testing.T) {
 		if r == nil || d.Count("taggables", "taggable_type=? AND taggable_id=? AND tag_id=?", app.Class(tc.table), r.ID(), tag.ID()) != 1 {
 			t.Fatal(tc.table, "missing existing tag")
 		}
+	}
+}
+
+func TestSecretAutocomplete(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	x.resources()
+	d := x.app.DB
+	r := d.One("services", "1")
+	token := d.Create("integration_tokens", body{"team_id": 0, "name": "fixture", "provider": "vault", "capabilities": []string{"secrets"}, "token": "fixture", "metadata": body{"base_url": "https://example.com"}})
+	link := d.Create("secret_manager_links", body{"integration_token_id": token.ID(), "resourceable_type": app.Class("services"), "resourceable_id": r.ID(), "settings": body{"mount": "kv", "path": "demo"}})
+	count := 0
+	x.app.HTTP = apptest.HTTP(func(*http.Request) (int, string) {
+		count++
+		return 200, `{"data":{"data":{"B":"private","A":"private"}}}`
+	})
+	path := "/services/" + r.UUID() + "/secret-manager/keys"
+	for i := range 10 {
+		d.Update(link, body{"settings": body{"mount": "kv", "path": "demo" + text(i)}})
+		for range 2 {
+			keys := b.must("GET", path, nil)["keys"].([]any)
+			if len(keys) != 2 || keys[0] != "A" || keys[1] != "B" {
+				t.Fatal("unexpected autocomplete")
+			}
+		}
+	}
+	d.Update(link, body{"settings": body{"mount": "kv", "path": "other"}})
+	b.refused(429, "Too many", "GET", path, nil)
+	if count != 10 {
+		t.Fatal(count)
+	}
+}
+
+func TestTeamResourceAccess(t *testing.T) {
+	x := start(t)
+	id, _ := x.shells("running false")
+	b := x.root()
+	d := x.app.DB
+	h := d.ByUUID("servers", id)
+	foreign := d.Create("teams", body{"name": "Other"})
+	key := d.Find("private_keys", 0)
+	for _, team := range []int64{0, foreign.ID()} {
+		ip := "192.0.2." + text(team+10)
+		other := d.Create("servers", body{"team_id": team, "name": "other", "ip": ip, "port": 22, "private_key_id": 0})
+		b.refused(400, "A server with this IP/Domain and SSH port is already in use.", "POST", "/v1/servers", body{"ip": ip, "name": "duplicate", "private_key_uuid": key.UUID(), "user": "root"})
+		d.Create("docker_cleanup_executions", body{"server_id": other.ID(), "message": "unrelated-run"})
+	}
+	d.Create("docker_cleanup_executions", body{"server_id": h.ID(), "message": "local-run"})
+	if status, html := b.open("/server/" + id + "/docker-cleanup"); status != 200 || !strings.Contains(html, "local-run") || strings.Contains(html, "unrelated-run") {
+		t.Fatal("cleanup history scope", status)
+	}
+}
+
+func TestTeamOAuthSetup(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	d := x.app.DB
+	d.Create("oauth_identities", body{"user_id": 0, "provider": "github", "provider_user_id": "123", "issuer": "github", "email": "root@example.com"})
+	d.Exec("UPDATE teams SET is_two_factor_required=1 WHERE id=0")
+	b.must("POST", "/ui/profile/two-factor", nil)
+	b.sees("/two-factor-required", "otpauth://totp/")
+	d.Exec("UPDATE users SET two_factor_confirmed_at=CURRENT_TIMESTAMP WHERE id=0")
+	for _, enabled := range []bool{false, true} {
+		b.must("PATCH", "/ui/team", body{"is_two_factor_required": enabled})
+		if d.Find("teams", 0).Bool("is_two_factor_required") != enabled {
+			t.Fatal("admin could not set requirement")
+		}
+	}
+}
+
+func TestVariableListRefresh(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	pages := x.resources()
+	d := x.app.DB
+	for _, table := range []string{"services", "applications", "standalone_postgresqls"} {
+		r := d.One(table, "1")
+		kind := kinds[table][0]
+		page := pages[kind] + "/environment-variables"
+		path := "/" + kind + "s/" + r.UUID() + "/envs"
+		b.must("POST", path, body{"key": "REFRESH_ADDED", "value": "initial"})
+		b.sees(page, "REFRESH_ADDED")
+		v := d.One("environment_variables", "resourceable_type=? AND resourceable_id=? AND key='REFRESH_ADDED' AND is_preview=0", app.Class(table), r.ID())
+		b.must("PATCH", path, body{"key": "REFRESH_ADDED", "value": "latest-value"})
+		b.sees(page, "latest-value")
+		b.must("DELETE", path+"/"+v.UUID(), body{})
+		if code, html := b.open(page + "?environment=production"); code != 200 || strings.Contains(html, "REFRESH_ADDED") {
+			t.Error(table, "deleted variable still visible")
+		}
+	}
+}
+
+func TestDatabaseImageChoice(t *testing.T) {
+	x := start(t)
+	x.app.Remote = &apptest.Remote{}
+	x.resources()
+	d := x.app.DB
+	b := x.root()
+	p := d.One("projects", "name='sea'")
+	e := d.One("environments", "project_id=?", p.ID())
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	d.Exec("UPDATE servers SET ip='192.0.2.31'")
+	before := d.Count("standalone_postgresqls", "1")
+	for _, image := range []string{"postgres:18-alpine", "postgres:17"} {
+		b.sees(environmentURL(p, e)+"/new?type=postgresql&database_image="+image, image, "Create")
+	}
+	if d.Count("standalone_postgresqls", "1") != before {
+		t.Fatal("an unconfirmed image was deployed")
+	}
+	out := b.must("POST", "/v1/databases/postgresql", body{"name": "confirmed", "project_uuid": p.UUID(), "environment_uuid": e.UUID(), "server_uuid": d.Find("servers", 0).UUID(), "image": "postgres:18-alpine"})
+	if d.Count("standalone_postgresqls", "1") != before+1 || d.ByUUID("standalone_postgresqls", out["uuid"]).Str("image") != "postgres:18-alpine" {
+		t.Fatal("different choice deployed")
 	}
 }

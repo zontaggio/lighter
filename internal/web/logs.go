@@ -244,6 +244,9 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 				if target.Server.Str("user") != "root" {
 					cmd = "sudo " + cmd
 				}
+				if !download && q.Get("stream") == "false" {
+					cmd += " 2>&1 | head -c 5242881"
+				}
 				keys := map[bool]*env.PrivateKeyFilter{false: {}, true: {}}
 				s.followCommand(ctx, target.Server, cmd, func(event string, value any) {
 					if event == "end" {

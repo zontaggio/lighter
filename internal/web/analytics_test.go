@@ -208,11 +208,64 @@ func TestLegacyTraffic(t *testing.T) {
 		case strings.Contains(cmd, "/traffic/apps"):
 			return remote.Result{Stdout: `["` + key + `","` + key + `-api","` + key + `x","` + key + `-bad key"]`}
 		case strings.Contains(cmd, "/app/"+key+"/"), strings.Contains(cmd, "/app/"+key+"-api/"):
-			return remote.Result{Stdout: `{"overview":{"requests":13,"bytes_out":24,"status":{"s2xx":10,"s4xx":3},"latency":{"p50":2,"p95":9,"p99":12}},"breakdowns":{"device":[{"value":"pc","requests":5}],"referer":[{"value":"https://www.example.com/path?q=hidden","requests":3}],"useragent":[{"value":"docker/29.5","requests":1}],"city":[{"value":"DE|BE|Berlin","requests":2}]}}`}
+			if strings.Count(cmd, "/traffic/dashboard") != 2 || strings.Contains(cmd, key+"x") {
+				t.Fatal("incorrect legacy batch")
+			}
+			raw := `{"overview":{"requests":13,"bytes_out":24,"status":{"s2xx":10,"s4xx":3},"latency":{"p50":2,"p95":9,"p99":12}},"breakdowns":{"device":[{"value":"pc","requests":5}],"referer":[{"value":"https://www.example.com/path?q=hidden","requests":3}],"useragent":[{"value":"docker/29.5","requests":1}],"city":[{"value":"DE|BE|Berlin","requests":2}]}}`
+			return remote.Result{Stdout: raw + "\x1e" + raw}
 		}
 		t.Error("unrelated resource", cmd)
 		return remote.Result{}
 	}}
 	b := x.root()
 	b.sees(page+"?server=unrelated&chart=other", "48 B", "23.08%", "Berlin", "multiple traffic sources")
+}
+
+func TestCityRows(t *testing.T) {
+	for _, tc := range []struct{ key, country, region, name, point string }{
+		{"de|BE|Berlin", "DE", "BE, ", "Berlin", "52,13"},
+		{"SG||Singapore", "SG", "", "Singapore", "52,13"},
+		{"DE|Land Berlin|Berlin", "DE", "", "Berlin", "52,13"},
+		{"AT|3|Neunkirchen", "AT", "", "Neunkirchen", "52,13"},
+		{"SE|O|Lidköping", "SE", "", "Lidköping", "52,13"},
+		{"US|MO|O'Fallon <b>", "US", "MO, ", "O'Fallon <b>", "52,13"},
+		{"DE||", "DE", "", "Unknown", ""},
+		{"__other__", "", "", "Other", ""},
+	} {
+		got := trafficLocation("city", tc.key, "52,13")
+		if got.Country != tc.country || got.Region != tc.region || got.Name != tc.name || got.Point != tc.point {
+			t.Error(tc, got)
+		}
+	}
+}
+
+func TestTrafficKeys(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	d := x.app.DB
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_traffic_analytics_enabled=1")
+	r := d.One("applications", "name='web'")
+	svc := d.One("services", "name='blog'")
+	d.Update(r, body{"docker_compose_domains": `{"api":{"domain":"https://api.example.com"}}`})
+	d.Create("application_previews", body{"application_id": r.ID(), "pull_request_id": 12, "pull_request_html_url": "https://example.org/12", "fqdn": "https://12.example.com", "docker_compose_domains": `{"api":{"domain":"https://api-12.example.com"}}`})
+	for suffix, want := range map[string]string{"": "web.example.com", "pr-12": "12.example.com", "12": "12.example.com", "12-api": "api-12.example.com", "api": "api.example.com"} {
+		if got := trafficDomain(d, r, suffix); got != want {
+			t.Error(suffix, got)
+		}
+	}
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "/resource/"+svc.UUID()+"/") {
+			return remote.Result{Stdout: `{"overview":{"requests":777}}`}
+		}
+		return remote.Result{Stdout: `{"overview":{"requests":600},"apps":[{"uuid":"` + r.UUID() + `-api","overview":{"requests":100}},{"uuid":"` + r.UUID() + `-web","overview":{"requests":51}},{"uuid":"` + svc.UUID() + `-worker","overview":{"requests":64}},{"uuid":"foreign","overview":{"requests":99999}}],"paths":[{"app":"` + r.UUID() + `-api","path":"/v1","requests":4}]}`}
+	}}
+	b := x.root()
+	b.sees("/analytics", "151", "api.example.com/v1", pages["service"]+"/analytics", pages["application"]+"/analytics")
+	if _, page := b.open("/analytics"); strings.Contains(page, "99999") {
+		t.Fatal("foreign key linked")
+	}
+	b.sees("/analytics?resource="+svc.UUID(), "777")
+	if code, _ := b.open("/analytics?resource=foreign"); code != 404 {
+		t.Fatal(code)
+	}
 }

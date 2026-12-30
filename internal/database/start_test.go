@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -554,5 +555,18 @@ func TestProxyConfig(t *testing.T) {
 		if err != nil || strings.Contains(string(conf), "listen [::]") != ipv6 || !strings.Contains(string(conf), "proxy_timeout 3600s") || !strings.Contains(string(conf), "resolver 127.0.0.11") || !strings.Contains(string(conf), "proxy_pass $upstream") || strings.Count(cmd, "/docker-compose.yaml ") < 2 {
 			t.Fatal(string(conf), err)
 		}
+	}
+}
+
+func TestSecretStartFailure(t *testing.T) {
+	a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "fixture"})
+	db := a.DB
+	db.Update(r, map[string]any{"status": "running:healthy"})
+	token := db.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "vault", "name": "vault", "token": "fixture", "capabilities": []string{"secrets"}, "metadata": map[string]any{"base_url": "https://example.com"}})
+	db.Create("secret_manager_links", map[string]any{"resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID(), "integration_token_id": token.ID(), "settings": map[string]any{"mount": "kv", "path": "demo"}})
+	db.Create("environment_variables", map[string]any{"resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID(), "key": "POSTGRES_PASSWORD", "value": "{{vault.PASS}}", "is_runtime": true})
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 503, "{}" })
+	if err := Start(t.Context(), a, r); err == nil || !strings.Contains(err.Error(), "503") || db.Find(r.T.Name, r.ID()).Str("status") != "running:healthy" || strings.Contains(strings.Join(f.Calls(), " "), "docker stop") {
+		t.Fatal("missing preflight", err)
 	}
 }

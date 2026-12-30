@@ -824,3 +824,55 @@ func TestClickhouseVolume(t *testing.T) {
 		t.Error("managed volume")
 	}
 }
+
+func TestRcloneTransfer(t *testing.T) {
+	a, _, f := fixture(t, "standalone_redis", map[string]any{})
+	h := a.DB.Find("servers", 0)
+	s := a.DB.Create("s3_storages", map[string]any{"name": "Archive", "key": "example", "secret": "sample", "endpoint": "https://s3.amazonaws.com", "bucket": "archive", "team_id": 0})
+	for _, tc := range []struct {
+		user, registry, custom, want string
+		fail                         bool
+	}{
+		{"root", "docker.io", "", "docker.io" + rcloneImage, false},
+		{"ubuntu", "ghcr.io", "", "ghcr.io" + rcloneImage, true},
+		{"root", "ghcr.io", "mirror.example.org/test:1", "mirror.example.org/test:1", true},
+	} {
+		h.Set("user", tc.user)
+		a.UpdateSettings(map[string]any{"docker_registry_url": tc.registry})
+		t.Setenv("RCLONE_IMAGE", tc.custom)
+		ctx := t.Context()
+		lifetime := "86400"
+		if tc.fail {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Hour)
+			defer cancel()
+			lifetime = "3900"
+		}
+		const file = "/data/db/pg-[1].dmp"
+		f.Calls()
+		if err := transfer(ctx, a, h, s, "upload", file, file); err != nil {
+			t.Fatal(err)
+		}
+		cmd, _, _ := strings.Cut(f.Calls()[0], "\n<<< ")
+		if strings.HasPrefix(cmd, "sudo ") != (tc.user != "root") || !strings.Contains(cmd, "--label coolify.type=rclone") || !strings.Contains(cmd, "--mount 'type=bind,src="+file+",dst=/backup/pg-[1].dmp,readonly'") || !strings.Contains(cmd, "'"+tc.want+"' "+lifetime+" sh -c") {
+			t.Fatal(cmd)
+		}
+		// Run the actual inner shell with a failing or successful copy.
+		script := `docker(){ while [ "$1" != "-c" ];do shift;done;shift;printf "%s" "$1"; }
+ ` + strings.TrimPrefix(cmd, "sudo ")
+		inner, err := exec.Command("sh", "-c", script).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := "0"
+		if tc.fail {
+			code = "7"
+		}
+		run := `exec 3>&1; rclone(){ case "$*" in *copyto*) return ` + code + `;; *delete*) printf "%s" "$*" >&3;; esac; }
+ ` + strings.ReplaceAll(string(inner), "/cfg/rclone.conf", filepath.Join(t.TempDir(), "config"))
+		out, err := exec.Command("sh", "-c", run).CombinedOutput()
+		if (err != nil) != tc.fail || tc.fail && err.Error() != "exit status 7" || !tc.fail && len(out) != 0 || tc.fail && !strings.Contains(string(out), `delete storage:archive/data/db/ --max-depth 1 --include /pg-\[1\].dmp.`+strings.Repeat("[0-9a-f]", 8)+".partial") {
+			t.Fatal(string(out), err)
+		}
+	}
+}

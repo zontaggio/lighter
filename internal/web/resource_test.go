@@ -92,6 +92,10 @@ func TestLogs(t *testing.T) {
 	if calls := fake.Calls(); calls[len(calls)-1] != "sudo docker logs --follow --tail 9 'web-1'" {
 		t.Error("the server ran", calls)
 	}
+	x.root().open(url + "&stream=false")
+	if calls := fake.Calls(); !strings.HasSuffix(calls[len(calls)-1], " 2>&1 | head -c 5242881") {
+		t.Fatal("unbounded log snapshot")
+	}
 	for b, want := range map[*browser]int{member("plain@example.com", `[{"scope":"team","levels":["read"]}]`): http.StatusForbidden, x.browser(): 404} {
 		if status, _ := b.open(url); status != want {
 			t.Errorf("a user without access gets %d, want %d", status, want)

@@ -66,7 +66,11 @@ func (s *Server) accountPages() {
 	ui("POST /force-password", api.InSetup, s.forcePassword)
 	ui("POST /team/switch", api.InSetup, func(c *api.Ctx) (int, any) {
 		c.Check([]string{"team"}, valid.Rules{"team": {"required", "integer", "min:0"}})
-		c.SwitchTeam(store.ToInt(c.In["team"]))
+		target := store.ToInt(c.In["team"])
+		if c.NeedsTwoFactor() && (!c.Actor.Member(target) || c.DB.Exists("teams", "id=? AND is_two_factor_required=1", target)) {
+			return 200, body{"redirect": "/two-factor-required"}
+		}
+		c.SwitchTeam(target)
 		return 200, body{"redirect": "/"}
 	})
 	ui("POST /invitations/{uuid}", api.InSetup, s.acceptInvitation)
@@ -277,6 +281,9 @@ func (s *Server) waiting(c *api.Ctx) *store.Row {
 }
 
 func (s *Server) challengePage(c *api.Ctx) *Page {
+	if signedIn(c) {
+		goTo("/")
+	}
 	if s.waiting(c) == nil {
 		goTo("/login")
 	}
@@ -290,6 +297,9 @@ func (s *Server) challengePage(c *api.Ctx) *Page {
 }
 
 func (s *Server) secondFactor(c *api.Ctx) (int, any) {
+	if signedIn(c) {
+		return 200, body{"redirect": "/"}
+	}
 	user := s.waiting(c)
 	if user == nil {
 		return 200, body{"redirect": "/login"}
@@ -607,7 +617,11 @@ func (s *Server) acceptInvitation(c *api.Ctx) (int, any) {
 
 func (s *Server) selectTeamPage(c *api.Ctx) *Page {
 	p := &Page{Title: "Select a team", Plain: true}
-	for _, r := range s.DB.Rows("SELECT t.id, t.name FROM teams t JOIN team_user u ON u.team_id = t.id WHERE u.user_id = ? ORDER BY t.name", c.Actor.User.ID()) {
+	if c.NeedsTwoFactor() {
+		p.Note = Text("The team " + s.DB.Find("teams", c.Team).Str("name") + " requires two-factor authentication. Choose another team or finish setup.")
+		p.Body = append(p.Body, Link{Label: "Finish setup", URL: "/two-factor-required"})
+	}
+	for _, r := range s.DB.Rows("SELECT t.id, t.name FROM teams t JOIN team_user u ON u.team_id = t.id WHERE u.user_id = ? AND (?=0 OR t.is_two_factor_required=0) ORDER BY t.name", c.Actor.User.ID(), c.NeedsTwoFactor()) {
 		p.Body = append(p.Body, Button{Label: store.String(r[1]), Kind: "wide", Action: "POST /ui/team/switch", Body: body{"team": r[0]}, Then: "/"})
 	}
 	p.Body = append(p.Body, logoutButton)

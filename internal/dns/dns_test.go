@@ -189,6 +189,19 @@ func TestServerResolution(t *testing.T) {
 	}
 }
 
+func TestArchivedDNS(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	a.UpdateSettings(map[string]any{"public_ipv4": "8.8.8.8"})
+	a.DB.Update(h, map[string]any{"server_metadata": map[string]any{"transfer": map[string]any{"status": "transferred"}}})
+	if len(Addresses(t.Context(), a, h)) != 0 {
+		t.Fatal("archive offered as DNS target")
+	}
+	if err := (Zone{}).TunnelRecord(t.Context(), a, h, Request{Host: "a.example.test"}, "id"); err == nil {
+		t.Fatal("managed archived tunnel")
+	}
+}
+
 func TestQueuedDNSCheck(t *testing.T) {
 	a := apptest.New(t)
 	Register(a)

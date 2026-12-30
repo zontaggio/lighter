@@ -81,7 +81,7 @@ func request(a *app.App, t *store.Row, path string, body object, bearer string) 
 	} else if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	res, err := notify.Do(a, req)
+	res, err := notify.DoWithTimeout(a, req, time.Duration(timeout)*time.Second)
 	if err != nil {
 		return nil, 0, errors.New("provider connection failed")
 	}
@@ -207,6 +207,9 @@ func Validate(a *app.App, t *store.Row) error {
 	case "cloudflare":
 		check := func(path string) object {
 			res, status, e := request(a, t, path, nil, "")
+			if e != nil && status == 0 {
+				res, status, e = request(a, t, path, nil, "")
+			}
 			if e != nil {
 				if status == 0 {
 					panic(app.Fail(502, "Could not connect to the Cloudflare API. Check the network connection of Jangada and try again."))

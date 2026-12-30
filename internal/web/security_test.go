@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -162,6 +163,19 @@ func TestRunnerSettings(t *testing.T) {
 	}
 }
 
+type failingConnection struct {
+	http.RoundTripper
+	failures int
+}
+
+func (f *failingConnection) RoundTrip(r *http.Request) (*http.Response, error) {
+	if f.failures > 0 {
+		f.failures--
+		return nil, errors.New("connection lost")
+	}
+	return f.RoundTripper.RoundTrip(r)
+}
+
 func TestZoneSyncPage(t *testing.T) {
 	x := start(t)
 	b := x.root()
@@ -192,8 +206,24 @@ func TestZoneSyncPage(t *testing.T) {
 		t.Fatal("failed sync must roll back creation", status)
 	}
 	fail = false
+	flaky := &failingConnection{x.app.HTTP.Transport, 1}
+	x.app.HTTP.Transport = flaky
+	b.refused(422, "", "POST", path, body{"name": "empty", "provider": "cloudflare", "token": "test-zone-token", "capabilities": []string{}})
 	id := b.must("POST", path, data)["uuid"].(string)
-	b.sees(integrationPath+"/"+id, "Sync zones", "Automatic DNS")
+	b.sees(integrationPath+"/"+id, "Sync zones", "Automatic DNS", "example.com")
+	b.sees(integrationPath, "Cloudflare", "DNS")
+	if d.ByUUID("integration_tokens", id).Map("metadata")["proxied_dns"] == true {
+		t.Fatal("proxied by default")
+	}
+	b.must("PATCH", path+"/"+id, body{"proxied_dns": true, "token": ""})
+	if d.ByUUID("integration_tokens", id).Map("metadata")["proxied_dns"] != true {
+		t.Fatal("missing proxy option")
+	}
+	flaky.failures = 2
+	b.refused(502, "Could not connect", "PATCH", path+"/"+id, body{"token": "replacement"})
+	if d.ByUUID("integration_tokens", id).Str("token") != "test-zone-token" {
+		t.Fatal("replaced unverified token")
+	}
 	out := b.must("POST", path+"/"+id+"/sync-zones", nil)
 	if out["zones_count"] != float64(1) || d.Count("dns_provider_zones", "name='example.com'") != 1 {
 		t.Fatal(out)

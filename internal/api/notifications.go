@@ -136,6 +136,11 @@ func notificationSettings(channel string) Handler {
 				meta := map[string]any{"team_id": c.Team, "changed_fields": changed}
 				if instance {
 					meta["team_id"] = nil
+					if mail {
+						event = "ui.instance.settings.updated"
+						meta["resource"] = "instance"
+						meta["section"] = "email"
+					}
 				}
 				c.Audit(event, meta)
 			}

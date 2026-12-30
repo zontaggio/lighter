@@ -169,6 +169,11 @@ func (e invalidTarget) Error() string { return string(e) }
 
 // Pin the checked addresses at dial time. The request still carries the original Host and TLS server name.
 func Do(a *app.App, r *http.Request) (*http.Response, error) {
+	return DoWithTimeout(a, r, a.HTTP.Timeout)
+}
+
+// DoWithTimeout applies a provider deadline without changing the shared client.
+func DoWithTimeout(a *app.App, r *http.Request, timeout time.Duration) (*http.Response, error) {
 	if r.URL.User != nil || r.URL.Scheme != "https" && r.URL.Scheme != "http" {
 		return nil, invalidTarget("invalid endpoint")
 	}
@@ -178,6 +183,7 @@ func Do(a *app.App, r *http.Request) (*http.Response, error) {
 		}
 	}
 	client := *a.HTTP
+	client.Timeout = timeout
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	tr, standard := client.Transport.(*http.Transport)
 	if client.Transport == nil || standard {

@@ -151,7 +151,8 @@ func GetProxyConfiguration(ctx context.Context, a *app.App, s *store.Row, force 
 				return config, nil
 			}
 		}
-		config = remote.Try(ctx, a.Remote, s, "head -c 5242881 "+remote.Quote(strings.TrimSuffix(ProxyPath(a, s), "/")+"/docker-compose.yml"))
+		file := remote.Quote(strings.TrimSuffix(ProxyPath(a, s), "/") + "/docker-compose.yml")
+		config = remote.Try(ctx, a.Remote, s, "if [ \"$(wc -c < "+file+")\" -gt 5242880 ]; then echo __COOLIFY_PROXY_CONFIG_TOO_LARGE__; else head -c 5242881 "+file+"; fi")
 		if len(config) > 5<<20 || config == "__COOLIFY_PROXY_CONFIG_TOO_LARGE__" {
 			return "", errors.New("Proxy configuration exceeds the 5 MiB size limit.")
 		}

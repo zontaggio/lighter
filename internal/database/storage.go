@@ -274,12 +274,22 @@ func runRclone(ctx context.Context, a *app.App, server, s *store.Row, op, local,
 		return "", errors.New(why)
 	}
 	object := "storage:" + strings.Trim(prefix+"/"+strings.TrimLeft(file, "/"), "/")
-	image := strings.TrimSuffix(a.RegistryURL, "/")
+	image := os.Getenv("RCLONE_IMAGE")
 	if image == "" {
-		image = "docker.io"
+		registry := strings.TrimSuffix(a.RegistryURL, "/")
+		if registry == "" || registry == "docker.io" {
+			registry = a.Settings().Str("docker_registry_url")
+		}
+		if registry == "" {
+			registry = "docker.io"
+		}
+		image = registry + rcloneImage
 	}
-	image += rcloneImage
-	cmd := "docker run --rm -i --entrypoint sh --tmpfs /cfg:mode=0700"
+	lifetime := int64(86400)
+	if until, ok := ctx.Deadline(); ok {
+		lifetime = max(1, int64(time.Until(until).Round(time.Second)/time.Second)) + 300
+	}
+	cmd := "docker run --rm -i --label coolify.type=rclone --entrypoint timeout --tmpfs /cfg:mode=0700"
 	if server.Str("user") != "" && server.Str("user") != "root" {
 		cmd = "sudo " + cmd
 	}
@@ -288,13 +298,13 @@ func runRclone(ctx context.Context, a *app.App, server, s *store.Row, op, local,
 	} else if local != "" {
 		mount := "type=bind,src=" + filepath.Dir(local) + ",dst=/backup"
 		if op == "upload" {
-			mount += ",readonly"
+			mount = "type=bind,src=" + local + ",dst=/backup/" + filepath.Base(local) + ",readonly"
 		}
 		cmd += " --mount " + remote.Quote(mount)
 	}
 	target := remote.Quote("/backup/" + filepath.Base(local))
 	const configure = "umask 077; cat > /cfg/rclone.conf && "
-	script := configure + "rclone --config /cfg/rclone.conf --retries 3 "
+	script := configure + "rclone --config /cfg/rclone.conf --contimeout 15s --retries 3 "
 	if s.Bool("skip_tls_verification") {
 		script += "--no-check-certificate "
 	}
@@ -310,7 +320,15 @@ func runRclone(ctx context.Context, a *app.App, server, s *store.Row, op, local,
 	case "list":
 		script += "lsf --max-depth 1 " + remote.Quote(object) + " >/dev/null"
 	case "upload":
-		script += "copyto " + target + " " + remote.Quote(object)
+		// A failed rclone copy leaves <filename>.<8 hex digits>.partial.
+		// Match only this upload in its own directory, even for names containing glob characters.
+		dir, base := filepath.Split(strings.TrimPrefix(object, "storage:"))
+		if base == "" || base == "." || base == ".." || strings.ContainsAny(base, "\r\n\x00") {
+			return "", errors.New("Invalid storage path.")
+		}
+		filter := "/" + strings.NewReplacer("\\", "\\\\", "*", "\\*", "?", "\\?", "[", "\\[", "]", "\\]", "{", "\\{", "}", "\\}").Replace(base) + "." + strings.Repeat("[0-9a-f]", 8) + ".partial"
+		command := strings.TrimPrefix(script, configure)
+		script += "copyto " + target + " " + remote.Quote(object) + " || { status=$?; " + command + "delete " + remote.Quote("storage:"+dir) + " --max-depth 1 --include " + remote.Quote(filter) + " >/dev/null 2>&1; exit \"$status\"; }"
 	case "download":
 		script += "copyto " + remote.Quote(object) + " " + target
 	case "delete":
@@ -329,7 +347,7 @@ func runRclone(ctx context.Context, a *app.App, server, s *store.Row, op, local,
 	default:
 		return "", errors.New("Invalid storage operation.")
 	}
-	res, err := a.Remote.Do(ctx, remote.Call{Server: server, Command: cmd + " " + remote.Quote(image) + " -c " + remote.Quote(script), Input: config, Stream: output != nil, Output: output})
+	res, err := a.Remote.Do(ctx, remote.Call{Server: server, Command: cmd + " " + remote.Quote(image) + fmt.Sprintf(" %d sh -c ", lifetime) + remote.Quote(script), Input: config, Stream: output != nil, Output: output})
 	if err != nil || res.Code != 0 {
 		if reason := storageReason.FindString(res.Stderr); reason != "" {
 			return "", fmt.Errorf("Storage %s failed: %s", op, reason)

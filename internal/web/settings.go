@@ -12,6 +12,7 @@ import (
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/dns"
+	"jangada/internal/server"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -107,6 +108,13 @@ func (s *Server) saveSettings(c *api.Ctx) (int, any) {
 		}
 	}
 	s.saveInstance(c, "general", changes)
+	if c.Has("fqdn") || c.Has("is_dashboard_force_https_enabled") {
+		if h := s.DB.Find("servers", 0); h != nil && app.Functional(s.DB, h) {
+			if err := server.DashboardRoutes(c.R.Context(), s.App, h); err != nil {
+				result["toast"] = "Settings saved. Could not update dashboard proxy routes."
+			}
+		}
+	}
 	return 200, result
 }
 
@@ -163,6 +171,7 @@ func (s *Server) advancedPage(c *api.Ctx) *Page {
 			choice("disable_two_step_confirmation", "Destructive action confirmation", r.Bool("disable_two_step_confirmation"), "One step", "Name and password", "What people must enter before something is deleted.")),
 		access,
 		auto("DNS", flag("is_dns_validation_enabled", "Check the DNS of new domains", "")),
+		Section{Title: "Domain Connect", Body: []any{Form{Action: "PATCH /ui/settings/advanced", Submit: "Save key", Fields: []any{Field{Name: "domain_connect_private_key", Type: "password", Label: "Private key", Required: true}}}, Button{Label: "Clear key", Action: "PATCH /ui/settings/advanced", Body: body{"domain_connect_private_key": nil}, Confirm: &Confirm{Title: "Clear Domain Connect key?", Text: "Domain Connect requests will no longer be signed."}}}},
 		text("DNS servers", Field{Name: "custom_dns_servers", Label: "DNS servers for the check", Value: r.Str("custom_dns_servers"), Placeholder: "1.1.1.1,8.8.8.8"}),
 		auto("Webhooks and notifications", flag("webhook_allow_localhost", "Webhooks to this machine", "Notifications can call localhost. Every team can then reach services that only listen there.")),
 		text("Internal hosts", Field{Name: "webhook_allowed_internal_hosts", Label: "Internal hosts that notifications can call", Value: strings.Join(hosts, ","), Placeholder: "10.0.0.0/8,alerts.internal"}),
@@ -236,6 +245,7 @@ func withoutCovered(list []string) []string {
 func (s *Server) saveAdvanced(c *api.Ctx) (int, any) {
 	needInstanceAdmin(c)
 	rules := valid.Rules{"custom_dns_servers": {"nullable", "string"}, "allowed_ips": {"nullable", "string"}, "webhook_allowed_internal_hosts": {"nullable", "string"}, "image_cdn_url": {"nullable", "url", "max:255"}, "avatar_storage": {"string"}}
+	rules["domain_connect_private_key"] = []any{"nullable", "string", "max:65536"}
 	rules["downloads"] = []any{"string"}
 	rules["server_validation_rate_limit_seconds"] = []any{"required", "integer", "min:60", "max:86400"}
 	rules["server_validation_max_failures_per_ip"] = []any{"required", "integer", "min:1", "max:1000"}

@@ -63,8 +63,22 @@ func (s *SSH) Drop(server int64) {
 	delete(s.conns, server)
 }
 
+var errTransferred = errors.New("cannot connect to a transferred server")
+
+// Transferred hosts are read-only archives on this instance.
+func Transferred(server *store.Row) bool {
+	if server == nil {
+		return false
+	}
+	transfer, _ := server.Map("server_metadata")["transfer"].(map[string]any)
+	return transfer["status"] == "transferred"
+}
+
 func (s *SSH) acquire(ctx context.Context, server *store.Row) (*conn, error) {
 	id := server.ID()
+	if Transferred(server) || Transferred(s.DB.Find("servers", id)) {
+		return nil, errTransferred
+	}
 	s.mu.Lock()
 	for _, c := range s.conns[id] {
 		if !c.dead && c.busy < sessionsPerConnection && c.team == server.Int("team_id") && c.key == server.Int("private_key_id") {

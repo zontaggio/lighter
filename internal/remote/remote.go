@@ -121,7 +121,7 @@ const Tries = 3
 func retry(ctx context.Context, r Runner, c Call) (Result, error) {
 	for try := 1; ; try++ {
 		res, err := r.Do(ctx, c)
-		if err == nil || errors.Is(err, ErrHostKey) || ctx.Err() != nil || try == Tries {
+		if err == nil || errors.Is(err, ErrHostKey) || errors.Is(err, errTransferred) || ctx.Err() != nil || try == Tries {
 			return res, err
 		}
 		var lost *Lost

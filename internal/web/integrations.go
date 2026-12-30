@@ -52,6 +52,9 @@ func (s *Server) integrationPage(c *api.Ctx) *Page {
 		c.Authorize("update", t)
 		p.Body = []any{integrationForm(t)}
 		if t.Str("provider") == "cloudflare" {
+			for _, zone := range c.DB.All("dns_provider_zones", "integration_token_id=? ORDER BY name", t.ID()) {
+				p.Body = append(p.Body, Text(zone.Str("name")))
+			}
 			p.Body = append(p.Body, Button{Label: "Sync zones", Action: "POST " + integrationPath + "/" + id + "/sync-zones", Done: "DNS zones synced."})
 		}
 		p.Body = append(p.Body, Button{Label: "Delete", Action: "DELETE " + integrationPath + "/" + id, Kind: "danger", Then: integrationPath, Confirm: &Confirm{Title: "Delete integration token?", Text: t.Str("name"), Password: true}})
@@ -59,7 +62,11 @@ func (s *Server) integrationPage(c *api.Ctx) *Page {
 	}
 	cards := Cards{Empty: "No integration tokens."}
 	for _, t := range c.DB.All("integration_tokens", "team_id=? ORDER BY name", c.Team) {
-		cards.Items = append(cards.Items, Card{Title: t.Str("name"), Note: t.Str("provider"), URL: integrationPath + "/" + t.UUID()})
+		description := headline(t.Str("provider"))
+		for _, capability := range t.List("capabilities") {
+			description += " · " + headline(text(capability))
+		}
+		cards.Items = append(cards.Items, Card{Title: t.Str("name"), Note: description, URL: integrationPath + "/" + t.UUID()})
 	}
 	p.Body = []any{cards}
 	menu := Menu{Label: "New integration token"}

@@ -220,3 +220,28 @@ func TestCreateFields(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReencryptRecovery(t *testing.T) {
+	d := open(t)
+	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("y", 32)))
+	old, _ := NewCrypt(key)
+	codes := old.Encrypt(`["one","two"]`)
+	d.Exec("INSERT INTO users(id,email,name,two_factor_recovery_codes) VALUES(1,'a@example.test','a',?),(2,'b@example.test','b',NULL)", codes)
+	d.Create("gitlab_apps", map[string]any{"team_id": 0, "name": "legacy", "html_url": "https://git.example", "api_url": "https://git.example", "webhook_token": "plain"})
+	d.Exec("UPDATE gitlab_apps SET webhook_token='plain'")
+	read := func() string { return d.Find("users", 1).Str("two_factor_recovery_codes") }
+	if n, err := d.Reencrypt(key, true); n != 1 || err != nil || read() != codes {
+		t.Fatal(n, err)
+	}
+	d.Exec("UPDATE users SET two_factor_recovery_codes='invalid' WHERE id=2")
+	if _, err := d.Reencrypt(key, false); err == nil || read() != codes {
+		t.Fatal("expected atomic rollback")
+	}
+	d.Exec("UPDATE users SET two_factor_recovery_codes=NULL WHERE id=2")
+	if n, err := d.Reencrypt(key, false); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	if v, err := d.Crypt().Decrypt(read()); err != nil || v != `["one","two"]` || d.Value("SELECT webhook_token FROM gitlab_apps") != "plain" {
+		t.Fatal("recovery or webhook value changed")
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"jangada/internal/apptest"
 	"jangada/internal/doc"
 	"jangada/internal/remote"
+	"jangada/internal/store"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -460,5 +461,108 @@ func TestInspectionTimeouts(t *testing.T) {
 		if err != nil || len(group) != 2 || group[0].RestartCount != 5 || group[1].RestartCount != 0 {
 			t.Fatal(group, err)
 		}
+	}
+}
+
+func TestDashboardTLS(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	SetProxy(a.DB, h, map[string]any{"type": "TRAEFIK"})
+	a.UpdateSettings(map[string]any{"fqdn": "https://example.org", "is_dashboard_force_https_enabled": true})
+	st := app.SettingsOf(a.DB, h)
+	for _, resolver := range []string{"letsencrypt", "", "custom"} {
+		if resolver == "" {
+			a.DB.Update(st, map[string]any{"traefik_certificate_resolver": nil})
+		} else {
+			a.DB.Update(st, map[string]any{"traefik_certificate_resolver": resolver})
+		}
+		f := &apptest.Remote{}
+		a.Remote = f
+		if err := SetupRedirect(t.Context(), a, h); err != nil {
+			t.Fatal(err)
+		}
+		calls := strings.Join(f.Calls(), "\n")
+		for _, text := range []string{"jangada.yaml", "http://jangada:8080", "jangada-https", "jangada-terminal-wss", "jangada-reverb-wss", "Host(`example.org`) && PathPrefix(`/app/`)", "tls:"} {
+			if !strings.Contains(calls, text) {
+				t.Error(text, calls)
+				break
+			}
+		}
+		if resolver == "" && strings.Contains(calls, "certResolver") || resolver != "" && strings.Count(calls, "certResolver: "+resolver) != 4 {
+			t.Error("resolver", resolver, calls)
+		}
+	}
+}
+
+func TestRefreshStarted(t *testing.T) {
+	a := apptest.New(t)
+	db := a.DB
+	p := db.Create("projects", payload{"name": "test", "team_id": 0})
+	e := db.One("environments", "project_id=?", p.ID())
+	h := db.Find("servers", 0)
+	r := db.Create("standalone_postgresqls", payload{"name": "db", "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "postgres_password": "fixture"})
+	for _, tc := range []struct {
+		state, health, want string
+		tries               int
+	}{
+		{"running", "healthy", "running:healthy", 1}, {"running", "", "running:unknown", 1}, {"restarting", "", "restarting:unknown", 1}, {"exited", "unhealthy", "exited", 1}, {"running", "starting", "running:starting", 8}, {"running", "healthy", "running:healthy", 2}, {"", "", "running:healthy", 1},
+	} {
+		count := 0
+		a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+			count++
+			health := tc.health
+			if count < tc.tries {
+				health = "starting"
+			}
+			if tc.state == "" {
+				return remote.Result{}
+			}
+			return remote.Result{Stdout: `{"Name":"/` + r.UUID() + `","State":{"Status":"` + tc.state + `","Health":{"Status":"` + health + `"}}}`}
+		}}
+		RefreshStarted(t.Context(), a, h, r, nil)
+		if got := db.Find(r.T.Name, r.ID()).Str("status"); got != tc.want || count != tc.tries {
+			t.Error(tc, got, count)
+		}
+	}
+	svc := db.Create("services", payload{"name": "stack", "environment_id": e.ID(), "server_id": 0, "docker_compose_raw": "services: {}"})
+	var parts []*store.Row
+	var lines []string
+	for _, kind := range []string{"application", "database"} {
+		part := db.Create("service_"+kind+"s", payload{"service_id": svc.ID(), "name": kind, "image": "example"})
+		parts = append(parts, part)
+		health := ""
+		if kind == "database" {
+			health = "healthy"
+		}
+		lines = append(lines, `{"State":{"Status":"running","Health":{"Status":"`+health+`"}},"Config":{"Labels":{"coolify.serviceUuid":"`+svc.UUID()+`","coolify.service.subType":"`+kind+`","coolify.service.subUuid":"`+part.UUID()+`","com.docker.compose.service":"`+kind+`"}}}`)
+	}
+	f := &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: strings.Join(lines, "\n")} }}
+	a.Remote = f
+	h.Set("team_id", 999)
+	RefreshStarted(t.Context(), a, h, svc, parts)
+	if len(f.Calls()) != 0 {
+		t.Fatal("foreign host queried")
+	}
+	h.Set("team_id", 0)
+	RefreshStarted(t.Context(), a, h, svc, parts)
+	for i, want := range []string{"running:unknown", "running:healthy"} {
+		if got := db.Find(parts[i].T.Name, parts[i].ID()).Str("status"); got != want {
+			t.Error(i, got)
+		}
+	}
+}
+
+func TestProxyBackfillLimit(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	SetProxy(a.DB, h, payload{"type": "TRAEFIK"})
+	a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if !strings.Contains(cmd, "head -c 5242881") {
+			t.Error("unbounded proxy read")
+		}
+		return remote.Result{Stdout: strings.Repeat("x", 5242881)}
+	}}
+	if _, err := GetProxyConfiguration(t.Context(), a, h, false); err == nil || !strings.Contains(err.Error(), "5 MiB") || a.DB.Find("servers", 0).Map("proxy")["last_saved_proxy_configuration"] != nil {
+		t.Fatal("oversized proxy persisted", err)
 	}
 }

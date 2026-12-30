@@ -115,6 +115,16 @@ func TestSSH(t *testing.T) {
 		t.Error("connections:", n)
 	}
 
+	// Even a stale job must not use the pooled connection after a transfer.
+	db.Update(db.Find("servers", server.ID()), map[string]any{"server_metadata": map[string]any{"transfer": map[string]any{"status": "transferred"}}})
+	if err := r.Download(ctx, server, path, path+"3"); err == nil || !strings.Contains(err.Error(), "transferred") {
+		t.Fatal(err)
+	}
+	if _, err := Run(ctx, r, server, "true"); err == nil {
+		t.Fatal("pooled session reused")
+	}
+	db.Update(db.Find("servers", server.ID()), map[string]any{"server_metadata": nil})
+
 	// A stale key assignment must not be usable, including on a warm connection.
 	other := db.Create("teams", map[string]any{"name": "other"})
 	foreign := db.Create("private_keys", map[string]any{"name": "foreign", "team_id": other.ID(), "private_key": key})

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -398,6 +399,41 @@ func TestCatalogRouting(t *testing.T) {
 	for _, s := range []string{"seafileltd/sdoc-server:", "SERVICE_URL_SEADOC_80", "ENABLE_SEADOC=${ENABLE_SEADOC:-true}", "SEADOC_SERVER_URL=${SERVICE_URL_SEADOC}", "JWT_PRIVATE_KEY=${SERVICE_PASSWORD_64_JWT}", "DB_NAME=${SEAFILE_MYSQL_DB_SEAHUB_DB_NAME:-seahub_db}"} {
 		if !strings.Contains(seafile.Compose, s) {
 			t.Error(s)
+		}
+	}
+}
+
+func TestSecretRestart(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	f := &apptest.Remote{}
+	a.Remote = f
+	db := a.DB
+	p := db.Create("projects", map[string]any{"name": "fixture", "team_id": 0})
+	e := db.One("environments", "project_id=?", p.ID())
+	raw := "services:\n  web:\n    image: nginx\n"
+	r := db.Create("services", map[string]any{"name": "stack", "server_id": 0, "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "docker_compose_raw": raw, "docker_compose": raw})
+	v := db.Create("environment_variables", map[string]any{"resourceable_type": app.Class("services"), "resourceable_id": r.ID(), "key": "PASSWORD", "value": "{{vault.PASS}}", "is_literal": true})
+	if out, err := Dotenv(db, r); err != nil || !strings.Contains(out, "{{vault.PASS}}") {
+		t.Fatal("literal reference lost", err)
+	}
+	db.Update(v, map[string]any{"is_literal": false})
+	restart := func() {
+		t.Helper()
+		if err := start(t.Context(), a, r, nil, false, false, true); err == nil || len(f.Calls()) != 0 {
+			t.Fatal("restart touched host before fetching secrets", err)
+		}
+	}
+	restart()
+	token := db.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "vault", "name": "vault", "token": "fixture", "capabilities": []string{"secrets"}, "metadata": map[string]any{"base_url": "https://example.com"}})
+	db.Create("secret_manager_links", map[string]any{"resourceable_type": app.Class("services"), "resourceable_id": r.ID(), "integration_token_id": token.ID(), "settings": map[string]any{"mount": "kv", "path": "demo"}})
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 503, "{}" })
+	restart()
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 200, `{"data":{"data":{"PASS":"a $OTHER # test"}}}` })
+	for _, literal := range []bool{true, false} {
+		db.Update(v, map[string]any{"is_literal": literal})
+		if out, err := Dotenv(db, r); err != nil || !strings.Contains(out, "PASSWORD='a $OTHER # test'") {
+			t.Fatal("remote interpolation", err)
 		}
 	}
 }

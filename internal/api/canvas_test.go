@@ -118,3 +118,36 @@ func TestCanvas(t *testing.T) {
 		request("GET", p+"/canvas", "", 200)
 	}
 }
+
+func TestCanvasTwoFactor(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	s := New(a)
+	login := httptest.NewRecorder()
+	s.Sessions.Start(login, httptest.NewRequest("GET", "/", nil), session.Session{User: 0, Team: 0})
+	cookie := login.Result().Cookies()[0]
+	team := d.Create("teams", card{"name": "Protected", "is_two_factor_required": true})
+	project := d.Create("projects", card{"name": "restricted", "team_id": team.ID()})
+	check := func(method string, status int, want string) {
+		t.Helper()
+		r := httptest.NewRequest(method, "/canvas/api/projects", strings.NewReader(`{"name":"unexpected"}`))
+		r.AddCookie(cookie)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Requested-With", "Jangada")
+		r.Header.Set("X-Canvas-Team", team.Str("id"))
+		w := httptest.NewRecorder()
+		s.ServeCanvas(w, r)
+		if w.Code != status || !strings.Contains(w.Body.String(), want) || s.Sessions.Get(r).Team != 0 {
+			t.Error(w.Code, w.Body.String())
+		}
+	}
+	check("GET", 401, "Unauthorized")
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(?,0,'admin')", team.ID())
+	check("GET", 403, needsTwoFactor)
+	check("POST", 403, needsTwoFactor)
+	if d.Exists("projects", "name='unexpected'") {
+		t.Fatal("blocked write succeeded")
+	}
+	d.Exec("UPDATE users SET two_factor_confirmed_at=CURRENT_TIMESTAMP WHERE id=0")
+	check("GET", 200, project.UUID())
+}

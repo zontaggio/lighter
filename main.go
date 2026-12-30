@@ -21,6 +21,7 @@ import (
 )
 
 func main() {
+	slog.SetDefault(app.Logger(os.Stderr))
 	run, args := serve, os.Args[1:]
 	if len(args) > 0 {
 		run, args = commands[args[0]], args[1:]

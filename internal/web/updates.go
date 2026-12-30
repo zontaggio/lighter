@@ -55,7 +55,11 @@ func (s *Server) updatePages() {
 				c.NeedPassword()
 			}
 			s.Jobs.PushOnce("manual:"+kind, kind, body{"manual": true})
-			c.Audit("ui.instance."+kind, body{"team_id": nil})
+			if action == "upgrade" {
+				c.Audit("ui.instance.upgrade_started", body{"team_id": nil, "resource": "instance", "from_version": app.Version, "to_version": schedule.TargetVersion(s.App)})
+			} else {
+				c.Audit("ui.instance."+kind, body{"team_id": nil})
+			}
 			return 200, body{"toast": "Request queued."}
 		})
 	}
@@ -65,18 +69,26 @@ func (s *Server) updatesPage(c *api.Ctx) *Page {
 		return goTo("/")
 	}
 	p := s.settingsTabs(c, &Page{Title: "Updates", Note: "Installed version " + app.Version, Live: true})
+	latest := schedule.CachedVersion(s.App)
 	r := s.DB.Find("instance_settings", 0)
+	if r.Str("update_channel") != "custom" {
+		p.Body = append(p.Body, Text("Latest version "+latest))
+	}
 	if r.Bool("new_version_available") {
 		p.Body = append(p.Body, Alert{"warn", "A new version is available."})
 	}
 	if r.Str("auto_update_target_version") != "" {
-		p.Body = append(p.Body, Text("Update requested for "+r.Str("auto_update_target_version")+" at "+r.Str("auto_update_started_at")))
+		if r.Str("auto_update_target_version") == app.Version {
+			p.Body = append(p.Body, Text("Upgrade complete. Running version "+app.Version))
+		} else {
+			p.Body = append(p.Body, Text("Update requested for "+r.Str("auto_update_target_version")+" at "+r.Str("auto_update_started_at")))
+		}
 	}
 	if s.VersionsURL == "" {
 		p.Body = append(p.Body, Text("Update checks are disabled until a release server is configured."))
 	} else {
 		p.Actions = append(p.Actions, Button{Label: "Check for updates", Action: "POST /ui/settings/updates/check"})
-		if s.UpdateURL != "" && r.Bool("new_version_available") {
+		if s.UpdateURL != "" && (r.Bool("new_version_available") || r.Str("update_channel") == "custom" && r.Str("update_custom_tag") != "") {
 			p.Actions = append(p.Actions, Button{Label: "Upgrade", Action: "POST /ui/settings/updates/upgrade", Confirm: &Confirm{Title: "Upgrade this instance?", Password: true}})
 		}
 	}

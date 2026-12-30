@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"jangada/internal/app"
+	"jangada/internal/remote"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -78,7 +79,7 @@ func PublicAddress(ip netip.Addr) bool {
 }
 func Addresses(ctx context.Context, a *app.App, server *store.Row) []string {
 	out := []string{}
-	if server == nil {
+	if server == nil || remote.Transferred(server) {
 		return out
 	}
 	settings := app.SettingsOf(a.DB, server)

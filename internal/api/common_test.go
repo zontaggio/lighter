@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -48,6 +49,8 @@ func commonFixture(t *testing.T, table string) *resourceFixture {
 	case "services":
 		data["server_id"] = 0
 		data["docker_compose_raw"] = "services: {}"
+	case "standalone_redis":
+		data["image"] = "redis:7"
 	default:
 		data["postgres_password"] = "sample"
 	}
@@ -1532,4 +1535,57 @@ func TestTeamTags(t *testing.T) {
 		t.Fatal("tag deleted with attachment")
 	}
 	f.call("DELETE", "/"+id, "", 200)
+}
+
+func TestLifecycleClones(t *testing.T) {
+	clone := func(f *resourceFixture, volumes bool) *store.Row {
+		t.Helper()
+		out := f.call("POST", "/clone", `{"destination_uuid":"`+f.DB.Find("standalone_dockers", 0).UUID()+`","clone_volumes":`+strconv.FormatBool(volumes)+`}`, 201).(map[string]any)
+		return f.DB.ByUUID(f.row.T.Name, out["uuid"])
+	}
+	for _, pack := range []string{"dockercompose", "dockerimage"} {
+		f := commonFixture(t, "applications")
+		d, r := f.DB, f.row
+		h := d.Find("servers", 0)
+		d.Update(h, card{"proxy": card{"type": "TRAEFIK"}})
+		d.Update(app.SettingsOf(d, h), card{"wildcard_domain": "https://apps.example.com"})
+		d.Update(d.One("application_settings", "application_id=?", r.ID()), card{"is_container_label_readonly_enabled": true})
+		if pack == "dockercompose" {
+			d.Update(r, card{"build_pack": pack, "fqdn": nil, "docker_compose_domains": `{"web":{"domain":"https://app.example.com"}}`, "domain_port_overrides": card{"https://app.example.com": 8443}})
+			c := clone(f, false)
+			if !c.Null("fqdn") || c.Str("docker_compose_domains") != r.Str("docker_compose_domains") || store.ToInt(c.Map("domain_port_overrides")["https://app.example.com"]) != 8443 {
+				t.Error("lost compose ports or rewrote domain")
+			}
+		} else {
+			d.Update(r, card{"fqdn": "https://source.example.com"})
+			c := clone(f, false)
+			if c.Str("fqdn") != "https://"+c.UUID()+".apps.example.com" {
+				t.Error("wrong generated domain", c.Str("fqdn"))
+			}
+		}
+	}
+	f := commonFixture(t, "standalone_redis")
+	for _, key := range []string{"REDIS_USERNAME", "REDIS_PASSWORD"} {
+		if !f.DB.Exists("environment_variables", variableScope+" AND key=?", app.Class(f.row.T.Name), f.row.ID(), key) {
+			f.DB.Create("environment_variables", card{"resourceable_type": app.Class(f.row.T.Name), "resourceable_id": f.row.ID(), "key": key, "value": "test", "is_runtime": true})
+		}
+	}
+	c := clone(f, false)
+	for _, key := range []string{"REDIS_USERNAME", "REDIS_PASSWORD"} {
+		if f.DB.Count("environment_variables", variableScope+" AND key=? AND is_runtime=1", app.Class(c.T.Name), c.ID(), key) != 1 {
+			t.Error(key)
+		}
+	}
+	f = commonFixture(t, "standalone_postgresqls")
+	f.call("PATCH", "", `{"health_check_enabled":false,"health_check_interval":30,"health_check_timeout":10,"health_check_retries":3,"health_check_start_period":20}`, 200)
+	f.DB.Create("scheduled_database_backups", card{"team_id": 0, "database_type": app.Class(f.row.T.Name), "database_id": f.row.ID(), "frequency": "daily", "last_execution_at": store.Now()})
+	c = clone(f, true)
+	b := f.DB.One("scheduled_database_backups", "database_id=? AND database_type=?", c.ID(), app.Class(c.T.Name))
+	if b == nil || !b.Null("last_execution_at") || c.Bool("health_check_enabled") || c.Int("health_check_interval") != 30 || c.Int("health_check_timeout") != 10 || c.Int("health_check_retries") != 3 || c.Int("health_check_start_period") != 20 {
+		t.Error("backup schedule or health settings")
+	}
+	v := f.DB.One(resource.Volumes, resource.Scope, app.Class(c.T.Name), c.ID())
+	if v == nil || !strings.Contains(v.Str("name"), c.UUID()) {
+		t.Error("volume identity")
+	}
 }

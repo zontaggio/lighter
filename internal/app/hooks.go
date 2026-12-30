@@ -145,7 +145,20 @@ func (a *App) hooks() {
 	}
 }
 
-func (a *App) userCreated(d *store.DB, u *store.Row) { PersonalTeam(d, u) }
+var Announcements = map[string]struct{ Title, Body string }{
+	"4.7.13": {"Safer database imports", "For a 5 GiB backup, allow 11 GiB of free space in both /tmp and the Docker data directory. A dot beside Deployment Logs indicates queued or running deployments. Filter API and MCP logs by time to investigate a crash."},
+}
+
+func DismissAnnouncement(d *store.DB, id int64) {
+	if _, ok := Announcements[Version]; ok {
+		d.Exec("INSERT OR IGNORE INTO user_changelog_reads(user_id,release_tag,read_at) VALUES(?,?,?)", id, "announcement:"+Version, store.Now())
+	}
+}
+
+func (a *App) userCreated(d *store.DB, u *store.Row) {
+	PersonalTeam(d, u)
+	DismissAnnouncement(d, u.ID())
+}
 
 // PersonalTeam makes the user the owner of a new team. The first user gets the root team.
 func PersonalTeam(d *store.DB, u *store.Row) int64 {

@@ -9,6 +9,7 @@ import (
 
 	"jangada/internal/account"
 	"jangada/internal/api"
+	"jangada/internal/app"
 	"jangada/internal/notify"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -36,8 +37,6 @@ func (s *Server) feedback(c *api.Ctx) (int, any) {
 	return 200, body{}
 }
 
-const releaseNotice = "announcement:4.7.13"
-
 func (s *Server) reminders(c *api.Ctx) []any {
 	var out []any
 	add := func(key, title, note string, link Link) {
@@ -51,8 +50,9 @@ func (s *Server) reminders(c *api.Ctx) []any {
 		section.Body = append(section.Body, Button{Label: "Dismiss", Name: "Dismiss " + title, Action: "POST /ui/reminders/" + key})
 		out = append(out, section)
 	}
-	if !s.DB.Exists("user_changelog_reads", "user_id=? AND release_tag=?", c.Actor.User.ID(), releaseNotice) {
-		add("release", "Safer database imports", "For a 5 GiB backup, allow 11 GiB of free space in both /tmp and the Docker data directory.", Link{Label: "What’s new", URL: "/changelog"})
+	if notice, ok := app.Announcements[app.Version]; ok && !s.DB.Exists("user_changelog_reads", "user_id=? AND release_tag=?", c.Actor.User.ID(), "announcement:"+app.Version) {
+		const action = "POST /ui/reminders/release"
+		out = append(out, Section{Title: notice.Title, Note: Text(notice.Body), Body: []any{Button{Label: "View full changelog", Action: action, Then: "/changelog"}, Button{Label: "Got it", Action: action}}})
 	}
 	if s.Settings().Bool("is_sponsorship_popup_enabled") {
 		add("sponsor", "Support Coolify", "Help fund development of the upstream project.", Link{Label: "Sponsor", URL: "https://github.com/sponsors/coollabsio"})
@@ -66,7 +66,7 @@ func (s *Server) reminders(c *api.Ctx) []any {
 func dismissReminder(c *api.Ctx) (int, any) {
 	switch key := c.Param("key"); key {
 	case "release":
-		c.DB.Exec("INSERT OR IGNORE INTO user_changelog_reads(user_id,release_tag,read_at) VALUES(?,?,?)", c.Actor.User.ID(), releaseNotice, store.Now())
+		app.DismissAnnouncement(c.DB, c.Actor.User.ID())
 	case "sponsor", "notifications":
 		now := store.Now()
 		next := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, now.Location())

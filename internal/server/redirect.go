@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"net/url"
 	"strings"
 
 	"jangada/internal/app"
@@ -120,5 +121,53 @@ func SetupRedirect(ctx context.Context, a *app.App, h *store.Row) error {
 	if kind == "CADDY" {
 		return run("docker exec coolify-proxy caddy reload --config /config/caddy/Caddyfile.autosave")
 	}
-	return nil
+	return DashboardRoutes(ctx, a, h)
+}
+
+// DashboardRoutes shares the same backend for pages and websocket requests.
+// Only the local proxy can reach the Jangada container by its network alias.
+func DashboardRoutes(ctx context.Context, a *app.App, h *store.Row) error {
+	if h == nil || h.ID() != 0 || Transferred(h) || ProxyType(h) != "TRAEFIK" {
+		return nil
+	}
+	dir := strings.TrimSuffix(ProxyPath(a, h), "/") + "/dynamic"
+	file := dir + "/jangada.yaml"
+	settings := a.Settings()
+	if settings.Blank("fqdn") {
+		_, err := remote.Run(ctx, a.Remote, h, "rm -f "+remote.Quote(file))
+		return err
+	}
+	u, err := url.Parse(settings.Str("fqdn"))
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" || strings.ContainsAny(u.Hostname(), "`\\\r\n\x00") {
+		return errors.New("Invalid dashboard URL.")
+	}
+	resolver := app.SettingsOf(a.DB, h).Str("traefik_certificate_resolver")
+	routes := doc.New()
+	http := doc.New("routers", routes, "services", doc.New("jangada", doc.New("loadBalancer", doc.New("servers", []any{doc.New("url", "http://jangada:8080")}))))
+	force := u.Scheme == "https" && settings.Bool("is_dashboard_force_https_enabled")
+	if force {
+		http.Set("middlewares", doc.New("jangada-https", doc.New("redirectScheme", doc.New("scheme", "https", "permanent", true))))
+	}
+	for _, path := range []struct{ name, prefix string }{{"jangada-http", ""}, {"jangada-reverb-ws", "/app/"}, {"jangada-terminal-ws", "/terminal/ws"}} {
+		rule := "Host(`" + u.Hostname() + "`)"
+		if path.prefix != "" {
+			rule += " && PathPrefix(`" + path.prefix + "`)"
+		}
+		router := doc.New("rule", rule, "service", "jangada", "entryPoints", []string{"http"})
+		routes.Set(path.name, router)
+		if u.Scheme == "https" {
+			secure := router.Clone().Set("entryPoints", []string{"https"}).Set("tls", []any{})
+			if resolver != "" && resolver != "none" {
+				secure.Set("tls", doc.New("certResolver", resolver))
+			}
+			routes.Set(path.name+"s", secure)
+			if force {
+				router.Set("middlewares", []string{"jangada-https"})
+			}
+		}
+	}
+	if _, err := remote.Run(ctx, a.Remote, h, "mkdir -p "+remote.Quote(dir)); err != nil {
+		return err
+	}
+	return remote.Write(ctx, a.Remote, h, file, doc.Dump(doc.New("http", http), 12, 2))
 }

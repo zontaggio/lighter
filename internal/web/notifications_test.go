@@ -101,6 +101,16 @@ func TestUpdatePage(t *testing.T) {
 	if b.must("POST", path+"/check", body{})["toast"] != "New version available!" || !x.app.Settings().Bool("new_version_available") {
 		t.Fatal("missing update")
 	}
+	x.app.UpdateURL = "https://example.com/upgrade"
+	other.refused(403, "", "POST", path+"/upgrade", nil)
+	if x.app.DB.Exists("audit_events", "event='ui.instance.upgrade_started'") {
+		t.Fatal("unauthorized upgrade logged as started")
+	}
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	b.must("POST", path+"/upgrade", nil)
+	if !x.app.DB.Exists("audit_events", "event='ui.instance.upgrade_started' AND metadata LIKE ? AND metadata LIKE '%4.7.99%'", "%"+app.Version+"%") {
+		t.Fatal("missing version in upgrade event")
+	}
 }
 
 func TestReleaseNotes(t *testing.T) {
@@ -319,6 +329,40 @@ func TestSMTPServers(t *testing.T) {
 		in("Spare one", "1.0.0.1", "pass-two", 0)
 		if _, html := b.open(path); !strings.Contains(html, "Spare one") || strings.Contains(html, "pass-two") {
 			t.Fatal("the page shows a password")
+		}
+	}
+}
+
+func TestInstanceAudit(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	db := x.app.DB
+	const event = "event='ui.instance.settings.updated'"
+	const key = "fixture-private-key"
+	for _, tc := range []struct {
+		path, section, field string
+		values               body
+	}{
+		{"/ui/settings", "general", "instance_name", body{"instance_name": "Example"}},
+		{"/ui/settings/updates", "updates", "update_check_frequency", body{"update_check_frequency": "0 */2 * * *"}},
+		{"/ui/settings/advanced", "advanced", "domain_connect_private_key", body{"domain_connect_private_key": key}},
+		{"/ui/settings/advanced", "advanced", "domain_connect_private_key", body{"domain_connect_private_key": nil}},
+		{"/settings/email", "email", "smtp_password", body{"smtp_host": "smtp.example.com", "smtp_password": key, "smtp_enabled": true}},
+		{"/settings/email", "email", "resend_api_key", body{"resend_api_key": key, "resend_enabled": true}},
+	} {
+		before := db.Count("audit_events", event)
+		b.must("PATCH", tc.path, tc.values)
+		if tc.section != "email" {
+			b.must("PATCH", tc.path, tc.values)
+		}
+		row := db.One("audit_events", event+" ORDER BY id DESC")
+		if row == nil || db.Count("audit_events", event) != before+1 || row.Map("metadata")["section"] != tc.section || !strings.Contains(row.Str("metadata"), tc.field) || strings.Contains(row.Str("metadata"), key) {
+			t.Fatal(tc.section, tc.field, row)
+		}
+		if tc.section == "advanced" {
+			if _, page := b.open("/settings/advanced"); strings.Contains(page, key) {
+				t.Fatal("key displayed")
+			}
 		}
 	}
 }
