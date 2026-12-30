@@ -289,13 +289,7 @@ func (n notice) post(a *app.App, j app.Job, r *store.Row, ch string) error {
 		}
 	case "telegram":
 		endpoint = "https://api.telegram.org/bot" + strings.TrimSpace(r.Str("telegram_token")) + "/sendMessage"
-		body = data{"chat_id": strings.TrimSpace(r.Str("telegram_chat_id")), "text": n.telegram}
-		keyboard, _ := json.Marshal(data{"inline_keyboard": [][]data{append([]data{}, n.telegramButtons()...)}})
-		body["reply_markup"] = string(keyboard)
-		if k := "telegram_notifications_" + n.event + "_thread_id"; r.Has(k) && !r.Blank(k) {
-			body["message_thread_id"] = r.Str(k)
-		}
-
+		body = n.telegramBody(r)
 	case "pushover":
 		endpoint = "https://api.pushover.net/1/messages.json"
 		icon := map[string]string{"success": "✅ ", "error": "❌", "warning": "⚠️", "info": "ℹ️"}[n.severity(ch)]
@@ -457,17 +451,23 @@ func TryTelegram(ctx context.Context, a *app.App, r *store.Row) error {
 	return n.telegramPost(ctx, a, r)
 }
 
+func (n notice) telegramBody(r *store.Row) data {
+	body := data{"chat_id": strings.TrimSpace(r.Str("telegram_chat_id")), "text": n.telegram}
+	if buttons := n.telegramButtons(); len(buttons) > 0 {
+		body["reply_markup"] = data{"inline_keyboard": [][]data{buttons}}
+	}
+	if k := "telegram_notifications_" + n.event + "_thread_id"; r.Has(k) && !r.Blank(k) {
+		body["message_thread_id"] = r.Str(k)
+	}
+	return body
+}
+
 func (n notice) telegramPost(ctx context.Context, a *app.App, r *store.Row) error {
 	token := strings.TrimSpace(r.Str("telegram_token"))
 	if token == "" || strings.ContainsAny(token, "/?#\\") {
 		return errors.New("The Bot API token is not valid. Copy it again from @BotFather.")
 	}
-	body := data{"chat_id": strings.TrimSpace(r.Str("telegram_chat_id")), "text": n.telegram}
-	keyboard, _ := json.Marshal(data{"inline_keyboard": [][]data{append([]data{}, n.telegramButtons()...)}})
-	body["reply_markup"] = string(keyboard)
-	if k := "telegram_notifications_" + n.event + "_thread_id"; r.Has(k) && !r.Blank(k) {
-		body["message_thread_id"] = r.Str(k)
-	}
+	body := n.telegramBody(r)
 	for {
 		raw, _ := json.Marshal(body)
 		req, err := http.NewRequestWithContext(ctx, "POST", "https://api.telegram.org/bot"+token+"/sendMessage", bytes.NewReader(raw))

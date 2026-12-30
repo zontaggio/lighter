@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"context"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/store"
@@ -45,5 +46,32 @@ func TestDeliveryRecovery(t *testing.T) {
 	pruneDeliveries(a.DB, now.Add(31*24*time.Hour))
 	if a.DB.Count(deliveries, "1") != 0 {
 		t.Fatal("retention")
+	}
+}
+
+func TestClaimedTaskShutdown(t *testing.T) {
+	a := apptest.New(t)
+	parent, stop := context.WithCancel(t.Context())
+	defer stop()
+	calls := 0
+	a.Jobs.Register("scheduled_task", app.Kind{Run: func(j app.Job) error {
+		calls++
+		stop()
+		if err := j.Context.Err(); err != nil {
+			return err
+		}
+		j.Args["task_result"] = "success"
+		return nil
+	}})
+	installDeliveries(a)
+	row := a.DB.Create(deliveries, args{"schedule_key": "scheduled-task:1", "scheduled_for": store.Now(), "job_type": "scheduled-task", "resource_id": 1, "status": "enqueued"})
+	run := a.Jobs.Kind("scheduled_task").Run
+	for _, ctx := range []context.Context{parent, t.Context()} {
+		if err := run(app.Job{Context: ctx, Args: args{"id": 1, "occurrence": row.UUID()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 || a.DB.Find(deliveries, row.ID()).Str("status") != "completed" {
+		t.Fatal("lost or repeated task", calls)
 	}
 }

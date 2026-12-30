@@ -95,13 +95,18 @@ func TestServerJobs(t *testing.T) {
 	h := db.Find("servers", 0)
 	var mu sync.Mutex
 	notices := map[string]int{}
+	notify.Register(a)
+	deliver := a.Jobs.Kind("notify").Run
+	db.Update(db.One("webhook_notification_settings", "team_id=0"), payload{"webhook_enabled": true, "webhook_url": "https://hook.example.com", "server_unreachable_webhook_notifications": true, "server_reachable_webhook_notifications": true})
+	sent := 0
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { sent++; return 200, "{}" })
 	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error {
 		mu.Lock()
 		defer mu.Unlock()
-		if j.Str("event") == "unreachable" {
-			db.Exec("INSERT OR IGNORE INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at) VALUES(?,?,?,?)", app.Class("servers"), j.Int("server"), unreachableNotice, store.Now())
-		}
 		notices[j.Str("event")]++
+		if j.Str("event") == "unreachable" || j.Str("event") == "reachable" {
+			return deliver(j)
+		}
 		return nil
 	}})
 	connected := false
@@ -134,13 +139,17 @@ func TestServerJobs(t *testing.T) {
 	if app.Functional(db, h) {
 		t.Fatal("host still usable")
 	}
+	a.Jobs.Drain()
+	if sent != 1 {
+		t.Fatal("outage delivery", sent)
+	}
 	connected = true
 	db.Update(app.SettingsOf(db, h), payload{"is_sentinel_enabled": true})
 	for _, kind := range []string{"server_connection_check", "server_storage_check", "server_patch_check", "server_check", "docker_cleanup"} {
 		a.Jobs.Push(kind, payload{"server": 0, "percentage": 96})
 		a.Jobs.Drain()
 	}
-	if UnreachableSent(db, h) || !app.Functional(db, h) || db.Find("servers", 0).Map("proxy")["status"] != "running" {
+	if sent != 2 || UnreachableSent(db, h) || !app.Functional(db, h) || db.Find("servers", 0).Map("proxy")["status"] != "running" {
 		t.Fatal("server did not recover")
 	}
 	for _, event := range []string{"unreachable", "reachable", "server_patch_check", "high_disk_usage", "docker_cleanup_success"} {

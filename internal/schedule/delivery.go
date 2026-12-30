@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -36,6 +37,29 @@ func installDeliveries(a *app.App) {
 				}
 				a.DB.Exec("UPDATE scheduled_job_deliveries SET status=?,updated_at=? WHERE uuid=? AND status='claimed'", status, store.Now(), uuid)
 			}()
+			if name == "scheduled_task" || name == "docker_cleanup" {
+				// A running Docker command can finish after SSH disconnects. Give it
+				// eight seconds of the worker's ten-second shutdown window to report
+				// its result. Keep the original deadline and never replay a claim.
+				parent := j.Context
+				deadline, ok := parent.Deadline()
+				if !ok {
+					deadline = now.Add(k.Timeout)
+				}
+				ctx, cancel := context.WithDeadline(context.WithoutCancel(parent), deadline)
+				defer cancel()
+				stop := context.AfterFunc(parent, func() {
+					timer := time.NewTimer(8 * time.Second)
+					defer timer.Stop()
+					select {
+					case <-ctx.Done():
+					case <-timer.C:
+						cancel()
+					}
+				})
+				defer stop()
+				j.Context = ctx
+			}
 			err = run(j)
 			if err == nil {
 				status = "completed"

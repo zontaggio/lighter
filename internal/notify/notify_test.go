@@ -478,7 +478,11 @@ func TestTelegramFallback(t *testing.T) {
 		if json.NewDecoder(req.Body).Decode(&b) != nil || b["chat_id"] != "123" || req.URL.Path != "/bottest/sendMessage" {
 			t.Fatal(b)
 		}
-		if calls == 1 && b["reply_markup"] != nil {
+		if calls == 1 {
+			markup, ok := b["reply_markup"].(data)
+			if !ok || !reflect.DeepEqual(markup["inline_keyboard"], []any{[]any{data{"text": "View", "url": "https://example.test"}}}) {
+				t.Fatal("expected a nested keyboard object", b)
+			}
 			return 400, `{"description":"Bad Request: BUTTON_URL_INVALID"}`
 		}
 		if b["reply_markup"] != nil || b["text"] != "Hello\n\nView: https://example.test" {

@@ -146,6 +146,15 @@ func TestChartSeries(t *testing.T) {
 	}
 }
 
+// A containerized Sentinel may report only the host filesystem mounted
+// at /etc/hosts, with millisecond timestamps serialized as strings.
+func TestSentinelDiskSample(t *testing.T) {
+	rows := []any{map[string]any{"time": "1798614898153", "mount": "/etc/hosts", "usedPercent": 24.119920292464798}}
+	if got := metricSeries(rows, "usedPercent", 1, true); !slices.Equal(got, [][2]float64{{1798614898153, 24.12}}) {
+		t.Fatal(got)
+	}
+}
+
 func TestDownsample(t *testing.T) {
 	data := make([][2]float64, 100000)
 	for i := range data {
