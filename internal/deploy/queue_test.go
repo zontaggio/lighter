@@ -1,11 +1,14 @@
 package deploy
 
 import (
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/store"
+	"strings"
 	"sync"
 	"testing"
+
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/sshkey"
+	"jangada/internal/store"
 )
 
 func setup(t *testing.T) (*app.App, *store.Row) {
@@ -98,5 +101,25 @@ func TestBuildSlots(t *testing.T) {
 	}
 	if len(d.Ints("SELECT DISTINCT build_server_id FROM application_deployment_queues WHERE status = 'in_progress'")) != 2 || d.Count(queues, "status = 'queued'") != 1 {
 		t.Fatal("slot reservation")
+	}
+}
+
+func TestHostKeys(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{})
+	d := deployment{a: a, r: r, q: a.DB.One(queues, "")}
+	_, key, err := sshkey.Generate(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.saveHosts("example.org " + key)
+	d.saveHosts("not a key")
+	_, other, err := sshkey.Generate(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.saveHosts("example.org " + other)
+	if a.DB.Find("applications", r.ID()).Str("git_ssh_known_hosts") != "example.org "+strings.TrimSpace(key) {
+		t.Fatal("did not pin first host key")
 	}
 }

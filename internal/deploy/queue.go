@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"regexp"
 	"strings"
+	"time"
 
 	"jangada/internal/access"
 	"jangada/internal/app"
@@ -20,11 +21,15 @@ const unapproved = "This application builds on a build server of the team, and n
 const limited = "This application builds on a build server of the team. You need write access on the whole team to deploy it."
 
 type Options struct {
-	DeploymentUUID, Commit, GitType, DockerRegistryImageTag, ParentDeploymentUUID, ScanGatePinnedImage, CancelPrevious string
-	PullRequestID                                                                                                      int64
-	ScanGateBypassedBy                                                                                                 *int64
-	ForceRebuild, IsWebhook, IsAPI, IsMCP, RestartOnly, NoQuestionsAsked, OnlyThisServer, Rollback                     bool
-	Server, Destination                                                                                                *store.Row
+	DeploymentUUID, Commit, GitType              string
+	DockerRegistryImageTag, ParentDeploymentUUID string
+	ScanGatePinnedImage, CancelPrevious          string
+	PullRequestID                                int64
+	ScanGateBypassedBy                           *int64
+
+	ForceRebuild, IsWebhook, IsAPI, IsMCP                   bool
+	RestartOnly, NoQuestionsAsked, OnlyThisServer, Rollback bool
+	Server, Destination                                     *store.Row
 }
 
 type Queued struct {
@@ -73,20 +78,20 @@ func Queue(a *app.App, db *store.DB, application *store.Row, o Options) (result 
 	project := db.Find("projects", e.Get("project_id"))
 	team := project.Int("team_id")
 	url := "/project/" + project.UUID() + "/environment/" + e.UUID() + "/application/" + application.UUID() + "/deployment/" + o.DeploymentUUID
-	var snapshot, gate, bypass any
+	var queuedSnapshot, gate, bypass any
 	if by, _ := db.By.(*app.By); by != nil && by.Actor != nil && by.Actor.User != nil {
 		uses := len(buildServers(db, application, server, false)) > 0
 		if !by.Actor.CanTeam(access.Write, team) {
 			if uses {
 				panic(app.Fail(403, limited))
 			}
-			snapshot = []any{}
+			queuedSnapshot = []any{}
 		} else if uses && hasLimitedWriter(db, application, team) {
-			snapshot = configuration(db, application)
+			queuedSnapshot = snapshot(a, db, application)
 		}
 	}
 	if o.IsWebhook {
-		snapshot = nil
+		queuedSnapshot = nil
 	}
 	if o.ScanGatePinnedImage != "" {
 		gate = map[string]any{"repo_digest": o.ScanGatePinnedImage}
@@ -109,8 +114,8 @@ func Queue(a *app.App, db *store.DB, application *store.Row, o Options) (result 
 		q := d.Create(queues, map[string]any{"application_id": id, "application_name": application.Str("name"), "server_id": server.ID(), "server_name": server.Str("name"), "destination_id": dest,
 			"deployment_uuid": o.DeploymentUUID, "deployment_url": url, "pull_request_id": o.PullRequestID, "docker_registry_image_tag": optional(o.DockerRegistryImageTag), "force_rebuild": o.ForceRebuild,
 			"is_webhook": o.IsWebhook, "is_api": o.IsAPI && !o.IsMCP, "is_mcp": o.IsMCP, "restart_only": o.RestartOnly, "commit": commit, "rollback": o.Rollback, "git_type": optional(o.GitType),
-			"only_this_server": o.OnlyThisServer, "parent_deployment_uuid": optional(o.ParentDeploymentUUID), "scan_gate_bypassed_by": bypass, "scan_gate_result": gate, "configuration_snapshot": snapshot})
-		if o.IsWebhook && len(buildServers(d, application, server, true)) > 0 && needsApproval(d, application, team) {
+			"only_this_server": o.OnlyThisServer, "parent_deployment_uuid": optional(o.ParentDeploymentUUID), "scan_gate_bypassed_by": bypass, "scan_gate_result": gate, "configuration_snapshot": queuedSnapshot})
+		if o.IsWebhook && len(buildServers(d, application, server, true)) > 0 && needsApproval(a, d, application, team) {
 			d.Update(q, map[string]any{"status": "failed"})
 			appendLog(d, q, unapproved, "stderr", nil, false, 1)
 			result = Queued{Status: "skipped", Message: unapproved, DeploymentUUID: o.DeploymentUUID}
@@ -153,7 +158,7 @@ func supersede(a *app.App, d *store.DB, q *store.Row, o Options, team int64) boo
 		appendLog(d, old, fmt.Sprintf("Deployment cancelled: the newer deployment %s (commit %s) replaces it.", o.DeploymentUUID, q.Str("commit")), "stderr", nil, false, 1)
 		if building {
 			waiting = true
-			d.AfterCommit(func() { a.Jobs.Push("cancel_superseded_deployment", map[string]any{"id": old.ID(), "team": team}) })
+			a.Jobs.Enqueue(d, time.Now(), "", "cancel_superseded_deployment", map[string]any{"id": old.ID(), "team": team})
 		}
 	}
 	return waiting
@@ -213,7 +218,7 @@ func start(a *app.App, d *store.DB, q *store.Row, force bool) bool {
 		}
 	}
 	d.Update(q, map[string]any{"status": "in_progress"})
-	d.AfterCommit(func() { a.Jobs.Push("application_deployment", map[string]any{"id": q.ID()}) })
+	a.Jobs.Enqueue(d, time.Now(), "", "application_deployment", map[string]any{"id": q.ID()})
 	return true
 }
 

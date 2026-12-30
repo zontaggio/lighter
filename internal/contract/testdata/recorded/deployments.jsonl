@@ -1,0 +1,49 @@
+{"do":"GET /deployments","status":200,"body":[]}
+{"do":"GET /deployments","status":200,"body":[]}
+{"do":"GET /deployments","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /deployments","status":200,"body":[]}
+{"do":"GET /deployments/missing","status":404,"body":{"message":"Deployment not found."}}
+{"do":"GET /deployments/applications/missing","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /deployments/applications/missing?skip=-1\u0026take=0","status":422,"body":{"errors":{"skip":["The skip field must be at least 0."],"take":["The take field must be at least 1."]},"message":"The skip field must be at least 0. (and 1 more error)"}}
+{"do":"GET /deployments/applications/missing?take=abc","status":422,"body":{"errors":{"take":["The take field must be an integer."]},"message":"The take field must be an integer."}}
+{"do":"POST /deployments/missing/cancel","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"POST /deployments/missing/cancel","status":404,"body":{"message":"Deployment not found."}}
+{"do":"POST /deploy","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"POST /deploy","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"POST /deploy","status":400,"body":{"message":"You must provide uuid or tag."}}
+{"do":"POST /deploy","status":404,"body":{"message":"No resources found."}}
+{"do":"POST /deploy","status":404,"body":{"message":"No resources found."}}
+{"do":"POST /deploy","status":404,"body":{"message":"No resources found."}}
+{"do":"POST /deploy","status":404,"body":{"message":"No resources found with this tag."}}
+{"do":"POST /deploy","status":400,"body":{"message":"No TAGs provided."}}
+{"do":"POST /deploy","status":400,"body":{"message":"No UUIDs provided."}}
+{"do":"POST /deploy","status":400,"body":{"message":"You can only use uuid or tag, not both."}}
+{"do":"POST /deploy","status":400,"body":{"message":"You can only use tag or pr, not both."}}
+{"do":"POST /deploy","status":400,"body":{"message":"pull_request_id must be between 1 and 2147483647."}}
+{"do":"POST /deploy","status":400,"body":{"message":"cancel_previous must be one of: none, queued, building."}}
+{"do":"POST /deploy","status":400,"body":{"message":"docker_tag must be a valid Docker tag: letters, digits, underscores, periods, and dashes, at most 128 characters."}}
+{"do":"POST /deploy","status":400,"body":{"message":"docker_tag requires pull_request_id."}}
+{"do":"POST /deploy","status":404,"body":{"message":"No resources found."}}
+{"do":"POST /projects","status":201,"body":{"uuid":"$project"}}
+{"do":"POST /applications/dockerimage","status":201,"body":{"domains":null,"uuid":"$application"}}
+{"do":"GET /deployments/applications/$application","status":200,"body":{"count":0,"deployments":[]}}
+{"do":"POST /deploy","status":200,"body":{"deployments":[{"message":"Pull request 7 not found for this resource.","resource_uuid":"$application"}]}}
+{"do":"POST /deploy","status":200,"body":{"deployments":[{"message":"Missing required permissions: write. Opening a preview or changing its docker tag needs the write permission.","resource_uuid":"$application"}]}}
+{"do":"POST /deploy","status":404,"body":{"message":"No resources found."}}
+{"do":"POST /deploy","status":200,"body":{"deployments":[{"deployment_uuid":"$deployment","message":"Application DeploymentDemo deployment queued.","resource_uuid":"$application"}]}}
+{"do":"POST /deploy","status":200,"body":{"deployments":[{"deployment_uuid":"$deployment","message":"Deployment already queued for this commit.","resource_uuid":"$application"}]}}
+{"do":"GET /deployments/$deployment","status":404,"body":{"message":"Deployment not found."}}
+{"do":"GET /deployments/$deployment","status":200,"body":{"application_id":"1","application_name":"DeploymentDemo","build_server_id":null,"commit":"HEAD","commit_message":null,"configuration_hash":null,"created_at":"\u003ctime\u003e","current_process_id":null,"deploy_started_at":null,"deployment_url":"/project/$project/environment/\u003cuuid\u003e/application/$application/deployment/$deployment","deployment_uuid":"$deployment","destination_id":"0","docker_registry_image_tag":null,"finished_at":null,"force_rebuild":false,"git_type":null,"github_deployment_id":null,"github_deployment_state":null,"horizon_job_id":null,"horizon_job_worker":null,"id":"\u003cnumber\u003e","is_api":true,"is_mcp":false,"is_webhook":false,"only_this_server":false,"parent_deployment_uuid":null,"pull_request_id":0,"restart_only":false,"rollback":false,"scan_gate_bypassed_by":null,"scan_gate_result":null,"server_id":0,"server_name":"localhost","status":"in_progress","updated_at":"\u003ctime\u003e"}}
+{"do":"GET /deployments/$deployment","status":200,"body":{"application_id":"1","application_name":"DeploymentDemo","build_server_id":null,"commit":"HEAD","commit_message":null,"configuration_hash":null,"created_at":"\u003ctime\u003e","current_process_id":null,"deploy_started_at":null,"deployment_url":"/project/$project/environment/\u003cuuid\u003e/application/$application/deployment/$deployment","deployment_uuid":"$deployment","destination_id":"0","docker_registry_image_tag":null,"finished_at":null,"force_rebuild":false,"git_type":null,"github_deployment_id":null,"github_deployment_state":null,"horizon_job_id":null,"horizon_job_worker":null,"id":"\u003cnumber\u003e","is_api":true,"is_mcp":false,"is_webhook":false,"logs":null,"only_this_server":false,"parent_deployment_uuid":null,"pull_request_id":0,"restart_only":false,"rollback":false,"scan_gate_bypassed_by":null,"scan_gate_result":null,"server_id":0,"server_name":"localhost","status":"in_progress","updated_at":"\u003ctime\u003e"}}
+{"do":"GET /deployments","status":200,"body":[{"application_id":"1","application_name":"DeploymentDemo","build_server_id":null,"commit":"HEAD","commit_message":null,"configuration_hash":null,"created_at":"\u003ctime\u003e","current_process_id":null,"deploy_started_at":null,"deployment_url":"/project/$project/environment/\u003cuuid\u003e/application/$application/deployment/$deployment","deployment_uuid":"$deployment","destination_id":"0","docker_registry_image_tag":null,"finished_at":null,"force_rebuild":false,"git_type":null,"github_deployment_id":null,"github_deployment_state":null,"horizon_job_id":null,"horizon_job_worker":null,"id":"\u003cnumber\u003e","is_api":true,"is_mcp":false,"is_webhook":false,"only_this_server":false,"parent_deployment_uuid":null,"pull_request_id":0,"restart_only":false,"rollback":false,"scan_gate_bypassed_by":null,"scan_gate_result":null,"server_id":0,"server_name":"localhost","status":"in_progress","updated_at":"\u003ctime\u003e"}]}
+{"do":"GET /deployments/applications/$application?take=1","status":200,"body":{"count":1,"deployments":[{"application_id":"1","application_name":"DeploymentDemo","build_server_id":null,"commit":"HEAD","commit_message":null,"configuration_hash":null,"created_at":"\u003ctime\u003e","current_process_id":null,"deploy_started_at":null,"deployment_url":"/project/$project/environment/\u003cuuid\u003e/application/$application/deployment/$deployment","deployment_uuid":"$deployment","destination_id":"0","docker_registry_image_tag":null,"finished_at":null,"force_rebuild":false,"git_type":null,"github_deployment_id":null,"github_deployment_state":null,"horizon_job_id":null,"horizon_job_worker":null,"id":"\u003cnumber\u003e","is_api":true,"is_mcp":false,"is_webhook":false,"only_this_server":false,"parent_deployment_uuid":null,"pull_request_id":0,"restart_only":false,"rollback":false,"scan_gate_bypassed_by":null,"scan_gate_result":null,"server_id":0,"server_name":"localhost","status":"in_progress","updated_at":"\u003ctime\u003e"}]}}
+{"do":"GET /deployments/applications/$application?skip=1","status":200,"body":{"count":1,"deployments":[]}}
+{"do":"POST /deployments/$deployment/cancel","status":404,"body":{"message":"Deployment not found."}}
+{"do":"POST /deployments/$deployment/cancel","status":200,"body":{"deployment_uuid":"$deployment","message":"Deployment cancelled successfully.","status":"cancelled-by-user"}}
+{"do":"POST /deployments/$deployment/cancel","status":400,"body":{"message":"Deployment cannot be cancelled. Current status: cancelled-by-user"}}
+{"do":"GET /deployments","status":200,"body":[]}
+{"do":"POST /deploy","status":200,"body":{"deployments":[{"deployment_uuid":"$preview","message":"Application DeploymentDemo deployment queued.","resource_uuid":"$application"}]}}
+{"do":"POST /deploy","status":200,"body":{"deployments":[{"deployment_uuid":"$preview","message":"Deployment already queued for this commit.","resource_uuid":"$application"}]}}
+{"do":"POST /deployments/$preview/cancel","status":200,"body":{"deployment_uuid":"$preview","message":"Deployment cancelled successfully.","status":"cancelled-by-user"}}
+{"do":"DELETE /applications/$application","status":200,"body":{"message":"Application deletion request queued."}}
+{"do":"DELETE /projects/$project","status":200,"body":{"message":"Project deleted."}}

@@ -1,0 +1,362 @@
+package deploy
+
+import (
+	"cmp"
+	"encoding/base64"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"jangada/internal/app"
+	"jangada/internal/doc"
+	"jangada/internal/env"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+	"jangada/internal/valid"
+)
+
+func (d *deployment) previewDomains() string {
+	if d.preview != nil && !d.preview.Blank("fqdn") {
+		return d.preview.Str("fqdn")
+	}
+	var out []string
+	for _, domain := range valid.DomainList(d.domains) {
+		p := valid.SplitURL(domain)
+		p.Host = strings.NewReplacer("{{pr_id}}", strconv.FormatInt(d.pr, 10), "{{domain}}", p.Host, "{{random}}", store.NewID()).Replace(d.r.Str("preview_url_template"))
+		out = append(out, p.String())
+	}
+	return strings.Join(out, ",")
+}
+
+func (d *deployment) forkVariables() []*store.Row {
+	if !d.s.Bool("is_pr_deployments_public_enabled") || d.preview != nil && d.preview.Bool("keeps_production_values") {
+		return d.vars
+	}
+	return slices.DeleteFunc(d.vars, func(v *store.Row) bool {
+		p := d.a.DB.One("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND is_preview = 0 AND key = ?", app.Class("applications"), d.r.ID(), v.Str("key"))
+		return p != nil && p.Str("value") == v.Str("value")
+	})
+}
+
+func (d *deployment) coolify() *doc.Map {
+	var hosts []string
+	for _, domain := range valid.DomainList(d.domains) {
+		hosts = append(hosts, valid.SplitURL(domain).Host)
+	}
+	return doc.New("COOLIFY_URL", d.domains, "COOLIFY_FQDN", strings.Join(hosts, ","), "COOLIFY_BRANCH", d.branch, "COOLIFY_RESOURCE_UUID", d.uuid)
+}
+
+func (d *deployment) runtime() {
+	m := doc.New("SOURCE_COMMIT", d.commit)
+	for _, k := range d.builtins.Keys() {
+		m.Set(k, d.builtins.Get(k))
+	}
+	m.Set("COOLIFY_CONTAINER_NAME", d.container).Set("COOLIFY_APP_NAME", d.r.Str("name")).Set("COOLIFY_PROJECT_NAME", d.project.Str("name")).Set("COOLIFY_ENVIRONMENT_NAME", d.environment.Str("name")).Set("COOLIFY_SERVER_IP", d.server.Str("ip"))
+	if d.pack == "dockercompose" {
+		m.Delete("COOLIFY_BRANCH")
+		m.Delete("COOLIFY_CONTAINER_NAME")
+	}
+	lines := doc.New()
+	for _, k := range m.Keys() {
+		lines.Set(k, env.Dotenv(m.Str(k), false))
+	}
+	for _, v := range d.vars {
+		k := v.Str("key")
+		if !v.Bool("is_runtime") || strings.HasPrefix(k, "NIXPACKS_") || strings.HasPrefix(k, "RAILPACK_") {
+			continue
+		}
+		value, ok, err := d.values.ForDotenv(v)
+		if err != nil {
+			fail(err.Error())
+		}
+		if ok {
+			lines.Set(k, value)
+		}
+	}
+	for _, k := range d.serviceNames.Keys() {
+		lines.Set(k, d.serviceNames.Str(k))
+	}
+	if d.pack != "dockercompose" && !lines.Has("PORT") {
+		lines.Set("PORT", d.port)
+	}
+	if !lines.Has("HOST") {
+		lines.Set("HOST", "0.0.0.0")
+	}
+	var out []string
+	for _, k := range lines.Keys() {
+		out = append(out, k+"="+lines.Str(k))
+	}
+	data := strings.Join(out, "\n")
+	d.helper("rm -f " + d.work + "/.env && " + write(d.work+"/.env", data))
+	d.host("rm -f " + d.dir + "/.env")
+	d.host(write(d.dir+"/.env", data))
+}
+
+func (d *deployment) generate() string {
+	r := d.r
+	aliases := []string{d.container}
+	if d.pr == 0 {
+		for _, v := range r.List("custom_network_aliases") {
+			aliases = append(aliases, store.String(v))
+		}
+	}
+	cpus, _ := strconv.ParseFloat(r.Str("limits_cpus"), 64)
+	svc := doc.New("image", d.image, "container_name", d.container, "restart", "unless-stopped", "expose", strings.Split(cmp.Or(r.Str("ports_exposes"), d.port), ","), "networks", doc.New(d.network, doc.New("aliases", aliases)),
+		"mem_limit", r.Str("limits_memory"), "memswap_limit", r.Str("limits_memory_swap"), "mem_swappiness", r.Int("limits_memory_swappiness"), "mem_reservation", r.Str("limits_memory_reservation"), "cpus", cpus, "cpu_shares", r.Int("limits_cpu_shares"), "env_file", []string{".env"})
+	if r.Bool("health_check_enabled") {
+		url := remote.Quote(r.Str("health_check_scheme") + "://" + r.Str("health_check_host") + ":" + cmp.Or(r.Str("health_check_port"), d.port) + r.Str("health_check_path"))
+		cmd := "curl -s -X " + remote.Quote(r.Str("health_check_method")) + " -f " + url + " > /dev/null || wget -q -O- " + url + " > /dev/null || exit 1"
+		if r.Str("health_check_type") == "cmd" {
+			cmd = r.Str("health_check_command")
+		}
+		svc.Set("healthcheck", doc.New("test", []string{"CMD-SHELL", cmd}, "interval", r.Str("health_check_interval")+"s", "timeout", r.Str("health_check_timeout")+"s", "retries", r.Int("health_check_retries"), "start_period", r.Str("health_check_start_period")+"s"))
+	}
+	if seconds := d.s.Int("stop_grace_period"); seconds > 0 {
+		svc.Set("stop_grace_period", fmt.Sprintf("%ds", seconds))
+	}
+	if cpuset := d.r.Str("limits_cpuset"); cpuset != "" {
+		svc.Set("cpuset", cpuset)
+	}
+	svc.Set("labels", d.labels())
+	if d.pr == 0 && !r.Blank("ports_mappings") {
+		svc.Set("ports", strings.Split(r.Str("ports_mappings"), ","))
+	}
+	var volumes []string
+	named := doc.New()
+	for _, v := range d.a.DB.All("local_persistent_volumes", "resource_type = ? AND resource_id = ?", app.Class("applications"), r.ID()) {
+		src := v.Str("host_path")
+		if src == "" {
+			src = v.Str("name")
+			if d.pr != 0 {
+				src += fmt.Sprintf("-pr-%d", d.pr)
+			}
+			named.Set(src, doc.New("name", src))
+		}
+		volumes = append(volumes, src+":"+v.Str("mount_path"))
+	}
+	for _, v := range d.files() {
+		volumes = append(volumes, d.filePath(v)+":"+v.Str("mount_path"))
+	}
+	if len(volumes) > 0 {
+		svc.Set("volumes", volumes)
+	}
+	name := d.container
+	if d.swarm {
+		d.swarmService(svc)
+	}
+	if d.s.Bool("is_gpu_enabled") {
+		value := d.s.Str("gpu_count")
+		if ids := d.s.Str("gpu_device_ids"); ids != "" {
+			value = "device=" + ids
+		}
+		reservation := gpu(d.s.Str("gpu_driver"), value)
+		if d.swarm {
+			svc.Map("deploy").Map("resources").Map("reservations").Set("devices", reservation.Map("resources").Map("reservations").List("devices"))
+		} else {
+			svc.Set("deploy", reservation)
+		}
+	}
+	if d.pr == 0 {
+		consistent := d.s.Bool("is_consistent_container_name_enabled")
+		if consistent {
+			name = d.uuid
+		}
+		opts := dockerOptions(r.Str("custom_docker_run_options"))
+		if !consistent && (opts.Has("ip") || opts.Has("ip6")) {
+			svc.Map("networks").Map(d.network).Delete("aliases")
+		}
+		for _, key := range opts.Keys() {
+			switch key {
+			case "ip":
+				svc.Map("networks").Map(d.network).Set("ipv4_address", opts.Str(key))
+			case "ip6":
+				svc.Map("networks").Map(d.network).Set("ipv6_address", opts.Str(key))
+			default:
+				if !svc.Has(key) {
+					svc.Set(key, opts.Get(key))
+				}
+			}
+		}
+	}
+	c := doc.New("services", doc.New(name, svc), "networks", doc.New(d.network, doc.New("external", true, "name", d.network, "attachable", true)))
+	if named.Len() > 0 {
+		c.Set("volumes", named)
+	}
+	return doc.Dump(c, 10, 4)
+}
+
+func (d *deployment) files() []*store.Row {
+	return d.a.DB.All("local_file_volumes", "resource_type = ? AND resource_id = ? ORDER BY id", app.Class("applications"), d.r.ID())
+}
+func (d *deployment) filePath(v *store.Row) string {
+	p := v.Str("fs_path")
+	if d.pr != 0 && v.Bool("is_preview_suffix_enabled") {
+		p += fmt.Sprintf("-pr-%d", d.pr)
+	}
+	return p
+}
+
+func (d *deployment) labels() []string {
+	var t, c []string
+	domains := valid.DomainList(d.domains)
+	exact := app.SettingsOf(d.a.DB, d.server).Bool("generate_exact_labels")
+	proxy := store.String(d.server.Map("proxy")["type"])
+	resolver := cmp.Or(d.s.Str("traefik_certificate_resolver"), app.SettingsOf(d.a.DB, d.server).Str("traefik_certificate_resolver"), "letsencrypt")
+	auth := "http-basic-auth-" + d.name
+	user := d.r.Str("http_basic_auth_username")
+	hash := ""
+	if len(domains) > 0 && d.r.Bool("is_http_basic_auth_enabled") && !d.r.Null("http_basic_auth_username") && !d.r.Null("http_basic_auth_password") {
+		cost := int(d.r.Int("http_basic_auth_bcrypt_cost"))
+		if cost < 4 || cost > 16 {
+			fail("Invalid HTTP basic authentication cost.")
+		}
+		encoded, err := bcrypt.GenerateFromPassword([]byte(d.r.Str("http_basic_auth_password")), cost)
+		if err != nil {
+			fail("Could not configure HTTP basic authentication.")
+		}
+		hash = strings.ReplaceAll(string(encoded), "$", "$$")
+		t = append(t, "traefik.http.middlewares."+auth+".basicauth.users="+user+":"+hash)
+	}
+	if len(domains) > 0 {
+		t = append(t, "traefik.enable=true", "traefik.http.middlewares.gzip-no-media.compress.excludedcontenttypes="+excluded, "traefik.http.middlewares.redirect-to-https.redirectscheme.scheme=https")
+		c = append(c, "caddy_ingress_network="+d.network)
+	}
+	for i, domain := range domains {
+		p := valid.SplitURL(domain)
+		prefix := cmp.Or(p.Path, "/")
+		port := cmp.Or(store.String(d.r.Map("domain_port_overrides")[domain]), d.port)
+		id := fmt.Sprintf("%d-%s", i, d.name)
+		redirect := d.r.Str("redirect")
+		noindex := d.pr != 0 || slices.Contains(d.r.List("noindex_domains"), any(domain))
+		if noindex {
+			t = append(t, "traefik.http.middlewares."+id+"-noindex.headers.customresponseheaders.X-Robots-Tag=noindex, nofollow")
+		}
+		target := p.Host
+		if redirect == "www" || redirect == "non-www" {
+			target = strings.TrimPrefix(target, "www.")
+			www := ""
+			if redirect == "www" {
+				www = "www."
+				target = www + target
+			}
+			m := "traefik.http.middlewares." + id + "-to-" + redirect + ".redirectregex."
+			t = append(t, m+"permanent=false", m+`regex=^(http|https)://(?:www\.)?(.+)`, m+"replacement=$${1}://"+www+"$${2}")
+		}
+		for _, scheme := range []string{"http", "https"} {
+			if scheme == "https" && p.Scheme != "https" {
+				continue
+			}
+			service := scheme + "-" + id
+			router := "traefik.http.routers." + service + "."
+			var mid []string
+			if prefix != "/" && d.s.Bool("is_stripprefix_enabled") {
+				mid = append(mid, service+"-stripprefix")
+				t = append(t, "traefik.http.middlewares."+service+"-stripprefix.stripprefix.prefixes="+prefix)
+			}
+			force := scheme == "http" && p.Scheme == "https" && d.s.Bool("is_force_https_enabled")
+			if !force && d.s.Bool("is_gzip_enabled") {
+				mid = append(mid, "gzip-no-media")
+			}
+			if hash != "" && !force {
+				mid = append(mid, auth)
+			}
+			if noindex {
+				mid = append(mid, id+"-noindex")
+			}
+			if force {
+				mid = append(mid, "redirect-to-https")
+			} else if target != p.Host {
+				mid = append(mid, id+"-to-"+redirect)
+			}
+			if len(mid) > 0 {
+				t = append(t, router+"middlewares="+strings.Join(mid, ","))
+			}
+			t = append(t, router+"entryPoints="+scheme, router+"rule=Host(\x60"+p.Host+"\x60) && PathPrefix(\x60"+prefix+"\x60)", router+"service="+service, "traefik.http.services."+service+".loadbalancer.server.port="+port)
+			if scheme == "https" {
+				t = append(t, router+"tls.certresolver="+resolver, router+"tls=true")
+			}
+		}
+		key := "caddy_" + strconv.Itoa(i)
+		h := key + ".handle_path"
+		reverse := h + "." + strconv.Itoa(i) + "_reverse_proxy"
+		c = append(c, key+"="+p.Scheme+"://"+p.Host, h+"="+prefix+"*", reverse+"={{upstreams "+port+"}}", reverse+".stream_close_delay=24h", key+".try_files={path} /index.html /index.php")
+		if hash != "" {
+			c = append(c, key+".basicauth."+user+"=\""+hash+"\"")
+		}
+		if d.s.Bool("is_gzip_enabled") {
+			c = append(c, key+".encode=zstd gzip")
+		}
+		if noindex {
+			c = append(c, key+".header.0_-Server=", key+`.header.1_X-Robots-Tag="noindex, nofollow"`)
+		} else {
+			c = append(c, key+".header=-Server")
+		}
+		if target != p.Host {
+			c = append(c, key+".redir="+p.Scheme+"://"+target+"{uri}")
+		}
+	}
+	slices.Sort(t)
+	slices.Sort(c)
+	if exact && proxy == "CADDY" {
+		t = nil
+	}
+	if exact && proxy == "TRAEFIK" {
+		c = nil
+	}
+	labels := append(t, c...)
+	if custom, err := base64.StdEncoding.DecodeString(d.r.Str("custom_labels")); err == nil && len(custom) > 0 && d.pr == 0 {
+		labels = strings.Split(strings.TrimSpace(string(custom)), "\n")
+		if d.additional {
+			primary := d.a.DB.Find("standalone_dockers", d.r.Get("destination_id"))
+			for i, label := range labels {
+				if primary != nil && label == "caddy_ingress_network="+primary.Str("network") {
+					labels[i] = "caddy_ingress_network=" + d.network
+				}
+			}
+		}
+	}
+	slug := func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), "-")) }
+	name := slug(d.r.Str("name"))
+	return append(labels, "coolify.managed=true", "coolify.version="+app.Version, "coolify.applicationUuid="+d.uuid, "coolify.type=application", "coolify.name="+d.uuid, "coolify.resourceName="+name, "coolify.projectName="+slug(d.project.Str("name")), "coolify.serviceName="+name, "coolify.environmentName="+slug(d.environment.Str("name")), fmt.Sprintf("coolify.pullRequestId=%d", d.pr))
+}
+
+const excluded = "text/event-stream,video/mp4,video/webm,video/ogg,video/quicktime,video/x-matroska,video/x-msvideo,video/mpeg,video/mp2t,video/3gpp,video/x-m4v,video/x-flv,audio/mpeg,audio/mp4,audio/aac,audio/ogg,audio/opus,audio/webm,audio/wav,audio/x-wav,audio/flac,audio/x-m4a,image/jpeg,image/png,image/gif,image/webp,image/avif,application/pdf,application/octet-stream,application/zip,application/gzip,application/x-gzip,application/zstd,application/x-7z-compressed,application/x-rar-compressed,application/x-bzip2,application/x-xz,application/x-tar"
+
+func (d *deployment) swarmService(svc *doc.Map) {
+	r := d.r
+	limits := doc.New("cpus", r.Str("limits_cpus"), "memory", r.Str("limits_memory"))
+	cfg := doc.New("mode", "replicated", "replicas", r.Int("swarm_replicas"),
+		"update_config", doc.New("order", "start-first"), "rollback_config", doc.New("order", "start-first"),
+		"labels", svc.Get("labels"), "resources", doc.New("limits", limits, "reservations", limits.Clone()))
+	for _, key := range strings.Fields("container_name expose restart mem_limit memswap_limit mem_swappiness mem_reservation cpus cpuset cpu_shares labels") {
+		svc.Delete(key)
+	}
+	if encoded := r.Str("swarm_placement_constraints"); encoded != "" {
+		b, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			fail("Invalid placement constraints.")
+		}
+		m, err := doc.ParseMap(string(b))
+		if err != nil {
+			fail("Invalid placement constraints.")
+		}
+		if placement := m.Map("placement"); placement != nil {
+			cfg.Set("placement", placement)
+		}
+	}
+	if d.s.Bool("is_swarm_only_worker_nodes") {
+		p := cfg.Map("placement")
+		if p == nil {
+			p = doc.New()
+			cfg.Set("placement", p)
+		}
+		p.Set("constraints", append(p.List("constraints"), "node.role == worker"))
+	}
+	if d.pr != 0 {
+		cfg.Set("replicas", 1)
+	}
+	svc.Set("deploy", cfg)
+}

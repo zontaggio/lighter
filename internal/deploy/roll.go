@@ -1,0 +1,319 @@
+package deploy
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"jangada/internal/app"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+)
+
+func sudo(s *store.Row, cmd string) string {
+	if u := s.Str("user"); u != "" && u != "root" {
+		return remote.SudoCommand(cmd, u)
+	}
+	return cmd
+}
+
+func (d *deployment) save() error {
+	d.persisted = true
+	file := d.dir + "/docker-compose.yaml"
+	if d.pr != 0 {
+		file = fmt.Sprintf("%s/docker-compose-pr-%d.yaml", d.dir, d.pr)
+	}
+	readme := d.dir + "/README.md"
+	text := "Resource name: " + d.r.Str("name") + "\nLatest Deployment Date: " + store.Now().UTC().Format("2006-01-02 15:04:05")
+	for _, cmd := range []string{"mkdir -p " + d.dir, "rm -f " + file + " " + readme, "tee " + file + " > /dev/null", "echo " + remote.Quote(text) + " | tee " + readme + " > /dev/null"} {
+		if strings.HasPrefix(cmd, "tee ") {
+			if err := remote.Input(d.ctx, d.a.Remote, d.server, sudo(d.server, cmd), d.compose); err != nil {
+				return err
+			}
+		} else if _, err := remote.RunRaw(d.ctx, d.a.Remote, d.server, sudo(d.server, cmd)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func containers(ctx context.Context, a *app.App, s, r *store.Row, pr int64) []string {
+	id := r.UUID()
+	out := remote.Try(ctx, a.Remote, s, "docker ps -a --filter "+remote.Quote("label=coolify.applicationUuid="+id)+" --format '{{json .}}'",
+		"docker ps -a --filter 'label=coolify.applicationId' --filter "+remote.Quote("label=com.docker.compose.project="+id)+" --format '{{json .}}'",
+		"docker ps -a --filter 'label=coolify.applicationId' --filter "+remote.Quote("name="+id)+" --format '{{json .}}'")
+	var names []string
+	for line := range strings.SplitSeq(out, "\n") {
+		var c struct{ Names, Labels, State string }
+		if json.Unmarshal([]byte(line), &c) != nil || !safeName.MatchString(c.Names) || slices.Contains(names, c.Names) {
+			continue
+		}
+		if ownerUUID(c.Labels) != id {
+			continue
+		}
+		ids := previewIDs(c.Labels)
+		if pr == 0 && len(ids) == 0 || slices.Contains(ids, pr) {
+			names = append(names, c.Names)
+		}
+	}
+	return names
+}
+func (d *deployment) old() []string {
+	names := containers(d.ctx, d.a, d.server, d.r, d.pr)
+	if d.s.Bool("is_consistent_container_name_enabled") {
+		return names
+	}
+	return slices.DeleteFunc(names, func(n string) bool { return n == d.container })
+}
+func (d *deployment) command(key string) {
+	cmd := d.r.Str(key)
+	if cmd == "" {
+		return
+	}
+	names := containers(d.ctx, d.a, d.server, d.r, d.pr)
+	if len(names) == 0 {
+		return
+	}
+	name := names[0]
+	if len(names) > 1 {
+		specified := d.r.Str(key + "_container")
+		match := slices.IndexFunc(names, func(n string) bool { return strings.HasPrefix(n, specified+"-"+d.uuid) })
+		if specified == "" || match < 0 {
+			fail("Could not select the deployment command container. Available: " + strings.Join(names, ", "))
+		}
+		name = names[match]
+	}
+	cmd = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(cmd)
+	d.log("Executing "+strings.ReplaceAll(key, "_", " ")+".", "stdout", "")
+	d.host("docker exec " + name + " sh -c " + remote.Quote(cmd))
+}
+
+func (d *deployment) stop(name string) {
+	d.call(d.server, "docker stop --time=30 "+remote.Quote(name), true)
+	d.call(d.server, remove(name), true)
+}
+func (d *deployment) inspectLabels(image string) {
+	raw := d.host("docker image inspect --format '{{json .Config.Labels}}' " + remote.Quote(image) + " 2>/dev/null")
+	var labels map[string]any
+	if raw != "" && json.Unmarshal([]byte(raw), &labels) != nil {
+		fail("Cannot verify image labels.")
+	}
+	for k := range labels {
+		key := strings.ToLower(k)
+		if strings.HasPrefix(key, "traefik.") || strings.HasPrefix(key, "caddy") || strings.HasPrefix(key, "coolify.") {
+			fail("Reserved image label: " + k)
+		}
+	}
+}
+func (d *deployment) startDeploy() {
+	if d.a.DB.Exec("UPDATE application_deployment_queues SET deploy_started_at = ? WHERE id = ? AND status = 'in_progress'", store.Now(), d.q.ID()) != 1 {
+		fail("Deployment cancelled.")
+	}
+}
+func (d *deployment) roll() {
+	if d.pr != 0 {
+		if d.pack == "dockerimage" || d.builder != d.server {
+			d.host("docker pull " + remote.Quote(d.image))
+		}
+		d.inspectLabels(d.image)
+	}
+	d.checkGate([]string{d.image})
+	d.startDeploy()
+	file := d.work + "/docker-compose.yaml"
+	d.call(d.builder, "docker exec "+d.id+" rm -f "+file, false)
+	if err := remote.Input(d.ctx, d.a.Remote, d.builder, sudo(d.builder, "docker exec -i "+d.id+" tee "+file+" > /dev/null"), d.compose); err != nil {
+		fail(err.Error())
+	}
+	dir := d.work
+	if d.builder != d.server {
+		if err := d.save(); err != nil {
+			fail(err.Error())
+		}
+		dir = d.dir
+	}
+	if d.swarm {
+		cmd := "docker stack deploy --detach=true --with-registry-auth -c " + dir + "/docker-compose.yaml " + d.name
+		if d.builder != d.server {
+			d.host(cmd)
+		} else {
+			d.helper(cmd)
+		}
+		return
+	}
+	old := d.old()
+	rolling := d.pr == 0 && d.r.Blank("ports_mappings") && !d.s.Bool("is_consistent_container_name_enabled") && !strings.Contains(d.r.Str("custom_docker_run_options"), "--ip")
+	if d.pr != 0 {
+		d.stop(d.container)
+	} else if !rolling {
+		for _, name := range old {
+			d.stop(name)
+		}
+	}
+	d.writeMissing()
+	d.host("touch " + d.dir + "/.env")
+	n := remote.Quote(d.network)
+	d.host("docker network connect --gw-priority -1 " + n + " coolify-proxy >/dev/null 2>&1 || docker network connect " + n + " coolify-proxy >/dev/null 2>&1 || true")
+	compose := "docker compose --project-name " + d.name + " --project-directory " + dir
+	prefix, pull := "", ""
+	if d.pack == "dockerimage" {
+		if d.pr == 0 {
+			d.helper(compose + " pull")
+		}
+	} else {
+		compose += " -f " + dir + "/docker-compose.yaml"
+		for _, k := range d.builtins.Keys() {
+			if v := d.builtins.Str(k); v != "" {
+				prefix += k + "=" + remote.Quote(v) + " "
+			}
+		}
+	}
+	if d.builder != d.server {
+		if d.pr == 0 {
+			pull = " --pull always"
+		}
+		if d.server.Str("user") != "root" {
+			prefix = `DOCKER_CONTEXT=default DOCKER_CONFIG="$(find "$HOME/.docker/config.json" -maxdepth 0 -exec dirname {} \; 2>/dev/null)" ` + prefix
+		}
+		d.host(prefix + " " + compose + " up" + pull + " --build -d")
+	} else {
+		d.helper(prefix + " " + compose + " up --build -d")
+	}
+	if !rolling {
+		return
+	}
+	if d.r.Bool("health_check_enabled") || d.r.Bool("custom_healthcheck_found") {
+		d.health()
+	}
+	if names := d.old(); len(names) > 0 {
+		cmd := "docker inspect --format '{{json .Config.Labels}}' " + remote.Quote(d.container)
+		for _, name := range names {
+			cmd += " " + remote.Quote(name)
+		}
+		d.call(d.server, cmd, true)
+		d.a.Remote.Sleep(2 * time.Second)
+	}
+	for _, name := range d.old() {
+		d.stop(name)
+	}
+}
+func (d *deployment) health() {
+	name := remote.Quote(d.container)
+	d.a.Remote.Sleep(time.Duration(d.r.Int("health_check_start_period")) * time.Second)
+	for range max(1, d.r.Int("health_check_retries")) {
+		state := d.host("docker inspect --format='{{json .State.Health.Status}}' " + name)
+		d.call(d.server, "docker inspect --format='{{json .State.Health.Log}}' "+name, true)
+		if strings.Trim(state, "\"") == "healthy" {
+			return
+		}
+		if strings.Trim(state, "\"") == "unhealthy" {
+			break
+		}
+		d.a.Remote.Sleep(time.Duration(d.r.Int("health_check_interval")) * time.Second)
+	}
+	d.call(d.server, "timeout -k 5s 30s docker logs -n 100 "+name, true)
+	d.call(d.server, "docker stop --time=30 "+name, true)
+	fail("Container is unhealthy.")
+}
+
+func (d *deployment) writeMissing() {
+	var paths, contents []string
+	for _, f := range d.files() {
+		if !f.Bool("is_directory") && !f.Blank("content") {
+			paths = append(paths, remote.Quote(d.filePath(f)))
+			contents = append(contents, f.Str("content"))
+		}
+	}
+	if len(paths) == 0 {
+		return
+	}
+	states, err := remote.Run(d.ctx, d.a.Remote, d.server, "sh -c "+remote.Quote(fileState)+" sh "+strings.Join(paths, " "))
+	if err != nil {
+		fail(err.Error())
+	}
+	for i, p := range paths {
+		if slices.Contains(strings.Split(states, "\n"), fmt.Sprintf("%d:missing", i+1)) {
+			d.host(write(p, contents[i]))
+		}
+	}
+}
+
+func CleanupCancelled(ctx context.Context, a *app.App, q *store.Row) {
+	r := a.DB.Find("applications", q.Get("application_id"))
+	s := a.DB.Find("servers", q.Get("server_id"))
+	if team, ok := a.TeamOf(a.DB, r); !ok || s == nil || team != s.Int("team_id") {
+		return
+	}
+	defer NextAfterCancel(a, s, r)
+	if s == nil || !safeName.MatchString(q.Str("deployment_uuid")) {
+		return
+	}
+	a.DB.Update(q, map[string]any{"current_process_id": nil})
+	name := q.Str("deployment_uuid")
+	stopped, failed := false, false
+	for _, server := range a.DB.All("servers", "team_id = ? AND id IN (?,?) ORDER BY id = ? DESC", s.Get("team_id"), q.Get("build_server_id"), s.ID(), q.Get("build_server_id")) {
+		names, err := remote.Run(ctx, a.Remote, server, "docker ps -a --filter name="+name+" --format '{{.Names}}'")
+		if err != nil {
+			failed = true
+			continue
+		}
+		if slices.Contains(strings.Fields(names), name) {
+			if _, err := remote.Run(ctx, a.Remote, server, "docker rm -f "+name); err != nil {
+				failed = true
+				continue
+			}
+			stopped = true
+		}
+	}
+	if stopped {
+		appendLog(a.DB, q, "Deployment container stopped.", "stdout", nil, false, 1)
+	} else if !failed {
+		appendLog(a.DB, q, "Deployment container not yet started. Will be cancelled when job checks status.", "stdout", nil, false, 1)
+	}
+}
+
+const fileState = `i=0
+for path in "$@"; do
+    i=$((i + 1))
+    if [ -L "$path" ]; then
+        if [ -f "$path" ]; then state=file; else state=other; fi
+    elif [ -f "$path" ]; then
+        state=file
+    elif [ -d "$path" ]; then
+        state=directory
+        if entries=$(ls -A "$path" 2>/dev/null); then
+            if [ -z "$entries" ]; then state=empty-directory; fi
+        fi
+    elif [ -e "$path" ]; then
+        state=other
+    else
+        state=missing
+    fi
+    printf "%s:%s\n" "$i" "$state"
+done`
+
+func Cancel(ctx context.Context, a *app.App, q *store.Row) bool {
+	cancelled := false
+	a.DB.Tx(func(db *store.DB) error {
+		current := db.One(queues, "id=? AND status IN ('queued','in_progress')", q.ID())
+		if current == nil {
+			return nil
+		}
+		db.Update(current, map[string]any{"status": "cancelled-by-user"})
+		appendLog(db, current, "Deployment cancelled by user via API.", "stderr", nil, false, 1)
+		if !current.Blank("parent_deployment_uuid") {
+			if r := db.Find("applications", current.Get("application_id")); r != nil {
+				finish(a, db, current, r)
+			}
+		}
+		cancelled = true
+		return nil
+	})
+	if !cancelled {
+		return false
+	}
+	CleanupCancelled(ctx, a, q)
+	return true
+}

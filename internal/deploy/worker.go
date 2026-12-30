@@ -1,0 +1,437 @@
+package deploy
+
+import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"jangada/internal/app"
+	"jangada/internal/doc"
+	"jangada/internal/env"
+	"jangada/internal/git"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+)
+
+type deployment struct {
+	a                             *app.App
+	ctx                           context.Context
+	q, r, s, server, builder      *store.Row
+	project, environment, preview *store.Row
+
+	id, uuid, name, container, network   string
+	root, work, dir, pack, commit, image string
+	branch, domains, port, compose       string
+	pr                                   int64
+
+	vars                                      []*store.Row
+	values                                    *env.Env
+	known, locked                             []string
+	builtins, serviceNames                    *doc.Map
+	batch                                     int
+	persisted, skipCleanup, additional, swarm bool
+}
+
+func Register(a *app.App) {
+	registerCleanup(a)
+	registerGitHub(a)
+	// A cancellation must interrupt a long SSH call, including one that has
+	// not yet created the helper. A rolled-back transition must do nothing.
+	var active sync.Map
+	a.DB.On(queues, func(db *store.DB, e store.Event, q *store.Row) {
+		if e != store.Updated || !q.Dirty("status") || q.Str("status") != "cancelled-by-user" {
+			return
+		}
+		id := q.ID()
+		db.AfterCommit(func() {
+			if fn, ok := active.Load(id); ok {
+				fn.(context.CancelFunc)()
+			}
+		})
+	})
+	a.Jobs.Register("application_deployment", app.Kind{Timeout: 24 * time.Hour, Run: func(j app.Job) error {
+		id := j.Int("id")
+		ctx, cancel := context.WithCancel(j.Context)
+		defer cancel()
+		if _, loaded := active.LoadOrStore(id, cancel); loaded {
+			return nil
+		}
+		defer active.Delete(id)
+		q := a.DB.Find(queues, id)
+		if q == nil || q.Str("status") != "in_progress" {
+			return nil
+		}
+		return run(ctx, a, q)
+	}})
+	a.Jobs.Register("cancel_superseded_deployment", app.Kind{Run: func(j app.Job) error {
+		q := a.DB.Find(queues, j.Int("id"))
+		if q != nil && q.Str("status") == "cancelled-by-user" && a.DB.Exists("servers", "id=? AND team_id=?", q.Get("server_id"), j.Int("team")) {
+			CleanupCancelled(j.Context, a, q)
+		}
+		return nil
+	}})
+}
+
+// Run executes a deployment synchronously.
+func Run(a *app.App, q *store.Row) string {
+	if err := run(context.Background(), a, q); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+var safeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+var safePath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]*$`)
+var safeImage = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:@-]*$`)
+
+const failed = "failed: Deployment failed. Removing the new version of your application."
+const stopped = "failed: ========================================"
+
+func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
+	db := a.DB
+	r := db.Find("applications", q.Get("application_id"))
+	server := db.Find("servers", q.Get("server_id"))
+	if r == nil || server == nil {
+		db.Exec("UPDATE application_deployment_queues SET status='failed',finished_at=?,updated_at=? WHERE id=? AND status IN ('queued','in_progress')", store.Now(), store.Now(), q.ID())
+		NextAfterCancel(a, server, r)
+		return errors.New("Missing application or server.")
+	}
+	if q.Str("status") != "queued" && q.Str("status") != "in_progress" {
+		return nil
+	}
+	d := &deployment{ctx: ctx, a: a, q: q, r: r, server: server, builder: server, id: q.Str("deployment_uuid"), uuid: r.UUID(), pack: r.Str("build_pack"), commit: q.Str("commit"), pr: q.Int("pull_request_id"), branch: r.Str("git_branch"), domains: r.Str("fqdn")}
+	d.environment = db.Find("environments", r.Get("environment_id"))
+	d.project = db.Find("projects", d.environment.Get("project_id"))
+	d.s = db.One("application_settings", "application_id = ?", r.ID())
+	d.name = d.uuid
+	d.swarm = app.TableOf(r.Str("destination_type")) == "swarm_dockers"
+	now := store.Now().UTC()
+	stamp := now.Format("20060102T150405")
+	if d.swarm {
+		stamp = strings.ReplaceAll(now.Format("150405.000000"), ".", "")
+	}
+	d.container = cmp.Or(d.s.Str("custom_container_name_prefix"), d.name) + "-" + stamp
+	if d.s.Bool("is_consistent_container_name_enabled") {
+		d.container = cmp.Or(d.s.Str("custom_internal_name"), d.uuid)
+	}
+	d.port = cmp.Or(strings.Split(r.Str("ports_exposes"), ",")[0], "80")
+	d.root = "/artifacts/" + d.id
+	d.work = path.Join(d.root, r.Str("base_directory"))
+	if d.pr != 0 {
+		d.preview = db.One("application_previews", "application_id = ? AND pull_request_id = ?", r.ID(), d.pr)
+		d.name += fmt.Sprintf("-pr-%d", d.pr)
+		d.container = d.name
+		d.branch = fmt.Sprintf("pull/%d/head", d.pr)
+		if q.Str("git_type") == "gitlab" {
+			d.branch = fmt.Sprintf("merge-requests/%d/head", d.pr)
+		}
+		d.domains = d.previewDomains()
+	}
+	d.dir = path.Join(a.BasePath, "applications", d.name)
+	d.values = env.New(db, r)
+	d.values.Server = server
+	d.vars = db.All("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND is_preview = ? ORDER BY id", app.Class("applications"), r.ID(), d.pr != 0)
+	if d.pr != 0 && (d.preview == nil || !d.preview.Bool("is_same_repository")) {
+		d.vars = d.forkVariables()
+	}
+	d.known, d.locked = d.values.LogSecrets(d.vars, true)
+	d.builtins = d.coolify()
+	if q.Str("status") == "queued" {
+		db.Update(q, map[string]any{"status": "in_progress"})
+	}
+	var initial map[string]any
+	defer func() {
+		failure := recover()
+		if ctx.Err() == context.Canceled {
+			// Shutdown leaves the durable job for the next process. User
+			// cancellation has its own helper cleanup and queue advancement.
+			return
+		}
+		if failure != nil {
+			err = errors.New(failed)
+			d.log(fmt.Sprint(failure), "stderr", "")
+		}
+		if db.Value("SELECT status FROM application_deployment_queues WHERE id = ?", q.ID()) == "cancelled-by-user" {
+			return
+		}
+		if !d.skipCleanup {
+			if d.compose != "" && !d.persisted {
+				if saveErr := d.save(); saveErr != nil {
+					err = errors.New(failed)
+					d.log(saveErr.Error(), "stderr", "")
+				}
+			}
+			remote.Try(context.WithoutCancel(ctx), a.Remote, d.builder, "docker stop --time=30 "+remote.Quote(d.id))
+			if err != nil && d.pr == 0 && d.pack != "dockercompose" && !d.s.Bool("is_consistent_container_name_enabled") {
+				remote.Try(context.WithoutCancel(ctx), a.Remote, d.builder, remove(d.container))
+			}
+		}
+		status := "finished"
+		if err != nil {
+			status = "failed"
+			if d.pr != 0 || d.pack == "dockercompose" {
+				err = errors.New(stopped)
+			}
+			d.log(strings.TrimPrefix(err.Error(), "failed: "), "stderr", "")
+		}
+		db.Tx(func(tx *store.DB) error {
+			current := tx.Find(queues, q.ID())
+			if current != nil && current.Str("status") == "in_progress" {
+				tx.Update(current, map[string]any{"status": status})
+				if status == "finished" {
+					saveConfiguration(tx, r, current, initial)
+				}
+				finish(a, tx, current, r)
+			}
+			return nil
+		})
+		NextAfterCancel(a, server, r)
+		if failure != nil {
+			if _, ok := failure.(abort); !ok {
+				panic(failure)
+			}
+		}
+	}()
+	d.skipCleanup = true
+	if !safeName.MatchString(d.container) || !safeName.MatchString(d.id) || !safeName.MatchString(d.name) || !safePath.MatchString(d.dir) || !safePath.MatchString(d.work) || d.work != d.root && !strings.HasPrefix(d.work, d.root+"/") || !ref.MatchString(d.commit) {
+		fail("Invalid deployment path or reference.")
+	}
+	if d.pr != 0 && q.Bool("is_webhook") && (!d.s.Bool("is_preview_deployments_enabled") || (d.preview == nil || !d.preview.Bool("is_same_repository")) && !d.s.Bool("is_pr_deployments_public_enabled")) {
+		fail("Preview deployments disabled.")
+	}
+	destinationTable := "standalone_dockers"
+	if d.swarm {
+		destinationTable = "swarm_dockers"
+	}
+	dest := db.Find(destinationTable, q.Get("destination_id"))
+	if dest == nil {
+		fail("Missing destination.")
+	}
+	if dest.Int("server_id") != server.ID() || d.project.Int("team_id") != server.Int("team_id") {
+		fail("Invalid deployment destination.")
+	}
+	d.additional = db.Exists("additional_destinations", "application_id=? AND server_id=? AND standalone_docker_id=?", r.ID(), server.ID(), dest.ID())
+	d.network = dest.Str("network")
+	d.skipCleanup = false
+	initial = snapshot(a, db, r)
+	candidates := buildServers(db, r, server, true)
+	canBuild := d.pack != "dockerimage" && d.pack != "dockercompose" && (!d.additional || r.Blank("docker_registry_image_name"))
+	deploymentOnly := app.SettingsOf(db, server).Str("server_role") == "deployment"
+	if canBuild && deploymentOnly && r.Blank("docker_registry_image_name") && !q.Bool("restart_only") {
+		fail("A deployment-only server needs a registry image name.")
+	}
+	if len(candidates) > 0 {
+		if q.List("configuration_snapshot") != nil {
+			fail(limited)
+		}
+		if snapshot := q.Map("configuration_snapshot"); snapshot != nil && snapshot["build"] != initial["build"] {
+			fail("Build settings changed while waiting in the queue.")
+		}
+		if q.Bool("is_webhook") && needsApproval(a, db, r, server.Int("team_id")) {
+			fail(unapproved)
+		}
+		b := leastBusy(db, candidates, false)
+		for _, candidate := range candidates {
+			if !q.Null("build_server_id") && candidate.ID() == q.Int("build_server_id") {
+				b = candidate
+			}
+		}
+		d.builder = b
+		db.Update(q, map[string]any{"build_server_id": b.ID()})
+	} else if canBuild && !q.Bool("restart_only") && (deploymentOnly || d.s.Bool("is_build_server_enabled") && !db.Find("teams", server.Int("team_id")).Bool("is_build_server_fallback_enabled")) {
+		fail("No build server available.")
+	}
+	if e := d.values.Check(d.vars); e != nil {
+		fail(e.Error())
+	}
+
+	d.prepare()
+	d.command("pre_deployment_command")
+	if d.pack == "dockercompose" {
+		d.composePack()
+		initial = snapshot(a, db, r)
+		d.command("post_deployment_command")
+		return nil
+	}
+	if d.pack == "dockerimage" {
+		tag := cmp.Or(q.Str("docker_registry_image_tag"), r.Str("docker_registry_image_tag"), "latest")
+		d.image = r.Str("docker_registry_image_name") + ":" + tag
+		if hash, ok := strings.CutPrefix(tag, "sha256-"); ok {
+			d.image = r.Str("docker_registry_image_name") + "@sha256:" + hash
+		}
+		if pinned := store.String(q.Map("scan_gate_result")["repo_digest"]); pinned != "" {
+			d.image = pinned
+		}
+		d.workdir()
+	} else {
+		d.build()
+	}
+	if !safeImage.MatchString(d.image) {
+		fail("Invalid image name.")
+	}
+	if d.compose == "" {
+		d.compose = d.generate()
+	}
+	d.runtime()
+	d.push()
+	d.roll()
+	d.command("post_deployment_command")
+	return nil
+}
+
+type abort string
+
+func fail(reason string) { panic(abort(reason)) }
+func (d *deployment) log(text, kind, cmd string) {
+	clean := func(s string) string { return env.RedactText(s, d.known, d.locked) }
+	appendLog(d.a.DB, d.q, clean(text), kind, optional(clean(cmd)), cmd != "", d.batch)
+}
+func (d *deployment) call(server *store.Row, cmd string, optional bool) string {
+	if d.ctx.Err() != nil || d.a.DB.Value("SELECT status FROM application_deployment_queues WHERE id = ?", d.q.ID()) != "in_progress" {
+		fail("Deployment cancelled.")
+	}
+	if user := server.Str("user"); user != "" && user != "root" {
+		cmd = remote.SudoCommand(cmd, user)
+	}
+	d.batch++
+	display := cmd
+	if strings.Contains(cmd, "base64 -d") || strings.Contains(cmd, "x-access-token:") || strings.Contains(cmd, " sh -c ") {
+		display = "[redacted]"
+	}
+	// SSH writes arbitrary chunks. Redact whole lines, including values split
+	// between writes, and batch long builds to limit writes to SQLite.
+	var pending [2]string
+	var streamed [2]bool
+	kinds := [2]string{"stdout", "stderr"}
+	last := time.Now()
+	output := func(stderr bool, text string) {
+		i := 0
+		if stderr {
+			i = 1
+		}
+		streamed[i] = true
+		pending[i] += text
+		if time.Since(last) < time.Second && len(pending[i]) < 32768 {
+			return
+		}
+		if end := strings.LastIndexByte(pending[i], '\n'); end >= 0 {
+			d.log(pending[i][:end+1], kinds[i], display)
+			pending[i] = pending[i][end+1:]
+			last = time.Now()
+		}
+	}
+	out, err := d.a.Remote.Do(d.ctx, remote.Call{Server: server, Script: cmd, Output: output})
+	for i, raw := range []string{out.Stdout, out.Stderr} {
+		if streamed[i] {
+			raw = pending[i]
+		}
+		if raw != "" {
+			d.log(raw, kinds[i], display)
+		}
+	}
+	if err != nil {
+		if optional {
+			return ""
+		}
+		fail(err.Error())
+	}
+	if out.Code != 0 {
+		if optional {
+			return ""
+		}
+		fail(remote.Failure(out).Error())
+	}
+	return strings.TrimSpace(out.Stdout)
+}
+func (d *deployment) helper(cmd string) string {
+	return d.call(d.builder, "docker exec "+d.id+" bash -c "+remote.Quote(cmd), false)
+}
+func (d *deployment) host(cmd string) string { return d.call(d.server, cmd, false) }
+func write(file, data string) string {
+	return "echo '" + base64.StdEncoding.EncodeToString([]byte(data)) + "' | base64 -d | tee " + file + " > /dev/null"
+}
+func remove(name string) string {
+	return "bash -c " + remote.Quote(`if command -v timeout >/dev/null 2>&1; then output=$(timeout -k 10s 60s docker rm -f `+remote.Quote(name)+` 2>&1); exit_code=$?; else output=''; exit_code=124; fi; if [ "$exit_code" -eq 124 ]; then echo '__COOLIFY_CONTAINER_REMOVE_TIMEOUT__'; elif [ "$exit_code" -ne 0 ] && printf '%s' "$output" | grep -q 'No such container:'; then exit 0; elif [ "$exit_code" -ne 0 ]; then printf '%s\n' "$output" >&2; else printf '%s\n' "$output"; fi; exit $exit_code`)
+}
+
+func (d *deployment) prepare() {
+	b := d.builder
+	probe := func(cmd string) string { return remote.Try(d.ctx, d.a.Remote, b, cmd) }
+	network := ""
+	if b == d.server {
+		network = "--network " + remote.Quote(d.network) + " "
+		probe("docker network inspect " + remote.Quote(d.network) + " -f '{{json .Containers}}' ")
+	}
+	probe("docker version --format '{{.Server.Version}}'")
+	probe("docker buildx version >/dev/null 2>&1 && echo 'available' || echo 'not-available'")
+	if d.pack == "dockercompose" && d.fork() {
+		for _, key := range []string{"docker_compose_custom_start_command", "docker_compose_custom_build_command"} {
+			if cmd := d.r.Str(key); cmd != "" && (!customCompose.MatchString(cmd) || strings.Contains(cmd, " -f") || strings.Contains(cmd, "--file") || strings.Contains(cmd, "--env-file")) {
+				fail("Unsafe custom command for a fork.")
+			}
+		}
+	}
+	home := cmp.Or(probe("echo $HOME"), "/root")
+	if !safePath.MatchString(home) {
+		fail("Invalid home directory.")
+	}
+	probe("mkdir -p " + home + "/.docker/buildx")
+	config := ""
+	for _, h := range []string{home, "/root"} {
+		file := h + "/.docker/config.json"
+		if probe("test -f "+file+" && echo 'OK' || echo 'NOK'") == "OK" {
+			config = "-v " + file + ":/root/.docker/config.json:ro "
+			break
+		}
+		if b.Str("user") == "root" {
+			break
+		}
+	}
+	ca := probe(`for f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/ca-bundle.pem /etc/pki/tls/cacert.pem /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/cert.pem; do if [ -f "$f" ]; then echo "$f"; break; fi; done`)
+	extra := ""
+	if b == d.server {
+		extra = " "
+	}
+	if safePath.MatchString(ca) {
+		extra = "-v " + ca + ":/etc/ssl/certs/ca-certificates.crt:ro "
+	}
+	d.call(b, remove(d.id), true)
+	d.call(b, "docker run -d "+network+"--name "+d.id+"  --rm "+config+"-v "+home+"/.docker/buildx:/root/.docker/buildx -v /var/run/docker.sock:/var/run/docker.sock "+extra+d.a.HelperImage+":"+d.a.HelperVersion, false)
+	d.helper("mkdir -p " + d.root)
+	d.helper(git.SSHSetup(d.id, d.r.Str("git_ssh_known_hosts"), false))
+}
+func (d *deployment) workdir() {
+	mkdir := func(server *store.Row) {
+		if server.Str("user") == "root" {
+			d.call(server, "mkdir -p "+d.a.BasePath+" && chmod 700 "+d.a.BasePath+" || true", false)
+		}
+		d.call(server, "mkdir -p "+d.dir, false)
+	}
+	if d.builder != d.server {
+		mkdir(d.server)
+	}
+	d.helper("mkdir -p " + d.work)
+	mkdir(d.builder)
+}
+
+// CheckImageGate is provided by image scanning. It runs before a deployment
+// can replace containers and receives the images selected for that rollout.
+var CheckImageGate func(context.Context, *app.App, *store.Row, []string) error
+
+func (d *deployment) checkGate(images []string) {
+	if CheckImageGate != nil {
+		if err := CheckImageGate(d.ctx, d.a, d.q, images); err != nil {
+			fail(err.Error())
+		}
+	}
+	if store.ToBool(d.a.DB.Find(queues, d.q.ID()).Map("scan_gate_result")["blocked"]) {
+		fail("Image scan blocked deployment.")
+	}
+}

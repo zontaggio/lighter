@@ -1,6 +1,7 @@
 package app
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -93,6 +94,11 @@ func (a *App) hooks() {
 	a.applicationHooks()
 	a.databaseHooks()
 	a.variableHooks()
+	on(db, "local_file_volumes", store.Saving, func(_ *store.DB, r *store.Row) {
+		if !r.Stored || r.Dirty("fs_path") {
+			r.Set("fs_path_hash", fmt.Sprintf("%x", sha256.Sum256([]byte(r.Str("fs_path")))))
+		}
+	})
 	on(db, "s3_storages", store.Saving, func(_ *store.DB, r *store.Row) {
 		if !r.Null("key") {
 			r.Set("key", strings.TrimSpace(r.Str("key")))

@@ -2,6 +2,7 @@ package api
 
 import (
 	"jangada/internal/database"
+	"jangada/internal/deploy"
 	"jangada/internal/env"
 	"jangada/internal/githubrunner"
 	"jangada/internal/resource"
@@ -16,7 +17,9 @@ func (s *Server) register() {
 	database.Register(s.App)
 	service.Register(s.App)
 	githubrunner.Register(s.App)
+	deploy.Register(s.App)
 
+	s.deployRoutes()
 	s.otherRoutes()
 	s.teamRoutes()
 	s.commonRoutes()

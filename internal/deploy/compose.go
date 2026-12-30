@@ -1,0 +1,297 @@
+package deploy
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"strings"
+
+	"jangada/internal/app"
+	"jangada/internal/compose"
+	"jangada/internal/doc"
+	"jangada/internal/env"
+	"jangada/internal/git"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+)
+
+func LoadCompose(ctx context.Context, a *app.App, r *store.Row) (string, error) {
+	s := app.ServerOf(a.DB, r)
+	if s == nil {
+		return "", errors.New("Server not found.")
+	}
+	dir := "/tmp/" + store.NewID()
+	o := git.Options{UUID: path.Base(dir), BaseDir: dir + "/checkout", OnlyCheckout: true, OnServer: true, Commit: "HEAD"}
+	ls, err := git.LsRemote(ctx, a, r, o)
+	if err != nil {
+		return "", err
+	}
+	if _, err = remote.Run(ctx, a.Remote, s, ls.Commands+" "+remote.Quote("refs/heads/"+r.Str("git_branch"))); err != nil {
+		return "", err
+	}
+	cmd, err := git.Import(ctx, a, r, o)
+	if err != nil {
+		return "", err
+	}
+	defer remote.Try(context.WithoutCancel(ctx), a.Remote, s, "rm -rf "+dir)
+	file := remote.Quote(strings.TrimPrefix(path.Join(r.Str("base_directory"), r.Str("docker_compose_location")), "/"))
+	clone := strings.Replace(cmd.Commands, " clone ", " clone --quiet --filter=blob:none ", 1)
+	script := "cd " + dir + " || exit 1; exec 3>&1; exec >&2 && " + clone + " && cd " + remote.Quote(o.BaseDir) + ` && git read-tree HEAD && git ls-files -s | while read -r mode object stage path; do if [ "$mode" = 160000 ]; then case ` + file + ` in "$path"/*) git submodule update --init --recursive --depth=1 -- "$path" >/dev/null || exit 1 ;; esac; fi; done && cd ` + o.BaseDir + ` && exec >&3 3>&- && { file=` + file + `; ` + enterSubmodule + ` git ls-tree HEAD -- "$file" | { read -r mode type object path; case "$mode" in 100644|100755) ;; 120000) echo 'The Docker Compose file is a symbolic link.' >&2; exit 1 ;; *) echo 'No such file' >&2; exit 1 ;; esac; if [ "$(git cat-file -s "$object" </dev/null)" -gt 5242880 ]; then echo '__COOLIFY_COMPOSE_TOO_LARGE__'; else git cat-file blob "$object" </dev/null; fi; }; }`
+	raw, err := remote.Run(ctx, a.Remote, s, "mkdir -m 700 "+dir, "sh -c "+remote.Quote(script))
+	if err != nil {
+		return "", err
+	}
+	if raw == "__COOLIFY_COMPOSE_TOO_LARGE__" || len(raw) > maxComposeSize {
+		return "", errors.New("compose file exceeds 5 MiB")
+	}
+	if m, e := doc.ParseMap(raw); e == nil && m.Has("include") {
+		base := strings.TrimPrefix(path.Clean("/"+r.Str("base_directory")), "/")
+		name, err := repositoryPath(base, strings.TrimPrefix(r.Str("docker_compose_location"), "/"))
+		if err != nil {
+			return "", err
+		}
+		return flatten(o.BaseDir, dir+"/flat", composeFile{name, base}, func(cmd string) (string, error) { return remote.Run(ctx, a.Remote, s, cmd) })
+	}
+	return raw, nil
+}
+
+var customCompose = regexp.MustCompile(`^docker compose (?:up|build|pull)(?: [a-zA-Z0-9_.=-]+)*$`)
+
+func (d *deployment) fork() bool {
+	return d.pr != 0 && (d.preview == nil || !d.preview.Bool("is_same_repository"))
+}
+
+func (d *deployment) composePack() {
+	d.checkout(d.resolve())
+	file := path.Join(d.work, d.r.Str("docker_compose_location"))
+	if !safePath.MatchString(file) || !strings.HasPrefix(file, d.work+"/") {
+		fail("Invalid compose location.")
+	}
+	var raw string
+	if d.fork() || d.pr != 0 && d.s.Bool("is_raw_compose_deployment_enabled") {
+		text, err := LoadCompose(d.ctx, d.a, d.r)
+		if err != nil {
+			fail(err.Error())
+		}
+		raw = text
+	} else {
+		raw = d.helper("file=" + remote.Quote(file) + "; root=" + remote.Quote(d.root) + `; if [ -L "$file" ]; then echo __COOLIFY_COMPOSE_SYMLINK__; elif [ ! -f "$file" ]; then echo __COOLIFY_COMPOSE_NOT_FOUND__; else case "$(realpath "$file")" in "$root"/*) if [ "$(stat -c %s "$file")" -gt 5242880 ]; then echo __COOLIFY_COMPOSE_TOO_LARGE__; else cat "$file"; fi ;; *) echo __COOLIFY_COMPOSE_SYMLINK__ ;; esac; fi`)
+	}
+	parsed, err := doc.ParseMap(raw)
+	if err == nil && parsed.Has("include") && !d.fork() {
+		main := composeFile{strings.TrimPrefix(file, d.root+"/"), strings.TrimPrefix(strings.TrimPrefix(d.work, d.root), "/")}
+		raw, err = flatten(d.root, "/artifacts/flat-"+d.id, main, func(cmd string) (string, error) { return d.helper(cmd), nil })
+		if err != nil {
+			fail(err.Error())
+		}
+		parsed, err = doc.ParseMap(raw)
+	}
+	if err != nil || parsed.Map("services").Len() == 0 || strings.Contains(raw, "!override") || strings.Contains(raw, "!reset") {
+		fail("Invalid Docker Compose file.")
+	}
+	if d.fork() {
+		if parsed.Has("include") {
+			fail("External Compose files not allowed in previews.")
+		}
+		for _, key := range parsed.Map("services").Keys() {
+			svc := parsed.Map("services").Map(key)
+			if svc.Has("label_file") || svc.Map("extends").Has("file") {
+				fail("External service files not allowed in previews.")
+			}
+		}
+	}
+	if d.pr == 0 || d.fork() {
+		d.a.DB.Update(d.r, map[string]any{"docker_compose_raw": raw})
+	} else {
+		d.r.Set("docker_compose_raw", raw)
+	}
+	if !d.s.Bool("is_preserve_repository_enabled") {
+		d.helper("rm -fr " + d.root + "/.git")
+	}
+	m, err := compose.ParseCommit(d.a.DB, d.r, d.pr, d.commit)
+	if err != nil {
+		fail(err.Error())
+	}
+	services := m.Map("services")
+	var prefix string
+	for _, k := range d.builtins.Keys() {
+		if val := d.builtins.Str(k); val != "" {
+			prefix += k + "=" + remote.Quote(val) + " "
+		}
+	}
+	build := []string{"COOLIFY_URL=" + env.Bash(d.domains), "COOLIFY_FQDN=" + env.Bash(d.builtins.Str("COOLIFY_FQDN"))}
+	d.serviceNames = doc.New()
+	for _, name := range services.Keys() {
+		key := "SERVICE_NAME_" + strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(name))
+		d.serviceNames.Set(key, name)
+		build = append(build, key+"="+env.Bash(name))
+	}
+	vars, _ := d.buildEnv()
+	for _, key := range vars.Keys() {
+		if !d.builtins.Has(key) {
+			build = append(build, key+"="+env.Bash(vars.Str(key)))
+		}
+	}
+	fingerprint := d.fingerprint(build, prefix)
+	var paths, pulls, images []string
+	for _, name := range services.Keys() {
+		svc := services.Map(name)
+		if !svc.Has("build") {
+			if svc.Has("image") {
+				pulls = append(pulls, remote.Quote(name))
+			}
+			continue
+		}
+		b := svc.Map("build")
+		if b == nil {
+			b = doc.New("context", svc.Str("build"))
+			svc.Set("build", b)
+		}
+		if labels := b.Map("labels"); labels != nil {
+			labels.Set("coolify.build-fingerprint", fingerprint)
+		} else {
+			b.Set("labels", append(b.List("labels"), "coolify.build-fingerprint="+fingerprint))
+		}
+		images = append(images, svc.Str("image"))
+		context := b.Str("context")
+		if context == "" {
+			context = "."
+		}
+		paths = append(paths, context)
+		dockerfile := b.Str("dockerfile")
+		if dockerfile == "" {
+			dockerfile = "Dockerfile"
+		}
+		if !b.Has("dockerfile_inline") {
+			paths = append(paths, strings.TrimRight(context, "/")+"/"+dockerfile)
+		}
+		for _, v := range b.List("additional_contexts") {
+			_, p, ok := strings.Cut(store.String(v), "=")
+			if !ok && d.fork() {
+				fail("Unverified build context.")
+			}
+			if !strings.HasPrefix(p, "service:") {
+				paths = append(paths, p)
+			}
+		}
+		if extra := b.Map("additional_contexts"); extra != nil {
+			for _, k := range extra.Keys() {
+				if p := extra.Str(k); !strings.HasPrefix(p, "service:") {
+					paths = append(paths, p)
+				}
+			}
+		}
+		if d.fork() && b.Has("additional_contexts") && b.Map("additional_contexts") == nil && b.List("additional_contexts") == nil {
+			fail("Unverified build contexts.")
+		}
+
+	}
+	d.compose = doc.Dump(m, 10, 4)
+	if d.s.Bool("is_raw_compose_deployment_enabled") {
+		d.compose = raw
+	}
+	d.call(d.builder, "docker exec "+d.id+" rm -f "+file, false)
+	if err := remote.Input(d.ctx, d.a.Remote, d.builder, sudo(d.builder, "docker exec -i "+d.id+" tee "+file+" > /dev/null"), d.compose); err != nil {
+		fail(err.Error())
+	}
+	if d.fork() && len(paths) > 0 {
+		secrets := m.Map("secrets")
+		for _, key := range secrets.Keys() {
+			if p := secrets.Map(key).Str("file"); p != "" {
+				paths = append(paths, p)
+			}
+		}
+		d.checkPaths(paths)
+	}
+	d.helper(write("/artifacts/build-time.env", strings.Join(build, "\n")))
+	common := " --project-name " + d.name + " --project-directory " + d.work + " -f " + file
+	buildCmd := "DOCKER_BUILDKIT=1 " + prefix + " docker compose --env-file /artifacts/build-time.env" + common + " build --pull"
+	if d.q.Bool("force_rebuild") {
+		buildCmd += " --no-cache"
+	}
+	if custom := d.r.Str("docker_compose_custom_build_command"); custom != "" {
+		buildCmd = d.custom(custom, file, "/artifacts/build-time.env")
+	}
+	d.helper(buildCmd)
+	if d.pr != 0 {
+		for _, image := range images {
+			d.inspectLabels(image)
+		}
+	}
+	d.runtime()
+	cmd := prefix + " docker compose --env-file " + d.work + "/.env" + common
+	if len(pulls) > 0 {
+		d.helper(cmd + " pull --ignore-buildable " + strings.Join(pulls, " "))
+	}
+	var selected []string
+	for _, key := range services.Keys() {
+		if image := services.Map(key).Str("image"); image != "" {
+			selected = append(selected, image)
+		}
+	}
+	d.checkGate(selected)
+	d.startDeploy()
+	d.old()
+	network := d.uuid
+	if d.pr != 0 {
+		network += fmt.Sprint("-", d.pr)
+	}
+	n := remote.Quote(network)
+	d.host("docker network inspect " + n + " >/dev/null 2>&1 || docker network create --attachable " + n + " >/dev/null || true")
+	d.host("docker network connect --gw-priority -1 " + n + " coolify-proxy >/dev/null 2>&1 || docker network connect " + n + " coolify-proxy >/dev/null 2>&1 || true")
+	d.host("docker ps -aq --filter " + remote.Quote("label=com.docker.compose.project="+d.uuid) + ` | xargs -r docker inspect --format '{"name":{{json .Name}},"service":{{json (index .Config.Labels "com.docker.compose.service")}},"imageVolumes":{{json .Config.Volumes}},"mounts":{{json .Mounts}}}' 2>/dev/null || true`)
+	custom := d.r.Str("docker_compose_custom_start_command")
+	if custom == "" {
+		d.helper(cmd + " up -d")
+	}
+	if err := d.save(); err != nil {
+		fail(err.Error())
+	}
+	d.persisted = false
+	if custom != "" {
+		d.helper(d.custom(custom, file, d.work+"/.env"))
+	}
+}
+
+func (d *deployment) custom(cmd, file, envFile string) string {
+	return "cd " + d.work + " && " + strings.Replace(cmd, "docker compose ", "docker compose -f "+file+" --env-file "+envFile+" --project-directory "+d.work+" ", 1)
+}
+func (d *deployment) checkPaths(paths []string) {
+	var args []string
+	for _, p := range paths {
+		absolute := path.Join(d.work, p)
+		if strings.Contains(p, "$") || path.IsAbs(p) || strings.Contains(p, ":") || absolute != d.root && !strings.HasPrefix(absolute, d.root+"/") {
+			fail("Build path outside repository.")
+		}
+		args = append(args, remote.Quote(p), remote.Quote(absolute))
+	}
+	out := d.helper("root=$(realpath " + remote.Quote(d.root) + ") && cd " + remote.Quote(d.work) + " && found=inside && for path in " + strings.Join(args, " ") + `; do if [ -e "$path" ] || [ -L "$path" ]; then real=$(realpath "$path" 2>/dev/null); case "$real/" in "$root"/*) ;; *) found="outside $path"; break ;; esac; fi; done && echo "$found"`)
+	if out != "inside" {
+		fail("Build path outside repository.")
+	}
+}
+func (d *deployment) fingerprint(build []string, prefix string) string {
+	settings := doc.New()
+	for _, k := range strings.Fields("git_repository git_branch git_commit_sha source_id source_type private_key_id build_pack is_static is_spa static_image base_directory publish_directory install_command build_command dockerfile dockerfile_location dockerfile_target_build docker_compose_location docker_compose_raw docker_compose_custom_build_command is_git_submodules_enabled is_git_lfs_enabled is_git_shallow_clone_enabled is_env_sorting_enabled use_build_secrets inject_build_args_to_dockerfile include_source_commit_in_build include_network_hosts_in_build disable_build_cache is_build_server_enabled custom_nginx_configuration") {
+		row := d.r
+		if !row.Has(k) {
+			row = d.s
+		}
+		v := row.Get(k)
+		if v == "" {
+			v = nil
+		}
+		settings.Set(k, v)
+	}
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	encoder.Encode([]any{settings, build, prefix})
+	raw := strings.NewReplacer(`\u003c`, "<", `\u003e`, ">", `\u0026`, "&").Replace(strings.TrimSpace(buf.String()))
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ReplaceAll(string(raw), "/", `\/`))))
+}

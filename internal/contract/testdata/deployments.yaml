@@ -1,0 +1,57 @@
+- GET /deployments
+- {do: GET /deployments, as: read}
+- {do: GET /deployments, as: deploy}
+- {do: GET /deployments, as: otherTeamRoot}
+- {do: GET /deployments/missing, as: "read:sensitive"}
+- GET /deployments/applications/missing
+- GET /deployments/applications/missing?skip=-1&take=0
+- GET /deployments/applications/missing?take=abc
+- {do: POST /deployments/missing/cancel, as: read}
+- POST /deployments/missing/cancel
+- {do: POST /deploy, as: write}
+- {do: POST /deploy, as: none}
+- POST /deploy
+- {do: POST /deploy, body: {uuid: no-such-app}, as: deploy}
+- {do: POST /deploy, body: {uuid: no-such-app}, as: otherTeamRoot}
+- {do: POST /deploy, body: {uuid: "a,a,b"}}
+- {do: POST /deploy, body: {tag: missing}}
+- {do: POST /deploy, body: {tag: ",,"}}
+- {do: POST /deploy, body: {uuid: ",,"}}
+- {do: POST /deploy, body: {uuid: a, tag: b}}
+- {do: POST /deploy, body: {tag: a, pr: 42}}
+- {do: POST /deploy, body: {uuid: a, pull_request_id: 2147483648}}
+- {do: POST /deploy, body: {uuid: a, cancel_previous: unknown}}
+- {do: POST /deploy, body: {uuid: a, docker_tag: "x/y"}}
+- {do: POST /deploy, body: {uuid: a, docker_tag: "release-1"}}
+- {do: POST /deploy, body: {uuid: a, pr: 1, docker_tag: "release-1", cancel_previous: BUILDING}}
+- {do: POST /projects, body: {name: DeployContract}, save: {project: uuid}}
+- do: POST /applications/dockerimage
+  body: {name: DeploymentDemo, server_uuid: $localhostUUID, project_uuid: $project, environment_name: production, docker_registry_image_name: nginx, docker_registry_image_tag: alpine, autogenerate_domain: false}
+  save: {application: uuid}
+- GET /deployments/applications/$application
+- {do: POST /deploy, body: {uuid: $application, pr: 7}}
+- {do: POST /deploy, body: {uuid: $application, pr: 7, docker_tag: test}, as: deploy}
+- {do: POST /deploy, body: {uuid: $application}, as: otherTeamRoot}
+- do: POST /deploy
+  body: {uuid: "$application,$application,missing"}
+  save: {deployment: deployments.0.deployment_uuid}
+  jobs: [application_deployment]
+- {do: POST /deploy, body: {uuid: $application}, jobs: []}
+- {do: GET /deployments/$deployment, as: otherTeamRoot}
+- {do: GET /deployments/$deployment, as: read}
+- {do: GET /deployments/$deployment, as: "read:sensitive"}
+- {do: GET /deployments, as: member}
+- {do: "GET /deployments/applications/$application?take=1", as: read}
+- GET /deployments/applications/$application?skip=1
+- {do: POST /deployments/$deployment/cancel, as: otherTeamRoot}
+- POST /deployments/$deployment/cancel
+- POST /deployments/$deployment/cancel
+- GET /deployments
+- do: POST /deploy
+  body: {uuid: $application, pull_request_id: 7, docker_tag: pr-7}
+  save: {preview: deployments.0.deployment_uuid}
+  jobs: [application_deployment]
+- {do: POST /deploy, as: deploy, body: {uuid: $application, pull_request_id: 7}, jobs: []}
+- POST /deployments/$preview/cancel
+- DELETE /applications/$application
+- DELETE /projects/$project
