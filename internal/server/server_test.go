@@ -638,3 +638,30 @@ func TestDashboardRedirect(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanupBuildCache(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	Register(a)
+	q := d.Create("application_deployment_queues", payload{"application_id": 1, "deployment_uuid": "busy", "server_id": 0, "status": "queued"})
+	for _, tc := range []struct {
+		status          string
+		target, builder int
+		stale, prune    bool
+	}{
+		{"queued", 0, 1, false, false}, {"in_progress", 1, 0, false, false}, {"in_progress", 0, 1, false, false}, {"in_progress", 0, 1, true, true}, {"finished", 0, 1, false, true}, {"queued", 1, 2, false, true},
+	} {
+		d.Update(q, payload{"status": tc.status, "server_id": tc.target, "build_server_id": tc.builder})
+		if tc.stale {
+			d.Exec("UPDATE application_deployment_queues SET updated_at='2000-01-01 00:00:00'")
+		}
+		f := &apptest.Remote{}
+		a.Remote = f
+		a.Jobs.Push("docker_cleanup", payload{"server": 0, "manual": true})
+		a.Jobs.Drain()
+		calls := strings.Join(f.Calls(), "\n")
+		if strings.Contains(calls, "docker builder prune") != tc.prune || strings.Contains(calls, "buildx prune") != tc.prune || !strings.Contains(calls, "docker image prune") {
+			t.Error(tc, calls)
+		}
+	}
+}

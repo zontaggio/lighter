@@ -22,7 +22,7 @@ import (
 )
 
 // serve is an SSH server that runs the commands on this machine.
-func serve(t *testing.T, prompt bool) int {
+func serve(t *testing.T, prompt bool, handle ...func(ssh.NewChannel)) int {
 	_, private, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(private)
 	config := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
@@ -56,6 +56,10 @@ func serve(t *testing.T, prompt bool) int {
 				}
 				go ssh.DiscardRequests(reqs)
 				for n := range chans {
+					if len(handle) > 0 {
+						handle[0](n)
+						continue
+					}
 					ch, reqs, _ := n.Accept()
 					go func() {
 						for r := range reqs {
@@ -189,7 +193,7 @@ func TestSSH(t *testing.T) {
 	}
 	db.Update(server, map[string]any{"port": serve(t, true)})
 	db.Exec("UPDATE server_settings SET ssh_host_key=NULL")
-	if _, err := r.dial(ctx, server); err == nil || !strings.Contains(err.Error(), "interactive input") {
+	if _, err := r.dial(ctx, server, db.One("server_settings", "1")); err == nil || !strings.Contains(err.Error(), "interactive input") {
 		t.Error("unexpected interactive login", err)
 	}
 }

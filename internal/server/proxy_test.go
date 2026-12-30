@@ -190,3 +190,29 @@ func TestDatabaseProxyRefresh(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoreLogFlags(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	custom := []string{"--accesslog=true", "--accesslog.format=common", "--accesslog.filters.minduration=10ms"}
+	raw := "services: {traefik: {command: [" + strings.Join(custom, ", ") + "]}}"
+	SetProxy(a.DB, h, payload{"type": "TRAEFIK", "last_saved_proxy_configuration": raw})
+	check := func(config string, enabled bool) {
+		t.Helper()
+		if strings.Count(config, custom[0]) != 1 || strings.Contains(config, custom[1]) == enabled || strings.Contains(config, custom[2]) == enabled || strings.Contains(config, "--accesslog.format=json") != enabled {
+			t.Fatal(config)
+		}
+	}
+	check(DefaultProxy(a, h), false)
+	for _, enabled := range []bool{false, true, true, false, false} {
+		next, saved, err := trafficConfig(a, h, raw, enabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(next, enabled)
+		SetProxy(a.DB, h, payload{savedLogFlags: saved, "last_saved_proxy_configuration": next})
+		a.DB.Update(app.SettingsOf(a.DB, h), payload{"is_traffic_analytics_enabled": enabled})
+		raw = DefaultProxy(a, h)
+		check(raw, enabled)
+	}
+}

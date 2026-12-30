@@ -135,7 +135,7 @@ func policyOf(db *store.DB, r *store.Row) Policy {
 
 // fresh tells whether the last check is young and needs no other try.
 func fresh(scan *store.Row, base bool) bool {
-	c := scan.Map("candidates")
+	c := candidateResult(scan)
 	final := func(c Fields) bool {
 		return slices.Contains([]string{"ok", "no_better", "cannot_compare", "skipped"}, store.String(c["status"]))
 	}

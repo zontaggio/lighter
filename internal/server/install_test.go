@@ -73,3 +73,38 @@ func TestAutomaticUpdates(t *testing.T) {
 		t.Error("reconfigured")
 	}
 }
+
+func TestSysboxCommands(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	h.Set("user", "deploy")
+	kernel := "5.11.0"
+	f := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "command -v apt-get"):
+			return remote.Result{Stdout: "/usr/bin/apt-get"}
+		case strings.Contains(cmd, "dpkg --print-architecture"):
+			return remote.Result{Stdout: "amd64"}
+		case strings.Contains(cmd, "uname -r"):
+			return remote.Result{Stdout: kernel}
+		case strings.Contains(cmd, "docker network inspect"):
+			return remote.Result{Stdout: "172.17.0.1 172.17.0.0/16"}
+		case strings.Contains(cmd, "then cat"):
+			return remote.Result{Stdout: "{}"}
+		}
+		return remote.Result{}
+	}}
+	a.Remote = f
+	if InstallSysbox(t.Context(), a, h) == nil {
+		t.Fatal("accepted unsupported kernel")
+	}
+	kernel = "5.12.0"
+	if err := InstallSysbox(t.Context(), a, h); err != nil {
+		t.Fatal(err)
+	}
+	cmds := f.Calls()
+	last := cmds[len(cmds)-1]
+	if !strings.HasPrefix(last, "sudo sh -c ") || !strings.Contains(last, "sysbox-runc") || !strings.Contains(last, "daemon.json.before-sysbox") || !strings.Contains(last, "sha256sum -c -") || strings.Index(last, "sha256sum") > strings.Index(last, "install -y") {
+		t.Error(last)
+	}
+}

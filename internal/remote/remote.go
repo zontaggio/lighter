@@ -149,3 +149,17 @@ func (e *Lost) Error() string {
 	return "The SSH connection closed while the command ran: " + e.Err.Error()
 }
 func (e *Lost) Unwrap() error { return e.Err }
+
+// Only a deliberate reclaim may write to an archived server.
+type ownerWrite struct{}
+
+func WriteOwnership(ctx context.Context, r Runner, server *store.Row, marker string) error {
+	ctx = context.WithValue(ctx, ownerWrite{}, server)
+	if _, err := Run(ctx, r, server, "mkdir -p /data/coolify/transfer"); err != nil {
+		return errors.New("Could not create the server ownership directory.")
+	}
+	if err := Write(ctx, r, server, "/data/coolify/transfer/owner.json", marker); err != nil {
+		return errors.New("Could not write the ownership marker.")
+	}
+	return nil
+}

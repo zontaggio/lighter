@@ -268,7 +268,15 @@ func probe(ctx context.Context, a *app.App, s *store.Row) error {
 	if Transferred(s) || st.Bool("force_disabled") || pendingAddress(s.Str("ip")) {
 		return nil
 	}
-	marker, e := remote.RunRaw(ctx, a.Remote, s, "cat /data/coolify/transfer/owner.json 2>/dev/null || true; ls -la / > /dev/null")
+	const command = "cat /data/coolify/transfer/owner.json 2>/dev/null || true; ls -la / > /dev/null"
+	marker, e := remote.Run(ctx, a.Remote, s, command)
+	var failure *remote.Error
+	if errors.As(e, &failure) && failure.Code == 255 && ctx.Err() == nil {
+		marker, e = remote.Run(ctx, a.Remote, s, command)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if pending := app.SettingsOf(a.DB, s).Str("ssh_host_key_pending"); pending != "" && a.Jobs.Has("notify") && a.Limits.Once("host-key:"+s.UUID(), 24*time.Hour) {
 		a.Jobs.Push("notify", payload{"event": "host_key_changed", "server": s.ID(), "team": s.Int("team_id")})
 	}
@@ -297,7 +305,7 @@ func probe(ctx context.Context, a *app.App, s *store.Row) error {
 	values := map[string]any{"is_reachable": true, "is_usable": docker != ""}
 	if docker != "" {
 		if s.ID() == 0 {
-			gatherMetadata(ctx, a, s)
+			gatherMetadata(ctx, a, s, docker)
 		}
 		values["docker_version"] = docker
 		values["docker_version_checked_at"] = store.Now()

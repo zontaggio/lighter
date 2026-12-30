@@ -233,6 +233,10 @@ func (a *App) serverHooks() {
 		if proxy == nil {
 			proxy = map[string]any{}
 		}
+		if r.Stored && r.Dirty("proxy") && proxy["type"] != "TRAEFIK" {
+			r.Set("detected_traefik_version", nil)
+			r.Set("traefik_outdated_info", nil)
+		}
 		if proxy["redirect_enabled"] == nil {
 			next := map[string]any{"redirect_enabled": true}
 			for k, v := range proxy {
@@ -244,12 +248,11 @@ func (a *App) serverHooks() {
 		}
 	})
 	on(db, "servers", store.Created, func(d *store.DB, r *store.Row) {
-		plain, _ := json.Marshal(map[string]any{"server_uuid": r.UUID()})
 		url := SentinelURL(d.Find("instance_settings", 0))
 		if r.ID() == 0 {
 			url = "http://coolify:8080"
 		}
-		d.Create("server_settings", map[string]any{"server_id": r.ID(), "sentinel_token": d.Crypt().Encrypt(fmt.Sprintf(`s:%d:"%s";`, len(plain), plain)), "sentinel_custom_url": url})
+		d.Create("server_settings", map[string]any{"server_id": r.ID(), "sentinel_token": NewSentinelToken(d, r), "sentinel_custom_url": url})
 		network := map[string]any{"name": "coolify", "network": "coolify", "server_id": r.ID()}
 		if r.ID() == 0 {
 			network["id"] = 0
@@ -281,7 +284,7 @@ func (a *App) serverHooks() {
 		d.AfterCommit(func() { a.DropConnection(r.ID()) })
 	})
 	on(db, "server_settings", store.Saving, func(_ *store.DB, r *store.Row) {
-		if r.Bool("is_build_server") && r.Str("server_role") != "both" {
+		if BuildOnly(r) {
 			r.Fill(map[string]any{"is_metrics_enabled": false, "is_sentinel_enabled": false, "is_sentinel_debug_enabled": false})
 		}
 	})
@@ -715,4 +718,9 @@ func StopGracePeriod(settings *store.Row) int64 {
 		return n
 	}
 	return 30
+}
+
+func NewSentinelToken(d *store.DB, h *store.Row) string {
+	plain, _ := json.Marshal(map[string]any{"server_uuid": h.UUID()})
+	return d.Crypt().Encrypt(fmt.Sprintf(`s:%d:"%s";`, len(plain), plain))
 }

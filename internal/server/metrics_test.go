@@ -274,7 +274,8 @@ func TestCanvasUsage(t *testing.T) {
 		a.DB.Update(app.SettingsOf(a.DB, c.Server), map[string]any{"is_metrics_enabled": true, "is_reachable": true})
 		now := time.Now()
 		a.Remote = &apptest.Remote{Reply: func(string) remote.Result {
-			return remote.Result{Stdout: `[{"time":` + store.String(now.Add(-age).UnixMilli()) + `,"percent":16,"usedPercent":42.36,"mount":"/"},{"time":` + store.String(now.Add(-age+time.Second).UnixMilli()) + `,"usedPercent":99,"mount":"/boot"}]`}
+			rows := `[{"time":` + store.String(now.Add(-age).UnixMilli()) + `,"percent":16,"usedPercent":42.36,"mount":"/"},{"time":` + store.String(now.Add(-age+time.Second).UnixMilli()) + `,"usedPercent":99,"mount":"/boot"}]`
+			return remote.Result{Stdout: rows + "\x1e" + rows + "\x1e" + rows}
 		}}
 		got := c.Usage(t.Context())
 		var disk any
@@ -283,6 +284,28 @@ func TestCanvasUsage(t *testing.T) {
 		}
 		if got["cpu"] != nil || got["memory"] != nil || got["disk"] != disk {
 			t.Fatal(age, got)
+		}
+	}
+}
+
+func TestSentinelPartialBatch(t *testing.T) {
+	for _, raw := range []string{"", strings.Join([]string{`{"cpu":{"percent":12}}`, "[]", "invalid", "[]", "[]", ""}, "\x1e")} {
+		a := apptest.New(t)
+		c := SentinelClient{a, a.DB.Find("servers", 0)}
+		f := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if !strings.Contains(cmd, "\nexit 0\nCOOLIFY_SENTINEL_SCRIPT") {
+				t.Error("batch must preserve earlier results when the final request fails")
+			}
+			return remote.Result{Stdout: raw}
+		}}
+		a.Remote = f
+		for range 2 {
+			if r := c.Report(t.Context(), 60); r["online"] != (raw != "") {
+				t.Error(r)
+			}
+		}
+		if len(f.Calls()) != 1 {
+			t.Error("retried failed endpoints", len(f.Calls()))
 		}
 	}
 }

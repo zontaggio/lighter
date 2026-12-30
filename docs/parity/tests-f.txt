@@ -112,7 +112,6 @@ tests/Feature/TrafficAnalytics/GlobalAnalyticsTest.php = TestTrafficFleet TestTr
 tests/Feature/TrafficAnalytics/ResourceScopeTrafficTest.php = TestTrafficAnalytics
 tests/Feature/TrafficAnalytics/ResourceTrafficKeysTest.php = TestLegacyTraffic TestServiceAnalytics
 tests/Feature/TrafficAnalytics/SentinelTrafficClientTest.php = TestSentinelMetrics TestTrafficAvailability
-tests/Feature/TrafficAnalytics/ServerSettingTrafficTest.php = TestTrafficSettings
 tests/Feature/TrafficAnalytics/ServiceAnalyticsTest.php = TestTrafficAnalytics TestServiceAnalytics TestTrafficAccess TestTrafficMembership TestTrafficKeys TestLegacyTraffic
 tests/Feature/TrafficAnalytics/ToggleTrafficAnalyticsTest.php = TestTrafficSettings
 tests/Feature/TrafficAnalytics/TrafficAnalyticsAggregatorTest.php = TestTrafficAnalytics

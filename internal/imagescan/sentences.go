@@ -462,7 +462,7 @@ func (s *state) fixState() string {
 	case fixed < all:
 		return "The image does not include some of the fixes yet."
 	}
-	check := s.scan.Map("candidates")
+	check := candidateResult(s.scan)
 	now, err := ParseRef(s.scan.Str("image_ref"))
 	line := releaseLine(now.Tag, now.Tag)
 	if err != nil || line == "" || check["status"] != "ok" && check["status"] != "no_better" {
@@ -563,7 +563,7 @@ func (s *state) provenance(x *Action) string {
 }
 
 func (s *state) noFixProvenance() string {
-	check, image := s.scan.Map("candidates"), s.scan.Str("image_ref")
+	check, image := candidateResult(s.scan), s.scan.Str("image_ref")
 	when := agoText(check["checked_at"])
 	if s.builder == s.open || when == "" || check["status"] != "ok" && check["status"] != "no_better" {
 		return ""

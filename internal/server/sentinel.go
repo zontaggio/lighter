@@ -173,6 +173,9 @@ func StopSentinel(ctx context.Context, a *app.App, s *store.Row) {
 	remote.Try(ctx, a.Remote, s, "docker rm -f coolify-sentinel")
 	a.DB.Update(s, map[string]any{"sentinel_updated_at": store.Now().Add(-6000 * time.Minute)})
 }
+
+var SentinelTokenPattern = regexp.MustCompile(`^[a-zA-Z0-9._+=/-]+$`)
+
 func StartSentinel(ctx context.Context, a *app.App, s *store.Row, version string) error {
 	defer lockSentinel(a, s)()
 	s = a.DB.Find("servers", s.ID())
@@ -187,7 +190,7 @@ func StartSentinel(ctx context.Context, a *app.App, s *store.Row, version string
 		version = sentinelVersion(a)
 	}
 	endpoint := st.Str("sentinel_custom_url")
-	if s.ID() == 0 && (endpoint == "" || strings.Contains(endpoint, "host.docker.internal")) {
+	if u, err := url.Parse(endpoint); s.ID() == 0 && (endpoint == "" || err == nil && u.Hostname() == "host.docker.internal") {
 		endpoint = "http://coolify:8080"
 	}
 	if endpoint == "" {
@@ -195,6 +198,9 @@ func StartSentinel(ctx context.Context, a *app.App, s *store.Row, version string
 	}
 	if endpoint == "" {
 		return errors.New("Set an instance FQDN, public IP, or reachable Jangada URL before enabling Sentinel.")
+	}
+	if !SentinelTokenPattern.MatchString(st.Str("sentinel_token")) {
+		a.DB.Update(st, payload{"sentinel_token": app.NewSentinelToken(a.DB, s)})
 	}
 	env := []string{"TOKEN=" + st.Str("sentinel_token"), fmt.Sprint("DEBUG=", st.Bool("is_sentinel_debug_enabled")), "PUSH_ENDPOINT=" + endpoint, "PUSH_INTERVAL_SECONDS=" + st.Str("sentinel_push_interval_seconds"), fmt.Sprint("COLLECTOR_ENABLED=", st.Bool("is_metrics_enabled")), "COLLECTOR_REFRESH_RATE_SECONDS=" + st.Str("sentinel_metrics_refresh_rate_seconds"), "COLLECTOR_RETENTION_PERIOD_DAYS=" + st.Str("sentinel_metrics_history_days")}
 	dir := a.BasePath + "/sentinel"
@@ -297,7 +303,7 @@ func (c SentinelClient) fetch(ctx context.Context, urls []string) (map[string]st
 	}
 	cmd := "docker exec -i coolify-sentinel " + commands[0]
 	if len(commands) > 1 {
-		cmd = "docker exec -i coolify-sentinel sh -s <<'COOLIFY_SENTINEL_SCRIPT'\n" + strings.Join(commands, "\nprintf '\\036'\n") + "\nCOOLIFY_SENTINEL_SCRIPT"
+		cmd = "docker exec -i coolify-sentinel sh -s <<'COOLIFY_SENTINEL_SCRIPT'\n" + strings.Join(commands, "\nprintf '\\036'\n") + "\nexit 0\nCOOLIFY_SENTINEL_SCRIPT"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -310,6 +316,11 @@ func (c SentinelClient) fetch(ctx context.Context, urls []string) (map[string]st
 	}
 	parts := strings.Split(raw, "\x1e")
 	if len(parts) != len(missing) {
+		if len(missing) > 1 {
+			for _, endpoint := range missing {
+				cache.responses[endpoint] = ""
+			}
+		}
 		return nil, errors.New("incomplete Sentinel response")
 	}
 	for i, endpoint := range missing {
@@ -322,6 +333,8 @@ func (c SentinelClient) fetch(ctx context.Context, urls []string) (map[string]st
 		if json.Valid([]byte(parts[i])) {
 			out[endpoint] = parts[i]
 			cache.responses[endpoint] = parts[i]
+		} else if len(missing) > 1 {
+			cache.responses[endpoint] = ""
 		}
 	}
 	return out, nil

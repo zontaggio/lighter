@@ -338,3 +338,128 @@ func TestPreviewOwnership(t *testing.T) {
 		t.Fatal("same-team domain", err)
 	}
 }
+
+func TestBundleFields(t *testing.T) {
+	attrs, db, settings := payload{}, payload{}, payload{}
+	preview := payload{}
+	env := payload{"applications": []any{payload{"attributes": attrs, "previews": []any{preview}}}, "databases": []any{payload{"attributes": db}}}
+	storage := payload{"endpoint": "https://93.184.216.34", "bucket": "backups"}
+	cert := payload{"common_name": "database", "subject_alternative_names": []any{"DNS:db", "IP:10.0.0.5"}}
+	volume := payload{"s3_storage_uuids": []any{"abc_DEF-123", "9efac021-1e0c-4746-a938-1476f014a80f"}}
+	b := payload{"server": payload{"settings": settings}, "projects": []any{payload{"environments": []any{env}}}, "s3_storages": []any{storage, payload{"type": "sftp", "endpoint": "sftp://93.184.216.34:2222/backups"}}, "ssl_certificates": []any{cert, payload{"common_name": "Coolify CA Certificate", "is_ca_certificate": true}}, "volume_backups": []any{volume}}
+	for _, ports := range []string{"", "5432:5432, 8080:80,", "5432", "127.0.0.1:8000-8010:8000-8010/udp,[::1]::80"} {
+		db["ports_mappings"] = ports
+		db["public_port"] = "543"
+		attrs["docker_compose_domains"] = `{"web":{"domain":"https://app.example.com"},"db":{"domain":""}}`
+		if errs := transferFieldErrors(b); len(errs) > 0 {
+			t.Fatal(ports, errs)
+		}
+	}
+	for _, tc := range []struct {
+		m     payload
+		key   string
+		value any
+	}{
+		{db, "ports_mappings", "5432:5432\nprivileged: true"}, {db, "ports_mappings", []any{"80:80"}}, {db, "ports_mappings", "abc:def"}, {db, "public_port", 0}, {db, "public_port", "70000"},
+		{settings, "patch_check_frequency", "*/-1 * * * *"}, {settings, "server_disk_usage_check_frequency", "*/-1 * * * *"}, {settings, "docker_cleanup_frequency", "59-1e400 * * * *"},
+		{attrs, "http_basic_auth_bcrypt_cost", 31}, {attrs, "http_basic_auth_argon2id_memory_cost", 1048576}, {attrs, "http_basic_auth_argon2id_time_cost", 32767},
+		{preview, "docker_compose_domains", `{"web":{"domain":"https://demo.test,ftp://demo.test"}}`}, {attrs, "docker_compose_domains", `{"web":{"domain":"ftp://demo.test"}}`},
+		{cert, "common_name", "a$b"}, {cert, "subject_alternative_names", []any{"DNS:abc\ndef"}}, {cert, "subject_alternative_names", "DNS:db"},
+		{storage, "endpoint", "http://localhost:9000"}, {storage, "endpoint", "http://10.0.0.1"}, {storage, "endpoint", nil}, {storage, "type", "sftp"}, {storage, "bucket", "../data"},
+		{volume, "s3_storage_uuids", []any{"ok", "../../x"}},
+	} {
+		old := tc.m[tc.key]
+		tc.m[tc.key] = tc.value
+		if errs := transferFieldErrors(b); len(errs) == 0 {
+			t.Error(tc.key, tc.value)
+		}
+		tc.m[tc.key] = old
+	}
+}
+
+func TestTransferSettings(t *testing.T) {
+	a, dst := apptest.New(t), apptest.New(t)
+	Register(a)
+	Register(dst)
+	a.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: "up"} }}
+	dst.URL = "https://target.test"
+	dst.Remote = &apptest.Remote{}
+	key, _, _ := sshkey.Generate(0)
+	k := a.DB.Create("private_keys", payload{"team_id": 0, "name": "test", "private_key": key})
+	h := a.DB.Create("servers", payload{"name": "test", "ip": "192.0.2.67", "team_id": 0, "user": "root", "port": 22, "private_key_id": k.ID()})
+	settings := payload{"public_ipv4": "95.217.1.10", "public_ipv6": "2a01:4f8::10", "patch_check_frequency": "daily", "server_disk_usage_check_frequency": "0 12 * * *", "docker_cleanup_frequency": "weekly", "is_auto_security_updates_enabled": true, "auto_security_updates_time": "04:30"}
+	a.DB.Update(app.SettingsOf(a.DB, h), settings)
+	a.DB.Update(app.SettingsOf(a.DB, h), payload{"patch_check_error": "old"})
+	fail := "GET"
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.Method == fail {
+			return 422, strings.Repeat("é", 500000)
+		}
+		if r.Method == "GET" {
+			return 200, `{"checks":[{"ok":true}]}`
+		}
+		var data payload
+		json.NewDecoder(r.Body).Decode(&data)
+		b := object(data["bundle"])
+		current := object(a.DB.Find("servers", h.ID()).Map("server_metadata")["migration"])
+		if b["export_id"] == nil || current["export_id"] != b["export_id"] {
+			t.Error("missing export id before send")
+		}
+		if errs := BundleErrors(b); len(errs) > 0 {
+			t.Error(errs)
+			return 422, ""
+		}
+		if _, err := ImportHost(t.Context(), dst, 0, b, true); err != nil {
+			t.Error(err)
+			return 422, ""
+		}
+		return 201, fmt.Sprintf(`{"claimed":true,"server_uuid":%q,"export_id":%q}`, h.UUID(), b["export_id"])
+	})
+	for _, method := range []string{"GET", "POST", ""} {
+		fail = method
+		_, err := StartMigration(t.Context(), a, h, dst.URL, "simulated")
+		if (err != nil) != (method == "GET") {
+			t.Fatal(err)
+		}
+		a.Jobs.Drain()
+		h = a.DB.Find("servers", h.ID())
+		m := object(h.Map("server_metadata")["migration"])
+		raw, _ := json.Marshal(m)
+		if method != "" && (m["status"] != "failed" || !strings.Contains(store.String(m["error"]), "HTTP 422") || len(raw) > 65536) {
+			t.Fatal(method, string(raw))
+		}
+	}
+	moved := dst.DB.ByUUID("servers", h.UUID())
+	if moved == nil {
+		t.Fatal("missing imported host")
+	}
+	st := app.SettingsOf(dst.DB, moved)
+	for field, want := range settings {
+		if st.Str(field) != store.String(want) {
+			t.Error(field, st.Get(field), want)
+		}
+	}
+	if !st.Blank("patch_check_error") {
+		t.Error("transferred transient error")
+	}
+}
+
+func TestSingleBackupDestination(t *testing.T) {
+	d := apptest.New(t).DB
+	s := d.Create("s3_storages", payload{"team_id": 0, "name": "old", "key": "example", "secret": "example"})
+	i := importer{d, d.Find("servers", 0), false, map[string]*store.Row{"s3_storages:" + s.UUID(): s}}
+	for _, volume := range []bool{true, false} {
+		base, _ := backupTables(volume)
+		table := "standalone_postgresqls"
+		if volume {
+			table = "local_persistent_volumes"
+		}
+		if err := i.backup(d.New(table, payload{"id": 1}), payload{"s3_storage_uuid": s.UUID(), "frequency": "daily", "save_s3": true}, volume); err != nil {
+			t.Fatal(err)
+		}
+		b := d.One(base+"s", "1")
+		if b.Int("s3_storage_id") != s.ID() || !d.Exists(base+"_s3_storage", "s3_storage_id=?", s.ID()) {
+			t.Error(base)
+		}
+	}
+}

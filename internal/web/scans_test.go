@@ -243,3 +243,31 @@ func TestScanExport(t *testing.T) {
 		t.Error(calls)
 	}
 }
+
+func TestScanGuards(t *testing.T) {
+	x := start(t)
+	x.resources()
+	db, b := x.app.DB, x.root()
+	const base = "/ui/image-scanning/"
+	b.must("PATCH", base+"instance/default", body{"gate_mode": "strict"})
+	for _, key := range []string{"gate_mode", "on_scan_error", "count_medium"} {
+		b.refused(422, key, "PATCH", base+"instance/default", body{key: nil})
+	}
+	if p := scanPolicy(db, nil); p.Str("gate_mode") != "strict" || p.Str("on_scan_error") != "deploy" {
+		t.Fatal("instance defaults changed")
+	}
+	r := db.One("applications", "name='web'")
+	path := base + "application/" + r.UUID() + "/waivers"
+	db.Create("image_scans", body{"server_id": 0, "resource_id": r.ID(), "resource_type": app.Class("applications"), "image_id": "demo", "image_ref": "web:v1", "scanned_at": store.Now(), "status": "completed", "findings": imagescan.Parse(`{"id":"first","pkg":"lib"}
+{"id":"second","rel":["CVE-2026-1234"],"pkg":"lib","kev":true}`, 5).Findings})
+	b.refused(422, "current scan", "POST", path, body{"vulnerability_id": "CVE-2026-0000", "reason": "missing"})
+	b.refused(422, "90 days", "POST", path, body{"package": "lib", "reason": "all"})
+	b.refused(422, "90 days", "POST", path, body{"vulnerability_id": "CVE-2026-1234", "days": 91, "reason": "alias"})
+	b.must("POST", path, body{"vulnerability_id": "CVE-2026-1234", "days": 90, "reason": "alias"})
+	if db.Count("image_scan_ignores", "team_id=0") != 1 {
+		t.Fatal("unexpected waivers")
+	}
+	h := app.ServerOf(db, r)
+	db.Update(h, body{"server_metadata": body{"transfer": body{"status": "transferred"}}})
+	b.refused(409, "managed", "PATCH", base+"server/"+h.UUID(), body{"is_image_scan_enabled": true})
+}

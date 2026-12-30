@@ -99,9 +99,9 @@ func TestMetadata(t *testing.T) {
 	a.Remote = &apptest.Remote{Reply: func(string) remote.Result {
 		return remote.Result{Stdout: "---ARCH---\nx86_64\n---GPUS---\nbad\n0, gpu-1, 1234, Model, V2\n---NVIDIA_TOOLKIT---\n/usr/bin/nvidia-ctk"}
 	}}
-	gatherMetadata(t.Context(), a, h)
+	gatherMetadata(t.Context(), a, h, "29.1.1")
 	m := a.DB.Find("servers", 0).Map("server_metadata")
-	if m["existing"] != "keep" || m["nvidia_container_toolkit"] != true || len(list(m["gpus"])) != 1 || object(list(m["gpus"])[0])["name"] != "Model, V2" {
+	if m["docker_version"] != "29.1.1" || m["existing"] != "keep" || m["nvidia_container_toolkit"] != true || len(list(m["gpus"])) != 1 || object(list(m["gpus"])[0])["name"] != "Model, V2" {
 		t.Error(m)
 	}
 	h.Set("hetzner_server_id", 1).Set("hetzner_server_status", "off")
@@ -216,5 +216,30 @@ func TestConcurrentIPRestore(t *testing.T) {
 	close(start)
 	if (<-results) == (<-results) || d.Count("servers", "ip=? AND port=22", ip) != 1 {
 		t.Fatal("expected one successful restore")
+	}
+}
+
+func TestValidationAttempts(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	f := &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Code: 255, Stderr: "Connection refused"} }}
+	a.Remote = f
+	for range 12 {
+		if Validate(t.Context(), a, h, false, 0) == nil {
+			t.Fatal("failed SSH accepted")
+		}
+		if calls := f.Calls(); len(calls) != 1 || calls[0] != "uptime" {
+			t.Fatal(calls)
+		}
+	}
+	a.DB.Update(h, payload{"user": "deploy"})
+	f.Reply = func(cmd string) remote.Result {
+		if strings.Contains(cmd, "os-release") {
+			return remote.Result{Stdout: "ID=ubuntu"}
+		}
+		return remote.Result{Stdout: "not json"}
+	}
+	if err := Validate(t.Context(), a, h, false, 0); err == nil || !strings.Contains(err.Error(), `Run "sudo docker version --format json" on the server as the deploy user`) {
+		t.Error(err)
 	}
 }

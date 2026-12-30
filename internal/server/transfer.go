@@ -9,10 +9,12 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/dns"
 	"jangada/internal/remote"
+	"jangada/internal/schedule"
 	"jangada/internal/sshkey"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 	"maps"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -109,8 +111,127 @@ func BundleErrors(b map[string]any) []string {
 			errs = append(errs, "Missing "+k+" array.")
 		}
 	}
+	return append(errs, transferFieldErrors(b)...)
+}
+
+const transferSettings = "ssh_host_key ssh_host_key_trusted_at is_ssh_host_key_check_enforced is_terminal_enabled is_metrics_enabled is_swarm_manager is_swarm_worker public_ipv4 public_ipv6 patch_check_frequency is_auto_security_updates_enabled auto_security_updates_time server_disk_usage_check_frequency docker_cleanup_frequency"
+
+var transferPorts = regexp.MustCompile(`^(?:(?:[0-9.]+|\[[a-fA-F0-9:]+\]):)?(?:(?:[0-9]+(?:-[0-9]+)?)?:)?[0-9]+(?:-[0-9]+)?(?:/(?:udp|tcp|sctp))?$`)
+var certificateName = regexp.MustCompile(`^(?:\*\.)?[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+
+func transferFieldErrors(b payload) []string {
+	var errs []string
+	bad := func(field string) { errs = append(errs, "Invalid "+field+" in transfer bundle.") }
+	st := object(object(b["server"])["settings"])
+	for _, field := range []string{"server_disk_usage_check_frequency", "docker_cleanup_frequency", "patch_check_frequency"} {
+		if st[field] != nil {
+			if _, err := schedule.Parse(store.String(st[field])); err != nil {
+				bad(field)
+			}
+		}
+	}
+	if raw := st["auto_security_updates_time"]; raw != nil {
+		if _, err := time.Parse("15:04", store.String(raw)); err != nil {
+			bad("auto_security_updates_time")
+		}
+	}
+	for field := range valid.Check(st, valid.Rules{"public_ipv4": {"nullable", "ipv4"}, "public_ipv6": {"nullable", "ipv6"}}) {
+		bad(field)
+	}
+	for _, backup := range list(b["volume_backups"]) {
+		for _, id := range list(object(backup)["s3_storage_uuids"]) {
+			if !transferID.MatchString(store.String(id)) {
+				bad("s3_storage_uuids")
+			}
+		}
+	}
+	for _, item := range list(b["s3_storages"]) {
+		s := object(item)
+		u, err := url.Parse(store.String(s["endpoint"]))
+		sftp := s["type"] == "sftp"
+		if !sftp && !valid.Bucket(store.String(s["bucket"])) {
+			bad("bucket")
+		}
+		if err != nil || u.User != nil || u.Hostname() == "" || sftp && u.Scheme != "sftp" || !sftp && u.Scheme != "https" && u.Scheme != "http" {
+			bad("endpoint")
+			continue
+		}
+		host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		if ip, e := netip.ParseAddr(host); host == "localhost" || strings.HasSuffix(host, ".localhost") || e == nil && !dns.PublicAddress(ip) {
+			bad("endpoint")
+		}
+	}
+	for _, item := range list(b["ssl_certificates"]) {
+		cert := object(item)
+		if cn := cert["common_name"]; cn != nil && !certificateName.MatchString(store.String(cn)) && !(cert["is_ca_certificate"] == true && cn == "Coolify CA Certificate") {
+			bad("common_name")
+		}
+		if raw := cert["subject_alternative_names"]; raw != nil {
+			names, ok := raw.([]any)
+			if !ok {
+				bad("subject_alternative_names")
+			}
+			for _, v := range names {
+				kind, name, _ := strings.Cut(store.String(v), ":")
+				_, e := netip.ParseAddr(name)
+				if !(kind == "IP" && e == nil || kind == "DNS" && certificateName.MatchString(name)) {
+					bad("subject_alternative_names")
+				}
+			}
+		}
+	}
+	for _, project := range list(b["projects"]) {
+		for _, env := range list(object(project)["environments"]) {
+			for _, db := range list(object(env)["databases"]) {
+				attrs := object(object(db)["attributes"])
+				if raw := attrs["ports_mappings"]; raw != nil {
+					value, ok := raw.(string)
+					if !ok || strings.ContainsAny(value, "\r\n") {
+						bad("ports_mappings")
+						continue
+					}
+					for _, mapping := range strings.Split(value, ",") {
+						if port := strings.TrimSpace(mapping); port != "" && !transferPorts.MatchString(port) {
+							bad("ports_mappings")
+							break
+						}
+					}
+				}
+				if len(valid.Check(attrs, valid.Rules{"public_port": {"nullable", "integer", "between:1,65535"}})) > 0 {
+					bad("public_port")
+				}
+			}
+			for _, app := range list(object(env)["applications"]) {
+				attrs := object(object(app)["attributes"])
+				for field := range valid.Check(attrs, valid.Rules{
+					"http_basic_auth_bcrypt_cost":          {"nullable", "integer", "between:4,14"},
+					"http_basic_auth_argon2id_memory_cost": {"nullable", "integer", "between:8192,262144"},
+					"http_basic_auth_argon2id_time_cost":   {"nullable", "integer", "between:1,12"},
+				}) {
+					bad(field)
+				}
+				for _, entry := range append([]any{attrs}, list(object(app)["previews"])...) {
+					raw := object(entry)["docker_compose_domains"]
+					if raw == nil || raw == "" || raw == "[]" {
+						continue
+					}
+					domains := object(raw)
+					if domains == nil && json.Unmarshal([]byte(store.String(raw)), &domains) != nil {
+						bad("docker_compose_domains")
+						continue
+					}
+					for _, service := range domains {
+						if domain := object(service)["domain"]; domain != nil && len(valid.DomainErrors(domain)) > 0 {
+							bad("docker_compose_domains")
+						}
+					}
+				}
+			}
+		}
+	}
 	return errs
 }
+
 func PreviewBundle(db *store.DB, b map[string]any, preserve bool) map[string]any {
 	h := b["server"].(map[string]any)
 	k := b["private_key"].(map[string]any)
@@ -254,7 +375,7 @@ func ImportHost(ctx context.Context, a *app.App, team int64, b map[string]any, p
 		host = db.Create("servers", values)
 		st := app.SettingsOf(db, host)
 		settings := map[string]any{"is_reachable": false, "is_usable": false, "force_disabled": false, "is_sentinel_enabled": false, "server_role": role, "is_build_server": role == "build"}
-		for _, field := range strings.Fields("ssh_host_key ssh_host_key_trusted_at is_ssh_host_key_check_enforced is_terminal_enabled is_metrics_enabled is_swarm_manager is_swarm_worker") {
+		for _, field := range strings.Fields(transferSettings) {
 			if v, ok := object(h["settings"])[field]; ok {
 				settings[field] = v
 			}
@@ -339,11 +460,8 @@ func Claim(ctx context.Context, a *app.App, h *store.Row) (map[string]any, error
 	claim["export_id"] = t["export_id"]
 	claim["team_id"] = h.Int("team_id")
 	claim["schema_version"] = 1
-	if _, err := remote.Run(ctx, a.Remote, h, "mkdir -p /data/coolify/transfer"); err != nil {
-		return nil, errors.New("Could not create the server ownership directory.")
-	}
-	if err := remote.Write(ctx, a.Remote, h, "/data/coolify/transfer/owner.json", string(marker)); err != nil {
-		return nil, errors.New("Could not write the ownership marker.")
+	if err := remote.WriteOwnership(ctx, a.Remote, h, string(marker)); err != nil {
+		return nil, err
 	}
 	parked := list(t["parked_dns_record_ids"])
 	delete(t, "parked_dns_record_ids")
@@ -355,8 +473,7 @@ func Claim(ctx context.Context, a *app.App, h *store.Row) (map[string]any, error
 	delete(t, "claimed_by_marker")
 	meta["transfer"] = t
 	err := a.DB.Tx(func(db *store.DB) error {
-		plain, _ := json.Marshal(map[string]any{"server_uuid": h.UUID()})
-		token := db.Crypt().Encrypt(fmt.Sprintf(`s:%d:"%s";`, len(plain), plain))
+		token := app.NewSentinelToken(db, h)
 		db.Update(app.SettingsOf(db, h), map[string]any{"sentinel_custom_url": address, "sentinel_token": token, "is_sentinel_enabled": true, "force_disabled": false})
 		db.Update(h, map[string]any{"server_metadata": meta})
 		return nil

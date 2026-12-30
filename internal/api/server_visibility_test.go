@@ -81,3 +81,55 @@ func TestDrainAPI(t *testing.T) {
 		t.Fatal("unexpected applied settings or jobs")
 	}
 }
+
+func TestServerDeployPermissions(t *testing.T) {
+	a := apptest.New(t)
+	s := New(a)
+	a.UpdateSettings(card{"is_api_enabled": true})
+	d := a.DB
+	h := d.Find("servers", 0)
+	d.Update(app.SettingsOf(d, h), card{"traefik_certificate_resolver": "letsencrypt", "delete_unused_volumes": false})
+	writer, _ := CreateToken(d, 0, 0, "writer", []string{"write", "delete"}, nil)
+	deploy, _ := CreateToken(d, 0, 0, "deploy", []string{"write", "deploy"}, nil)
+	for _, tc := range []struct {
+		token, method, path, body string
+		code                      int
+	}{
+		{writer, "PATCH", "/docker-cleanup", `{"delete_unused_volumes":true}`, 403},
+		{writer, "PATCH", "/docker-cleanup", `{"delete_unused_networks":true}`, 200},
+		{deploy, "PATCH", "/docker-cleanup", `{"delete_unused_volumes":true}`, 200},
+		{writer, "PATCH", "/docker-cleanup", `{"delete_unused_volumes":true}`, 200},
+		{writer, "PATCH", "/docker-cleanup", `{"delete_unused_volumes":false}`, 200},
+		{writer, "PATCH", "/proxy", `{"generate_exact_labels":true,"traefik_certificate_resolver":"letsencrypt"}`, 200},
+		{writer, "PATCH", "/proxy", `{"traefik_certificate_resolver":"custom"}`, 403},
+		{writer, "PATCH", "/proxy", `{"redirect_enabled":false}`, 403},
+		{writer, "PATCH", "/proxy", `{"proxy_type":"CADDY"}`, 403},
+		{writer, "PUT", "/proxy/configuration", `{"configuration":"example"}`, 403},
+		{writer, "POST", "/validate", `{"install":true}`, 403},
+		{writer, "POST", "/validate", `{"install":"invalid"}`, 422},
+		{writer, "POST", "/validate", `{}`, 201},
+		{deploy, "POST", "/validate", `{"install":true}`, 201},
+		{writer, "POST", "/host-key/reset", `{"ssh_host_key":[]}`, 422},
+	} {
+		req := httptest.NewRequest(tc.method, "/api/v1/servers/"+h.UUID()+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != tc.code || tc.code == 403 && !strings.Contains(w.Body.String(), "Missing required permissions: deploy") {
+			t.Errorf("%s %s: %d %s", tc.path, tc.body, w.Code, w.Body.String())
+		}
+		st := app.SettingsOf(d, h)
+		if tc.path == "/docker-cleanup" && st.Bool("delete_unused_volumes") != (tc.code == 200 && strings.Contains(tc.body, "volumes\":true")) {
+			t.Error("volume deletion", tc.body)
+		}
+	}
+	if st := app.SettingsOf(d, h); st.Str("traefik_certificate_resolver") != "letsencrypt" || !st.Bool("generate_exact_labels") {
+		t.Error("proxy settings")
+	}
+	for _, kind := range []string{"validate_server", "validate_and_install_server"} {
+		if d.Value("SELECT count(*) FROM jobs WHERE kind=?", kind) != int64(1) {
+			t.Error(kind)
+		}
+	}
+}

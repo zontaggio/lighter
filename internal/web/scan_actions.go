@@ -138,6 +138,9 @@ func rebuildImage(c *api.Ctx) (int, any) {
 // removeOverride lets the next deployment use the image of the Compose file again.
 func removeOverride(c *api.Ctx) (int, any) {
 	r, name := scanned(c), c.Param("service")
+	if server.Transferred(app.ServerOf(c.DB, r)) {
+		c.Fail(409, "This server is managed by another Jangada instance.")
+	}
 	if r.T.Name != "applications" || r.Map("docker_compose_image_overrides")[name] == nil {
 		c.Fail(404, "Image override not found.")
 	}

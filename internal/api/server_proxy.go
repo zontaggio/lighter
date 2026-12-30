@@ -68,7 +68,9 @@ func proxySettings(c *Ctx) (int, any) {
 			proxy["status"] = "exited"
 			proxy["last_saved_proxy_configuration"] = nil
 		}
-		if c.Has("redirect_enabled") || c.Has("redirect_url") || c.Has("proxy_error_page") || c.Has("traefik_certificate_resolver") {
+		resolverChanged := c.Has("traefik_certificate_resolver") && c.Str("traefik_certificate_resolver") != st.Str("traefik_certificate_resolver")
+		apply := c.Has("redirect_enabled") || c.Has("redirect_url") || c.Has("proxy_error_page") || resolverChanged
+		if apply {
 			requireServerDeploy(c, "Jangada applies the redirect, the error page, and the certificate resolver on the server at once, so they need a token with the deploy permission.")
 		}
 		if c.Has("proxy_error_page") {
@@ -83,7 +85,7 @@ func proxySettings(c *Ctx) (int, any) {
 		if c.Has("generate_exact_labels") || c.Has("traefik_certificate_resolver") {
 			c.DB.Update(st, c.Only("generate_exact_labels", "traefik_certificate_resolver"))
 		}
-		if !change && app.Functional(c.DB, host) && (c.Has("redirect_enabled") || c.Has("redirect_url") || c.Has("proxy_error_page") || c.Has("traefik_certificate_resolver")) {
+		if !change && app.Functional(c.DB, host) && apply {
 			if e := server.SetupRedirect(c.R.Context(), c.App, host); e != nil {
 				panic(e)
 			}

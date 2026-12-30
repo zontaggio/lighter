@@ -107,19 +107,23 @@ func StartMigration(ctx context.Context, a *app.App, h *store.Row, target, token
 	}
 	q := url.Values{"ip": {h.Str("ip")}, "port": {h.Str("port")}, "server_uuid": {h.UUID()}, "schema_version": {"1"}}
 	check, e := transferRequest(ctx, a, target+"/api/v1/servers/import/check?"+q.Encode(), token, nil)
-	if e != nil {
-		return nil, e
-	}
-	if len(list(check["checks"])) == 0 {
-		return nil, errors.New("The target did not return transfer checks.")
-	}
-	for _, v := range list(check["checks"]) {
-		if object(v)["ok"] != true {
-			return nil, errors.New("The target cannot import this server.")
+	if e == nil {
+		if len(list(check["checks"])) == 0 {
+			e = errors.New("The target did not return transfer checks.")
+		}
+		for _, v := range list(check["checks"]) {
+			if object(v)["ok"] != true {
+				e = errors.New("The target cannot import this server.")
+				break
+			}
 		}
 	}
+	checkErr := e
 	now := store.Now().UTC().Format(time.RFC3339)
 	migration := map[string]any{"status": "running", "target_url": target, "started_at": now, "log": []any{map[string]any{"at": now, "level": "info", "message": "All checks passed. The transfer is queued."}}}
+	if checkErr != nil {
+		migration = map[string]any{"status": "failed", "finished_at": now, "error": checkErr.Error()}
+	}
 	e = a.DB.Tx(func(db *store.DB) error {
 		current := db.Find("servers", h.ID())
 		if current == nil || current.UUID() != h.UUID() {
@@ -139,6 +143,9 @@ func StartMigration(ctx context.Context, a *app.App, h *store.Row, target, token
 	if e != nil {
 		return nil, e
 	}
+	if checkErr != nil {
+		return nil, checkErr
+	}
 	a.Jobs.Push("migrate_server_to_instance", map[string]any{"server": h.ID(), "target_url": target, "target_token": a.DB.Crypt().Encrypt(token), "started_at": now})
 	return migration, nil
 }
@@ -156,11 +163,11 @@ func migrateHost(a *app.App, j app.Job, h *store.Row) (err error) {
 			migration["error"] = err.Error()
 		}
 		current := a.DB.Find("servers", h.ID())
-		if current == nil {
+		if current == nil || current.UUID() != h.UUID() {
 			return
 		}
 		meta := maps.Clone(current.Map("server_metadata"))
-		if meta == nil {
+		if m := object(meta["migration"]); m["started_at"] != migration["started_at"] || m["target_url"] != migration["target_url"] {
 			return
 		}
 		meta["migration"] = migration
@@ -187,7 +194,7 @@ func migrateHost(a *app.App, j app.Job, h *store.Row) (err error) {
 	payload := fields(h, "uuid name description ip port user proxy")
 	st := app.SettingsOf(a.DB, h)
 	payload["server_role"] = st.Str("server_role")
-	payload["settings"] = fields(st, "ssh_host_key ssh_host_key_trusted_at is_ssh_host_key_check_enforced is_terminal_enabled is_metrics_enabled is_swarm_manager is_swarm_worker")
+	payload["settings"] = fields(st, transferSettings)
 	destinations := []any{}
 	for _, kind := range []string{"standalone", "swarm"} {
 		for _, d := range a.DB.All(kind+"_dockers", "server_id=?", h.ID()) {
@@ -201,6 +208,24 @@ func migrateHost(a *app.App, j app.Job, h *store.Row) (err error) {
 	if e := exportWorkloads(a.DB, h, b); e != nil {
 		return e
 	}
+	migration["export_id"] = export
+	if err := a.DB.Tx(func(db *store.DB) error {
+		current := db.Find("servers", h.ID())
+		if current == nil || current.UUID() != h.UUID() || Transferred(current) {
+			return errors.New("Server changed during transfer.")
+		}
+		meta := maps.Clone(current.Map("server_metadata"))
+		m := object(meta["migration"])
+		if m["status"] != "running" || m["started_at"] != migration["started_at"] || m["target_url"] != migration["target_url"] {
+			return errors.New("Transfer changed before export.")
+		}
+		meta["migration"] = migration
+		db.Update(current, map[string]any{"server_metadata": meta})
+		*h = *current
+		return nil
+	}); err != nil {
+		return err
+	}
 	result, e := transferRequest(j.Context, a, j.Str("target_url")+"/api/v1/servers/import", token, b)
 	if e != nil {
 		return e
@@ -208,7 +233,6 @@ func migrateHost(a *app.App, j app.Job, h *store.Row) (err error) {
 	if result["claimed"] != true || result["server_uuid"] != h.UUID() || result["export_id"] != export {
 		return errors.New("The target did not confirm ownership. This instance still manages the server.")
 	}
-	migration["export_id"] = export
 	MarkTransferred(a, h, j.Str("target_url"), export, false)
 	return nil
 }

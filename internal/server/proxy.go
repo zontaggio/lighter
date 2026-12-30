@@ -90,7 +90,11 @@ func DefaultProxy(a *app.App, s *store.Row) string {
 		if logs {
 			flags = append(flags, logFlags...)
 		}
-		flags = append(flags, customProxyCommands(s)...)
+		for _, flag := range customProxyCommands(s) {
+			if !logs || !strings.HasPrefix(strings.ToLower(strings.TrimLeft(flag, "-")), "accesslog") {
+				flags = append(flags, flag)
+			}
+		}
 		traefik.Set("command", flags)
 		if overlay {
 			traefik.Delete("container_name")
@@ -198,12 +202,12 @@ func customProxyCommands(s *store.Row) []string {
 	defaults := strings.Fields(`--ping= --api. --entrypoints.http.address= --entrypoints.https.address=
  --entrypoints.http.http.encodequerysemicolons= --entryPoints.http.http2.maxConcurrentStreams=
  --entrypoints.https.http.encodequerysemicolons= --entryPoints.https.http2.maxConcurrentStreams=
- --entrypoints.https.http3 --providers.file. --certificatesresolvers. --providers.docker --providers.swarm --log.level= --accesslog.`)
+ --entrypoints.https.http3 --providers.file. --certificatesresolvers. --providers.docker --providers.swarm --log.level=`)
 	var custom []string
 commands:
 	for _, v := range cfg.Map("services").Map("traefik").List("command") {
 		flag, ok := v.(string)
-		if !ok || flag == "" || flag == "--accesslog=true" {
+		if !ok || flag == "" {
 			continue
 		}
 		for _, p := range defaults {

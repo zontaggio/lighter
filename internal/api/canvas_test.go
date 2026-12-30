@@ -57,7 +57,8 @@ func TestCanvas(t *testing.T) {
 			return remote.Result{Stdout: `{"ID":"one","Names":"web","State":"running","Status":"Up (healthy)"}
 {"ID":"two","Labels":"coolify.managed=true"}`}
 		}
-		return remote.Result{Stdout: fmt.Sprintf(`[{"time":%d,"percent":1.23,"usedPercent":45,"mount":"/"}]`, time.Now().UnixMilli())}
+		sample := fmt.Sprintf(`[{"time":%d,"percent":1.23,"usedPercent":45,"mount":"/"}]`, time.Now().UnixMilli())
+		return remote.Result{Stdout: strings.Join([]string{sample, sample, sample}, "\x1e")}
 	}}
 	host := d.Find("servers", 0)
 	d.Update(app.SettingsOf(d, host), card{"is_metrics_enabled": true, "is_reachable": true, "is_usable": true})

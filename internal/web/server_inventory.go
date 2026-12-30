@@ -36,9 +36,9 @@ func inventory(q url.Values, table Table, columns []string, values [][]string) [
 	if index >= 0 {
 		slices.SortStableFunc(rows, func(i, j int) int {
 			a, b := values[i], values[j]
-			diff := strings.Compare(strings.ToLower(a[index]), strings.ToLower(b[index]))
+			diff := natural(a[index], b[index])
 			if diff == 0 {
-				return strings.Compare(a[0], b[0])
+				return natural(a[0], b[0])
 			}
 			if strings.HasSuffix(sort, "_desc") {
 				return -diff

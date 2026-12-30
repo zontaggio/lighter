@@ -36,7 +36,7 @@ func (s *Server) serverFiles() {
 		c.Audit("ui.server.proxy_certificates.updated", map[string]any{"team_id": c.Team, "server_uuid": h.UUID(), "action": c.Str("operation")})
 		return 200, map[string]string{"toast": "Certificate store updated."}
 	})
-	s.tab("server", "Proxy", "Dynamic configurations", "proxy/dynamic", nil, s.dynamicProxy)
+	s.tab("server", "Proxy", "Dynamic configurations", "proxy/dynamic", serverAdmin, s.dynamicProxy)
 	s.tab("server", "Security", "CA certificate", "ca-certificate", serverAdmin, s.serverCA)
 	s.api.UI("POST /server/{uuid}/ca", api.Ready, s.saveCA)
 	s.api.UI("POST /server/{uuid}/dynamic", api.Ready, s.saveDynamic)

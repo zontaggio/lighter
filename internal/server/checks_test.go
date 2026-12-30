@@ -800,3 +800,159 @@ func TestSentinelStartLock(t *testing.T) {
 		t.Fatal("stale interval")
 	}
 }
+
+func TestConnectionProbe(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Create("servers", payload{"team_id": 0, "private_key_id": 0, "name": "remote", "ip": "192.0.2.31", "user": "deploy", "unreachable_count": 3})
+	probes := 0
+	a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "owner.json"):
+			if !strings.Contains(cmd, "sudo cat /data/coolify/transfer/owner.json") {
+				t.Error(cmd)
+			}
+			probes++
+			if probes != 2 {
+				return remote.Result{Code: 255}
+			}
+		case strings.Contains(cmd, "docker version"):
+			return remote.Result{Stdout: `{"Server":{"Version":"29.1.1"}}`}
+		case strings.Contains(cmd, "compose version"):
+			return remote.Result{Code: 1}
+		}
+		return remote.Result{}
+	}}
+	if probe(t.Context(), a, h) != nil || probes != 2 || !app.Functional(a.DB, h) || h.Int("unreachable_count") != 0 {
+		t.Fatal(probes)
+	}
+	if probe(t.Context(), a, h) == nil || probes != 4 || !app.Functional(a.DB, h) || h.Int("unreachable_count") != 1 {
+		t.Fatal(probes)
+	}
+}
+
+func TestSentinelCredentials(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	st := app.SettingsOf(a.DB, h)
+	f := &apptest.Remote{}
+	a.Remote = f
+	for _, token := range []string{"", "bad\nvalue", "bad token", "bad'quote", "valid_+/=-.123"} {
+		a.DB.Update(st, payload{"sentinel_token": token})
+		if err := StartSentinel(t.Context(), a, h, "1.1.5"); err != nil {
+			t.Fatal(err)
+		}
+		got := app.SettingsOf(a.DB, h).Str("sentinel_token")
+		if strings.HasPrefix(token, "valid") {
+			if got != token {
+				t.Error("valid token rotated")
+			}
+		} else if plain, e := a.DB.Crypt().Decrypt(got); e != nil || !strings.Contains(plain, h.UUID()) {
+			t.Error("missing server identity")
+		}
+		cmd := strings.Join(f.Calls(), "\n")
+		for _, part := range []string{"umask 077", "trap ", "rm -f ", " EXIT", "--env-file"} {
+			if !strings.Contains(cmd, part) {
+				t.Error(part)
+			}
+		}
+	}
+}
+
+func TestManagedServerSelection(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	team := d.Create("teams", payload{"name": "Second"})
+	d.Update(d.Find("servers", 0), payload{"sentinel_updated_at": store.Now().Add(-time.Hour)})
+	for i, owner := range []int64{0, team.ID(), team.ID()} {
+		h := d.Create("servers", payload{"name": "Server", "team_id": owner, "private_key_id": 0, "ip": []string{"192.0.2.31", "192.0.2.32", "192.0.2.33"}[i]})
+		if i == 2 {
+			d.Update(h, payload{"server_metadata": payload{"transfer": payload{"status": "transferred"}}})
+		}
+	}
+	for range 2 {
+		if err := a.Jobs.Kind("server_manager").Run(app.Job{Context: t.Context()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(d.Rows("SELECT 1 FROM jobs WHERE kind='server_connection_check'")); n != 3 {
+		t.Error(n)
+	}
+}
+
+func TestRestartProxyOverlap(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	h := a.DB.Find("servers", 0)
+	SetProxy(a.DB, h, payload{"type": "TRAEFIK", "force_stop": true, "last_saved_proxy_configuration": DefaultProxy(a, h)})
+	k := a.Jobs.Kind("restart_proxy")
+	if k.Timeout != 2*time.Minute || k.Tries > 1 {
+		t.Fatal("unexpected restart job limits")
+	}
+	j := app.Job{Context: t.Context(), Args: payload{"server": h.ID()}}
+	pulls := 0
+	a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.HasSuffix(cmd, "docker-compose.yml' pull") {
+			pulls++
+			if pulls == 1 {
+				if err := k.Run(j); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return remote.Result{}
+	}}
+	for want := 1; want <= 2; want++ {
+		if err := k.Run(j); err != nil || pulls != want {
+			t.Fatal(err, pulls)
+		}
+	}
+}
+
+func TestReportedVersionSchedule(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	h := a.DB.Find("servers", 0)
+	st := app.SettingsOf(a.DB, h)
+	a.DB.Update(st, payload{"server_timezone": "UTC", "is_sentinel_enabled": true, "is_usable": true, "is_reachable": true})
+	now := store.Now().UTC().Truncate(time.Hour)
+	a.DB.Update(h, payload{"sentinel_updated_at": now})
+	ReportSentinelVersion(a, h, "1.1.5")
+	scheduleServer(a, h, now)
+	if a.DB.Value("SELECT 1 FROM jobs WHERE kind IN ('check_and_start_sentinel','server_connection_check')") != nil {
+		t.Fatal("redundant SSH for current push")
+	}
+	scheduleServer(a, h, now.Add(time.Hour))
+	if a.DB.Value("SELECT 1 FROM jobs WHERE kind='server_connection_check'") == nil {
+		t.Error("no check after a stale push")
+	}
+}
+
+func TestArchivedValidation(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	h := a.DB.Find("servers", 0)
+	a.DB.Update(h, payload{"validation_logs": "original", "server_metadata": payload{"transfer": payload{"status": "transferred"}}})
+	f := &apptest.Remote{}
+	a.Remote = f
+	if Validate(t.Context(), a, h, false, 0) == nil {
+		t.Fatal("validated archive")
+	}
+	a.Jobs.Push("validate_and_install_server", payload{"server": h.ID()})
+	a.Jobs.Drain()
+	if len(f.Calls()) != 0 || a.DB.Find("servers", 0).Str("validation_logs") != "original" {
+		t.Fatal("touched archive")
+	}
+}
+
+func TestCanceledProbe(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	a.DB.Update(h, payload{"unreachable_count": 1})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a.Remote = &apptest.Remote{Reply: func(string) remote.Result { cancel(); return remote.Result{Code: 255} }}
+	if probe(ctx, a, h) != context.Canceled || a.DB.Find("servers", 0).Int("unreachable_count") != 1 || !app.Functional(a.DB, h) {
+		t.Error("canceled probe marked host offline")
+	}
+}

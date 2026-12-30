@@ -47,6 +47,7 @@ var messages = map[string]string{
 	"not_regex": "The :attribute field format is invalid.", "in": "The selected :attribute is invalid.",
 	"not_in": "The selected :attribute is invalid.", "email": "The :attribute field must be a valid email address.",
 	"url": "The :attribute field must be a valid URL.", "ip": "The :attribute field must be a valid IP address.",
+	"ipv6": "The :attribute field must be a valid IPv6 address.",
 	"ipv4": "The :attribute field must be a valid IPv4 address.", "date": "The :attribute field must be a valid date.",
 	"after": "The :attribute field must be a date after :value.", "json": "The :attribute field must be a valid JSON string.",
 	"timezone": "The :attribute field must be a valid timezone.", "distinct": "The :attribute field has a duplicate value.",
@@ -402,6 +403,9 @@ func test(name string, args []string, v any, numeric bool, data map[string]any, 
 	case "ip":
 		_, err := netip.ParseAddr(s)
 		return isText && err == nil
+	case "ipv6":
+		a, err := netip.ParseAddr(s)
+		return isText && err == nil && a.Is6() && a.Zone() == ""
 	case "ipv4":
 		a, err := netip.ParseAddr(s)
 		return isText && err == nil && a.Is4()

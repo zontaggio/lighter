@@ -13,6 +13,7 @@ import (
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/imagescan"
+	"jangada/internal/server"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -250,6 +251,9 @@ func scanPolicy(db *store.DB, r *store.Row) *store.Row {
 	p := db.One("image_scan_policies", "scope_type IS ? AND scope_id IS ?", typ, id)
 	if p == nil {
 		p = db.New("image_scan_policies", body{"scope_type": typ, "scope_id": id})
+		if r == nil {
+			p.Fill(body{"gate_mode": "off", "on_scan_error": "deploy", "count_medium": false})
+		}
 	}
 	return p
 }
@@ -282,6 +286,9 @@ func scanSettings(c *api.Ctx, r *store.Row, edit bool) []any {
 		policy := scanPolicy(c.DB, r)
 		for _, k := range []string{"gate_mode", "on_scan_error", "count_medium"} {
 			f := Field{Name: k, Label: settingLabel(k), Type: "select", Value: policy.Get(k), Options: []Option{{Label: "Inherit"}}}
+			if r == nil {
+				f.Options = nil
+			}
 			values := []string{"off", "on", "strict"}
 			if k == "on_scan_error" {
 				values = []string{"deploy", "block"}
@@ -336,6 +343,15 @@ func saveWaiver(c *api.Ctx) (int, any) {
 		if !c.Filled("vulnerability_id") && !c.Filled("package") {
 			panic(app.Invalid("vulnerability_id", "Choose an advisory or package."))
 		}
+		if r.T.Name != "teams" {
+			found, risky := imagescan.WaiverTarget(c.DB, r, c.Str("vulnerability_id"), c.Str("package"))
+			if !found {
+				panic(app.Invalid("vulnerability_id", "Choose an advisory or package in the current scan."))
+			}
+			if risky && (!c.Filled("days") || store.ToInt(c.In["days"]) > 90) {
+				panic(app.Invalid("days", "This finding requires a waiver that expires within 90 days."))
+			}
+		}
 		m := c.Only("vulnerability_id", "package", "reason")
 		m["team_id"], m["resource_type"], m["resource_id"], m["created_by"] = c.Team, typ, id, c.Actor.User.ID()
 		if c.Filled("days") {
@@ -353,6 +369,13 @@ func saveScanSettings(c *api.Ctx) (int, any) {
 		c.Fail(404, "Unknown scope.")
 	}
 	rules := valid.Rules{"gate_mode": {"nullable", "string", "in:off,on,strict"}, "on_scan_error": {"nullable", "string", "in:deploy,block"}, "count_medium": {"nullable", "boolean"}}
+	if r == nil {
+		for _, rule := range rules {
+			rule[0] = "required"
+		}
+	} else if r.T.Name == "servers" && server.Transferred(r) {
+		c.Fail(409, "This server is managed by another Jangada instance.")
+	}
 	if key != "" {
 		rules[key] = []any{"boolean"}
 	}

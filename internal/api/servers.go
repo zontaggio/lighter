@@ -10,6 +10,7 @@ import (
 
 	"jangada/internal/access"
 	"jangada/internal/app"
+	"jangada/internal/schedule"
 	"jangada/internal/server"
 	"jangada/internal/service"
 	"jangada/internal/store"
@@ -228,6 +229,11 @@ func saveServer(c *Ctx) (int, any) {
 	if len(errs) > 0 {
 		panic(app.InvalidAll(errs))
 	}
+	if c.Has("server_disk_usage_check_frequency") {
+		if _, err := schedule.Parse(c.Str("server_disk_usage_check_frequency")); err != nil {
+			panic(app.Invalid("server_disk_usage_check_frequency", "Invalid Cron / Human expression for Disk Usage Check Frequency."))
+		}
+	}
 	values := c.Only("name", "description", "ip", "user", "port")
 	settings := map[string]any{}
 	ip, port := c.Str("ip"), store.ToInt(c.In["port"])
@@ -250,7 +256,13 @@ func saveServer(c *Ctx) (int, any) {
 		c.Authorize("update", r)
 		if server.Transferred(r) {
 			for _, k := range []string{"ip", "port", "user", "private_key_uuid"} {
-				if c.Filled(k) && (k == "private_key_uuid" || r.Str(k) != c.Str(k)) {
+				if !c.Filled(k) {
+					continue
+				}
+				if k == "private_key_uuid" && c.DB.Exists("private_keys", "id=? AND team_id=? AND uuid=?", r.Int("private_key_id"), c.Team, c.Str(k)) {
+					continue
+				}
+				if k == "private_key_uuid" || r.Str(k) != c.Str(k) {
 					panic(app.Invalid(k, "This field cannot be changed on a transferred server."))
 				}
 			}
@@ -277,7 +289,7 @@ func saveServer(c *Ctx) (int, any) {
 		}
 		if build {
 			role = "build"
-		} else if role == "" && !create && app.SettingsOf(c.DB, r).Bool("is_build_server") {
+		} else if role == "" && !create && app.BuildOnly(app.SettingsOf(c.DB, r)) {
 			role = "both"
 		}
 	}
@@ -288,7 +300,7 @@ func saveServer(c *Ctx) (int, any) {
 		if !create && role == "deployment" && c.DB.Exists("github_runner_configs", "server_id=? AND is_enabled=1", r.ID()) {
 			panic(app.Invalid("server_role", "Disable GitHub Actions runners before changing to deployments only."))
 		}
-		if !create && role == "build" && len(serverResources(c, r)) > 0 {
+		if !create && role == "build" && !app.BuildOnly(app.SettingsOf(c.DB, r)) && len(serverResources(c, r)) > 0 {
 			panic(app.Invalid("server_role", "A server with existing resources cannot be configured as build only."))
 		}
 		settings["server_role"] = role

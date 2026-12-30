@@ -110,7 +110,11 @@ func (s *Server) serverPages() {
 		c.Authorize("update", h)
 		step, _ := c.ServerProgress.Load("validation:" + h.UUID())
 		index, _ := step.(int)
-		return 200, validationReport(h, index)
+		report := validationReport(h, index)
+		if warning, ok := step.(string); ok && !h.Bool("is_validating") && h.Blank("validation_logs") {
+			report["message"] = warning
+		}
+		return 200, report
 	})
 }
 
@@ -129,6 +133,9 @@ func validationReport(h *store.Row, index int) map[string]any {
 				pos = i
 				break
 			}
+		}
+		if strings.HasPrefix(message, "Jangada could not read the Docker Engine version") {
+			pos = 5
 		}
 		if strings.Contains(message, "no such host") || strings.Contains(message, "lookup ") {
 			message += " Could not resolve hostname."
@@ -173,7 +180,12 @@ func (s *Server) serversPage(c *api.Ctx) *Page {
 				if !st.Blank("patch_check_error") {
 					badges = append(badges, Badge{"Patch check failed", "warn"})
 				} else if m := st.Map("patch_check_result"); m != nil {
-					badges = append(badges, Badge{fmt.Sprintf("%d updates, %d security", store.ToInt(m["total_updates"]), store.ToInt(m["security_updates"])), ""})
+					total, security := store.ToInt(m["total_updates"]), store.ToInt(m["security_updates"])
+					label := "Up to date"
+					if total > 0 || security > 0 {
+						label = fmt.Sprintf("%d updates, %d security", total, security)
+					}
+					badges = append(badges, Badge{label, ""})
 					if store.ToBool(m["reboot_required"]) {
 						badges = append(badges, Badge{"Reboot required", "warn"})
 					}
@@ -247,6 +259,7 @@ func (s *Server) serverGeneral(x *place) []any {
 	if server.Transferred(h) {
 		transfer, _ := h.Map("server_metadata")["transfer"].(map[string]any)
 		out := []any{Alert{"warn", "This server is managed by another instance. " + store.String(transfer["target_instance_url"])}}
+		out = append(out, Form{Action: "PATCH " + x.API, Fields: []any{Field{Name: "name", Label: "Name", Value: h.Str("name")}, Field{Name: "description", Label: "Description", Value: h.Str("description")}}})
 		if x.can("transfer") {
 			out = append(out, Button{Label: "Take management", Action: "POST /ui" + x.URL + "/claim", Confirm: &Confirm{Title: "Take management of this server?", Text: "The previous instance will stop managing it when it reads the ownership marker."}})
 		}
@@ -262,18 +275,27 @@ func (s *Server) serverGeneral(x *place) []any {
 	}
 	var details Facts
 	var refresh any
-	if h.ID() == 0 && app.Functional(x.DB, h) {
+	if app.Functional(x.DB, h) {
 		meta := h.Map("server_metadata")
 		label := "Fetch server details"
 		if meta["arch"] != nil {
 			label = "Refresh server details"
-			details = Facts{{"Operating system", meta["os"]}, {"Architecture", meta["arch"]}, {"Kernel", meta["kernel"]}, {"CPUs", meta["cpus"]}, {"Memory in bytes", meta["memory_bytes"]}}
+			details = Facts{{"Operating system", meta["os"]}, {"Architecture", meta["arch"]}, {"Kernel", meta["kernel"]}, {"CPUs", meta["cpus"]}, {"Memory in bytes", meta["memory_bytes"]}, {"Docker Engine", meta["docker_version"]}}
 		}
-		refresh = hostButton(x, label, "server_connection_check")
+		if h.ID() == 0 {
+			refresh = hostButton(x, label, "server_connection_check")
+		}
 	}
-	out := []any{validate, Facts{{"Docker", st.Str("docker_version")}, {"Compose", st.Str("compose_version")}}, Form{Action: "PATCH " + x.API, Fields: serverAddress(h), Submit: "Save"}}
+	fields := serverAddress(h)
+	if h.ID() != 0 {
+		fields = append(fields, Field{Name: "public_ipv4", Label: "Public IPv4", Value: st.Str("public_ipv4")}, Field{Name: "public_ipv6", Label: "Public IPv6", Value: st.Str("public_ipv6")})
+	}
+	out := []any{validate, Facts{{"Docker", st.Str("docker_version")}, {"Compose", st.Str("compose_version")}}, Form{Action: "PATCH " + x.API, Fields: fields, Submit: "Save"}}
+	if len(details) > 0 {
+		out = append(out, details)
+	}
 	if refresh != nil {
-		out = append(out, details, refresh)
+		out = append(out, refresh)
 	}
 	return out
 }
@@ -336,7 +358,7 @@ func serverNote(db *store.DB, h *store.Row) any {
 	sync := Badge{"Sentinel out of sync", "warn"}
 	if h.Time("sentinel_updated_at").After(now.Add(-time.Duration(max(120, 3*st.Int("sentinel_push_interval_seconds"))) * time.Second)) {
 		sync = Badge{"Sentinel in sync", "ok"}
-	} else if h.Time("sentinel_waiting_since").After(now.Add(-10 * time.Minute)) {
+	} else if h.Time("sentinel_waiting_since").After(now.Add(-time.Duration(st.Int("sentinel_push_interval_seconds")+30) * time.Second)) {
 		sync = Badge{"Waiting for first report", "busy"}
 	}
 	return []any{badge, sync}

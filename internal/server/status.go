@@ -79,14 +79,25 @@ func Register(a *app.App) {
 	for name, run := range map[string]func(app.Job, *store.Row) error{
 		"server_cloud_provider_status_check": func(j app.Job, s *store.Row) error { return cloudStatus(j.Context, a, s) },
 		"validate_new_cloud_server": func(j app.Job, s *store.Row) error {
-			if err := cloudStatus(j.Context, a, s); err != nil {
-				return err
-			}
-			if s.Str("ip") == "1.2.3.4" && j.Int("tries") < 10 {
-				a.Jobs.PushAt(store.Now().Add(30*time.Second), "", "validate_new_cloud_server", map[string]any{"server": s.ID(), "tries": j.Int("tries") + 1})
+			if s.Bool("is_validating") || app.Functional(a.DB, s) || Transferred(s) || app.SettingsOf(a.DB, s).Bool("force_disabled") {
 				return nil
 			}
-			return Validate(j.Context, a, s, true, 0)
+			if err := cloudStatus(j.Context, a, s); err == nil && !pendingAddress(s.Str("ip")) {
+				if provider, ok := providers[CloudProvider(s)]; ok {
+					state := s.Str(provider.field + "_status")
+					if (state == "running" || state == "active") && checkConnection(j.Context, a, s) == nil {
+						a.Jobs.Push("validate_and_install_server", payload{"server": s.ID()})
+						return nil
+					}
+				}
+			}
+			attempt := max(int64(1), j.Int("tries"))
+			if attempt >= 40 {
+				a.DB.Update(s, payload{"validation_logs": "The server did not start or accept SSH connections within 20 minutes after it was created. Validate it manually."})
+				return nil
+			}
+			a.Jobs.PushAt(store.Now().Add(30*time.Second), "", "validate_new_cloud_server", payload{"server": s.ID(), "tries": attempt + 1})
+			return nil
 		},
 		"check_transfer_finish_steps": func(j app.Job, s *store.Row) error {
 			for _, raw := range list(FinishState(s)["items"]) {
@@ -113,6 +124,11 @@ func Register(a *app.App) {
 		"get_containers_status":       func(j app.Job, s *store.Row) error { return GetContainersStatus(j.Context, a, s) },
 		"docker_cleanup":              func(j app.Job, s *store.Row) error { return cleanup(a, j, s) },
 		"restart_proxy": func(j app.Job, s *store.Row) error {
+			key := "restart-proxy:" + s.UUID()
+			if _, busy := a.ServerProgress.LoadOrStore(key, true); busy {
+				return nil
+			}
+			defer a.ServerProgress.Delete(key)
 			return restartProxy(j.Context, a, s)
 		},
 		"start_proxy": func(j app.Job, s *store.Row) error { return StartProxy(j.Context, a, s, j.Bool("force")) },
@@ -124,6 +140,9 @@ func Register(a *app.App) {
 			}
 			return nil
 		}}
+		if name == "restart_proxy" {
+			kind.Timeout = 2 * time.Minute
+		}
 		if name == "get_containers_status" {
 			kind.PendingBy = "server"
 			kind.Timeout = 2 * time.Minute

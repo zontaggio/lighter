@@ -61,8 +61,11 @@ func checkConnection(ctx context.Context, a *app.App, s *store.Row) error {
 	if pendingAddress(s.Str("ip")) || Transferred(s) {
 		return errors.New("Server skipped.")
 	}
-	uptime, e := remote.RunRaw(ctx, a.Remote, s, "uptime")
-	if e == nil && uptime == "" {
+	result, e := a.Remote.Do(ctx, remote.Call{Server: s, Script: "uptime"})
+	if e == nil && result.Code != 0 {
+		e = remote.Failure(result)
+	}
+	if e == nil && strings.TrimSpace(result.Stdout) == "" {
 		e = errors.New("Server did not report uptime.")
 	}
 	st := app.SettingsOf(a.DB, s)
@@ -76,6 +79,9 @@ func checkConnection(ctx context.Context, a *app.App, s *store.Row) error {
 	return e
 }
 func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attempt int) (err error) {
+	if Transferred(s) {
+		return errors.New("This server was transferred to another Jangada instance and cannot be revalidated here.")
+	}
 	db := a.DB
 	st := app.SettingsOf(db, s)
 	db.Update(s, map[string]any{"is_validating": true, "validation_logs": nil})
@@ -92,9 +98,6 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 		}
 		db.Update(s, values)
 	}()
-	if Transferred(s) {
-		return errors.New("This server was transferred to another Jangada instance and cannot be revalidated here.")
-	}
 	if !install && !s.Null("cloud_provider_token_id") {
 		// A stale power state must not block SSH validation when the
 		// provider is temporarily unavailable.
@@ -162,19 +165,24 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 	usable := store.ToInt(major) >= 24
 	db.Update(st, map[string]any{"docker_version": docker, "docker_version_checked_at": store.Now(), "compose_version": compose, "compose_version_checked_at": store.Now(), "is_usable": usable})
 	if docker == "" {
-		return errors.New(`Jangada could not read the Docker Engine version. Run "docker version --format json" on the server as the ` + html.EscapeString(s.Str("user")) + ` user. It must exit without an error and print only JSON. Text from shell startup files (for example ~/.bashrc) breaks the output.`)
+		command := "docker version --format json"
+		if s.Str("user") != "" && s.Str("user") != "root" {
+			command = "sudo " + command
+		}
+		return errors.New(`Jangada could not read the Docker Engine version. Run "` + command + `" on the server as the ` + html.EscapeString(s.Str("user")) + ` user. It must exit without an error and print only JSON. Text from shell startup files (for example ~/.bashrc) breaks the output.`)
 	}
 	if !usable {
 		return errors.New("Docker Engine " + html.EscapeString(docker) + ` is installed, but Jangada needs version 24 or newer. Please upgrade Docker: <a target="_blank" class="underline" href="https://docs.docker.com/engine/install/#server">documentation</a>.`)
 	}
 	if install {
-		db.Update(s, map[string]any{"is_validating": false})
-		gatherMetadata(ctx, a, s)
+		gatherMetadata(ctx, a, s, docker)
 		if SentinelEnabled(s, st) {
 			queueCheck(a, s, "check_and_start_sentinel")
 		}
 		if !proxyDisabled(s, st) {
-			if ok, e := CheckProxy(ctx, a, s, true); e == nil && ok {
+			if ok, e := CheckProxy(ctx, a, s, true); e != nil {
+				a.ServerProgress.Store("validation:"+s.UUID(), "Server validated, but the proxy cannot start. "+e.Error())
+			} else if ok {
 				queueCheck(a, s, "start_proxy")
 			}
 		}
@@ -191,7 +199,7 @@ echo "---UPTIME_SINCE---"; uptime -s || true
 echo "---GPUS---"; nvidia-smi --query-gpu=index,uuid,memory.total,name --format=csv,noheader,nounits 2>/dev/null || true
 echo "---NVIDIA_TOOLKIT---"; command -v nvidia-container-runtime-hook nvidia-ctk 2>/dev/null || true`
 
-func gatherMetadata(ctx context.Context, a *app.App, h *store.Row) {
+func gatherMetadata(ctx context.Context, a *app.App, h *store.Row, docker string) {
 	raw := remote.Try(ctx, a.Remote, h, metadataCommand)
 	sections := map[string]string{}
 	var field string
@@ -223,7 +231,7 @@ func gatherMetadata(ctx context.Context, a *app.App, h *store.Row) {
 	if sections["ARCH"] == "" {
 		return
 	}
-	values := map[string]any{"os": sections["PRETTY_NAME"], "arch": sections["ARCH"], "kernel": sections["KERNEL"], "cpus": store.ToInt(sections["CPUS"]), "memory_bytes": store.ToInt(sections["MEMORY"]), "uptime_since": sections["UPTIME_SINCE"], "gpus": gpus, "nvidia_container_toolkit": sections["NVIDIA_TOOLKIT"] != "", "collected_at": store.Now().UTC().Format(time.RFC3339)}
+	values := map[string]any{"docker_version": docker, "os": sections["PRETTY_NAME"], "arch": sections["ARCH"], "kernel": sections["KERNEL"], "cpus": store.ToInt(sections["CPUS"]), "memory_bytes": store.ToInt(sections["MEMORY"]), "uptime_since": sections["UPTIME_SINCE"], "gpus": gpus, "nvidia_container_toolkit": sections["NVIDIA_TOOLKIT"] != "", "collected_at": store.Now().UTC().Format(time.RFC3339)}
 	a.DB.Tx(func(d *store.DB) error {
 		current := d.Find("servers", h.ID())
 		if current == nil {

@@ -49,7 +49,7 @@ func TestMCPBridge(t *testing.T) {
 	a, invoke := mcpClient(t)
 	a.App.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
 		if strings.Contains(cmd, "/summary") {
-			return remote.Result{Stdout: `{"cpu":{"percent":12.5}}`}
+			return remote.Result{Stdout: `{"cpu":{"percent":12.5}}` + strings.Repeat("\x1e[]", 5)}
 		}
 		return remote.Result{Stdout: "[]"}
 	}}

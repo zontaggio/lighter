@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net"
 	"net/url"
@@ -34,6 +35,9 @@ func (s *Server) serverTabs() {
 			if !app.Functional(x.DB, x.Row) {
 				return []any{Alert{"warn", "Validate the server first."}}
 			}
+			if name == "sentinel" && !server.SentinelEnabled(x.Row, app.SettingsOf(x.DB, x.Row)) {
+				return []any{Text("Sentinel is unavailable on this server.")}
+			}
 			return []any{logOf(label, "/logs?server="+x.Row.UUID()+"&container=coolify-"+name)}
 		})
 	}
@@ -41,9 +45,29 @@ func (s *Server) serverTabs() {
 		st := app.SettingsOf(x.DB, x.Row)
 		return []any{Facts{{"Reachable", st.Bool("is_reachable")}, {"Usable", st.Bool("is_usable")}, {"Terminal access", st.Bool("is_terminal_enabled")}, {"Automatic security updates", st.Bool("is_auto_security_updates_enabled")}}, hostButton(x, "Check connection", "server_connection_check"), Link{Label: "SSH host key", URL: x.URL + "/security/host-key"}, Link{Label: "Terminal access", URL: x.URL + "/terminal-access"}}
 	})
+	s.api.UI("POST /server/{uuid}/host-key", api.Ready, s.changeHostKey)
 	s.tab("server", "Security", "SSH host key", "security/host-key", serverAdmin, func(x *place) []any {
 		st := app.SettingsOf(x.DB, x.Row)
-		return []any{Facts{{"Trusted since", st.Str("ssh_host_key_trusted_at")}, {"Source", st.Str("ssh_host_key_source")}, {"Pending key", st.Str("ssh_host_key_pending")}}, Form{Action: "POST " + x.API + "/host-key/reset", Fields: []any{Field{Name: "ssh_host_key", Label: "Trusted host key", Type: "code", Value: st.Str("ssh_host_key")}}, Submit: "Update host key"}}
+		out := []any{Facts{{"Trusted since", st.Str("ssh_host_key_trusted_at")}, {"Source", st.Str("ssh_host_key_source")}, {"Pending key", st.Str("ssh_host_key_pending")}}, Form{Action: "POST " + x.API + "/host-key/reset", Fields: []any{Field{Name: "ssh_host_key", Label: "Trusted host key", Type: "code", Value: st.Str("ssh_host_key")}}, Submit: "Update host key"}}
+		if server.Transferred(x.Row) {
+			return out[:1]
+		}
+		action := "POST /ui" + x.URL + "/host-key"
+		if pending := st.Str("ssh_host_key_pending"); pending != "" {
+			out = append(out, Button{Label: "Trust pending key", Action: action, Body: body{"pending": fmt.Sprintf("%x", sha256.Sum256([]byte(pending)))}, Confirm: &Confirm{Title: "Trust the pending SSH host key?", Password: true}})
+		}
+		disabled := st.Bool("is_ssh_host_key_check_disabled")
+		label := "Disable host key checking"
+		if disabled {
+			label = "Enable host key checking"
+		} else {
+			mode := "warn"
+			if st.Bool("is_ssh_host_key_check_enforced") {
+				mode = "enforce"
+			}
+			out = append(out, Form{Action: action, Fields: []any{Field{Name: "mode", Label: "Host key checking", Type: "select", Value: mode, Options: []Option{{Value: "warn", Label: "Warn"}, {Value: "enforce", Label: "Enforce"}}}}, Submit: "Save mode"})
+		}
+		return append(out, Button{Label: label, Action: action, Body: body{"disabled": !disabled}, Confirm: &Confirm{Title: label + "?", Password: true}})
 	})
 	s.tab("server", "Proxy", "Proxy", "proxy", serverAdmin, s.proxyPage)
 	s.tab("server", config, "Private key", "private-key", serverAdmin, s.serverKey)
@@ -83,6 +107,9 @@ func (s *Server) serverTabs() {
 			case "image-scanning":
 				out = append(out, scannerCard(x)...)
 			case "sentinel":
+				if !server.SentinelEnabled(x.Row, st) {
+					return []any{Text("Sentinel is unavailable on this server.")}
+				}
 				if problem := server.SentinelProblem(x.App, x.Row); problem != "" {
 					out = append(out, Alert{"warn", store.String(problem)})
 				}
@@ -90,14 +117,14 @@ func (s *Server) serverTabs() {
 				interval := st.Int("sentinel_push_interval_seconds")
 				waiting := !x.Row.Null("sentinel_waiting_since")
 				switch {
-				case !st.Bool("is_sentinel_enabled"):
-					out = append(out, Text("Sentinel is disabled."))
 				case waiting && time.Since(x.Row.Time("sentinel_waiting_since")) < time.Duration(max(30, interval+30))*time.Second:
 					out = append(out, Text("Waiting for the first Sentinel report."))
 				case waiting || time.Since(x.Row.Time("sentinel_updated_at")) > time.Duration(max(120, interval*3))*time.Second:
 					out = append(out, Alert{"warn", "Sentinel has not reported within the expected interval."}, Button{Label: "Open Sentinel logs", URL: x.URL + "/sentinel/logs"})
 					if x.Row.ID() == 0 {
 						out = append(out, Text("Sync Sentinel to recreate it on the Docker network of this instance."))
+					} else if endpoint := st.Str("sentinel_custom_url"); endpoint != "" {
+						out = append(out, Text("The remote server needs outbound access to this Jangada URL."), Text("curl -fsS "+remote.Quote(strings.TrimRight(endpoint, "/")+"/api/health")), Text("Check DNS, TLS certificates, outbound firewall rules, and proxy settings."))
 					}
 				default:
 					out = append(out, Text("Sentinel is in sync."))
@@ -218,6 +245,9 @@ func (s *Server) hostJob(c *api.Ctx) (int, any) {
 		c.Fail(404, "Unknown action.")
 	}
 	c.Jobs.Push(kind, args)
+	if kind == "start_proxy" {
+		c.Audit("ui.proxy.started", body{"team_id": c.Team, "server_uuid": h.UUID()})
+	}
 	return 200, map[string]string{"toast": "Queued."}
 }
 func usesSwarm(c *api.Ctx) bool {
@@ -287,8 +317,13 @@ func (s *Server) changeHostSettings(c *api.Ctx) (int, any) {
 }
 func (s *Server) hostAdvanced(x *place) []any {
 	st := app.SettingsOf(x.DB, x.Row)
-	role := Field{Name: "server_role", Label: "Server role", Type: "select", Value: st.Str("server_role"), Options: []Option{{Value: "deployment", Label: "Deployment"}, {Value: "build", Label: "Build"}, {Value: "both", Label: "Both"}}}
-	return []any{Form{Action: "PATCH " + x.API, Fields: []any{role}, Submit: "Save role"}, hostSettings(x, "wildcard_domain server_timezone #concurrent_builds #deployment_queue_limit #connection_timeout #dynamic_timeout #server_disk_usage_notification_threshold server_disk_usage_check_frequency #server_disk_usage_notification_interval_hours #backup_compression_cpu_percentage ?force_disabled"), Button{Label: "Reset SSH host key", Action: "POST " + x.API + "/host-key/reset", Confirm: &Confirm{Title: "Forget the trusted SSH host key?", Password: true}}}
+	role := Menu{Label: "Server role"}
+	for _, value := range []string{"deployment", "build", "both"} {
+		if value != st.Str("server_role") {
+			role.Items = append(role.Items, Button{Label: headline(value), Action: "PATCH " + x.API, Body: body{"server_role": value}, Confirm: &Confirm{Title: "Change server role to " + value + "?"}})
+		}
+	}
+	return []any{Facts{{"Current role", st.Str("server_role")}}, role, hostSettings(x, "wildcard_domain server_timezone #concurrent_builds #deployment_queue_limit #connection_timeout #dynamic_timeout #server_disk_usage_notification_threshold server_disk_usage_check_frequency #server_disk_usage_notification_interval_hours #backup_compression_cpu_percentage ?force_disabled"), Button{Label: "Reset SSH host key", Action: "POST " + x.API + "/host-key/reset", Confirm: &Confirm{Title: "Forget the trusted SSH host key?", Password: true}}}
 }
 func (s *Server) serverKey(x *place) []any {
 	k := x.DB.Find("private_keys", x.Row.Get("private_key_id"))
@@ -302,7 +337,7 @@ func (s *Server) serverKey(x *place) []any {
 	return []any{facts, Form{Action: "PATCH " + x.API, Fields: keyPicker(x.Ctx, k.UUID()), Submit: "Save"}, Form{Title: "Rotate private key", Note: "Install the replacement on all eligible servers using this key. Each server must accept the new key before the old one is removed.", Action: "POST /ui" + x.URL + "/jobs/rotate_private_key", Fields: keyPicker(x.Ctx, "")[:1], Submit: "Rotate key"}}
 }
 func (s *Server) managedResources(x *place, d *store.Row) Table {
-	managed := Table{Head: []string{"Resource", "Type", "Status"}, Empty: "No managed resources."}
+	managed := Table{Head: []string{"Resource", "Type", "Status", "Project", "Environment"}, Empty: "No managed resources."}
 	for _, t := range access.ResourceTables {
 		for _, r := range server.Resources(x.DB, x.Row, t) {
 			if d != nil && (r.Int("destination_id") != d.ID() || r.Str("destination_type") != app.Class(d.T.Name)) {
@@ -319,13 +354,16 @@ func (s *Server) managedResources(x *place, d *store.Row) Table {
 			if p == nil {
 				continue
 			}
-			managed.Rows = append(managed.Rows, Row{Cells: []any{[]any{resourceLogo(r), Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}}, headline(t), marked(x.Ctx, r, s.resourceBadge(r), resourceURL(p, e, r))}})
+			managed.Rows = append(managed.Rows, Row{Cells: []any{[]any{resourceLogo(r), Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}}, headline(t), marked(x.Ctx, r, s.resourceBadge(r), resourceURL(p, e, r)), p.Str("name"), e.Str("name")}})
 		}
 	}
 	return managed
 }
 func (s *Server) serverResources(x *place) []any {
 	q := x.R.URL.Query()
+	if q.Get("sort") == "" {
+		q.Set("sort", "name_asc")
+	}
 	var out []any
 	var values [][]string
 	if x.can("update") {
@@ -349,9 +387,9 @@ func (s *Server) serverResources(x *place) []any {
 		if !ok {
 			status = r.Cells[2].([]any)[0].(Badge)
 		}
-		values = append(values, []string{r.Cells[0].([]any)[1].(Link).Label, r.Cells[1].(string), status.Label})
+		values = append(values, []string{r.Cells[0].([]any)[1].(Link).Label, r.Cells[1].(string), status.Label, r.Cells[3].(string), r.Cells[4].(string)})
 	}
-	return append(out, inventory(q, managed, strings.Fields("name type status"), values)...)
+	return append(out, inventory(q, managed, strings.Fields("name type status project environment"), values)...)
 }
 
 func (s *Server) hostPatches(x *place) []any {
@@ -426,7 +464,7 @@ func (s *Server) hostRegistries(x *place) []any {
 	if !app.Functional(x.DB, x.Row) {
 		return append(out, Alert{"warn", "Validate the server to read its registry logins."})
 	}
-	raw, e := remote.RunRaw(x.R.Context(), s.Remote, x.Row, `cat "$HOME/.docker/config.json" 2>/dev/null || true`)
+	raw, e := remote.Run(x.R.Context(), s.Remote, x.Row, `cat "$HOME/.docker/config.json" 2>/dev/null || true`)
 	if e != nil {
 		return append(out, Alert{"warn", "Cannot read Docker configuration."})
 	}
@@ -466,7 +504,20 @@ func (s *Server) proxyPage(x *place) []any {
 	if config == "" {
 		config = server.DefaultProxy(x.App, h)
 	}
-	out = append(out, Facts{{"Status", proxy["status"]}, {"Traefik version", h.Str("detected_traefik_version")}}, hostButton(x, "Start proxy", "start_proxy"), hostButton(x, "Stop proxy", "stop_proxy"), Button{Label: "Restart proxy", Action: "POST " + path + "/restart", Confirm: &Confirm{Title: "Restart proxy?"}},
+	out = append(out, Facts{{"Status", proxy["status"]}, {"Traefik version", h.Str("detected_traefik_version")}})
+	switch proxy["status"] {
+	case "running", "starting":
+		if proxy["status"] == "running" {
+			if saved := store.String(proxy["last_saved_settings"]); saved != "" && saved != store.String(proxy["last_applied_settings"]) {
+				out = append(out, Alert{"warn", "Restart the proxy to apply configuration changes."})
+			}
+			out = append(out, Button{Label: "Restart proxy", Action: "POST " + path + "/restart", Confirm: &Confirm{Title: "Restart proxy?"}})
+		}
+		out = append(out, hostButton(x, "Stop proxy", "stop_proxy"))
+	default:
+		out = append(out, hostButton(x, "Start proxy", "start_proxy"))
+	}
+	out = append(out,
 		Form{Action: "PUT " + path + "/configuration", Fields: []any{Field{Name: "configuration", Label: "Proxy configuration", Value: config, Type: "code"}}, Submit: "Save configuration"},
 		Form{Title: "Redirect", Action: "PATCH " + path, Fields: []any{Field{Name: "redirect_enabled", Label: "Enable redirect", Type: "check", Value: proxy["redirect_enabled"]}, Field{Name: "redirect_url", Label: "Redirect URL", Value: proxy["redirect_url"]}, Field{Name: "proxy_error_page", Label: "Error page", Type: "code", Value: h.Str("proxy_error_page")}, Field{Name: "generate_exact_labels", Label: "Generate exact labels", Type: "check", Value: st.Bool("generate_exact_labels")}, Field{Name: "traefik_certificate_resolver", Label: "Certificate resolver", Value: st.Str("traefik_certificate_resolver")}}, Submit: "Save"})
 
@@ -489,6 +540,9 @@ func (s *Server) metrics(x *place) []any {
 		}
 	}
 	out := []any{Query{Fields: []any{Field{Name: "span", Label: "Time range", Type: "select", Value: span, Options: []Option{{Label: "5 minutes", Value: "5m"}, {Label: "1 hour", Value: "1h"}, {Label: "12 hours", Value: "12h"}, {Label: "24 hours", Value: "24h"}, {Label: "7 days", Value: "7d"}, {Label: "30 days", Value: "30d"}}}}}}
+	if x.Kind == "server" && x.can("update") && !server.Transferred(host) {
+		out = append(out, Form{Title: "Metrics collection", Action: "PATCH " + x.API + "/sentinel", Fields: hostFields(app.SettingsOf(x.DB, host), "#sentinel_metrics_refresh_rate_seconds #sentinel_metrics_history_days #sentinel_push_interval_seconds")})
+	}
 	out = append(out, metricRefresh(x.R.URL, minutes <= 60)...)
 	client := server.SentinelClient{App: x.App, Server: host}
 	series, err := client.Charts(x.R.Context(), uuid, minutes)
@@ -823,4 +877,60 @@ func dashboardCharts(c *api.Ctx, hosts []*store.Row, cards []Card) {
 
 func registryLogin(path string, extra ...any) Form {
 	return Form{Action: "POST " + path, Fields: append(extra, Field{Name: "registry", Label: "Registry", Placeholder: "docker.io"}, Field{Name: "username", Label: "Username"}, Field{Name: "password", Label: "Password", Type: "password"}), Submit: "Log in"}
+}
+
+func (s *Server) changeHostKey(c *api.Ctx) (int, any) {
+	h := s.placeOf(c, "server").Row
+	c.Authorize("update", h)
+	c.Check([]string{"pending", "disabled", "mode"}, valid.Rules{"mode": {"in:warn,enforce", "string"}, "disabled": {"boolean"}, "pending": {"string"}})
+	if len(c.In) != 1 {
+		c.Fail(422, "Choose one host key action.")
+	}
+	if !c.Has("mode") {
+		c.NeedPassword()
+	}
+	err := c.DB.Tx(func(d *store.DB) error {
+		h = d.Find("servers", h.ID())
+		if h == nil || h.Int("team_id") != c.Team || server.Transferred(h) {
+			c.Fail(422, "This server is no longer managed by this team.")
+		}
+		st := app.SettingsOf(d, h)
+		var event string
+		switch {
+		case c.Has("pending"):
+			key := st.Str("ssh_host_key_pending")
+			if key == "" || fmt.Sprintf("%x", sha256.Sum256([]byte(key))) != c.Str("pending") {
+				c.Fail(409, "The pending key changed. Review it again.")
+			}
+			st.Fill(body{"ssh_host_key": key, "ssh_host_key_pending": nil, "ssh_host_key_source": "manual", "ssh_host_key_trusted_at": store.Now()})
+			event = "trusted"
+		case c.Has("disabled"):
+			disabled := c.Bool("disabled", false)
+			st.Set("is_ssh_host_key_check_disabled", disabled)
+			event = "check_enabled"
+			if disabled {
+				st.Set("is_ssh_host_key_check_enforced", false)
+				event = "check_disabled"
+			}
+		default:
+			if st.Bool("is_ssh_host_key_check_disabled") {
+				c.Fail(409, "Host key checking is disabled.")
+			}
+			enforce := c.Str("mode") == "enforce"
+			st.Set("is_ssh_host_key_check_enforced", enforce)
+			event = "check_not_enforced"
+			if enforce {
+				event = "check_enforced"
+			}
+		}
+		d.Save(st)
+		c.App.Audit(d, "ui.server.ssh_host_key."+event, body{"team_id": c.Team, "server_uuid": h.UUID()})
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	c.DropConnection(h.ID())
+	c.Jobs.Push("server_connection_check", body{"server": h.ID()})
+	return 200, body{"toast": "Host key settings saved. Checking the connection."}
 }

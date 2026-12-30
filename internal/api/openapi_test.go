@@ -62,6 +62,11 @@ func TestOpenAPI(t *testing.T) {
 	if creates == 0 {
 		t.Fatal("missing environment creation schemas")
 	}
+	install, _ := api.Paths["/servers/{uuid}/validate"]["post"].RequestBody.Content["application/json"].Schema.Properties["install"].(map[string]any)
+	description, _ := install["description"].(string)
+	if install["type"] != "boolean" || install["default"] != false || !strings.Contains(description, "restart the Docker daemon") {
+		t.Error("validation installation option", install)
+	}
 	if count != 335 {
 		t.Error("operations", count)
 	}

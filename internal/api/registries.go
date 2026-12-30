@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"maps"
 	"regexp"
 	"slices"
@@ -112,7 +113,7 @@ func registries(c *Ctx) (int, any) {
 		rows := []any{}
 		if !app.Functional(c.DB, s) {
 			reason = "The server is not reachable. Validate the server to read its registry logins."
-		} else if raw, e := remote.RunRaw(ctx, c.Remote, s, `cat "$HOME/.docker/config.json" 2>/dev/null || true`); e != nil {
+		} else if raw, e := remote.Run(ctx, c.Remote, s, `cat "$HOME/.docker/config.json" 2>/dev/null || true`); e != nil {
 			reason = "Could not read the Docker configuration on this server."
 		} else {
 			rows = RegistryRows(raw)
@@ -122,26 +123,66 @@ func registries(c *Ctx) (int, any) {
 	if !app.Functional(c.DB, s) {
 		c.Fail(400, "The server is not reachable. Validate the server first.")
 	}
-	const docker = `docker --config "$HOME/.docker" `
+	docker := `docker --config "$HOME/.docker" `
+	if user := s.Str("user"); user != "" && user != "root" {
+		docker = "sudo " + docker
+	}
 	arg := " " + remote.Quote(name)
 	if name == "docker.io" {
 		arg = ""
 	}
 	var err error
-	var message string
+	var message, action, failure string
 	switch {
 	case c.R.Method == "DELETE":
 		_, err = remote.RunRaw(ctx, c.Remote, s, docker+"logout"+arg)
+		action, failure = "logout", "Logout failed"
 		message = "Logged out from " + name + "."
 	case c.Param("registry") != "":
 		_, err = remote.RunRaw(ctx, c.Remote, s, docker+"login"+arg+" </dev/null")
+		failure = "Login check failed"
 		message = "The login for " + name + " works."
 	default:
 		err = remote.Input(ctx, c.Remote, s, docker+"login --username "+remote.Quote(c.Str("username"))+" --password-stdin"+arg, c.Str("password")+"\n")
+		action, failure = "login", "Login failed"
 		message = "Logged in to " + name + "."
 	}
+	if action != "" {
+		outcome, level := "success", "info"
+		if err != nil {
+			outcome, level = "failed", "warning"
+		}
+		c.Audit("api.server.registry_"+action, card{"team_id": c.Team, "server_uuid": s.UUID(), "server_name": s.Str("name"), "registry": name, "outcome": outcome}, level)
+	}
 	if err != nil {
-		c.Fail(400, "Registry command failed.")
+		detail := "Registry command failed."
+		var exit *remote.Error
+		if errors.As(err, &exit) {
+			var lines, dockerErrors []string
+			raw := exit.Message
+			if password := c.Str("password"); password != "" {
+				raw = strings.NewReplacer(base64.StdEncoding.EncodeToString([]byte(password)), "***", password, "***").Replace(raw)
+			}
+			for line := range strings.SplitSeq(raw, "\n") {
+				line = strings.TrimSpace(strings.TrimPrefix(line, "Login did not succeed, error:"))
+				if line == "" || strings.HasPrefix(line, "WARNING!") || strings.Contains(line, "credential-stores") || strings.HasPrefix(line, "Info ->") || strings.HasPrefix(line, "Authenticating with existing credentials") || strings.Contains(strings.ToLower(line), "cannot perform an interactive login") || strings.HasPrefix(line, "Control socket connect") || strings.HasPrefix(line, "ControlSocket ") || strings.HasPrefix(line, "Warning: Permanently added") {
+					continue
+				}
+				lines = append(lines, line)
+				if strings.HasPrefix(line, "Error") {
+					dockerErrors = append(dockerErrors, line)
+				}
+			}
+			if len(dockerErrors) > 0 {
+				lines = dockerErrors
+			}
+			if len(lines) > 0 {
+				detail = strings.Join(lines, " ")
+			} else if action == "" {
+				detail = "There is no saved login for " + name + " on this server."
+			}
+		}
+		c.Fail(400, failure+": "+detail)
 	}
 	return 200, msg(message)
 }

@@ -17,7 +17,7 @@ import (
 var settingRules = map[string]valid.Rules{
 	"docker-cleanup":    {"docker_cleanup_frequency": {"string"}, "docker_cleanup_threshold": {"integer", "min:1", "max:99"}, "force_docker_cleanup": {"boolean"}, "delete_unused_volumes": {"boolean"}, "delete_unused_networks": {"boolean"}, "disable_application_image_retention": {"boolean"}},
 	"image-scanning":    {"is_image_scan_enabled": {"required_without_all:image_scan_memory_mb,image_scan_syft_timeout,image_scan_grype_timeout,image_scan_cpus", "boolean"}, "image_scan_memory_mb": {"integer", "in:1024,2048,4096,8192"}, "image_scan_cpus": {"numeric", "in:0.5,1,2,4"}, "image_scan_syft_timeout": {"integer", "in:300,600,1200,1800,3600"}, "image_scan_grype_timeout": {"integer", "in:300,600,1200,1800,3600"}},
-	"sentinel":          {"is_metrics_enabled": {"boolean"}, "is_sentinel_debug_enabled": {"boolean"}, "sentinel_token": {"string", "max:500", regexp.MustCompile(`^[a-zA-Z0-9._+=/-]+$`)}, "sentinel_metrics_refresh_rate_seconds": {"integer", "min:1"}, "sentinel_metrics_history_days": {"integer", "min:1"}, "sentinel_push_interval_seconds": {"integer", "min:10"}, "sentinel_custom_url": {"nullable", "url"}, "traffic_topn": {"integer", "min:1", "max:1000"}, "traffic_sample_threshold": {"integer", "min:0"}, "traffic_retention_1h_days": {"integer", "min:1", "max:365"}, "traffic_retention_1d_days": {"integer", "min:1", "max:3650"}, "is_geoip_enabled": {"boolean"}, "geoip_refresh_days": {"integer", "min:1"}, "geoip_maxmind_license_key": {"nullable", "string", "max:255"}, "traffic_ip_mode": {"string", "in:full,anonymized,off"}},
+	"sentinel":          {"is_metrics_enabled": {"boolean"}, "is_sentinel_debug_enabled": {"boolean"}, "sentinel_token": {"string", "max:500", server.SentinelTokenPattern}, "sentinel_metrics_refresh_rate_seconds": {"integer", "min:1"}, "sentinel_metrics_history_days": {"integer", "min:1"}, "sentinel_push_interval_seconds": {"integer", "min:10"}, "sentinel_custom_url": {"nullable", "url"}, "traffic_topn": {"integer", "min:1", "max:1000"}, "traffic_sample_threshold": {"integer", "min:0"}, "traffic_retention_1h_days": {"integer", "min:1", "max:365"}, "traffic_retention_1d_days": {"integer", "min:1", "max:3650"}, "is_geoip_enabled": {"boolean"}, "geoip_refresh_days": {"integer", "min:1"}, "geoip_maxmind_license_key": {"nullable", "string", "max:255"}, "traffic_ip_mode": {"string", "in:full,anonymized,off"}},
 	"cloudflare-tunnel": {"is_cloudflare_tunnel": {"required", "boolean"}},
 	"log-drains":        {"is_logdrain_newrelic_enabled": {"boolean"}, "logdrain_newrelic_license_key": {"nullable", "string", drainValue}, "logdrain_newrelic_base_uri": {"nullable", "url"}, "is_logdrain_axiom_enabled": {"boolean"}, "logdrain_axiom_dataset_name": {"nullable", "string", drainValue}, "logdrain_axiom_api_key": {"nullable", "string", drainValue}, "logdrain_axiom_domain": {"nullable", "string", valid.Func(validHost)}, "is_logdrain_custom_enabled": {"boolean"}, "logdrain_custom_config": {"nullable", "string"}, "logdrain_custom_config_parser": {"nullable", "string"}, "is_logdrain_cloudwatch_enabled": {"boolean"}, "logdrain_cloudwatch_region": {"nullable", "string", "max:64", regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-\d+$`)}, "logdrain_cloudwatch_group": {"nullable", "string", regexp.MustCompile(`^[._/#A-Za-z0-9-]{1,512}$`)}, "logdrain_cloudwatch_stream_prefix": {"nullable", "string", "max:256", regexp.MustCompile(`^[A-Za-z0-9_./#-]*$`)}},
 }
@@ -69,6 +69,9 @@ func (s *Server) serverSettingsRoutes() {
 				}
 			} else {
 				c.Authorize("update", host)
+				if name == "cloudflare-tunnel" && server.Transferred(host) {
+					c.Fail(422, "This server is managed by another Jangada instance.")
+				}
 				if name == "cloudflare-tunnel" && host.ID() == 0 {
 					c.Fail(422, "Cloudflare Tunnel cannot be configured on the localhost server.")
 				}
@@ -87,6 +90,9 @@ func (s *Server) serverSettingsRoutes() {
 					if _, e := schedule.Parse(c.Str("docker_cleanup_frequency")); e != nil {
 						panic(app.Invalid("docker_cleanup_frequency", "Invalid Cron / Human expression for Docker Cleanup Frequency."))
 					}
+				}
+				if name == "docker-cleanup" && !st.Bool("delete_unused_volumes") && c.Bool("delete_unused_volumes", false) {
+					requireServerDeploy(c, "Deleting unused volumes removes data on the server, so it needs a token with the deploy permission.")
 				}
 				previous := server.DrainType(st)
 				if name == "image-scanning" && server.Transferred(host) && (len(c.In) > 1 || !c.Has("is_image_scan_enabled") || c.Bool("is_image_scan_enabled", false)) {

@@ -4,6 +4,7 @@ import (
 	"io"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/remote"
 	"net/http"
 	"strconv"
 	"strings"
@@ -263,4 +264,45 @@ func TestProviderValidation(t *testing.T) {
 			t.Error(state, err)
 		}
 	}
+}
+
+func TestCloudValidationReadiness(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	token := d.Create("cloud_provider_tokens", payload{"team_id": 0, "name": "Cloud", "provider": "hetzner", "token": "example"})
+	h := d.Create("servers", payload{"team_id": 0, "name": "Cloud", "ip": "192.0.2.30", "private_key_id": 0, "cloud_provider_token_id": token.ID(), "hetzner_server_id": 8})
+	state := "starting"
+	calls := 0
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { calls++; return 200, `{"server":{"status":"` + state + `"}}` })
+	ssh := &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Code: 255} }}
+	a.Remote = ssh
+	run := func(attempt int, kind string) {
+		t.Helper()
+		d.Exec("DELETE FROM jobs")
+		if err := a.Jobs.Kind("validate_new_cloud_server").Run(app.Job{Context: t.Context(), Args: payload{"server": h.ID(), "tries": attempt}}); err != nil {
+			t.Fatal(err)
+		}
+		if jobs := d.Rows("SELECT kind FROM jobs"); kind == "" && len(jobs) != 0 || kind != "" && (len(jobs) != 1 || jobs[0][0] != kind) {
+			t.Fatal(attempt, jobs)
+		}
+	}
+	d.Update(h, payload{"is_validating": true})
+	run(1, "")
+	if calls != 0 {
+		t.Fatal("checked while already validating")
+	}
+	d.Update(h, payload{"is_validating": false})
+	run(3, "validate_new_cloud_server")
+	if len(ssh.Calls()) != 0 {
+		t.Fatal("SSH before server starts")
+	}
+	state = "running"
+	run(4, "validate_new_cloud_server")
+	run(40, "")
+	if !strings.Contains(d.Find("servers", h.ID()).Str("validation_logs"), "Validate it manually.") {
+		t.Fatal("missing final guidance")
+	}
+	ssh.Reply = func(string) remote.Result { return remote.Result{Stdout: "up"} }
+	run(5, "validate_and_install_server")
 }

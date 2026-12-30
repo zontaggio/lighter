@@ -209,3 +209,23 @@ func (p Policy) Evaluate(next, running *Report, baselineMissing bool) Decision {
 	}
 	return d
 }
+
+// WaiverTarget checks every matching package, including when several advisories
+// share the same package or a single advisory has multiple names.
+func WaiverTarget(db *store.DB, r *store.Row, id, pkg string) (found, risky bool) {
+	for _, owner := range Owners(db, r) {
+		for _, scan := range Current(db, owner) {
+			for _, raw := range scan.List("findings") {
+				f, ok := raw.(Fields)
+				if !ok || pkg != "" && pkg != f["package"] || id != "" && !slices.Contains(keys(f), strings.ToLower(id)) {
+					continue
+				}
+				found = true
+				if signal(f) > 0 && relevant(f, true) {
+					return true, true
+				}
+			}
+		}
+	}
+	return found, false
+}

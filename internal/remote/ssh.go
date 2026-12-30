@@ -36,16 +36,19 @@ type SSH struct {
 	// Address replaces the address of a server. The localhost server is reached by another name in a container.
 	Address func(server *store.Row) string
 
-	mu    sync.Mutex
-	conns map[int64][]*conn
+	mu      sync.Mutex
+	conns   map[int64][]*conn
+	dialing map[int64]chan struct{}
 }
 
 type conn struct {
-	client    *ssh.Client
-	team, key int64
-	busy      int
-	used      time.Time
-	dead      bool
+	client                 *ssh.Client
+	team, key              int64
+	uuid, host, user, port string
+	timeout                time.Duration
+	busy                   int
+	used                   time.Time
+	dead                   bool
 }
 
 func (s *SSH) Sleep(d time.Duration) { time.Sleep(d) }
@@ -61,6 +64,7 @@ func (s *SSH) Drop(server int64) {
 		}
 	}
 	delete(s.conns, server)
+	delete(s.dialing, server)
 }
 
 var errTransferred = errors.New("cannot connect to a transferred server")
@@ -76,24 +80,74 @@ func Transferred(server *store.Row) bool {
 
 func (s *SSH) acquire(ctx context.Context, server *store.Row) (*conn, error) {
 	id := server.ID()
-	if Transferred(server) || Transferred(s.DB.Find("servers", id)) {
-		return nil, errTransferred
+	mux := os.Getenv("MUX_ENABLED")
+	if mux == "" {
+		mux = os.Getenv("SSH_MUX_ENABLED")
 	}
-	s.mu.Lock()
-	for _, c := range s.conns[id] {
-		if !c.dead && c.busy < sessionsPerConnection && c.team == server.Int("team_id") && c.key == server.Int("private_key_id") {
-			c.busy++
-			s.mu.Unlock()
-			return c, nil
+	enabled, e := strconv.ParseBool(mux)
+	pool := (e != nil || enabled) && ctx.Value(ownerWrite{}) != server
+	var pending chan struct{}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
+		current := s.DB.Find("servers", id)
+		if current == nil || current.UUID() != server.UUID() {
+			return nil, errors.New("SSH server no longer exists")
+		}
+		if (Transferred(server) || Transferred(current)) && ctx.Value(ownerWrite{}) != server {
+			return nil, errTransferred
+		}
+		if !pool {
+			settings := s.DB.One("server_settings", "server_id=?", id)
+			client, err := s.dial(ctx, server, settings)
+			if err != nil {
+				return nil, err
+			}
+			return &conn{client: client, timeout: connectionTimeout(settings), busy: 1, dead: true, used: time.Now()}, nil
+		}
+		s.mu.Lock()
+		for _, c := range s.conns[id] {
+			if !c.dead && c.busy < sessionsPerConnection && c.team == server.Int("team_id") && c.key == server.Int("private_key_id") && c.uuid == server.UUID() && c.host == server.Str("ip") && c.user == server.Str("user") && c.port == server.Str("port") {
+				c.busy++
+				s.mu.Unlock()
+				return c, nil
+			}
+		}
+		if wait := s.dialing[id]; wait != nil {
+			s.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-wait:
+				continue
+			}
+		}
+		if s.dialing == nil {
+			s.dialing = map[int64]chan struct{}{}
+		}
+		pending = make(chan struct{})
+		s.dialing[id] = pending
+		s.mu.Unlock()
+		break
 	}
-	s.mu.Unlock()
-	client, err := s.dial(ctx, server)
+	settings := s.DB.One("server_settings", "server_id = ?", id)
+	client, err := s.dial(ctx, server, settings)
+	s.mu.Lock()
+	close(pending)
+	if s.dialing[id] != pending {
+		s.mu.Unlock()
+		if client != nil {
+			client.Close()
+		}
+		return nil, errors.New("SSH settings changed during connection")
+	}
+	delete(s.dialing, id)
 	if err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
-	c := &conn{client: client, team: server.Int("team_id"), key: server.Int("private_key_id"), busy: 1, used: time.Now()}
-	s.mu.Lock()
+	c := &conn{client: client, team: server.Int("team_id"), key: server.Int("private_key_id"), uuid: server.UUID(), host: server.Str("ip"), user: server.Str("user"), port: server.Str("port"), timeout: connectionTimeout(settings), busy: 1, used: time.Now()}
 	if s.conns == nil {
 		s.conns = map[int64][]*conn{}
 	}
@@ -160,8 +214,7 @@ func connectionTimeout(settings *store.Row) time.Duration {
 	return 10 * time.Second
 }
 
-func (s *SSH) dial(ctx context.Context, server *store.Row) (*ssh.Client, error) {
-	settings := s.DB.One("server_settings", "server_id = ?", server.ID())
+func (s *SSH) dial(ctx context.Context, server, settings *store.Row) (*ssh.Client, error) {
 	key := s.DB.One("private_keys", "id=? AND team_id=?", server.Get("private_key_id"), server.Get("team_id"))
 	if settings == nil || key == nil {
 		return nil, errors.New("The server has no private key.")
@@ -302,17 +355,45 @@ func commandTimeout() time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
+// Opening a channel on a pooled connection has no deadline in the SSH library.
+// Retire the connection on timeout, leaving existing sessions to drain.
+func (c *conn) newSession(ctx context.Context) (*ssh.Session, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	type result struct {
+		session *ssh.Session
+		err     error
+	}
+	done := make(chan result)
+	go func() {
+		session, err := c.client.NewSession()
+		select {
+		case done <- result{session, err}:
+		case <-ctx.Done():
+			if session != nil {
+				session.Close()
+			}
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-done:
+		return r.session, r.err
+	}
+}
+
 func (s *SSH) exec(ctx context.Context, server *store.Row, command string, in io.Reader, out, fail io.Writer, timeout time.Duration) (int, error) {
 	if timeout <= 0 {
 		timeout = commandTimeout()
 	}
 	var session *ssh.Session
-	for { // an idle connection can be gone without a notice
+	for attempt := 0; ; attempt++ { // an idle connection can be gone without a notice
 		c, err := s.acquire(ctx, server)
 		if err != nil {
 			return 0, err
 		}
-		if session, err = c.client.NewSession(); err == nil {
+		if session, err = c.newSession(ctx); err == nil {
 			defer s.release(c)
 			break
 		}
@@ -321,7 +402,7 @@ func (s *SSH) exec(ctx context.Context, server *store.Row, command string, in io
 		c.dead = true
 		s.mu.Unlock()
 		s.release(c)
-		if fresh {
+		if fresh || attempt > 0 {
 			return 0, fmt.Errorf("SSH connection failed: %w", err)
 		}
 	}
@@ -402,7 +483,12 @@ func (s *SSH) Open(ctx context.Context, server *store.Row, command string, colum
 		return nil, err
 	}
 	end := sync.OnceFunc(func() { s.release(c) })
-	session, err := c.client.NewSession()
+	session, err := c.newSession(ctx)
+	if err != nil {
+		s.mu.Lock()
+		c.dead = true
+		s.mu.Unlock()
+	}
 	if err == nil {
 		err = session.RequestPty("xterm-256color", rows, columns, ssh.TerminalModes{ssh.ECHO: 1})
 	}

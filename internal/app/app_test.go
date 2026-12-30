@@ -519,12 +519,22 @@ func TestHostKeyMode(t *testing.T) {
 func TestHostKeyReset(t *testing.T) {
 	a := start(t)
 	s := a.DB.Find("servers", 0)
-	for _, field := range []string{"name", "ip", "port", "is_cloudflare_tunnel"} {
+	dropped := false
+	a.DropConnection = func(id int64) {
+		if id != s.ID() {
+			t.Error(id)
+		}
+		dropped = true
+	}
+	for _, field := range []string{"name", "user", "ip", "port", "is_cloudflare_tunnel"} {
+		dropped = false
 		st := SettingsOf(a.DB, s)
 		a.DB.Update(st, map[string]any{"ssh_host_key": "known"})
 		switch field {
 		case "name":
 			a.DB.Update(s, map[string]any{field: "renamed"})
+		case "user":
+			a.DB.Update(s, map[string]any{field: "remote"})
 		case "ip":
 			a.DB.Update(s, map[string]any{field: "192.0.2.48"})
 		case "port":
@@ -532,7 +542,7 @@ func TestHostKeyReset(t *testing.T) {
 		default:
 			a.DB.Update(st, map[string]any{field: true})
 		}
-		if (SettingsOf(a.DB, s).Str("ssh_host_key") == "known") != (field == "name") {
+		if (SettingsOf(a.DB, s).Str("ssh_host_key") == "known") != (field == "name" || field == "user") || dropped != (field != "name") {
 			t.Error(field)
 		}
 	}

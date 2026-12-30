@@ -601,3 +601,69 @@ func TestApplicationCommandFields(t *testing.T) {
 		}
 	}
 }
+
+func TestPopulatedServerRole(t *testing.T) {
+	f := commonFixture(t, "applications")
+	h := f.DB.Find("servers", 0)
+	f.path = "/api/v1/servers/" + h.UUID()
+	f.call("PATCH", "", `{"server_role":"build"}`, 422)
+	f.DB.Update(app.SettingsOf(f.DB, h), card{"server_role": "build", "is_build_server": true})
+	f.call("PATCH", "", `{"server_role":"build"}`, 201)
+	f.call("PATCH", "", `{"server_role":"both"}`, 201)
+	if app.BuildOnly(app.SettingsOf(f.DB, h)) {
+		t.Error("still build only")
+	}
+}
+
+func TestServerEndpoints(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	other := d.Create("teams", card{"name": "Other"})
+	d.Create("servers", card{"name": "Other server", "ip": "2001:db8::1", "team_id": other.ID(), "private_key_id": 0, "port": 22})
+	f.path = "/api/v1/servers"
+	body := card{"name": "Remote", "ip": "[2001:0DB8::1]", "private_key_uuid": d.Find("private_keys", 0).UUID()}
+	raw, _ := json.Marshal(body)
+	f.call("POST", "", string(raw), 400)
+	body["port"] = 2222
+	raw, _ = json.Marshal(body)
+	id := f.call("POST", "", string(raw), 201).(card)["uuid"]
+	h := d.ByUUID("servers", id)
+	if h.Str("ip") != "2001:db8::1" {
+		t.Error(h.Str("ip"))
+	}
+	f.path += "/" + h.UUID()
+	f.call("PATCH", "", `{"port":22}`, 400)
+	f.call("PATCH", "", `{"ip":"[2001:db8:0::1]","name":"New name"}`, 201)
+	for _, bad := range []string{"0", "301", "1.5"} {
+		f.call("PATCH", "", `{"connection_timeout":`+bad+`}`, 422)
+	}
+	f.call("PATCH", "", `{"connection_timeout":300}`, 201)
+	if app.SettingsOf(d, h).Int("connection_timeout") != 300 || d.Find("servers", h.ID()).Int("port") != 2222 {
+		t.Error("endpoint or timeout")
+	}
+}
+
+func TestServerUpdateValidation(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	h := d.Create("servers", card{"ip": "192.0.2.50", "port": 22, "user": "root", "team_id": 0, "private_key_id": 0, "name": "Original", "proxy": card{"type": "TRAEFIK"}, "detected_traefik_version": "3.6.23", "traefik_outdated_info": card{"latest": "3.7.8"}})
+	f.path = "/api/v1/servers/" + h.UUID()
+	f.call("PATCH", "", `{"name":"Renamed","server_role":"build","proxy_type":"none","server_disk_usage_check_frequency":"not a valid schedule"}`, 422)
+	f.call("PATCH", "", `{"private_key_uuid":"missing"}`, 404)
+	team := d.Create("teams", card{"name": "Other"})
+	key := d.Create("private_keys", card{"team_id": team.ID(), "name": "Foreign", "private_key": d.Find("private_keys", 0).Str("private_key")})
+	f.call("PATCH", "", `{"private_key_uuid":"`+key.UUID()+`"}`, 404)
+	for _, raw := range []string{`{"server_disk_usage_notification_interval_hours":0}`, `{"server_disk_usage_notification_interval_hours":721}`, `{"server_role":"invalid"}`, `{"user":"-option"}`, `{"user":"a b"}`} {
+		f.call("PATCH", "", raw, 422)
+	}
+	h = d.Find("servers", h.ID())
+	if h.Str("name") != "Original" || h.Map("proxy")["type"] != "TRAEFIK" || h.Int("private_key_id") != 0 || app.BuildOnly(app.SettingsOf(d, h)) {
+		t.Fatal("invalid edit partially saved")
+	}
+	f.call("PATCH", "", `{"server_disk_usage_notification_interval_hours":12,"server_role":"deployment","is_build_server":false,"user":"0","proxy_type":"caddy"}`, 201)
+	h = d.Find("servers", h.ID())
+	st := app.SettingsOf(d, h)
+	if h.Str("user") != "0" || st.Str("server_role") != "deployment" || st.Int("server_disk_usage_notification_interval_hours") != 12 || !h.Null("detected_traefik_version") || !h.Null("traefik_outdated_info") {
+		t.Error("role, user, interval or stale proxy version")
+	}
+}

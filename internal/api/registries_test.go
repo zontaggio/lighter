@@ -5,6 +5,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/imagescan"
+	"jangada/internal/remote"
 	"strings"
 	"testing"
 )
@@ -51,5 +52,42 @@ func TestRegistryHosts(t *testing.T) {
 		if len(rows) != 1 || rows[0].(card)["username"] != want || rows[0].(card)["source"] != "auths" {
 			t.Error(entry)
 		}
+	}
+}
+
+func TestRegistryCommands(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	h := d.Find("servers", 0)
+	d.Update(h, card{"user": "deploy"})
+	st := app.SettingsOf(d, h)
+	f.path = "/api/v1/servers/" + h.UUID() + "/registries"
+	const login = `{"registry":"ghcr.io","username":"user","password":"SECRET_TOKEN"}`
+	fake := &apptest.Remote{}
+	f.Remote = fake
+	d.Update(st, card{"is_reachable": false})
+	f.call("POST", "", login, 400)
+	f.call("POST", "/ghcr.io/check", "", 400)
+	f.call("DELETE", "/ghcr.io", "", 400)
+	if f.call("GET", "", "", 200).(card)["error"] == nil || len(fake.Calls()) != 0 {
+		t.Error("unreachable registry")
+	}
+	d.Update(st, card{"is_reachable": true, "is_usable": true})
+	f.call("GET", "", "", 200)
+	f.call("POST", "", login, 200)
+	f.call("POST", "/ghcr.io/check", "", 200)
+	f.call("DELETE", "/ghcr.io", "", 200)
+	commands := strings.Join(fake.Calls(), "\n")
+	if !strings.Contains(commands, "sudo cat") || strings.Count(commands, "sudo docker") != 3 || !strings.Contains(commands, "--password-stdin 'ghcr.io'\n<<< SECRET_TOKEN") || strings.Count(commands, "SECRET_TOKEN") != 1 {
+		t.Error("registry commands")
+	}
+	fake.Reply = func(cmd string) remote.Result {
+		return remote.Result{Code: 1, Stderr: "WARNING! CLI\nError response from daemon: unauthorized: bad token SECRET_TOKEN"}
+	}
+	if got := f.call("POST", "", login, 400).(card)["message"]; got != "Login failed: Error response from daemon: unauthorized: bad token ***" {
+		t.Error(got)
+	}
+	if d.Count("audit_events", "event LIKE 'api.server.registry_%'") != 3 || !d.Exists("audit_events", "event='api.server.registry_login' AND metadata LIKE '%failed%'") || d.Exists("audit_events", "metadata LIKE '%SECRET_TOKEN%'") {
+		t.Error("registry audit")
 	}
 }

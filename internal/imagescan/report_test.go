@@ -348,3 +348,41 @@ func TestReportFields(t *testing.T) {
 		t.Error(f)
 	}
 }
+
+func TestGateDetails(t *testing.T) {
+	next := Parse(`{"id":"a","sev":"high","epss":0.4}
+{"id":"a","pkg":"other","kev":true}
+{"id":"b","kev":true}
+{"id":"c","kev":true}
+{"id":"d","kev":true}
+{"id":"e","kev":true}
+{"id":"f","kev":true}`, 20)
+	d := (Policy{Mode: "on"}).Evaluate(&next, nil, false)
+	top := gateRows(d.New)
+	if !d.Blocked || len(d.New) != 6 || len(top) != 5 || top[0]["id"] != "b" || top[0]["score"] != nil || !strings.Contains(d.Headline, "6 security problems") || strings.Contains(d.HeadlinePlain, "6") {
+		t.Fatal(d)
+	}
+	next = Parse(`{"id":"old","kev":true}`, 5)
+	if !(Policy{Mode: "strict"}).Evaluate(&next, &next, false).Blocked {
+		t.Error("strict ignored carried finding")
+	}
+	if (Policy{Mode: "on", OnError: "deploy"}).Evaluate(nil, nil, false).Blocked {
+		t.Error("scan failure blocked deploy")
+	}
+}
+
+func TestCandidateShapes(t *testing.T) {
+	db := apptest.New(t).DB
+	items := []any{Fields{"ref": "postgres:15-alpine"}, Fields{"ref": "postgres:16-alpine"}}
+	for _, raw := range []any{items, Fields{"entries": items, "status": "ok"}} {
+		r := db.New("image_scans", Fields{"candidates": raw})
+		got := entries(candidateResult(r))
+		if len(got) != 2 || got[0]["ref"] != "postgres:15-alpine" || got[1]["ref"] != "postgres:16-alpine" {
+			t.Fatal(got)
+		}
+	}
+	check := candidateResult(db.New("image_scans", Fields{"candidates": Fields{"status": "auth_required", "entries": []any{}}}))
+	if len(entries(check)) > 0 || check["status"] != "auth_required" {
+		t.Fatal(check)
+	}
+}

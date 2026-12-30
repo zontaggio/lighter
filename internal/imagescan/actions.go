@@ -90,6 +90,13 @@ func kindOf(scan, owner *store.Row) string {
 	return "builder"
 }
 
+func candidateResult(scan *store.Row) Fields {
+	if old := scan.List("candidates"); old != nil {
+		return Fields{"entries": old, "status": "ok"}
+	}
+	return scan.Map("candidates")
+}
+
 func entries(check Fields) (out []Fields) {
 	for _, v := range list(check["entries"]) {
 		if e, ok := v.(Fields); ok {
@@ -105,7 +112,7 @@ func updates(scan *store.Row) (line, build Fields) {
 	if err != nil || now.Digest != "" {
 		return nil, nil
 	}
-	for _, e := range entries(scan.Map("candidates")) {
+	for _, e := range entries(candidateResult(scan)) {
 		ref, err := ParseRef(store.String(e["ref"]))
 		if err != nil || e["better"] != true || ref.Name() != now.Name() || ref.Tag == "" {
 			continue
@@ -124,7 +131,7 @@ func updates(scan *store.Row) (line, build Fields) {
 // betterBase returns a newer base image with the name as the Dockerfile writes it.
 func betterBase(scan *store.Row) (string, Fields) {
 	from := scan.Str("base_image_ref")
-	base, _ := scan.Map("candidates")["base"].(Fields)
+	base, _ := candidateResult(scan)["base"].(Fields)
 	now, err := ParseRef(from)
 	if err != nil || base["status"] != "ok" || base["image"] != from || now.Tag == "" {
 		return "", nil
@@ -193,7 +200,7 @@ func inspect(db *store.DB, scan, owner *store.Row, p Policy) *state {
 	case "dockerfile":
 		newBase, base = betterBase(scan)
 		if image := scan.Str("base_image_ref"); image != "" {
-			check, _ := scan.Map("candidates")["base"].(Fields)
+			check, _ := candidateResult(scan)["base"].(Fields)
 			known = check["image"] == image && check["attributable"] != nil
 			fromBase = set(texts(check["attributable_ids"]))
 		}
@@ -461,7 +468,7 @@ func versionsChecked(scan, owner *store.Row) bool {
 		}
 		return c["status"] == "failed" && (c["error"] == "daily_limit" || c["error"] == "registry_tls")
 	}
-	check, pack := scan.Map("candidates"), ""
+	check, pack := candidateResult(scan), ""
 	if owner.T.Name == "applications" {
 		pack = owner.Str("build_pack")
 	}

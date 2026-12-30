@@ -361,3 +361,27 @@ func TestZoneBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestServerAddressFamilies(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Create("servers", map[string]any{"team_id": 0, "name": "Test", "ip": "95.217.1.10", "private_key_id": 0})
+	st := app.SettingsOf(a.DB, h)
+	for _, tc := range []struct {
+		ip, v4, v6 string
+		tunnel     bool
+		want       string
+	}{
+		{"95.217.1.10", "", "", false, "95.217.1.10"},
+		{"10.0.0.1", "95.217.1.10", "", false, "95.217.1.10"},
+		{"95.217.1.10", "", "2a01:4f8::10", false, "95.217.1.10,2a01:4f8::10"},
+		{"2a01:4f8::10", "95.217.1.10", "", false, "95.217.1.10,2a01:4f8::10"},
+		{"95.217.1.10", "", "", true, ""},
+		{"95.217.1.10", "8.8.8.8", "", true, "8.8.8.8"},
+	} {
+		h.Set("ip", tc.ip)
+		a.DB.Update(st, map[string]any{"public_ipv4": tc.v4, "public_ipv6": tc.v6, "is_cloudflare_tunnel": tc.tunnel})
+		if got := strings.Join(Addresses(t.Context(), a, h), ","); got != tc.want {
+			t.Error(tc, got)
+		}
+	}
+}
