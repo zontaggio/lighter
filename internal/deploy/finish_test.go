@@ -43,3 +43,26 @@ func TestAdditionalDestinations(t *testing.T) {
 		t.Fatal("combined notification")
 	}
 }
+
+func TestRestartCounters(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	p := db.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 8, "pull_request_html_url": "https://example.org/8"})
+	for _, row := range []*store.Row{r, p} {
+		db.Update(row, map[string]any{"restart_count": 5, "restart_limit_reached": true, "last_restart_at": store.Now()})
+	}
+	Queue(a, db, r, Options{PullRequestID: 8})
+	q := db.One(queues, "")
+	db.Update(q, map[string]any{"status": "finished"})
+	finish(a, db, q, r)
+	if db.Find("application_previews", p.ID()).Bool("restart_limit_reached") || !db.Find("applications", r.ID()).Bool("restart_limit_reached") {
+		t.Fatal("preview reset")
+	}
+	Queue(a, db, r, Options{})
+	q = db.One(queues, "pull_request_id=0")
+	db.Update(q, map[string]any{"status": "finished"})
+	finish(a, db, q, r)
+	if r.Bool("restart_limit_reached") || !r.Null("last_restart_at") || r.Int("restart_count") != 0 {
+		t.Fatal("production reset")
+	}
+}

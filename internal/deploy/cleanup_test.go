@@ -169,3 +169,46 @@ func TestBlockedImage(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoverQueue(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{})
+	Queue(a, a.DB, r, Options{ForceRebuild: true})
+	if a.DB.Count(queues, "status='queued'") != 1 {
+		t.Fatal("expected waiting deployment")
+	}
+	for range 2 {
+		if err := Recover(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a.DB.Count(queues, "status='failed' AND finished_at IS NOT NULL") != 2 || a.DB.Value("SELECT count(*) FROM jobs WHERE kind='application_deployment'") != int64(0) {
+		t.Fatal("interrupted jobs left active")
+	}
+}
+func TestRailpackCancel(t *testing.T) {
+	a, r := setup(t)
+	a.DB.Update(r, map[string]any{"build_pack": "railpack"})
+	Queue(a, a.DB, r, Options{DeploymentUUID: "railtest"})
+	fake := &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: "railtest"} }}
+	a.Remote = fake
+	q := a.DB.One(queues, "")
+	a.DB.Update(q, map[string]any{"status": "cancelled-by-user"})
+	CleanupCancelled(t.Context(), a, q)
+	calls := strings.Join(fake.Calls(), "\n")
+	if !strings.Contains(calls, "if flock -n -x 9; then DOCKER_CONFIG=/root/.docker docker buildx stop coolify-railpack") {
+		t.Fatal(calls)
+	}
+}
+
+func TestTeamQueueCleanup(t *testing.T) {
+	a, r := setup(t)
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	Queue(a, a.DB, r, Options{DeploymentUUID: "old"})
+	Queue(a, a.DB, r, Options{DeploymentUUID: "new", ForceRebuild: true})
+	CleanupQueue(t.Context(), a, 0)
+	if a.DB.Count(queues, "status='failed'") != 2 || len(fake.Calls()) != 2 {
+		t.Fatal(fake.Calls())
+	}
+}

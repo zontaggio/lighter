@@ -93,7 +93,7 @@ func (d *deployment) cached() bool {
 			return false
 		}
 	}
-	return last != nil && last.Map("configuration_snapshot")["image"] == snapshot(d.a, d.a.DB, d.r)["image"]
+	return last != nil && last.Map("configuration_snapshot") != nil && Diff(last.Map("configuration_snapshot"), Snapshot(d.a, d.a.DB, d.r))["requires_build"] == false
 }
 
 func (d *deployment) build() {

@@ -345,6 +345,7 @@ func (c *Ctx) mcpREST(method, path string, args, data card, management bool) (an
 		raw = nil
 	}
 	sub := *c
+	sub.mcpOrigin = true
 	sub.params = params
 	sub.In = card{}
 	sub.body = nil

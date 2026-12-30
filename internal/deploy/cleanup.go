@@ -170,3 +170,21 @@ func cleanupPreviews(ctx context.Context, a *app.App, s *store.Row) {
 		}
 	}
 }
+
+// Recover runs once before workers start. A process restart may interrupt a
+// remote operation after Docker has applied it, so do not replay these jobs.
+func Recover(a *app.App) error {
+	return a.DB.Tx(func(db *store.DB) error {
+		for _, q := range db.All(queues, "status IN ('in_progress','queued') ORDER BY id") {
+			db.Update(q, map[string]any{"status": "failed", "finished_at": store.Now(), "current_process_id": nil})
+		}
+		db.Exec("DELETE FROM jobs WHERE kind='application_deployment' AND json_extract(args,'$.id') IN (SELECT id FROM application_deployment_queues WHERE status='failed')")
+		return nil
+	})
+}
+
+func FailStale(ctx context.Context, a *app.App, id int64) {
+	if q := a.DB.Find(queues, id); q != nil {
+		failStale(ctx, a, q, true)
+	}
+}

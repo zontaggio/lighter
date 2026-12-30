@@ -92,3 +92,50 @@ func TestGithubSync(t *testing.T) {
 		t.Fatal(created, states)
 	}
 }
+
+func TestPreviewComment(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	key, _, err := sshkey.Generate(2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := db.Create("private_keys", map[string]any{"name": "test", "team_id": 0, "private_key": key})
+	source := db.Create("github_apps", map[string]any{"name": "test", "team_id": 0, "private_key_id": private.ID(), "is_public": false, "app_id": 1, "installation_id": 2, "api_url": "https://example.org", "html_url": "https://example.org"})
+	p := db.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 7, "pull_request_html_url": "https://example.org/7", "fqdn": "https://preview.example.org"})
+	Queue(a, db, r, Options{PullRequestID: 7})
+	q := db.One(queues, "")
+	g := github{a: a, s: source, r: r, j: app.Job{Context: t.Context(), Args: map[string]any{"id": q.ID()}}, repo: "repos/org/repo"}
+	var calls []string
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+		if strings.HasSuffix(req.URL.Path, "/access_tokens") {
+			return 201, `{"token":"test"}`
+		}
+		calls = append(calls, req.Method+" "+req.URL.Path)
+		if req.Method == "PATCH" {
+			var body map[string]string
+			json.NewDecoder(req.Body).Decode(&body)
+			if !strings.Contains(body["body"], "https://preview.example.org") {
+				t.Error(body)
+			}
+		}
+		return 200, `{"id":42}`
+	})
+	if err := g.comment(); err != nil {
+		t.Fatal(err)
+	}
+	if db.Find("application_previews", p.ID()).Int("pull_request_issue_comment_id") != 42 {
+		t.Fatal("missing comment ID")
+	}
+	db.Update(q, map[string]any{"status": "finished"})
+	if err := g.comment(); err != nil {
+		t.Fatal(err)
+	}
+	g.j.Args = map[string]any{"status": "closed", "comment": 42}
+	if err := g.comment(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(calls, ";") != "POST /repos/org/repo/issues/7/comments;PATCH /repos/org/repo/issues/comments/42;DELETE /repos/org/repo/issues/comments/42" {
+		t.Fatal(calls)
+	}
+}

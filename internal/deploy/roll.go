@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -187,13 +188,18 @@ func (d *deployment) roll() {
 	if d.r.Bool("health_check_enabled") || d.r.Bool("custom_healthcheck_found") {
 		d.health()
 	}
-	if names := d.old(); len(names) > 0 {
+	seconds := min(max(d.s.Int("rolling_update_drain_seconds"), 0), 300)
+	if names := d.old(); seconds > 0 && len(names) > 0 {
 		cmd := "docker inspect --format '{{json .Config.Labels}}' " + remote.Quote(d.container)
 		for _, name := range names {
 			cmd += " " + remote.Quote(name)
 		}
-		d.call(d.server, cmd, true)
-		d.a.Remote.Sleep(2 * time.Second)
+		if proxyLabelsChanged(d.call(d.server, cmd, true)) {
+			d.log("The proxy labels changed, so the old containers stop without waiting.", "stdout", "")
+		} else {
+			d.log(fmt.Sprintf("Waiting %d seconds for the proxy to send traffic to the new container.", seconds), "stdout", "")
+			d.a.Remote.Sleep(time.Duration(seconds) * time.Second)
+		}
 	}
 	for _, name := range d.old() {
 		d.stop(name)
@@ -265,6 +271,9 @@ func CleanupCancelled(ctx context.Context, a *app.App, q *store.Row) {
 				continue
 			}
 			stopped = true
+			if r.Str("build_pack") == "railpack" {
+				remote.Try(ctx, a.Remote, server, "docker run --rm -v $HOME/.docker/buildx:/root/.docker/buildx -v /var/run/docker.sock:/var/run/docker.sock "+a.HelperImage+":"+a.HelperVersion+` bash -c 'exec 9>/root/.docker/buildx/coolify-railpack.lock; if flock -s 9; then :; else exit $?; fi; true; status=$?; if flock -n -x 9; then DOCKER_CONFIG=/root/.docker docker buildx stop coolify-railpack >/dev/null 2>&1; fi; exit $status' 2>/dev/null || true`)
+			}
 		}
 	}
 	if stopped {
@@ -316,4 +325,20 @@ func Cancel(ctx context.Context, a *app.App, q *store.Row) bool {
 	}
 	CleanupCancelled(ctx, a, q)
 	return true
+}
+
+func proxyLabelsChanged(out string) bool {
+	var first map[string]string
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		labels := map[string]string{}
+		if json.Unmarshal([]byte(line), &labels) != nil || labels == nil {
+			labels = map[string]string{}
+		}
+		maps.DeleteFunc(labels, func(k, v string) bool { return !strings.HasPrefix(k, "traefik.") && !strings.HasPrefix(k, "caddy") })
+		if first != nil && !maps.Equal(first, labels) {
+			return true
+		}
+		first = labels
+	}
+	return false
 }

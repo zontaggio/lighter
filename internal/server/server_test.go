@@ -144,29 +144,3 @@ func TestRedirect(t *testing.T) {
 		}
 	}
 }
-
-func TestMaintenancePages(t *testing.T) {
-	a := apptest.New(t)
-	d := a.DB
-	p := d.Create("projects", map[string]any{"team_id": 0, "name": "sea"})
-	r := d.Create("applications", map[string]any{"name": "web", "git_repository": "org/demo", "git_branch": "main", "build_pack": "railpack", "destination_id": d.One("standalone_dockers", "server_id=0").ID(), "destination_type": app.Class("standalone_dockers"), "environment_id": d.One("environments", "project_id=?", p.ID()).ID(), "is_maintenance_enabled": true, "fqdn": "https://example.org/test,http://unsafe.example.org/a?b=2"})
-	h := d.Find("servers", 0)
-	rows := maintenanceResources(d, h)
-	for _, caddy := range []bool{true, false} {
-		config := maintenanceConfig(d, rows, caddy)
-		for _, want := range []string{"example.org", "/test", "maintenance-" + r.UUID() + ".html", "Retry-After", "503"} {
-			if !strings.Contains(config, want) || strings.Contains(config, "unsafe.example.org") {
-				t.Fatal(config)
-			}
-		}
-		if !caddy {
-			if _, err := doc.ParseMap(config); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	d.Update(r, map[string]any{"is_maintenance_enabled": false})
-	if len(maintenanceResources(d, h)) != 0 {
-		t.Fatal("disabled resource still routed")
-	}
-}

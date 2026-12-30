@@ -87,7 +87,7 @@ func Queue(a *app.App, db *store.DB, application *store.Row, o Options) (result 
 			}
 			queuedSnapshot = []any{}
 		} else if uses && hasLimitedWriter(db, application, team) {
-			queuedSnapshot = snapshot(a, db, application)
+			queuedSnapshot = Snapshot(a, db, application)
 		}
 	}
 	if o.IsWebhook {

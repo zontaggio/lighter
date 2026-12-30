@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"jangada/internal/app"
@@ -191,6 +192,14 @@ func (d *deployment) composePack() {
 		}
 
 	}
+	if d.s.Bool("use_build_secrets") && vars.Len() > 0 {
+		if d.s.Bool("is_raw_compose_deployment_enabled") {
+			d.log("Build secrets are configured. Ensure your docker-compose file includes build.secrets configuration for services that need them.", "stdout", "")
+		} else {
+			composeSecrets(m, vars.Keys(), d.hash(vars))
+			d.log("Added build secrets configuration to docker-compose file (using environment variables).", "stdout", "")
+		}
+	}
 	d.compose = doc.Dump(m, 10, 4)
 	if d.s.Bool("is_raw_compose_deployment_enabled") {
 		d.compose = raw
@@ -217,7 +226,14 @@ func (d *deployment) composePack() {
 	if custom := d.r.Str("docker_compose_custom_build_command"); custom != "" {
 		buildCmd = d.custom(custom, file, "/artifacts/build-time.env")
 	}
-	d.helper(buildCmd)
+	if d.reuseCompose(services, fingerprint) {
+		d.log("Images found with the same Git Commit SHA and build inputs. Build step skipped.", "stdout", "")
+	} else {
+		if d.s.Bool("use_build_secrets") && !d.s.Bool("is_raw_compose_deployment_enabled") && d.s.Bool("inject_build_args_to_dockerfile") {
+			d.composeDockerfiles(services, vars.Keys())
+		}
+		d.helper(buildCmd)
+	}
 	if d.pr != 0 {
 		for _, image := range images {
 			d.inspectLabels(image)
@@ -237,13 +253,16 @@ func (d *deployment) composePack() {
 	d.checkGate(selected)
 	d.startDeploy()
 	d.old()
+	d.log("Starting new application.", "stdout", "")
 	network := d.uuid
 	if d.pr != 0 {
 		network += fmt.Sprint("-", d.pr)
 	}
 	n := remote.Quote(network)
-	d.host("docker network inspect " + n + " >/dev/null 2>&1 || docker network create --attachable " + n + " >/dev/null || true")
-	d.host("docker network connect --gw-priority -1 " + n + " coolify-proxy >/dev/null 2>&1 || docker network connect " + n + " coolify-proxy >/dev/null 2>&1 || true")
+	if !d.swarm {
+		d.host("docker network inspect " + n + " >/dev/null 2>&1 || docker network create --attachable " + n + " >/dev/null || true")
+		d.host("docker network connect --gw-priority -1 " + n + " coolify-proxy >/dev/null 2>&1 || docker network connect " + n + " coolify-proxy >/dev/null 2>&1 || true")
+	}
 	d.host("docker ps -aq --filter " + remote.Quote("label=com.docker.compose.project="+d.uuid) + ` | xargs -r docker inspect --format '{"name":{{json .Name}},"service":{{json (index .Config.Labels "com.docker.compose.service")}},"imageVolumes":{{json .Config.Volumes}},"mounts":{{json .Mounts}}}' 2>/dev/null || true`)
 	custom := d.r.Str("docker_compose_custom_start_command")
 	if custom == "" {
@@ -256,6 +275,7 @@ func (d *deployment) composePack() {
 	if custom != "" {
 		d.helper(d.custom(custom, file, d.work+"/.env"))
 	}
+	d.log("New container started.", "stdout", "")
 }
 
 func (d *deployment) custom(cmd, file, envFile string) string {
@@ -294,4 +314,104 @@ func (d *deployment) fingerprint(build []string, prefix string) string {
 	encoder.Encode([]any{settings, build, prefix})
 	raw := strings.NewReplacer(`\u003c`, "<", `\u003e`, ">", `\u0026`, "&").Replace(strings.TrimSpace(buf.String()))
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ReplaceAll(string(raw), "/", `\/`))))
+}
+
+func (d *deployment) reuseCompose(services *doc.Map, fingerprint string) bool {
+	if d.q.Bool("force_rebuild") || d.builder != d.server || d.pr != 0 || d.s.Bool("is_raw_compose_deployment_enabled") || !d.r.Blank("docker_compose_custom_build_command") || fingerprint == "" || d.commit == "" || d.commit == "HEAD" {
+		return false
+	}
+	var images []string
+	for _, name := range services.Keys() {
+		svc := services.Map(name)
+		if !svc.Has("build") {
+			continue
+		}
+		image := d.uuid + "_" + name + ":" + d.commit
+		if svc.Str("image") != image {
+			return false
+		}
+		images = append(images, remote.Quote(image))
+	}
+	if len(images) == 0 {
+		return false
+	}
+	out := d.call(d.server, "docker image inspect --format '"+`{{ index .Config.Labels "coolify.build-fingerprint" }}`+"' "+strings.Join(images, " ")+" 2>/dev/null", true)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != len(images) {
+		return false
+	}
+	for _, line := range lines {
+		if strings.TrimSpace(line) != fingerprint {
+			return false
+		}
+	}
+	return true
+}
+
+func composeSecrets(m *doc.Map, keys []string, hash string) {
+	secrets := m.Map("secrets")
+	if secrets == nil {
+		secrets = doc.New()
+		m.Set("secrets", secrets)
+	}
+	for _, key := range keys {
+		secrets.Set(key, doc.New("environment", key))
+	}
+	services := m.Map("services")
+	for _, name := range services.Keys() {
+		b := services.Map(name).Map("build")
+		if b == nil {
+			continue
+		}
+		list := b.List("secrets")
+		for _, k := range keys {
+			if !slices.Contains(list, any(k)) {
+				list = append(list, k)
+			}
+		}
+		b.Set("secrets", list)
+		const arg = "COOLIFY_BUILD_SECRETS_HASH"
+		if args := b.List("args"); len(args) > 0 {
+			b.Set("args", append(args, arg+"="+hash))
+		} else {
+			args := b.Map("args")
+			if args == nil {
+				args = doc.New()
+				b.Set("args", args)
+			}
+			args.Set(arg, hash)
+		}
+	}
+}
+
+func (d *deployment) composeDockerfiles(services *doc.Map, keys []string) {
+	var mounts []string
+	for _, k := range keys {
+		mounts = append(mounts, "--mount=type=secret,id="+k+",env="+k)
+	}
+	seen := map[string]bool{}
+	for _, name := range services.Keys() {
+		b := services.Map(name).Map("build")
+		if b == nil || b.Has("dockerfile_inline") {
+			continue
+		}
+		file := b.Str("dockerfile")
+		if file == "" {
+			file = "Dockerfile"
+		}
+		dir := b.Str("context")
+		if path.IsAbs(dir) || path.IsAbs(file) || strings.Contains(dir, ":") {
+			continue
+		}
+		file = path.Join(dir, file)
+		if seen[file] || !safePath.MatchString(path.Join(d.work, file)) {
+			continue
+		}
+		seen[file] = true
+		d.checkPaths([]string{file})
+		file = path.Join(d.work, file)
+		raw := d.helper("cat " + remote.Quote(file))
+		d.helper(write(remote.Quote(file), rewriteDockerfile(raw, []string{"ARG COOLIFY_BUILD_SECRETS_HASH"}, mounts)))
+		d.log("Modified Dockerfile for service "+name+" to use build secrets.", "stdout", "")
+	}
 }

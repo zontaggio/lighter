@@ -15,6 +15,15 @@ func finish(a *app.App, db *store.DB, q, r *store.Row) {
 	if !ok {
 		return
 	}
+	if q.Str("status") == "finished" {
+		target := r
+		if pr := q.Int("pull_request_id"); pr > 0 {
+			target = db.One("application_previews", "application_id=? AND pull_request_id=?", r.ID(), pr)
+		}
+		if target != nil {
+			db.Update(target, map[string]any{"restart_count": 0, "restart_limit_reached": false, "last_restart_at": nil, "last_restart_type": nil})
+		}
+	}
 	if a.Jobs.Has("get_containers_status") {
 		a.Jobs.Enqueue(db, time.Now(), "", "get_containers_status", map[string]any{"server": q.Int("server_id")})
 	}
@@ -38,15 +47,21 @@ func finish(a *app.App, db *store.DB, q, r *store.Row) {
 	if parent.Str("status") != "finished" || db.Value(`SELECT count(*) FROM json_each(?) WHERE json_extract(value,'$.command') IS NULL AND json_extract(value,'$.output') LIKE 'Deployment to % was not queued: %'`, parent.Get("logs")) != int64(0) {
 		event = "deployment_failed"
 	}
-	for _, child := range db.All(queues, "application_id=? AND parent_deployment_uuid=?", r.ID(), parent.Str("deployment_uuid")) {
+	var failed *store.Row
+	for _, child := range db.All(queues, "application_id=? AND parent_deployment_uuid=? ORDER BY id", r.ID(), parent.Str("deployment_uuid")) {
 		switch child.Str("status") {
 		case "queued", "in_progress":
 			return
 		case "finished":
 		default:
 			event = "deployment_failed"
-			parent = child
+			if failed == nil {
+				failed = child
+			}
 		}
+	}
+	if failed != nil {
+		parent = failed
 	}
 	a.Jobs.Enqueue(db, time.Now(), "", "notify", map[string]any{"application": r.ID(), "team": team, "event": event, "deployment": parent.ID(), "deployment_uuid": parent.Str("deployment_uuid")})
 }

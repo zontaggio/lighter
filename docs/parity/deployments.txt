@@ -1,0 +1,17 @@
+Jobs/ApplicationDeploymentJob.php = TestGolden TestComposeCache TestComposeSecrets TestSwarmRollout TestSwarmCompose TestRestartCounters TestProxyDrainLabels TestAdditionalDestinations TestBlockedImage TestStreamingRedaction
+Jobs/ApplicationPullRequestUpdateJob.php = TestPreviewComment
+Jobs/CancelSupersededDeploymentJob.php = TestSupersede TestCancelInterruptsWorker TestRailpackCancel
+Jobs/CleanupHelperContainersJob.php = TestHelperCleanup
+Jobs/CleanupOrphanedPreviewContainersJob.php = TestPreviewCleanup
+Jobs/SyncGithubDeploymentJob.php = TestGithubSync TestPreviewRef
+Notifications/Application/DeploymentSuccess.php = TestResourceMessages TestAdditionalDestinations
+Notifications/Application/DeploymentFailed.php = TestBlockedDeploy TestAdditionalDestinations
+Console/Commands/CheckApplicationDeploymentQueue.php = TestCheckQueue
+Console/Commands/CleanupApplicationDeploymentQueue.php = TestTeamQueueCleanup
+Mcp/Tools/Deploy.php = TestDeploymentMCP
+Mcp/Tools/ListDeployments.php = TestDeploymentMCP
+Mcp/Tools/GetDeployment.php = TestDeploymentMCP
+Mcp/Tools/CancelDeployment.php = TestDeploymentMCP
+Mcp/Tools/ListApplicationPreviews.php = TestDeploymentMCP
+Mcp/Tools/GetApplicationPreview.php = TestDeploymentMCP
+Mcp/Tools/ManagePreview.php = TestDeploymentMCP

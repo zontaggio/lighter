@@ -93,3 +93,42 @@ func TestSwarmRollout(t *testing.T) {
 		}
 	}
 }
+
+func TestCaddyVersionAndDrains(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	db.Update(r, map[string]any{"redirect": "non-www", "is_http_basic_auth_enabled": true, "http_basic_auth_username": "reader", "http_basic_auth_password": "example", "http_basic_auth_bcrypt_cost": 4, "http_basic_auth_hash_algorithm": "argon2id", "http_basic_auth_argon2id_memory_cost": 8192, "http_basic_auth_argon2id_time_cost": 1})
+	st := db.One("application_settings", "application_id=?", r.ID())
+	db.Update(st, map[string]any{"is_permanent_redirect_enabled": true, "is_force_https_enabled": false, "is_stripprefix_enabled": false})
+	e := db.Find("environments", r.Get("environment_id"))
+	d := deployment{a: a, r: r, s: st, server: db.Find("servers", 0), environment: e, project: db.Find("projects", e.Get("project_id")), uuid: r.UUID(), name: r.UUID(), network: "test", domains: "https://www.example.org:8020/docs", port: "80"}
+	s := app.SettingsOf(db, d.server)
+	db.Update(s, map[string]any{"is_traffic_analytics_enabled": true, "generate_exact_labels": true})
+	for _, tc := range []struct {
+		tag, directive string
+		appendLog      bool
+	}{{"2.8", "basicauth.reader=\"$$2", false}, {"2.9", "basic_auth.reader=\"$$2", true}, {"2.11", "basic_auth.reader=\"$$argon2id$$v=19$$m=8192,t=1,p=1", true}} {
+		db.Update(d.server, map[string]any{"proxy": map[string]any{"type": "CADDY", "last_saved_proxy_configuration": "services:\n  caddy:\n    image: lucaslorentz/caddy-docker-proxy:" + tc.tag + "-alpine"}})
+		labels := strings.Join(d.labels(), "\n")
+		for _, v := range []string{tc.directive, "caddy_0=http://www.example.org, https://www.example.org", "caddy_0.handle=/docs*", "{{upstreams 8020}}", "redir={scheme}://example.org{uri} permanent", "roll_keep_for=168h"} {
+			if !strings.Contains(labels, v) {
+				t.Errorf("%s missing %s", tc.tag, v)
+			}
+		}
+		if strings.Contains(labels, "log_append=coolify_app_id "+d.uuid) != tc.appendLog || strings.Contains(labels, "traefik.") {
+			t.Error(tc.tag)
+		}
+	}
+	if logDrain(s) != nil {
+		t.Error("disabled drain")
+	}
+	db.Update(s, map[string]any{"is_logdrain_cloudwatch_enabled": true, "logdrain_cloudwatch_stream_prefix": "prefix/"})
+	opts := logDrain(s).Map("options")
+	if opts.Str("tag") != "prefix/{{.Name}}" || opts.Str("mode") != "non-blocking" || opts.Has("awslogs-region") {
+		t.Fatal(opts)
+	}
+	db.Update(s, map[string]any{"is_logdrain_custom_enabled": true})
+	if logDrain(s).Str("driver") != "fluentd" {
+		t.Fatal("fluentd precedence")
+	}
+}

@@ -26,7 +26,7 @@ func needsApproval(a *app.App, d *store.DB, r *store.Row, team int64) bool {
 		return false
 	}
 	last := d.One(queues, "application_id = ? AND status = 'finished' AND pull_request_id = 0 AND build_server_id IS NOT NULL AND rollback = 0 ORDER BY created_at DESC, id DESC", r.ID())
-	return last == nil || last.Map("configuration_snapshot")["build"] != snapshot(a, d, r)["build"]
+	return last == nil || reachesBuilder(last.Map("configuration_snapshot"), Snapshot(a, d, r))
 }
 
 func digest(value any) string {
@@ -34,11 +34,21 @@ func digest(value any) string {
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
-func source(r *store.Row) string {
-	return digest(fields(r, "git_repository git_branch git_commit_sha source_id source_type private_key_id docker_registry_image_name docker_registry_image_tag"))
+func sameSource(r, q *store.Row) bool {
+	prev := items(q.Map("configuration_snapshot"))
+	for _, f := range snapshotFields {
+		if f.section == "source" {
+			v := r.Get(f.key)
+			if v == "" {
+				v = nil
+			}
+			if digest(prev["source."+f.key]["compare_value"]) != digest(v) {
+				return false
+			}
+		}
+	}
+	return len(prev) > 0
 }
-func sameSource(r, q *store.Row) bool { return q.Map("configuration_snapshot")["source"] == source(r) }
-
 func fields(r *store.Row, names string) map[string]any {
 	values := map[string]any{}
 	for _, k := range strings.Fields(names) {

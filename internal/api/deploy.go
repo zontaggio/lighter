@@ -140,7 +140,7 @@ func requestDeployment(c *Ctx) (int, any) {
 	case tags == "" && uuids == "":
 		return 400, msg("You must provide uuid or tag.")
 	}
-	o := deploy.Options{ForceRebuild: c.Bool("force", false), IsAPI: true, PullRequestID: pr, DockerRegistryImageTag: tag, CancelPrevious: mode}
+	o := deploy.Options{ForceRebuild: c.Bool("force", false), IsAPI: true, IsMCP: c.mcpOrigin, PullRequestID: pr, DockerRegistryImageTag: tag, CancelPrevious: mode}
 	var targets []string
 	seen := map[string]bool{"": true, "0": true}
 	for v := range strings.SplitSeq(uuids+tags, ",") {

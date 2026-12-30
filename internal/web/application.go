@@ -10,7 +10,6 @@ import (
 	"jangada/internal/deploy"
 	"jangada/internal/doc"
 	"jangada/internal/env"
-	"jangada/internal/server"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -267,16 +266,13 @@ func saveMaintenance(c *api.Ctx) (int, any) {
 	if len(c.Str("maintenance_page")) > 1<<20 {
 		c.Fail(422, "The maintenance page must not be larger than 1024 KB.")
 	}
-	c.DB.Update(r, c.Only(fields...))
-	if c.Has("is_maintenance_enabled") || r.Bool("is_maintenance_enabled") {
-		hosts := c.DB.All("servers", "team_id=? AND id IN (SELECT server_id FROM additional_destinations WHERE application_id=?)", c.Team, r.ID())
-		for _, h := range append(hosts, app.ServerOf(c.DB, r)) {
-			if h != nil && app.Functional(c.DB, h) {
-				if err := server.SetupRedirect(c.R.Context(), c.App, h); err != nil {
-					c.Fail(502, "Saved maintenance settings, but could not update the proxy on "+h.Str("name")+".")
-				}
-			}
-		}
+	enabled, page := c.Bool("is_maintenance_enabled", r.Bool("is_maintenance_enabled")), (*string)(nil)
+	if c.Has("maintenance_page") {
+		text := c.Str("maintenance_page")
+		page = &text
+	}
+	if err := deploy.SetMaintenance(c.R.Context(), c.App, r, enabled, page); err != nil {
+		c.Fail(502, "The maintenance settings are saved, but the proxy did not take them: "+err.Error())
 	}
 	return 200, body{}
 }

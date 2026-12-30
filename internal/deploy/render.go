@@ -2,8 +2,11 @@ package deploy
 
 import (
 	"cmp"
+	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"golang.org/x/crypto/argon2"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -121,6 +124,11 @@ func (d *deployment) generate() string {
 		svc.Set("cpuset", cpuset)
 	}
 	svc.Set("labels", d.labels())
+	if d.s.Bool("is_log_drain_enabled") {
+		if logging := logDrain(app.SettingsOf(d.a.DB, d.server)); logging != nil {
+			svc.Set("logging", logging)
+		}
+	}
 	if d.pr == 0 && !r.Blank("ports_mappings") {
 		svc.Set("ports", strings.Split(r.Str("ports_mappings"), ","))
 	}
@@ -202,12 +210,20 @@ func (d *deployment) filePath(v *store.Row) string {
 func (d *deployment) labels() []string {
 	var t, c []string
 	domains := valid.DomainList(d.domains)
-	exact := app.SettingsOf(d.a.DB, d.server).Bool("generate_exact_labels")
+	st := app.SettingsOf(d.a.DB, d.server)
+	exact := st.Bool("generate_exact_labels")
+	version := caddyVersion(d.server.Map("proxy"))
+	permanent := d.s.Bool("is_permanent_redirect_enabled")
+	httpsRedirect := "redirect-to-https"
+	caddyAuth := "basicauth"
+	if version >= 209 {
+		caddyAuth = "basic_auth"
+	}
 	proxy := store.String(d.server.Map("proxy")["type"])
 	resolver := cmp.Or(d.s.Str("traefik_certificate_resolver"), app.SettingsOf(d.a.DB, d.server).Str("traefik_certificate_resolver"), "letsencrypt")
 	auth := "http-basic-auth-" + d.name
 	user := d.r.Str("http_basic_auth_username")
-	hash := ""
+	hash, caddyHash := "", ""
 	if len(domains) > 0 && d.r.Bool("is_http_basic_auth_enabled") && !d.r.Null("http_basic_auth_username") && !d.r.Null("http_basic_auth_password") {
 		cost := int(d.r.Int("http_basic_auth_bcrypt_cost"))
 		if cost < 4 || cost > 16 {
@@ -218,16 +234,27 @@ func (d *deployment) labels() []string {
 			fail("Could not configure HTTP basic authentication.")
 		}
 		hash = strings.ReplaceAll(string(encoded), "$", "$$")
+		caddyHash = hash
+		if version >= 211 && d.r.Str("http_basic_auth_hash_algorithm") == "argon2id" {
+			caddyHash = argonPassword(d.r)
+		}
 		t = append(t, "traefik.http.middlewares."+auth+".basicauth.users="+user+":"+hash)
 	}
 	if len(domains) > 0 {
-		t = append(t, "traefik.enable=true", "traefik.http.middlewares.gzip-no-media.compress.excludedcontenttypes="+excluded, "traefik.http.middlewares.redirect-to-https.redirectscheme.scheme=https")
+		t = append(t, "traefik.enable=true", "traefik.http.middlewares.redirect-to-https.redirectscheme.scheme=https")
+		if d.s.Bool("is_gzip_enabled") {
+			t = append(t, "traefik.http.middlewares.gzip-no-media.compress.excludedcontenttypes="+excluded)
+		}
+		if permanent {
+			httpsRedirect += "-permanent"
+			t = append(t, "traefik.http.middlewares.redirect-to-https-permanent.redirectscheme.scheme=https", "traefik.http.middlewares.redirect-to-https-permanent.redirectscheme.permanent=true")
+		}
 		c = append(c, "caddy_ingress_network="+d.network)
 	}
 	for i, domain := range domains {
 		p := valid.SplitURL(domain)
 		prefix := cmp.Or(p.Path, "/")
-		port := cmp.Or(store.String(d.r.Map("domain_port_overrides")[domain]), d.port)
+		port := cmp.Or(p.Port, store.String(d.r.Map("domain_port_overrides")[domain]), d.port)
 		id := fmt.Sprintf("%d-%s", i, d.name)
 		redirect := d.r.Str("redirect")
 		noindex := d.pr != 0 || slices.Contains(d.r.List("noindex_domains"), any(domain))
@@ -235,7 +262,7 @@ func (d *deployment) labels() []string {
 			t = append(t, "traefik.http.middlewares."+id+"-noindex.headers.customresponseheaders.X-Robots-Tag=noindex, nofollow")
 		}
 		target := p.Host
-		if redirect == "www" || redirect == "non-www" {
+		if redirect == "www" && !strings.HasPrefix(target, "www.") || redirect == "non-www" && strings.HasPrefix(target, "www.") {
 			target = strings.TrimPrefix(target, "www.")
 			www := ""
 			if redirect == "www" {
@@ -243,7 +270,11 @@ func (d *deployment) labels() []string {
 				target = www + target
 			}
 			m := "traefik.http.middlewares." + id + "-to-" + redirect + ".redirectregex."
-			t = append(t, m+"permanent=false", m+`regex=^(http|https)://(?:www\.)?(.+)`, m+"replacement=$${1}://"+www+"$${2}")
+			regex := `^(http|https)://(?:www\.)?(.+)`
+			if redirect == "non-www" {
+				regex = `^(http|https)://www\.(.+)`
+			}
+			t = append(t, m+"permanent="+strconv.FormatBool(permanent), m+"regex="+regex, m+"replacement=$${1}://"+www+"$${2}")
 		}
 		for _, scheme := range []string{"http", "https"} {
 			if scheme == "https" && p.Scheme != "https" {
@@ -260,6 +291,9 @@ func (d *deployment) labels() []string {
 			if !force && d.s.Bool("is_gzip_enabled") {
 				mid = append(mid, "gzip-no-media")
 			}
+			if !force && target != p.Host {
+				mid = append(mid, id+"-to-"+redirect)
+			}
 			if hash != "" && !force {
 				mid = append(mid, auth)
 			}
@@ -267,24 +301,38 @@ func (d *deployment) labels() []string {
 				mid = append(mid, id+"-noindex")
 			}
 			if force {
-				mid = append(mid, "redirect-to-https")
-			} else if target != p.Host {
-				mid = append(mid, id+"-to-"+redirect)
+				mid = append(mid, httpsRedirect)
 			}
 			if len(mid) > 0 {
 				t = append(t, router+"middlewares="+strings.Join(mid, ","))
 			}
-			t = append(t, router+"entryPoints="+scheme, router+"rule=Host(\x60"+p.Host+"\x60) && PathPrefix(\x60"+prefix+"\x60)", router+"service="+service, "traefik.http.services."+service+".loadbalancer.server.port="+port)
+			t = append(t, router+"entryPoints="+scheme, router+"rule=Host(\x60"+strings.Trim(p.Host, "[]")+"\x60) && PathPrefix(\x60"+prefix+"\x60)", router+"service="+service, "traefik.http.services."+service+".loadbalancer.server.port="+port)
 			if scheme == "https" {
 				t = append(t, router+"tls.certresolver="+resolver, router+"tls=true")
 			}
 		}
 		key := "caddy_" + strconv.Itoa(i)
 		h := key + ".handle_path"
+		if !d.s.Bool("is_stripprefix_enabled") {
+			h = key + ".handle"
+		}
+		address := p.Scheme + "://" + p.Host
+		if p.Scheme == "https" && !d.s.Bool("is_force_https_enabled") {
+			address = "http://" + p.Host + ", " + address
+		}
 		reverse := h + "." + strconv.Itoa(i) + "_reverse_proxy"
-		c = append(c, key+"="+p.Scheme+"://"+p.Host, h+"="+prefix+"*", reverse+"={{upstreams "+port+"}}", reverse+".stream_close_delay=24h", key+".try_files={path} /index.html /index.php")
+		c = append(c, key+"="+address, h+"="+prefix+"*", reverse+"={{upstreams "+port+"}}", reverse+".stream_close_delay=24h", key+".try_files={path} /index.html /index.php")
 		if hash != "" {
-			c = append(c, key+".basicauth."+user+"=\""+hash+"\"")
+			if hash != caddyHash {
+				c = append(c, key+"."+caddyAuth+"=argon2id")
+			}
+			c = append(c, key+"."+caddyAuth+"."+user+"=\""+caddyHash+"\"")
+		}
+		if st.Bool("is_traffic_analytics_enabled") {
+			c = append(c, key+".log.output=file /traffic/access.log", key+".log.output.roll_size=20MiB", key+".log.output.roll_keep=5", key+".log.output.roll_keep_for=168h", key+".log.format=json")
+			if version >= 209 {
+				c = append(c, key+".log_append=coolify_app_id "+d.name)
+			}
 		}
 		if d.s.Bool("is_gzip_enabled") {
 			c = append(c, key+".encode=zstd gzip")
@@ -295,7 +343,14 @@ func (d *deployment) labels() []string {
 			c = append(c, key+".header=-Server")
 		}
 		if target != p.Host {
-			c = append(c, key+".redir="+p.Scheme+"://"+target+"{uri}")
+			scheme, code := p.Scheme, ""
+			if !d.s.Bool("is_force_https_enabled") {
+				scheme = "{scheme}"
+			}
+			if permanent {
+				code = " permanent"
+			}
+			c = append(c, key+".redir="+scheme+"://"+target+"{uri}"+code)
 		}
 	}
 	slices.Sort(t)
@@ -359,4 +414,54 @@ func (d *deployment) swarmService(svc *doc.Map) {
 		cfg.Set("replicas", 1)
 	}
 	svc.Set("deploy", cfg)
+}
+
+var caddyTag = regexp.MustCompile(`(?:^|/)caddy-docker-proxy:([0-9]+)\.([0-9]+)`)
+
+func caddyVersion(proxy map[string]any) int {
+	if proxy["type"] != "CADDY" {
+		return 0
+	}
+	saved, applied := store.String(proxy["last_saved_settings"]), store.String(proxy["last_applied_settings"])
+	if proxy["status"] == "running" && (store.ToBool(proxy["certificates_restart_required"]) || saved != "" && applied != "" && saved != applied) {
+		return 0
+	}
+	config, err := doc.ParseMap(store.String(proxy["last_saved_proxy_configuration"]))
+	if err != nil {
+		return 0
+	}
+	tags := caddyTag.FindStringSubmatch(config.Map("services").Map("caddy").Str("image"))
+	if tags == nil {
+		return 0
+	}
+	return int(100*store.ToInt(tags[1]) + store.ToInt(tags[2]))
+}
+
+func argonPassword(r *store.Row) string {
+	memory, iterations := r.Int("http_basic_auth_argon2id_memory_cost"), r.Int("http_basic_auth_argon2id_time_cost")
+	if memory < 8192 || memory > 262144 || iterations < 1 || iterations > 12 {
+		fail("Invalid HTTP basic authentication cost.")
+	}
+	salt := make([]byte, 16)
+	rand.Read(salt)
+	key := argon2.IDKey([]byte(r.Str("http_basic_auth_password")), salt, uint32(iterations), uint32(memory), 1, 32)
+	encode := base64.RawStdEncoding.EncodeToString
+	return fmt.Sprintf("$$argon2id$$v=19$$m=%d,t=%d,p=1$$%s$$%s", memory, iterations, encode(salt), encode(key))
+}
+
+func logDrain(st *store.Row) *doc.Map {
+	if st.Bool("is_logdrain_custom_enabled") || st.Bool("is_logdrain_newrelic_enabled") || st.Bool("is_logdrain_axiom_enabled") {
+		return doc.New("driver", "fluentd", "options", doc.New("fluentd-address", "tcp://127.0.0.1:24224", "fluentd-async", "true", "fluentd-sub-second-precision", "true", "env", "COOLIFY_APP_NAME,COOLIFY_PROJECT_NAME,COOLIFY_SERVER_IP,COOLIFY_ENVIRONMENT_NAME", "labels", "coolify.projectName,coolify.environmentName,coolify.resourceName,coolify.serviceName"))
+	}
+	if !st.Bool("is_logdrain_cloudwatch_enabled") {
+		return nil
+	}
+	opts := doc.New()
+	for _, key := range []string{"region", "group"} {
+		if v := st.Str("logdrain_cloudwatch_" + key); strings.TrimSpace(v) != "" {
+			opts.Set("awslogs-"+key, v)
+		}
+	}
+	opts.Set("awslogs-create-group", "true").Set("mode", "non-blocking").Set("tag", st.Str("logdrain_cloudwatch_stream_prefix")+"{{.Name}}")
+	return doc.New("driver", "awslogs", "options", opts)
 }

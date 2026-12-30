@@ -92,9 +92,10 @@ type Ctx struct {
 	Session *session.Session // of a browser; nil for an API token
 	API     *Server
 
-	params map[string]string
-	body   []byte
-	isJSON bool
+	params    map[string]string
+	body      []byte
+	isJSON    bool
+	mcpOrigin bool
 
 	Sensitive       bool // the token shows secrets of the team
 	MaybeSensitive  bool // the token has the ability; a member still needs a grant on the resource

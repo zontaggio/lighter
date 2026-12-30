@@ -10,6 +10,7 @@ import (
 
 	"jangada/internal/access"
 	"jangada/internal/app"
+	"jangada/internal/deploy"
 	"jangada/internal/remote"
 	"jangada/internal/server"
 	"jangada/internal/store"
@@ -25,18 +26,6 @@ func (s *Server) registryRoutes() {
 
 var registryHost = regexp.MustCompile(`^(?:[a-z0-9]([a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(:[0-9]{1,5})?$`)
 
-func normalizeRegistry(raw string) string {
-	name := strings.ToLower(strings.TrimSpace(raw))
-	if _, rest, ok := strings.Cut(name, "://"); ok {
-		name = rest
-	}
-	name, _, _ = strings.Cut(name, "/")
-	switch name {
-	case "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com":
-		return "docker.io"
-	}
-	return name
-}
 func registryRows(raw string) []any {
 	var config struct {
 		Auths       map[string]struct{ Auth, Username string }
@@ -45,7 +34,7 @@ func registryRows(raw string) []any {
 	json.Unmarshal([]byte(raw), &config)
 	byHost := map[string]any{}
 	add := func(name, source string, user any) {
-		host := normalizeRegistry(name)
+		host := deploy.NormalizeRegistry(name)
 		if registryHost.MatchString(host) && byHost[host] == nil {
 			byHost[host] = map[string]any{"registry": host, "username": user, "logged_in": true, "source": source, "used_by": []any{}}
 		}
@@ -75,11 +64,11 @@ func registries(c *Ctx) (int, any) {
 	if c.R.Method == "POST" {
 		requireServerDeploy(c, "")
 	}
-	name := normalizeRegistry(c.Param("registry"))
+	name := deploy.NormalizeRegistry(c.Param("registry"))
 	const invalid = "Enter a registry host, for example ghcr.io or registry.example.com:5000."
 	if c.R.Method == "POST" && c.Param("registry") == "" {
 		c.NeedJSON()
-		name = normalizeRegistry(c.Str("registry"))
+		name = deploy.NormalizeRegistry(c.Str("registry"))
 		if _, ok := c.In["registry"].(string); ok {
 			c.In["registry"] = name
 		}
@@ -142,7 +131,7 @@ func registryUsage(c *Ctx, h *store.Row, rows []any) []any {
 		}
 		host := "docker.io"
 		if first, _, ok := strings.Cut(image, "/"); ok && (strings.ContainsAny(first, ".:") || first == "localhost") {
-			host = normalizeRegistry(first)
+			host = deploy.NormalizeRegistry(first)
 		}
 		id := host + "|" + kind + "|" + r.UUID()
 		if seen[id] {

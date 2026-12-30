@@ -18,6 +18,7 @@ import (
 	"jangada/internal/account"
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/deploy"
 	"jangada/internal/notify"
 	"jangada/internal/schedule"
 	"jangada/internal/session"
@@ -44,10 +45,19 @@ const usage = `usage:
   jangada                                      runs the server
   jangada health                               asks the server whether it works
   jangada import                               reads a dump of a Coolify database from the standard input
+  jangada check:deployment-queue [--seconds=3600] [--force]
+                                               finds old deployments that never ended, and fails them
+  jangada cleanup:deployment-queue --team-id=N fails the active deployments of a team
   jangada user:allow-sso-link EMAIL [--force]  lets the next SSO sign-in take over an invited account
 `
 
-var commands = map[string]func(args []string) error{"health": health, "import": importCoolify, "user:allow-sso-link": allowSSOLink}
+var commands = map[string]func(args []string) error{
+	"health":                   health,
+	"import":                   importCoolify,
+	"check:deployment-queue":   checkDeploymentQueue,
+	"cleanup:deployment-queue": cleanupDeploymentQueue,
+	"user:allow-sso-link":      allowSSOLink,
+}
 
 // health is for the health check of the container, which has no other program.
 func health([]string) error {
@@ -90,6 +100,9 @@ func serve([]string) error {
 	pages.Mail = func(to, event string, data map[string]string) error { return notify.Mail(a, to, event, data) }
 	mux.Handle("/", pages)
 	server := &http.Server{Addr: a.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	if err := deploy.Recover(a); err != nil {
+		return err
+	}
 	stopSchedule := schedule.Start(context.Background(), a)
 	defer stopSchedule()
 	a.Jobs.Start()

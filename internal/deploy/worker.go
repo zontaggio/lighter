@@ -220,7 +220,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	d.additional = db.Exists("additional_destinations", "application_id=? AND server_id=? AND standalone_docker_id=?", r.ID(), server.ID(), dest.ID())
 	d.network = dest.Str("network")
 	d.skipCleanup = false
-	initial = snapshot(a, db, r)
+	initial = Snapshot(a, db, r)
 	candidates := buildServers(db, r, server, true)
 	canBuild := d.pack != "dockerimage" && d.pack != "dockercompose" && (!d.additional || r.Blank("docker_registry_image_name"))
 	deploymentOnly := app.SettingsOf(db, server).Str("server_role") == "deployment"
@@ -231,7 +231,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 		if q.List("configuration_snapshot") != nil {
 			fail(limited)
 		}
-		if snapshot := q.Map("configuration_snapshot"); snapshot != nil && snapshot["build"] != initial["build"] {
+		if snapshot := q.Map("configuration_snapshot"); snapshot != nil && reachesBuilder(snapshot, initial) {
 			fail("Build settings changed while waiting in the queue.")
 		}
 		if q.Bool("is_webhook") && needsApproval(a, db, r, server.Int("team_id")) {
@@ -257,7 +257,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	d.command("pre_deployment_command")
 	if d.pack == "dockercompose" {
 		d.composePack()
-		initial = snapshot(a, db, r)
+		initial = Snapshot(a, db, r)
 		d.command("post_deployment_command")
 		return nil
 	}
