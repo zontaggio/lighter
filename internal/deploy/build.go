@@ -25,7 +25,7 @@ var sha = regexp.MustCompile(`(?m)^([a-fA-F0-9]{40,64})\s`)
 var variableKey = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 func (d *deployment) resolve() git.Options {
-	o := git.Options{UUID: d.id, GitType: d.q.Str("git_type"), Untrusted: d.pr != 0 && (d.preview == nil || !d.preview.Bool("is_same_repository"))}
+	o := git.Options{UUID: d.id, GitType: d.q.Str("git_type"), Untrusted: d.fork()}
 	cmd, err := git.LsRemote(d.ctx, d.a, d.r, o)
 	if err != nil {
 		fail(err.Error())
@@ -88,7 +88,7 @@ func (d *deployment) cached() bool {
 	inspect := "docker images -q " + d.image + " 2>/dev/null"
 	found := d.call(d.builder, inspect, true)
 	if found == "" && !d.r.Blank("docker_registry_image_name") {
-		d.call(d.builder, "docker pull "+remote.Quote(d.image)+" 2>/dev/null", true)
+		d.call(d.builder, hostDockerConfig(d.builder)+"docker pull "+remote.Quote(d.image)+" 2>/dev/null", true)
 		found = d.call(d.builder, inspect, true)
 	}
 	if found == "" {

@@ -115,6 +115,15 @@ func TestSSH(t *testing.T) {
 		t.Error("connections:", n)
 	}
 
+	// A stale key assignment must not be usable, including on a warm connection.
+	other := db.Create("teams", map[string]any{"name": "other"})
+	foreign := db.Create("private_keys", map[string]any{"name": "foreign", "team_id": other.ID(), "private_key": key})
+	for field, id := range map[string]int64{"private_key_id": foreign.ID(), "team_id": other.ID()} {
+		stale := db.Find("servers", server.ID()).Set(field, id)
+		if _, err := r.acquire(ctx, stale); err == nil || !strings.Contains(err.Error(), "no private key") {
+			t.Error(field, err)
+		}
+	}
 	// Another host key on the same address is refused, and an admin can see the new key.
 	db.Update(server, map[string]any{"port": serve(t)})
 	r.Drop(server.ID())

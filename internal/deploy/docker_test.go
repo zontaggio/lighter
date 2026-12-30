@@ -9,6 +9,7 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/compose"
 	"jangada/internal/dockeropts"
 )
 
@@ -142,6 +143,22 @@ func TestCaddyVersionAndDrains(t *testing.T) {
 			t.Error(tc.tag)
 		}
 	}
+	for _, tc := range []struct {
+		kind, config, applied string
+		want                  int
+	}{
+		{"CADDY", "services: [", "old", 0},
+		{"TRAEFIK", "services: {caddy: {image: 'caddy-docker-proxy:2.10'}}", "old", 0},
+		{"CADDY", "services: {caddy: {image: 'caddy-docker-proxy:2.10'}}", "old", 210},
+		{"CADDY", "services: {caddy: {image: 'caddy-docker-proxy:2.10'}}", "new", 0},
+		{"CADDY", "services: {caddy: {image: 'caddy-docker-proxy:latest'}}", "old", 0},
+		{"CADDY", "services: {caddy: {image: 'docker.io/lucaslorentz/caddy-docker-proxy:2.11.4-alpine'}}", "old", 211},
+		{"CADDY", "services: {caddy: {image: 'caddy:2.11'}}", "old", 0},
+	} {
+		if got := compose.CaddyVersion(map[string]any{"type": tc.kind, "status": "running", "last_saved_proxy_configuration": tc.config, "last_saved_settings": "old", "last_applied_settings": tc.applied}); got != tc.want {
+			t.Error(tc, got)
+		}
+	}
 	if logDrain(s) != nil {
 		t.Error("disabled drain")
 	}
@@ -150,7 +167,17 @@ func TestCaddyVersionAndDrains(t *testing.T) {
 	if opts.Str("tag") != "prefix/{{.Name}}" || opts.Str("mode") != "non-blocking" || opts.Has("awslogs-region") {
 		t.Fatal(opts)
 	}
+	db.Update(s, map[string]any{"logdrain_cloudwatch_region": "eu-west-1", "logdrain_cloudwatch_group": "/coolify/prod", "logdrain_cloudwatch_stream_prefix": ""})
+	drain := logDrain(s)
+	opts = drain.Map("options")
+	if drain.Str("driver") != "awslogs" || opts.Has("awslogs-stream") || opts.Str("tag") != "{{.Name}}" || opts.Str("awslogs-create-group") != "true" || opts.Str("awslogs-region") != "eu-west-1" || opts.Str("awslogs-group") != "/coolify/prod" {
+		t.Fatal(opts)
+	}
 	db.Update(s, map[string]any{"is_logdrain_custom_enabled": true})
+	opts = logDrain(s).Map("options")
+	if opts.Str("env") != "COOLIFY_APP_NAME,COOLIFY_PROJECT_NAME,COOLIFY_SERVER_IP,COOLIFY_ENVIRONMENT_NAME" || opts.Str("labels") != "coolify.projectName,coolify.environmentName,coolify.resourceName,coolify.serviceName" {
+		t.Fatal(opts)
+	}
 	if logDrain(s).Str("driver") != "fluentd" {
 		t.Fatal("fluentd precedence")
 	}

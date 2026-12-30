@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
+
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/integration"
@@ -362,6 +364,48 @@ func Register(a *app.App) {
 			Authorize(d, app.Morph(d, r, "resourceable"), store.String(r.Original("value")), r.Str("value"), "value")
 		}
 	})
+}
+
+// A background checkout has no user to authorize new shared references.
+// Compare decoded values too, since YAML escapes may hide either brace.
+func CheckCompose(db *store.DB, resource *store.Row, before, after string, automatic bool) error {
+	refs := func(raw string) []Ref {
+		var root yaml.Node
+		if yaml.Unmarshal([]byte(raw), &root) != nil {
+			return Refs(raw)
+		}
+		var result []Ref
+		var walk func(*yaml.Node)
+		walk = func(n *yaml.Node) {
+			if n.Kind == yaml.ScalarNode {
+				result = append(result, Refs(n.Value)...)
+			}
+			for _, child := range n.Content {
+				walk(child)
+			}
+		}
+		walk(&root)
+		return result
+	}
+	existing := map[[2]string]bool{}
+	for _, ref := range refs(before) {
+		existing[[2]string{ref.Type, ref.Key}] = true
+	}
+	by, _ := db.By.(*app.By)
+	for _, ref := range refs(after) {
+		key := [2]string{ref.Type, ref.Key}
+		if existing[key] {
+			continue
+		}
+		existing[key] = true
+		if automatic || by == nil || by.Actor == nil || by.Actor.User == nil {
+			return fmt.Errorf("The Docker Compose file adds a reference to the shared variable %s.%s. Load the file manually to authorize it.", ref.Type, ref.Key)
+		}
+		if why := New(db, resource).deny(by.Actor, ref); why != "" {
+			return fmt.Errorf("%s", why)
+		}
+	}
+	return nil
 }
 
 // Authorize stops a user who adds a reference to a shared variable that they cannot read, because the resource gets

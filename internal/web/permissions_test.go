@@ -9,6 +9,7 @@ import (
 
 	"jangada/internal/api"
 	"jangada/internal/apptest"
+	"jangada/internal/remote"
 	"jangada/internal/session"
 )
 
@@ -220,6 +221,85 @@ func TestMemberResourceReads(t *testing.T) {
 			res.Body.Close()
 			if err != nil || res.StatusCode != want || strings.Contains(string(raw), marker) {
 				t.Errorf("%s GET %s = %d, want %d without secrets", role, tc.path, res.StatusCode, want)
+			}
+		}
+	}
+}
+
+func TestRevokedPageAccess(t *testing.T) {
+	x := start(t)
+	paths := x.resources()
+	d := x.app.DB
+	u := x.user("reader@example.org")
+	own := d.Ints("SELECT team_id FROM team_user WHERE user_id=?", u.ID())[0]
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	b := x.login(u.Str("email"), rootPassword)
+	r := d.One("applications", "")
+	d.Create(deploymentTable, body{"application_id": r.ID(), "server_id": 0, "commit_message": "initial deploy", "status": "finished", "deployment_uuid": "before-removal"})
+	history := paths["application"] + "/deployment"
+	pages := []string{history, history + "/before-removal", paths["server"], paths["server"] + "/metrics", paths["server"] + "/resources"}
+	for _, path := range pages {
+		b.must("POST", "/ui/team/switch", body{"team": own})
+		if code, _ := b.open(path); code != 200 {
+			t.Error(path, code)
+		}
+	}
+	b.sees(history+"/before-removal", "initial deploy")
+	d.Exec("DELETE FROM team_user WHERE user_id=? AND team_id=0", u.ID())
+	d.Update(r, body{"name": "confidential-after-removal"})
+	d.Create(deploymentTable, body{"application_id": r.ID(), "server_id": 0, "commit_message": "confidential-after-removal", "status": "finished", "deployment_uuid": "after-removal"})
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1,is_metrics_enabled=1")
+	x.app.Remote = &apptest.Remote{Reply: func(string) remote.Result { t.Error("removed user invoked server"); return remote.Result{} }}
+	for _, path := range append(pages, history+"/after-removal", "/") {
+		code, page := b.open(path)
+		if path != "/" && code == 200 || strings.Contains(page, "confidential-after-removal") || strings.Contains(page, "initial deploy") {
+			t.Error("removed member", path, code)
+		}
+	}
+}
+
+func TestProjectCredentials(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	owner := x.root()
+	d := x.app.DB
+	d.Create("servers", body{"name": "target", "team_id": 0, "ip": "192.0.2.77", "private_key_id": 0})
+	d.Exec("UPDATE server_settings SET is_usable=1,is_reachable=1")
+	project := d.One("projects", "name='sea'")
+	path := strings.Split(pages["application"], "/application/")[0] + "/new"
+	u := x.user("project@example.com")
+	membership := d.Create("team_user", body{"team_id": 0, "user_id": u.ID(), "role": "member"})
+	member := x.login(u.Str("email"), rootPassword)
+	member.must("POST", "/ui/team/switch", body{"team": 0})
+	const raw = "services:\n  web:\n    image: nginx\n    environment:\n      LABEL: confidential-compose-value"
+	for _, kind := range []string{"application", "service"} {
+		r := d.One(kind+"s", "")
+		fields := body{"docker_compose_raw": raw, "docker_compose": raw}
+		if kind == "application" {
+			fields["build_pack"] = "dockercompose"
+		}
+		d.Update(r, fields)
+		tab := pages[kind] + "/environment-variables"
+		owner.sees(tab, "confidential-compose-value")
+		config := pages[kind]
+		if kind == "service" {
+			config += "/compose"
+		}
+		owner.sees(config, "confidential-compose-value")
+		for _, url := range []string{tab, config} {
+			if _, html := member.open(url); strings.Contains(html, "confidential-compose-value") {
+				t.Error("compose exposed", url)
+			}
+		}
+	}
+	for _, provider := range []string{"github", "gitlab", "gitea"} {
+		d.Create(provider+"_apps", body{"team_id": 0, "name": "team-" + provider, "api_url": "https://git.example.org", "html_url": "https://git.example.org", "is_public": false})
+		url := path + "?type=private-" + provider + "-app"
+		for _, scope := range []string{"team", "project"} {
+			d.Update(membership, body{"access": []body{{"scope": scope, "uuid": project.UUID(), "levels": []string{"write"}}}})
+			code, html := member.open(url)
+			if (code == 200) != (scope == "team") || strings.Contains(html, "team-"+provider) != (scope == "team") {
+				t.Error(provider, scope, code)
 			}
 		}
 	}

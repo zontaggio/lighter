@@ -205,19 +205,19 @@ func shortPort(value string) (int, string, bool) {
 
 func portScript(p int, hosts []string) string {
 	hosts = slices.Clone(hosts)
-	filter := ""
+	address := `[^[:space:]]+`
 	if len(hosts) > 0 {
 		for i, h := range hosts {
 			hosts[i] = regexp.QuoteMeta(h)
 		}
-		filter = " | grep -E " + remote.Quote(`(^|[[:space:]])(0\.0\.0\.0|\*|\[::\]|::|\[?`+"("+strings.Join(hosts, "|")+")"+`\]?):`)
+		address = `(0\.0\.0\.0|\*|\[::\]|::|\[?(` + strings.Join(hosts, "|") + `)\]?)(%[^:[:space:]]+)?`
 	}
-	script := fmt.Sprintf(`if docker inspect coolify-proxy --format '{{json .NetworkSettings.Ports}}' 2>/dev/null | grep -q '"%d/tcp"'; then exit 0; fi
-if command -v ss >/dev/null; then ss -Htln 2>/dev/null | grep ':%d '%s
-elif command -v netstat >/dev/null; then netstat -tln | grep LISTEN | grep ':%d '%s
-else cat /proc/net/tcp /proc/net/tcp6 | grep -E '^ *[0-9]+: [0-9A-F]+:%04X [0-9A-F]+:[0-9A-F]+ 0A '; fi && echo 'port_conflict|'`, p, p, filter, p, filter, p)
-
-	return script
+	listener := remote.Quote(fmt.Sprintf(`(^|[[:space:]])%s:%d([[:space:]]|$)`, address, p))
+	return fmt.Sprintf(`if docker inspect coolify-proxy --format '{{json .NetworkSettings.Ports}}' 2>/dev/null | grep -q '"%d/tcp"'; then exit 0; fi
+if command -v ss >/dev/null; then ss -Htln 2>/dev/null | grep -E %s
+elif command -v netstat >/dev/null; then netstat -tln | grep LISTEN | grep -E %s
+elif command -v lsof >/dev/null; then lsof -nP -iTCP -sTCP:LISTEN | grep -E %s
+else cat /proc/net/tcp /proc/net/tcp6 | grep -E '^ *[0-9]+: [0-9A-F]+:%04X [0-9A-F]+:[0-9A-F]+ 0A '; fi && echo 'port_conflict|'`, p, listener, listener, listener, p)
 }
 
 // Keep the SSH session count bounded even when a proxy publishes many ports.

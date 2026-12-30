@@ -338,11 +338,12 @@ function smartScan(button) {
   }
 }
 
-async function submit(form, approved = false) {
+async function submit(form, approved = false, automatic = false) {
   if (form.getAttribute('aria-busy')) return
   $$('.error', form).forEach(e => e.remove())
   $$('[aria-invalid]', form).forEach(e => e.removeAttribute('aria-invalid'))
   let body = values(form)
+  if (automatic) body.automatic = true
   if (body.build_pack && body.build_pack !== 'dockercompose') delete body.docker_compose_location
   if (body.clone_volumes === true && !approved) return showConfirm(form, clonePrompt(form.dataset.action), () => submit(form, true))
   const scan = form.scan
@@ -1084,9 +1085,6 @@ function trafficTables(root) {
     setup.hidden = get(key) === '1'
     $('button', setup).onclick = () => { setup.hidden = true; set(key, '1') }
   }
-  for (const label of $$('[data-country]', root)) {
-    try { label.textContent = new Intl.DisplayNames(['en'], { type: 'region' }).of(label.dataset.country) } catch {}
-  }
   for (const places of $$('[data-locations]', root)) {
     const tables = $$('[data-breakdown]', places)
     if (tables.length !== 2) continue
@@ -1325,7 +1323,7 @@ function start(root = document) {
 document.addEventListener('DOMContentLoaded', () => {
   start()
   live()
-  $$('form[data-load-form]').forEach(f => submit(f))
+  $$('form[data-load-form]').forEach(f => submit(f, false, true))
   const task = new URLSearchParams(location.search).get('task_uuid')
   if (task) document.querySelector('[data-opens="task-' + CSS.escape(task) + '"]')?.click()
 })

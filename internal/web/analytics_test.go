@@ -26,7 +26,7 @@ func TestTrafficAnalytics(t *testing.T) {
 	x.app.Remote = fake
 	b.sees("/?range=7d", `data-refresh="60"`, "30 B", "3.00%", "View analytics")
 	for _, path := range []string{"", pages["server"], pages["application"], pages["service"]} {
-		b.sees(path+"/analytics?range=30d", `data-refresh="60"`, "0.2 ms", "/docs", "Traffic over time", "🇧🇷", "BR", `data-map="country"`, `data-map="city"`, "Cities", "Berlin", "52.52, 13.405", "Other", "Show 2 container tooling agents", "Firefox")
+		b.sees(path+"/analytics?range=30d", `data-refresh="60"`, "0.2 ms", "/docs", "Traffic over time", "🇧🇷", "Brazil", "Germany", `data-map="country"`, `data-map="city"`, "Cities", "Berlin", "52.52, 13.405", "Other", "Show 2 container tooling agents", "Firefox")
 	}
 	for _, resource := range []string{pages["application"], pages["service"], pages["server"]} {
 		_, html := b.open(resource + "/analytics")
@@ -150,10 +150,26 @@ func TestTrafficMembership(t *testing.T) {
 }
 
 func TestTrafficLabels(t *testing.T) {
+	for n, want := range map[int64]string{0: "0", 999: "999", 1000: "1K", 26360: "26.36K", 1200000: "1.2M", 3456789012: "3.46B"} {
+		if got := compactNumber(n); got != want {
+			t.Error(n, got)
+		}
+	}
+	for _, code := range []string{"US", "us"} {
+		if flag(code) != "🇺🇸" || countryName(code) != "United States" {
+			t.Error(code, countryName(code))
+		}
+	}
+	for _, code := range []string{"ZZ", "XX", "", "U", "USA", "1!"} {
+		if trafficLabel("country", code) != "Unknown" {
+			t.Error(code)
+		}
+	}
 	if flag(" de ") != "🇩🇪" {
 		t.Error("country flag")
 	}
 	for _, tc := range []struct{ dim, raw, want string }{
+		{"country", "Brazil", "BR"}, {"country", "us", "US"},
 		{"device", "pc", "Desktop"}, {"device", "smartphone", "Mobile"}, {"device", "mobilephone", "Mobile"}, {"device", "crawler", "Bot"}, {"device", "tablet", "Tablet"}, {"device", "", "Unknown"},
 		{"status", "0", "No response status (0)"}, {"status", "200", "200"}, {"status", "", "Unknown"}, {"status", "__other__", "Other"}, {"path", "0", "0"},
 		{"referer", "https://www.example.com/search?q=x", "example.com"}, {"referer", "http://news.example.com", "news.example.com"}, {"referer", "example.com", "example.com"}, {"referer", "", ""},
@@ -173,7 +189,7 @@ func TestTrafficLabels(t *testing.T) {
 		}
 	}
 	for _, invalid := range []string{"ZZZ", "", "a1", "../"} {
-		if flag(invalid) != "" {
+		if flag(invalid) != "🌐" || trafficLocation("country", trafficLabel("country", invalid), "").Name != "🌐 Unknown" {
 			t.Error(invalid)
 		}
 	}

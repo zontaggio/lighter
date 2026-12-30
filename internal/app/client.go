@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -158,4 +159,66 @@ func Do(client *http.Client, r *http.Request) (*http.Response, error) {
 		return client.Do(r.Clone(r.Context()))
 	}
 	return res, err
+}
+
+// PublicIPs resolves each address family independently. The settings page
+// explicitly refreshes both, while startup only fills missing addresses.
+func (a *App) PublicIPs(ctx context.Context, missingOnly bool) map[string]any {
+	return a.publicIPs(missingOnly, func(network string) string {
+		client := *a.HTTP
+		client.Timeout = 10 * time.Second
+		if client.Transport == nil {
+			client.Transport = &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+				return new(net.Dialer).DialContext(ctx, network, addr)
+			}}
+		}
+		req, _ := http.NewRequestWithContext(ctx, "GET", "https://ifconfig.io", nil)
+		res, err := client.Do(req)
+		if err != nil {
+			return ""
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 {
+			return ""
+		}
+		raw, err := io.ReadAll(io.LimitReader(res.Body, 128))
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(raw))
+	})
+}
+
+func (a *App) publicIPs(missingOnly bool, lookup func(string) string) map[string]any {
+	settings := a.Settings()
+	results := map[string]any{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for field, network := range map[string]string{"public_ipv4": "tcp4", "public_ipv6": "tcp6"} {
+		if missingOnly && !settings.Blank(field) {
+			continue
+		}
+		wg.Go(func() {
+			ip, err := netip.ParseAddr(lookup(network))
+			if err != nil || ip.Zone() != "" || ip.Is4() != (network == "tcp4") {
+				return
+			}
+			mu.Lock()
+			results[field] = ip.String()
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	return results
+}
+
+func (a *App) InitPublicIPs(ctx context.Context) {
+	values := a.PublicIPs(ctx, true)
+	if len(values) == 0 {
+		return
+	}
+	for key, ip := range values {
+		a.DB.Exec("UPDATE instance_settings SET "+key+"=? WHERE id=0 AND ("+key+" IS NULL OR "+key+"='')", ip)
+	}
+	a.settings.Store(nil)
 }

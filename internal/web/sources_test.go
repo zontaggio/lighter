@@ -24,6 +24,17 @@ func TestGitSources(t *testing.T) {
 	a := d.One("applications", "")
 	d.Update(a, body{"build_pack": "nixpacks", "git_repository": "org/demo"})
 	root.sees(pages["application"]+"/webhooks", "github/events/manual", "bitbucket/events/manual")
+	action := "/ui/applications/" + a.UUID() + "/webhooks/"
+	root.refused(422, "Unknown webhook provider", "POST", action+"unknown", nil)
+	u := x.user("viewer@example.com")
+	d.Exec("INSERT INTO team_user (team_id,user_id,role) VALUES (0,?,'member')", u.ID())
+	member := x.login(u.Str("email"), rootPassword)
+	member.must("POST", "/ui/team/switch", body{"team": 0})
+	member.refused(403, "", "POST", action+"github", nil)
+	if _, html := member.open(pages["application"] + "/webhooks"); strings.Contains(html, action) {
+		t.Fatal("member can generate secrets")
+	}
+	previous := map[string]string{}
 	for _, provider := range []string{"github", "gitlab", "gitea", "bitbucket"} {
 		field := "manual_webhook_secret_" + provider
 		root.must("POST", "/ui/applications/"+a.UUID()+"/webhooks/"+provider, nil)
@@ -31,11 +42,17 @@ func TestGitSources(t *testing.T) {
 		if len(secret) != 40 {
 			t.Fatal("secret not saved")
 		}
+		for key, value := range previous {
+			if d.Find("applications", a.ID()).Str(key) != value {
+				t.Fatal("changed unrelated secret")
+			}
+		}
 		root.sees(pages["application"]+"/webhooks", secret)
 		if status, html := other.open(pages["application"] + "/webhooks"); status != 404 || strings.Contains(html, secret) {
 			t.Fatal("foreign user sees secret")
 		}
 		root.must("PATCH", "/v1/applications/"+a.UUID(), body{field: "updated-fixture-1234"})
+		previous[field] = "updated-fixture-1234"
 	}
 	otherProject := other.must("POST", "/v1/projects", body{"name": "other-project"})["uuid"].(string)
 	otherEnv := d.One("environments", "project_id=?", d.ByUUID("projects", otherProject).ID())
@@ -45,6 +62,9 @@ func TestGitSources(t *testing.T) {
 			data["client_id"] = "client"
 			data["client_secret"] = "fixture-hidden"
 		}
+		if provider == "gitea" {
+			data["organization"] = "acme"
+		}
 		result := root.must("POST", "/ui/sources/"+provider, data)
 		id := store.String(result["uuid"])
 		path := "/source/" + provider + "/" + id
@@ -52,6 +72,9 @@ func TestGitSources(t *testing.T) {
 			t.Fatal("missing uuid")
 		}
 		url := "/ui/sources/" + provider + "/" + id
+		if provider == "gitea" {
+			root.sees("/sources", "Gitea · acme", path)
+		}
 		src := d.ByUUID(provider+"_apps", id)
 		d.Update(a, body{"source_id": src.ID(), "source_type": app.Class(src.T.Name)})
 		for _, tab := range []string{"", "/resources", "/permissions", "/danger"} {

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"strconv"
+	"strings"
 
 	"testing"
 
@@ -94,6 +95,47 @@ volumes:
 					t.Error("preview points at production data")
 				}
 			}
+			const bind = `services:
+  probe:
+    image: nginx
+    volumes:
+      - '${DATA}/wireguard:/fixture'
+  sibling:
+    image: alpine
+    volumes:
+      - './second.conf:/fixture'
+`
+			parse(strings.Replace(bind, "${DATA}/wireguard", "/srv/${UNSET}/wireguard", 1), 0, false)
+			parse(bind, 0, true)
+			owner := r
+			if table == "services" {
+				owner = d.One("service_applications", "service_id=? AND name='probe'", r.ID())
+			}
+			old := d.One("local_persistent_volumes", "resource_type=? AND resource_id=? AND mount_path='/fixture'", app.Class(owner.T.Name), owner.ID())
+			if old == nil || !DeclaredVolume(d, r, owner, old) {
+				t.Fatal("missing legacy volume")
+			}
+			dir := d.One("local_file_volumes", "mount_path='/fixture'")
+			d.Update(dir, map[string]any{"content": "keep"})
+			d.Create("local_file_volumes", map[string]any{"mount_path": "/fixture", "resource_type": app.Class(owner.T.Name), "resource_id": owner.ID(), "fs_path": "/media/data/wireguard", "is_directory": true})
+			value := d.Create("environment_variables", map[string]any{"resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID(), "key": "DATA", "is_runtime": true, "value": "/media/data"})
+			mount := func(raw string) any { return parse(raw, 0, true).Map("services").Map("probe").List("volumes")[0] }
+			if got := mount(bind); got != old.Str("name")+":/fixture" || DeclaredVolume(d, r, owner, old) || d.Count("local_file_volumes", "mount_path='/fixture'") != 1 || d.Find("local_file_volumes", dir.ID()).Str("content") != "keep" {
+				t.Fatal(got, old.Str("name"))
+			}
+			d.Delete(old)
+			for source, want := range map[string]string{"${DATA}/wireguard": "/media/data/wireguard", "${DATA:-wireguard}": "/media/data", "${DATA:-/srv/data}": "/media/data", "/srv/${STAGE:-default}/data": "/srv/default/data"} {
+				if got := mount(strings.Replace(bind, "${DATA}/wireguard", source, 1)); got != want+":/fixture" {
+					t.Error(source, got)
+				}
+			}
+			d.Update(value, map[string]any{"value": "other-volume"})
+			if got := mount(strings.Replace(bind, "${DATA}/wireguard", "${DATA:-wireguard}", 1)); got != r.UUID()+"_wireguard:/fixture" {
+				t.Fatal(got)
+			}
+			d.Update(value, map[string]any{"value": "/opt/unsafe;path"})
+			parse(bind, 0, false)
+
 		})
 	}
 }
@@ -115,6 +157,21 @@ func TestMagicValues(t *testing.T) {
 }
 
 func TestComposePreviewDomains(t *testing.T) {
+	for _, tc := range []struct {
+		names         []string
+		legacy, exact string
+	}{
+		{[]string{"another-service"}, "another_service", "another-service"},
+		{[]string{"api.test"}, "api_test", "api.test"},
+		{[]string{"api.test", "api-test"}, "api_test", "api_test"},
+		{nil, "api_test", "api_test"},
+	} {
+		domains := doc.New(tc.legacy, doc.New("domain", "https://example.org"))
+		rekeyDomains(domains, tc.names)
+		if domains.Len() != 1 || domains.Map(tc.exact).Str("domain") != "https://example.org" || keyName(tc.exact) != strings.ToUpper(tc.legacy) {
+			t.Error(tc, domains)
+		}
+	}
 	d := apptest.New(t).DB
 	project := d.Create("projects", map[string]any{"name": "p", "team_id": 0})
 	e := d.One("environments", "project_id=?", project.ID())

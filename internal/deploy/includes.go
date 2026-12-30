@@ -122,7 +122,7 @@ func flatten(root, flat string, main composeFile, run func(string) (string, erro
 			target := flat + "/" + next.file
 			file := remote.Quote(next.file)
 			dst := remote.Quote(target)
-			cmd := "mkdir -p " + remote.Quote(path.Dir(target)) + " && cd " + remote.Quote(root) + " && file=" + file + " && " + enterSubmodule + ` git show "HEAD:$file" > ` + dst + ` && test "$(wc -c < ` + dst + `)" -le 5242880 && cat ` + dst
+			cmd := "mkdir -p " + remote.Quote(path.Dir(target)) + " && cd " + remote.Quote(root) + " && file=" + file + " && " + enterSubmodule + ` git ls-tree HEAD -- "$file" | grep -qE '^100(644|755) blob ' && git show "HEAD:$file" > ` + dst + ` && test "$(wc -c < ` + dst + `)" -le 5242880 && cat ` + dst
 			raw, e := run(cmd)
 			if e != nil {
 				return "", e

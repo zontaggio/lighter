@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"jangada/internal/app"
 	"jangada/internal/store"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -45,6 +46,7 @@ func display(id string, aliases []any) string {
 func score(row Fields) any {
 	var best any
 	rank := 0.0
+	bestNVD, bestOwn := false, false
 	for _, k := range []string{"cvss", "rcvss"} {
 		for i, item := range list(row[k]) {
 			if i >= 32 {
@@ -52,16 +54,16 @@ func score(row Fields) any {
 			}
 			m, _ := item.(Fields)
 			v, s := number(m["version"]), number(m["score"])
-			if v < 3 || s <= 0 || s > 10 {
+			if math.IsNaN(v) || math.IsInf(v, 0) || math.IsNaN(s) || v < 3 || s <= 0 || s > 10 {
 				continue
 			}
 			nvd := strings.Contains(strings.ToLower(clean(m["source"], 128)), "nvd")
-			if k == "cvss" && (!nvd || strings.HasPrefix(strings.ToLower(clean(row["ns"], 128)), "nvd")) {
-				v += 100
-			} else if !nvd {
+			own := k == "cvss" && (!nvd || strings.HasPrefix(strings.ToLower(clean(row["ns"], 128)), "nvd"))
+			if !own && (!nvd || bestOwn) {
 				continue
 			}
-			if v > rank || v == rank && nvd {
+			if own && !bestOwn || v > rank || v == rank && nvd && !bestNVD {
+				bestNVD, bestOwn = nvd, own
 				rank, best = v, s
 			}
 		}
@@ -85,6 +87,31 @@ type Report struct {
 	EOL       Fields
 }
 
+// Match the scanner decoder's eight-level JSON limit, including the root.
+func tooDeep(value any, depth int) bool {
+	switch x := value.(type) {
+	case Fields:
+		if depth >= 8 {
+			return true
+		}
+		for _, v := range x {
+			if tooDeep(v, depth+1) {
+				return true
+			}
+		}
+	case []any:
+		if depth >= 8 {
+			return true
+		}
+		for _, v := range x {
+			if tooDeep(v, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func Parse(raw string, limit int) Report {
 	out := Report{Findings: []Fields{}}
 	if len(raw) > 10<<20 {
@@ -93,11 +120,15 @@ func Parse(raw string, limit int) Report {
 	}
 	for line := range strings.SplitSeq(raw, "\n") {
 		var row Fields
-		if json.Unmarshal([]byte(line), &row) != nil {
+		if json.Unmarshal([]byte(line), &row) != nil || tooDeep(row, 1) {
 			continue
 		}
-		if m, ok := row["eol"].(Fields); ok && row["id"] == nil && clean(m["name"], 64) != "" {
-			out.EOL = Fields{"name": clean(m["name"], 64), "version": clean(m["version"], 64)}
+		_, hasID := row["id"]
+		if raw, ok := row["eol"]; ok && !hasID {
+			out.EOL = nil
+			if m, ok := raw.(Fields); ok && clean(m["name"], 64) != "" {
+				out.EOL = Fields{"name": clean(m["name"], 64), "version": clean(m["version"], 64)}
+			}
 			continue
 		}
 		id := clean(row["id"], 256)
@@ -123,22 +154,13 @@ func Parse(raw string, limit int) Report {
 			fixed = clean(fix[0], 128)
 		}
 		pkg, version := clean(row["pkg"], 214), clean(row["ver"], 128)
-		title := clean(row["desc"], 160)
-		if title == "" {
-			title = clean(row["rdesc"], 160)
-		}
-		if title == "" {
-			title = sev + " vulnerability"
-			if prefix := strings.TrimSpace(pkg + " " + version); prefix != "" {
-				title = prefix + ": " + title
-			}
-		}
+		title := reportTitle(row, pkg, version, sev)
 		f := Fields{"id": id, "aliases": aliases, "displayId": display(id, aliases), "title": title, "severity": sev, "package": pkg, "version": version, "type": clean(row["type"], 32), "artifactId": clean(row["art"], 64), "fixState": clean(row["fix"], 32), "fixedIn": nil, "kev": row["kev"] == true, "epss": nil, "risk": nil, "cvssScore": score(row), "namespace": clean(row["ns"], 128), "matchType": clean(row["mt"], 64), "summary": clean(row["desc"], 300), "layer": "app"}
 		if fixed != "" {
 			f["fixedIn"] = fixed
 		}
 		for _, k := range []string{"epss", "risk"} {
-			if v, e := strconv.ParseFloat(store.String(row[k]), 64); e == nil {
+			if v, e := strconv.ParseFloat(store.String(row[k]), 64); e == nil && !math.IsInf(v, 0) && !math.IsNaN(v) {
 				f[k] = v
 			}
 		}
@@ -326,5 +348,5 @@ func finding(f Fields, s *state, policy Policy, image, owner string) Fields {
 	if ignored != nil {
 		state = "ignored"
 	}
-	return Fields{"id": f["id"], "display_id": id, "aliases": aliases, "title": f["title"], "severity": f["severity"], "package": f["package"], "version": f["version"], "package_type": f["type"], "fixed_in": f["fixedIn"], "state": state, "ignore": ignored, "kev": f["kev"] == true, "epss": f["epss"], "risk": f["risk"], "cvss_score": f["cvssScore"], "advisory_url": advisoryURL(id), "image_ref": image, "owner_uuid": owner, "summary": f["summary"]}
+	return Fields{"id": f["id"], "display_id": id, "aliases": aliases, "title": storedTitle(f), "severity": f["severity"], "package": f["package"], "version": f["version"], "package_type": f["type"], "fixed_in": f["fixedIn"], "state": state, "ignore": ignored, "kev": f["kev"] == true, "epss": f["epss"], "risk": f["risk"], "cvss_score": f["cvssScore"], "advisory_url": advisoryURL(id), "image_ref": image, "owner_uuid": owner, "summary": f["summary"]}
 }

@@ -264,7 +264,7 @@ type importRunner struct {
 }
 
 func (r *importRunner) Do(_ context.Context, c remote.Call) (remote.Result, error) {
-	r.calls = append(r.calls, c.Script)
+	r.calls = append(r.calls, c.Script+c.Command)
 	if strings.Contains(c.Script, "git clone") && r.drops > 0 {
 		r.drops--
 		return remote.Result{}, &remote.Lost{Err: fmt.Errorf("connection lost")}
@@ -377,5 +377,23 @@ func TestDeploymentTimeout(t *testing.T) {
 	got := a.DB.Find(queues, q.ID())
 	if got.Str("status") != "failed" || !strings.Contains(got.Str("logs"), "configured timeout") {
 		t.Error(got.Str("status"), got.Str("logs"))
+	}
+}
+
+func TestGeneratedComposeOrder(t *testing.T) {
+	for _, pack := range []string{"dockerfile", "nixpacks", "railpack", "static"} {
+		a, r := setup(t)
+		a.DB.Update(r, map[string]any{"git_repository": "https://example.test/team/app.git", "build_pack": pack, "ports_exposes": "80"})
+		runner := &importRunner{Runner: &apptest.Remote{}}
+		a.Remote = runner
+		Queue(a, a.DB, r, Options{DeploymentUUID: "deploy", ForceRebuild: true})
+		q := a.DB.One(queues, "")
+		failure := Run(a, q)
+		commands := strings.Join(runner.calls, "\n")
+		build := strings.LastIndex(commands, "bash /artifacts/build.sh")
+		write := strings.Index(commands, "tee /artifacts/deploy/docker-compose.yaml")
+		if build < 0 || write <= build {
+			t.Errorf("%s: build %d, compose %d, %s", pack, build, write, failure)
+		}
 	}
 }

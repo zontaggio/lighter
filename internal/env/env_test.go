@@ -177,6 +177,18 @@ func TestAuthorize(t *testing.T) {
 		d.Update(a.DB.One("environment_variables", "key = 'A'"), map[string]any{"value": "{{team.KEY}} {{team.NEW}}"})
 		return ""
 	}
+	for _, after := range []string{`key: "{{team.KEY}}"`, `key: "\u007b\u007bteam.KEY\u007d\u007d"`} {
+		for _, user := range []*store.Row{nil, member, a.DB.Find("users", 0)} {
+			d := a.DB.As(&app.By{Actor: &access.Actor{DB: a.DB, User: user}})
+			err := CheckCompose(d, db, "", after, false)
+			if (err == nil) != (user != nil && user.ID() == 0) {
+				t.Error(after, user != nil, err)
+			}
+			if CheckCompose(d, db, "", after, true) == nil || CheckCompose(d, db, `key: "{{ team.KEY }}"`, after, true) != nil {
+				t.Fatal("automatic reference check")
+			}
+		}
+	}
 	variable(a, db, "A", "{{team.KEY}}")
 	if got := try(member); got != "map[value:[You cannot reference the shared variable team.NEW, because you cannot read its value.]]" {
 		t.Error("member:", got)
@@ -274,17 +286,20 @@ func TestLogSecretSources(t *testing.T) {
 	a, db := setup(t)
 	d := a.DB
 	token := d.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "vault", "name": "vault", "token": "sample", "capabilities": []string{"secrets"}})
-	for _, table := range []string{"applications", "services"} {
+	for _, table := range []string{"applications", "services", db.T.Name} {
 		fields := map[string]any{"environment_id": db.Get("environment_id"), "name": "resource", "destination_type": app.Class("standalone_dockers"), "destination_id": 0}
 		if table == "applications" {
 			fields["git_branch"] = ""
 			fields["git_repository"] = ""
 			fields["build_pack"] = "dockerimage"
-		} else {
+		} else if table == "services" {
 			fields["docker_compose_raw"] = "services: {}"
 			fields["server_id"] = 0
 		}
-		r := d.Create(table, fields)
+		r := db
+		if table != db.T.Name {
+			r = d.Create(table, fields)
+		}
 		d.Create("secret_manager_links", map[string]any{"resourceable_type": app.Class(table), "resourceable_id": r.ID(), "integration_token_id": token.ID()})
 		vars := []*store.Row{variable(a, r, "A", "{{vault.ONE}}"), variable(a, r, "B", "{{vault.TWO}}", "is_preview")}
 		plain := variable(a, r, "C", "plain-text-value")
@@ -303,6 +318,9 @@ func TestLogSecretSources(t *testing.T) {
 				list = []*store.Row{plain}
 			}
 			_, locked := e.LogSecrets(list, mode != "off")
+			if mode == "failed" && strings.Contains(RedactText("booted {{vault.ONE}} {{vault.TWO}}", nil, locked), "vault") {
+				t.Error(table, "unmasked reference")
+			}
 			if calls > 1 || (calls == 1) != (mode == "normal" || mode == "failed") {
 				t.Fatal(mode, calls)
 			}
@@ -351,6 +369,56 @@ func TestLogSecretBatch(t *testing.T) {
 	}
 }
 
+func TestExportedDatabaseLogs(t *testing.T) {
+	a, db := setup(t)
+	d := a.DB
+	for table, cols := range map[string]string{
+		"standalone_postgresqls": "postgres_password", "standalone_mysqls": "mysql_password mysql_root_password",
+		"standalone_mariadbs": "mariadb_password mariadb_root_password", "standalone_mongodbs": "mongo_initdb_root_password",
+		"standalone_clickhouses": "clickhouse_admin_password", "standalone_keydbs": "keydb_password", "standalone_dragonflies": "dragonfly_password",
+	} {
+		r := d.New(table, nil)
+		for i, col := range strings.Fields(cols) {
+			r.Set(col, []string{"xy", "zw"}[i])
+		}
+		known, locked := New(d, r).LogSecrets(nil, false)
+		for i := range strings.Fields(cols) {
+			if RedactText([]string{"xy", "zw"}[i], known, locked) != Redacted {
+				t.Error(table, i)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		key, val     string
+		locked, hide bool
+	}{
+		{"TELEGRAM_CHAT_ID", "1234567890", false, false}, {"LISTEN_ADDRESS", "127.0.0.1:3000", false, false}, {"NODE_ENV", "production", false, false},
+		{"SERVICE_URL_APP", "https://app.example.com", false, false}, {"BOT_TOKEN", "1234567890", false, true}, {"CHAT_ID", "1234567890", true, true},
+		{"SLACK_WEBHOOK", "https://hooks.slack.com/services/T0/B0/abcdefgh", false, true}, {"UPSTREAM_ID", "k3Jd9xQ2mZ7p", false, true},
+	} {
+		v := variable(a, db, tc.key, tc.val)
+		if tc.locked {
+			d.Update(v, map[string]any{"is_shown_once": true})
+		}
+		known, locked := New(d, db).LogSecrets([]*store.Row{v}, true)
+		if got := RedactText(tc.val, known, locked); (got == Redacted) != tc.hide {
+			t.Error(tc.key, got)
+		}
+	}
+	d.Update(db, map[string]any{"postgres_password": "xy"})
+	vars := []*store.Row{variable(a, db, "TZ", "UTC"), variable(a, db, "MODE", "production-database-mode"), variable(a, db, "PIN", "q7", "is_shown_once")}
+	for _, all := range []bool{false, true} {
+		d.Update(db, map[string]any{"redact_all_env_values_in_logs": all})
+		known, locked := New(d, db).LogSecrets(vars, true)
+		mode := "production-database-mode"
+		if all {
+			mode = Redacted
+		}
+		if got := RedactText("tz UTC mode production-database-mode locked q7 password xy", known, locked); got != "tz UTC mode "+mode+" locked "+Redacted+" password "+Redacted {
+			t.Error(all, got)
+		}
+	}
+}
 func TestServiceValues(t *testing.T) {
 	a, r := setup(t)
 	e := New(a.DB, r)

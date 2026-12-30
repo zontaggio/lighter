@@ -17,6 +17,8 @@ func TestCloudProviders(t *testing.T) {
 	s := New(a)
 	a.UpdateSettings(map[string]any{"is_api_enabled": true})
 	root, _ := CreateToken(a.DB, 0, 0, "owner", []string{"root"}, nil)
+	write, _ := CreateToken(a.DB, 0, 0, "writer", []string{"write"}, nil)
+	deploy, _ := CreateToken(a.DB, 0, 0, "deployer", []string{"write", "deploy"}, nil)
 	read, _ := CreateToken(a.DB, 0, 0, "reader", []string{"read"}, nil)
 	call := func(method, path, token string, v any, status int) map[string]any {
 		t.Helper()
@@ -40,6 +42,7 @@ func TestCloudProviders(t *testing.T) {
 		{"hostinger", "templates", `[{"id":1}]`, `"item_id":"test","template_id":1,"data_center_id":1`, `{"virtual_machine":{"id":4,"ipv4":[{"address":"192.0.2.4"}]}}`},
 	} {
 		secret := "fake-" + test.provider
+		var script any
 		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
 			if r.Header.Get("Authorization") != "Bearer "+secret {
 				t.Error("authorization")
@@ -57,6 +60,12 @@ func TestCloudProviders(t *testing.T) {
 			json.NewDecoder(r.Body).Decode(&payload)
 			if payload["ssh_keys"] == nil && payload["sshkey_id"] == nil && payload["setup"] == nil {
 				t.Error("missing key")
+			}
+			if payload["user_data"] != script {
+				t.Errorf("unexpected cloud-init payload %v", payload["user_data"])
+			}
+			if script != nil {
+				return 201, `{"server":{"id":46,"status":"initializing"}}`
 			}
 			return 201, test.response
 		})
@@ -87,7 +96,30 @@ func TestCloudProviders(t *testing.T) {
 			delete(body, "enable_ipv6")
 			delete(body, "disable_public_ipv4")
 		}
-		resp := call("POST", "servers/"+test.provider, root, body, 201)
+		if test.provider == "hetzner" {
+			body["hetzner_ssh_key_ids"] = []int{41}
+			call("POST", "servers/hetzner", write, body, 403)
+			delete(body, "hetzner_ssh_key_ids")
+			script = "#!/bin/sh\necho first\necho second"
+			body["cloud_init_script"] = script
+			call("POST", "servers/hetzner", write, body, 403)
+			pending := call("POST", "servers/hetzner", deploy, body, 201)
+			h := a.DB.ByUUID("servers", pending["uuid"])
+			if h.Str("ip") != "1.2.3.4" {
+				t.Fatal("missing placeholder", pending)
+			}
+			a.DB.Purge(h)
+			script = nil
+			body["cloud_init_script"] = ""
+		}
+		if test.provider == "hostinger" {
+			for field, value := range map[string]any{"post_install_script_id": 1, "public_key_ids": []int{2}} {
+				body[field] = value
+				call("POST", "servers/hostinger", write, body, 403)
+				delete(body, field)
+			}
+		}
+		resp := call("POST", "servers/"+test.provider, write, body, 201)
 		if resp["ip"] != fmt.Sprint("192.0.2.", i+1) {
 			t.Error(resp)
 		}

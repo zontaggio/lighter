@@ -3,11 +3,13 @@ package api
 import (
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/env"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 )
@@ -33,7 +35,13 @@ func TestApplicationPatch(t *testing.T) {
 		"ports_mappings":             {"8080:80", "8080:80/udp", "8080:80/sctp", "8000-8010:8000-8010", "127.0.0.1:8080:80", "[::1]::80", "53:53/tcp,53:53/udp", "127.0.0.1:8080:80,10.0.0.1:8080:80", "127.0.0.1::80,127.0.0.1::81", nil},
 		"git_branch":                 {"feature/safe-branch_1.2.3"},
 		"health_check_type":          {"cmd", "http"},
-		"health_check_command":       {"pg_isready"},
+		"health_check_host":          {"localhost", "127.0.0.1", "::1", "[::1]", "2a01:4f8::1"},
+		"health_check_method":        {"GET", "HEAD", "POST", "OPTIONS"},
+		"health_check_scheme":        {"http", "https"},
+		"health_check_path":          {"/api/health"},
+		"health_check_response_text": {"OK", strings.Repeat("z", 255), nil},
+		"health_check_return_code":   {int64(100), int64(404), int64(599)},
+		"health_check_command":       {"pg_isready", "pg_isready -U postgres", "redis-cli ping", "curl -f http://localhost:8080/health", "wget -q -O- http://localhost/health", "mysqladmin ping -h 127.0.0.1", strings.Repeat("a", 1000), nil},
 		"docker_registry_image_name": {"registry.example.com:5000/team/app"},
 		"docker_registry_image_tag":  {"v1.2.3"},
 	} {
@@ -45,10 +53,14 @@ func TestApplicationPatch(t *testing.T) {
 		}
 	}
 	for key, values := range map[string][]string{
-		"ports_mappings":             {"8080", "8080:80/icmp", "8080:80;id", "8080:80,8080:81", "8080:80,8080:81/tcp", "127.0.0.1:8080:80,127.0.0.1:8080:81"},
-		"git_branch":                 {"feature/`id`", "HEAD", "a..b", "bad.lock"},
-		"health_check_type":          {"invalid"},
-		"health_check_command":       {"pg_isready; id", strings.Repeat("a", 1001)},
+		"ports_mappings":      {"8080", "8080:80/icmp", "8080:80;id", "8080:80,8080:81", "8080:80,8080:81/tcp", "127.0.0.1:8080:80,127.0.0.1:8080:81"},
+		"git_branch":          {"feature/`id`", "HEAD", "a..b", "bad.lock"},
+		"health_check_type":   {"invalid"},
+		"health_check_host":   {":::1", "[::1", "localhost; id", "[::1];id", "[127.0.0.1]"},
+		"health_check_scheme": {"ftp"}, "health_check_method": {"GET; id"}, "health_check_port": {"80; id"},
+		"health_check_path": {"/$(id)"}, "health_check_response_text": {"OK\nvalue", strings.Repeat("a", 256)},
+		"health_check_return_code":   {"99", "600", "abc"},
+		"health_check_command":       {"pg_isready; id", "redis-cli ping | cat", "curl localhost && id", "echo $(whoami)", "cat file > output", "curl `whoami`", "cmd & background", `echo "hello"`, "echo 'hello'", "cmd\nother", strings.Repeat("a", 1001)},
 		"docker_registry_image_name": {"team/image$(id)"},
 		"docker_registry_image_tag":  {"latest$(id)"},
 		"domains":                    {"https://*.example.com"},
@@ -139,6 +151,53 @@ func TestPublicRepositories(t *testing.T) {
 		if !f.DB.One("application_settings", "application_id=?", r.ID()).Bool("use_build_secrets") {
 			t.Error("secrets off")
 		}
+	}
+	in["git_repository"] = "https://git.example.org/org/demo.git"
+	in["git_https_username"] = "fixture"
+	post := func(code int) map[string]any {
+		t.Helper()
+		raw, _ := json.Marshal(in)
+		return f.call("POST", "", string(raw), code).(map[string]any)
+	}
+	post(422)
+	in["git_https_password"] = "fixture-password"
+	id := post(201)["uuid"].(string)
+	in["git_repository"] = "https://github.com/org/demo"
+	post(422)
+	f.path = "/api/v1/applications/private-deploy-key"
+	post(422)
+	f.path = "/api/v1/applications/" + id
+	get := func() *store.Row { return f.DB.ByUUID("applications", id) }
+	check := func(want string) {
+		t.Helper()
+		r := get()
+		if r.Str("git_https_password") != want || f.DB.Value("SELECT git_https_password FROM applications WHERE id=?", r.ID()) == want {
+			t.Fatal("password storage")
+		}
+		data := f.call("GET", "", "", 200).(map[string]any)
+		if _, ok := data["git_https_password"]; ok || data["git_https_username"] != "fixture" {
+			t.Fatal("credential visibility")
+		}
+		_, locked := env.New(f.DB, r).LogSecrets(nil, false)
+		if !slices.Contains(locked, want) || !slices.Contains(locked, app.GitBasic(r)) {
+			t.Fatal("incomplete log redaction")
+		}
+	}
+	check("fixture-password")
+	f.call("PATCH", "", `{"git_https_password":"new-value"}`, 200)
+	check("new-value")
+	f.call("PATCH", "", `{"git_https_password":null}`, 200)
+	if !get().Null("git_https_username") || !get().Null("git_https_password") {
+		t.Error("incomplete removal")
+	}
+	f.DB.Update(get(), card{"private_key_id": 0})
+	f.call("PATCH", "", `{"git_https_password":"rejected"}`, 422)
+	other := f.DB.Create("teams", card{"name": "other"})
+	f.DB.Create("team_user", card{"team_id": other.ID(), "user_id": 0, "role": "owner"})
+	f.token, _ = CreateToken(f.DB, 0, other.ID(), "outside", []string{"root"}, nil)
+	f.call("PATCH", "", `{"git_https_password":"rejected"}`, 404)
+	if !get().Null("git_https_password") {
+		t.Fatal("replaced after rejection")
 	}
 }
 

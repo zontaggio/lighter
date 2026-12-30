@@ -268,6 +268,9 @@ func TestRegistration(t *testing.T) {
 	b.refused(422, "at least 8 characters", "POST", "/ui/register", body{"name": "Ana", "email": "ana@example.com", "password": "short", "password_confirmation": "short"})
 	b.refused(422, "already been taken", "POST", "/ui/register", body{"name": "Ana", "email": "ROOT@example.com", "password": "Aa1!aaaa", "password_confirmation": "Aa1!aaaa"})
 	b.must("POST", "/ui/register", account)
+	if !x.app.DB.One("users", "email=?", account["email"]).Null("email_verified_at") {
+		t.Fatal("password registration verified an email address")
+	}
 	b.redirects("/", "/onboarding")
 	b.must("POST", "/ui/onboarding/skip", nil)
 	b.sees("/team", "Ana Team")
@@ -691,6 +694,12 @@ func TestAppearance(t *testing.T) {
 	b.refused(422, "hex", "PATCH", "/ui/profile/appearance", body{"share": "red,blue,green,white"})
 	b.must("PATCH", "/ui/profile/appearance", body{"console": "nord", "scale": "90", "width": "full", "times": "utc", "share": "#123456,#234567,#345678,#456789"})
 	b.sees("/profile", `data-console="nord"`, `data-scale="90"`, `data-theme="custom"`, `data-width="full"`, `data-chart-times="utc"`, "--bg:#456789")
+	runScript(t, "theme")
+	b.refused(422, "Enter four hex colors", "PATCH", "/ui/profile/appearance", body{"share": "#123,#456"})
+	b.must("PATCH", "/ui/profile/appearance", body{"preset": presets[1].Value})
+	b.sees("/", `data-theme="custom"`, "--bg:#1a2338")
+	b.must("PATCH", "/ui/profile/appearance", body{"preset": presets[0].Value})
+	b.sees("/profile/appearance", `data-theme="dark"`)
 	b.must("PATCH", "/ui/profile/appearance", body{"preset": presets[1].Value})
 	b.sees("/profile/appearance", presets[1].Value, `data-theme="custom"`)
 	b.must("PATCH", "/ui/profile/appearance", body{"theme": "dark"})
@@ -1073,8 +1082,11 @@ func TestMemberViews(t *testing.T) {
 	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
 	b.must("POST", "/ui/team/switch", body{"team": 0})
 	d.Update(u, body{"two_factor_confirmed_at": store.Now()})
+	b.refused(403, "", "POST", "/ui/server/"+d.Find("servers", 0).UUID()+"/tunnel", body{"operation": "update"})
 	b.refused(403, "", "POST", "/ui/settings/detect", nil)
-	b.refused(422, "", "PATCH", "/ui/profile", body{"name": "safe", "email": "other@example.com"})
+	for _, field := range strings.Fields("id email email_verified_at remember_token two_factor_secret two_factor_recovery_codes") {
+		b.refused(422, "", "PATCH", "/ui/profile", body{"name": "safe", field: "other@example.com"})
+	}
 	if d.Find("users", u.ID()).Str("email") != u.Str("email") {
 		t.Error("changed email through profile")
 	}

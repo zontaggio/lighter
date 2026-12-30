@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"jangada/internal/account"
+	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/oauth"
@@ -218,6 +219,11 @@ func TestOAuthTeamSelection(t *testing.T) {
 	u := x.user("member@example.com")
 	team := db.Ints("SELECT team_id FROM team_user WHERE user_id=?", u.ID())[0]
 	db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	guest := x.user("guest@example.org")
+	db.Create("team_user", body{"team_id": team, "user_id": guest.ID(), "role": "member"})
+	db.Create("team_invitations", body{"team_id": team, "email": "invite@example.org", "role": "member", "link": "fixture"})
+	db.Create("passkeys", body{"user_id": u.ID(), "credential_id": "fixture", "name": "fixture", "credential": body{}})
+	_, token := api.CreateToken(db, u.ID(), team, "fixture", []string{"read"}, nil)
 	old := x.login(u.Str("email"), rootPassword)
 	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
 		if r.Method == "POST" {
@@ -239,6 +245,9 @@ func TestOAuthTeamSelection(t *testing.T) {
 	old.redirects("/profile", "/login")
 	if !db.Find("users", u.ID()).Null("password") {
 		t.Fatal("unverified local password survived")
+	}
+	if db.Find("users", u.ID()).Null("email_verified_at") || db.Find("personal_access_tokens", token.ID()) != nil || db.Exists("passkeys", "user_id=?", u.ID()) || db.Exists("team_invitations", "team_id=?", team) || db.Count("team_user", "team_id=?", team) != 1 {
+		t.Fatal("unverified account access survived the handover")
 	}
 	b.must("POST", "/ui/team/switch", body{"team": team})
 	login()

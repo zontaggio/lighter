@@ -79,9 +79,39 @@ func TestProxy(t *testing.T) {
 	}
 }
 func TestAggregate(t *testing.T) {
-	for input, want := range map[string]string{"": "exited", "dead": "degraded:unhealthy", "created": "starting:unknown", "paused": "paused:unknown", "running:healthy running:unknown": "running:unknown", "running:healthy running:starting": "running:starting", "running:starting running:unhealthy": "running:unhealthy", "running:healthy exited": "degraded:unhealthy", "running:unknown created": "starting:unknown", "restarting:unknown": "restarting:unknown", "degraded:unhealthy restarting": "degraded:unhealthy"} {
-		if got := aggregate(strings.Fields(input), true); got != want {
-			t.Error(input, got, want)
+	for want, inputs := range map[string][]string{
+		"exited":             {"", "exited", "exited,exited", "unknown"},
+		"degraded:unhealthy": {"dead", "removing", "degraded", "running:healthy,exited", "paused,dead,created,exited", "degraded:unhealthy,restarting,running:healthy", "running:healthy,exited,starting,paused"},
+		"paused:unknown":     {"paused", "paused,starting,exited"},
+		"starting:unknown":   {"created", "starting", "running:unknown,created", "starting,exited", "running:healthy,starting,created"},
+		"running:healthy":    {"running:healthy", "running (healthy),running (healthy)"},
+		"running:unknown":    {"running:unknown", "running:healthy,running:unknown", "running (healthy),running (unknown)"},
+		"running:starting":   {"running:starting", "running:healthy,running:starting", "running:starting,running:unknown"},
+		"running:unhealthy":  {"running:unhealthy", "running:starting,running:unhealthy", "running:healthy,running (unhealthy),running:healthy", "running (healthy),running (unknown),running (unhealthy)"},
+		"restarting:unknown": {"restarting", "restarting:unknown,exited,running:healthy"},
+	} {
+		for _, input := range inputs {
+			var values []string
+			if input != "" {
+				values = strings.Split(input, ",")
+			}
+			if got := aggregate(values, true); got != want {
+				t.Error(input, got)
+			}
+			var cs []Container
+			for _, value := range values {
+				var c Container
+				c.Config.Labels = map[string]string{"com.docker.compose.service": "web"}
+				c.State.Status, c.State.Health.Status, _ = strings.Cut(strings.ReplaceAll(strings.TrimSuffix(value, ")"), " (", ":"), ":")
+				cs = append(cs, c)
+			}
+			expected := want
+			if want == "restarting:unknown" {
+				expected = "degraded:unhealthy"
+			}
+			if got := composeStatus(cs, "services: {web: {image: nginx}}", true); got != expected {
+				t.Error(input, got)
+			}
 		}
 	}
 	var c Container
@@ -227,6 +257,11 @@ func TestLegacyDashboard(t *testing.T) {
 }
 
 func TestCaddyImage(t *testing.T) {
+	for _, raw := range []string{"services: [", "services: {}", "services: {traefik: {image: 'caddy-docker-proxy:2.8'}}"} {
+		if OutdatedCaddy(raw) {
+			t.Error(raw)
+		}
+	}
 	for image, want := range map[string]bool{"lucaslorentz/caddy-docker-proxy:2.8-alpine": true, "docker.io/lucaslorentz/caddy-docker-proxy:2.7.1": true, "lucaslorentz/caddy-docker-proxy:2.9": false, "caddy:2.7": false, "example/my-caddy-docker-proxy:2.8": false, "caddy-docker-proxy:latest": false} {
 		if OutdatedCaddy("services: {caddy: {image: '"+image+"'}}") != want {
 			t.Error(image)

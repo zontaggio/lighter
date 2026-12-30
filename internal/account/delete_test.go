@@ -3,6 +3,7 @@ package account
 import (
 	"testing"
 
+	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/store"
 )
@@ -95,22 +96,39 @@ func TestInvitationCleanup(t *testing.T) {
 }
 
 func TestSystemGitSources(t *testing.T) {
-	for _, removeUser := range []bool{false, true} {
+	for _, action := range []string{"user", "team", "records"} {
 		a := apptest.New(t)
 		d := a.DB
 		user := d.Create("users", map[string]any{"name": "owner", "email": "owner@example.test", "password": "x"})
 		team := d.Find("teams", d.One("team_user", "user_id=?", user.ID()).Int("team_id"))
-		git := func(id int64) *store.Row {
-			return d.Create("github_apps", map[string]any{"name": "source", "team_id": id, "is_system_wide": true, "html_url": "https://example.test", "api_url": "https://example.test"})
+		var globals, locals []*store.Row
+		for _, table := range []string{"github_apps", "gitea_apps", "gitlab_apps"} {
+			git := func(id int64, global bool) *store.Row {
+				return d.Create(table, map[string]any{"name": "source", "team_id": id, "is_system_wide": global, "html_url": "https://example.test", "api_url": "https://example.test"})
+			}
+			globals = append(globals, git(team.ID(), true), git(0, true))
+			if action == "records" {
+				locals = append(locals, git(team.ID(), false))
+			}
 		}
-		own, unrelated := git(team.ID()), git(0)
-		if removeUser {
+		if action == "records" && len(TeamBlockers(d, team.ID())) == 0 {
+			t.Fatal("private sources do not block deletion")
+		}
+		switch action {
+		case "records":
+			app.DeleteTeamRecords(d, team)
+		case "user":
 			DeleteUser(a, d, user)
-		} else {
+		case "team":
 			DeleteTeam(a, d, team, user.ID())
 		}
-		for _, g := range []*store.Row{own, unrelated} {
-			if got := d.Find("github_apps", g.ID()); got == nil || got.Int("team_id") != 0 {
+		for _, r := range locals {
+			if d.Find(r.T.Name, r.ID()) != nil {
+				t.Error("local source survived", r.T.Name)
+			}
+		}
+		for _, g := range globals {
+			if got := d.Find(g.T.Name, g.ID()); got == nil || got.Int("team_id") != 0 {
 				t.Error("lost global git source")
 			}
 		}

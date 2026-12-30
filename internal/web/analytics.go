@@ -12,6 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/language"
+	"golang.org/x/text/language/display"
+
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/server"
@@ -225,7 +228,7 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 		table := Table{Head: []string{"Time (UTC)", "Requests", "Errors", "Bandwidth (bytes)"}}
 		for _, at := range slices.Sorted(maps.Keys(series)) {
 			t := series[at]
-			table.Rows = append(table.Rows, Row{Cells: []any{time.UnixMilli(at).UTC().Format("Jan 2 15:04"), fmt.Sprint(t.requests), fmt.Sprint(t.errors), fmt.Sprint(t.in + t.out)}})
+			table.Rows = append(table.Rows, Row{Cells: []any{time.UnixMilli(at).UTC().Format("Jan 2 15:04"), compactNumber(t.requests), fmt.Sprint(t.errors), fmt.Sprint(t.in + t.out)}})
 		}
 		parts = append(parts, Fold{Label: "Traffic over time", Fields: []any{table}})
 	}
@@ -260,7 +263,7 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 			if tool {
 				table.Tooling++
 			}
-			table.Rows = append(table.Rows, trafficRow{[]any{name, fmt.Sprint(t.requests), fmt.Sprint(t.out)}, tool})
+			table.Rows = append(table.Rows, trafficRow{[]any{name, compactNumber(t.requests), fmt.Sprint(t.out)}, tool})
 		}
 		switch dim {
 		case "city":
@@ -301,6 +304,9 @@ func trafficLocation(dim, value, point string) TrafficLocation {
 		return TrafficLocation{Name: "Other"}
 	}
 	if dim == "country" {
+		if value == "Unknown" {
+			return TrafficLocation{Name: "🌐 Unknown"}
+		}
 		if len(value) != 2 {
 			return TrafficLocation{Name: value}
 		}
@@ -326,6 +332,15 @@ func trafficLabel(dim, label string) string {
 		return "Other"
 	}
 	switch dim {
+	case "country":
+		if code := countryCodes[label]; label != "" && code != "" {
+			return code
+		}
+		code := strings.ToUpper(strings.TrimSpace(label))
+		if countryName(code) == "Unknown" {
+			return "Unknown"
+		}
+		return code
 	case "device":
 		switch strings.ToLower(strings.TrimSpace(label)) {
 		case "":
@@ -363,7 +378,37 @@ func trafficLabel(dim, label string) string {
 func flag(code string) string {
 	code = strings.ToUpper(strings.TrimSpace(code))
 	if !countryCode.MatchString(code) {
-		return ""
+		return "🌐"
 	}
 	return string([]rune{0x1F1E6 + rune(code[0]-'A'), 0x1F1E6 + rune(code[1]-'A')})
+}
+
+var countryCodes = func() map[string]string {
+	codes := map[string]string{}
+	for _, r := range language.Supported.Regions() {
+		if r.IsCountry() {
+			codes[display.English.Regions().Name(r)] = r.String()
+		}
+	}
+	return codes
+}()
+
+func countryName(code string) string {
+	r, err := language.ParseRegion(code)
+	if err != nil || !countryCode.MatchString(code) || !r.IsCountry() {
+		return "Unknown"
+	}
+	return display.English.Regions().Name(r)
+}
+
+func (l TrafficLocation) CountryName() string { return countryName(l.Country) }
+
+func compactNumber(n int64) string {
+	for i, d := range []int64{1e9, 1e6, 1e3} {
+		if n >= d {
+			v := strconv.FormatFloat(float64(n)/float64(d), 'f', 2, 64)
+			return strings.TrimRight(strings.TrimRight(v, "0"), ".") + "BMK"[i:i+1]
+		}
+	}
+	return strconv.FormatInt(n, 10)
 }

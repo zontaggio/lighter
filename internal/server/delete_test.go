@@ -6,6 +6,7 @@ import (
 	"jangada/internal/apptest"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -113,7 +114,27 @@ func TestProviderLifecycle(t *testing.T) {
 		if err := cloudStatus(t.Context(), a, h); err != nil || h.Str("ip") != tc.ip || h.Str(p.field+"_status") != tc.blocked || providerReady(h) == nil {
 			t.Error(tc.name, err, h.Str("ip"), h.Str(p.field+"_status"))
 		}
-		db.Delete(h)
+		if tc.name == "hostinger" {
+			keep := db.Create("servers", payload{"name": "keep", "ip": "192.0.2.177", "team_id": 0, "private_key_id": 0, "cloud_provider_token_id": token.ID(), "hostinger_virtual_machine_id": 99})
+			db.Delete(keep)
+			if err := deleteHost(a, app.Job{Context: t.Context(), Args: payload{"server": keep.ID(), "delete_from_provider": false}}); err != nil || deleted != "" {
+				t.Fatal("unexpected deletion", err)
+			}
+			saved := a.HTTP
+			a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+				if r.Method == "DELETE" {
+					return 403, `{"message":"denied"}`
+				}
+				return 200, tc.reply
+			})
+			db.Delete(h)
+			if err := deleteHost(a, app.Job{Context: t.Context(), Args: payload{"server": h.ID(), "delete_from_provider": true}}); err == nil || db.Value("SELECT id FROM servers WHERE id=?", h.ID()) == nil {
+				t.Fatal("lost server on provider failure")
+			}
+			a.HTTP = saved
+		} else {
+			db.Delete(h)
+		}
 		if err := deleteHost(a, app.Job{Context: t.Context(), Args: payload{"server": h.ID(), "delete_from_provider": true}}); err != nil {
 			t.Fatal(err)
 		}
@@ -148,7 +169,7 @@ func TestCloudErrors(t *testing.T) {
 }
 
 func TestHetznerAddress(t *testing.T) {
-	for network, want := range map[string]string{"2a01:4f8::/64": "2a01:4f8::1", "2a01:4f8::1": "2a01:4f8::1", "192.0.2.5": "", "": ""} {
+	for network, want := range map[string]string{"2001:db8::3/128": "2001:db8::3", "2a01:4f8::/64": "2a01:4f8::1", "2a01:4f8::1": "2a01:4f8::1", "192.0.2.5": "", "": ""} {
 		if got := hetznerIPv6(network); got != want {
 			t.Error(network, got)
 		}
@@ -191,3 +212,55 @@ func TestCloudRetries(t *testing.T) {
 type failedDial struct{ calls *int }
 
 func (d failedDial) RoundTrip(*http.Request) (*http.Response, error) { *d.calls++; return nil, io.EOF }
+
+func TestCloudAddressLookup(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	const machines = `{"servers":[{"id":5,"public_net":{"ipv4":{"ip":"192.0.2.10"}}},{"id":7,"public_net":{"ipv4":{"ip":"192.0.2.11"},"ipv6":{"ip":"2001:db8:aa::/64"}}}]}`
+	for _, tc := range []struct {
+		provider, ip, reply string
+		want                int
+	}{
+		{"hetzner", "192.0.2.11", machines, 7},
+		{"hetzner", "192.0.2.12", machines, 0},
+		{"hetzner", "192.0.2.13", `{"servers":[]}`, 0},
+		{"hetzner", "[2001:db8:aa::1]", machines, 7},
+		{"hetzner", "2001:db8:aa::f", machines, 7},
+		{"hetzner", "2001:db8:ab::1", machines, 0},
+		{"hostinger", "192.0.2.14", `[{"id":3,"ipv4":[{"address":"192.0.2.19"},{"address":"192.0.2.14"}]}]`, 3},
+	} {
+		token := d.Create("cloud_provider_tokens", payload{"team_id": 0, "name": tc.ip, "provider": tc.provider, "token": "fixture"})
+		h := d.Create("servers", payload{"team_id": 0, "name": tc.ip, "ip": tc.ip, "private_key_id": 0})
+		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { return 200, tc.reply })
+		err := AssignCloudToken(t.Context(), a, h, token)
+		if (err != nil) != (tc.want == 0) || d.Find("servers", h.ID()).Int(providers[tc.provider].field+"_id") != int64(tc.want) {
+			t.Errorf("%s: %v", tc.ip, err)
+		}
+	}
+}
+
+func TestProviderValidation(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	token := d.Create("cloud_provider_tokens", payload{"team_id": 0, "name": "test", "provider": "hetzner", "token": "fixture"})
+	h := d.Create("servers", payload{"team_id": 0, "name": "test", "ip": "192.0.2.122", "private_key_id": 0, "cloud_provider_token_id": token.ID(), "hetzner_server_id": 8})
+	for _, state := range []string{"initializing", "off", "unavailable"} {
+		a.HTTP = apptest.HTTP(func(*http.Request) (int, string) {
+			if state == "unavailable" {
+				return 403, `{}`
+			}
+			return 200, `{"server":{"status":"` + state + `"}}`
+		})
+		fake := &apptest.Remote{}
+		a.Remote = fake
+		err := Validate(t.Context(), a, h, false, 0)
+		if state == "unavailable" {
+			if len(fake.Calls()) == 0 {
+				t.Error("stale status prevented SSH", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), state) || len(fake.Calls()) > 0 {
+			t.Error(state, err)
+		}
+	}
+}

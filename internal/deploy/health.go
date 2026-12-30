@@ -1,12 +1,16 @@
 package deploy
 
 import (
+	"net"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"jangada/internal/remote"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 var (
@@ -139,4 +143,72 @@ func waitHealthy(r *store.Row, now func() time.Time, sleep func(time.Duration), 
 		sleep(time.Duration(min(interval, remaining)) * time.Second)
 	}
 	return false
+}
+
+var portPrefix = regexp.MustCompile(`^[0-9]+`)
+var httpMethod = regexp.MustCompile(`^[A-Z]+$`)
+
+// Imported applications can predate validation. Only interpolate values
+// that would also be accepted when configuring a check today.
+func healthCommand(r *store.Row, port string, static bool) (string, string) {
+	if r.Str("health_check_type") == "cmd" {
+		cmd := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(r.Str("health_check_command"))
+		if len(cmd) <= 1000 && strings.TrimSpace(cmd) != "" && valid.HealthCommand.MatchString(cmd) {
+			return cmd, cmd
+		}
+	}
+	if p := portPrefix.FindString(r.Str("health_check_port")); p != "" && p != "0" {
+		port = p
+	}
+	if static || r.Str("build_pack") == "static" {
+		port = "80"
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return "", ""
+	}
+	host := r.Str("health_check_host")
+	if len(valid.HealthCheckHost(host)) != 0 {
+		host = "localhost"
+	} else if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		host = ip.String()
+	}
+	path := r.Str("health_check_path")
+	if !valid.HealthPath.MatchString(path) {
+		path = "/"
+	}
+	method := r.Str("health_check_method")
+	if !httpMethod.MatchString(method) {
+		method = "GET"
+	}
+	curl, wget := " -X "+remote.Quote(method), ""
+	if method == "HEAD" {
+		curl = " -I"
+	}
+	scheme := "http"
+	if r.Str("health_check_scheme") == "https" {
+		scheme = "https"
+		curl += " -k"
+		wget = " --no-check-certificate"
+	}
+	target := scheme + "://" + net.JoinHostPort(host, port) + path
+	description := method + ": " + target
+	url := remote.Quote(target)
+	status := "curl -s" + curl + " -f " + url + " > /dev/null || wget -q" + wget + " -O- " + url + " > /dev/null"
+	code := r.Int("health_check_return_code")
+	expectedError := code >= 400 && code <= 599
+	if expectedError {
+		c := strconv.FormatInt(code, 10)
+		description += " (or HTTP " + c + ")"
+		status = "curl -s -o /dev/null -w '%{http_code}'" + curl + " " + url + " | grep -qxE '[23][0-9][0-9]|" + c + "' || wget -S" + wget + " -O /dev/null " + url + " 2>&1 | grep -qE 'HTTP/[0-9.]+ (2[0-9][0-9]|" + c + ")'"
+	}
+	text := r.Str("health_check_response_text")
+	if method == "HEAD" || text == "" || len(text) > 255 || !valid.HealthText.MatchString(text) {
+		return status + " || exit 1", description
+	}
+	grep := " | grep -qF -- " + strings.ReplaceAll(remote.Quote(text), "$", "$$")
+	body := "curl -s" + curl + " " + url + grep + " || wget -q" + wget + " -O- " + url + " 2>/dev/null" + grep
+	if expectedError {
+		body += " || wget -q" + wget + " --content-on-error -O- " + url + " 2>/dev/null" + grep
+	}
+	return "{ " + status + "; } && { " + body + "; } || exit 1", description + ", and the response must contain the expected text"
 }

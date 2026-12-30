@@ -121,6 +121,9 @@ func TestTunnelHealth(t *testing.T) {
 	attempts := 0
 	a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
 		if strings.Contains(cmd, "docker inspect") {
+			if !strings.Contains(cmd, "sudo docker inspect") {
+				t.Fatal("health check ran without sudo")
+			}
 			attempts++
 			if attempts == 5 {
 				return remote.Result{Stdout: "healthy"}
@@ -129,6 +132,10 @@ func TestTunnelHealth(t *testing.T) {
 		return remote.Result{}
 	}}
 	req := dns.Request{Host: "test.example.test"}
+	stale := db.Find("servers", h.ID()).Set("team_id", 99)
+	if InstallTunnel(t.Context(), a, stale, req, "sample") == nil || len(a.Remote.(*apptest.Remote).Calls()) != 0 {
+		t.Fatal("contacted a server outside the event team")
+	}
 	if InstallTunnel(t.Context(), a, h, req, "sample") == nil || attempts != 3 || app.SettingsOf(db, h).Bool("is_cloudflare_tunnel") {
 		t.Error("unhealthy tunnel activated")
 	}

@@ -13,7 +13,6 @@ const cities = el(), countries = el(), tabs = [el(), el()]
 const root = {
   '[data-locations]': [{ '[data-breakdown]': [countries, cities], ':scope > button': tabs }],
   '[data-breakdown]': [section],
-  '[data-country]': [el({ country: 'DE' })],
   '[data-traffic-setup]': [{ ...el({ trafficSetup: 'test' }), button: el() }]
 }
 const run = require('node:vm').runInNewContext(js.slice(js.indexOf('function trafficPoint('), js.indexOf('function start(root')) + 'Object.assign(trafficTables, { trafficPoint })', {
@@ -26,7 +25,6 @@ assert.equal(visible().length, 10)
 assert.equal(visible()[0], 'path12')
 headers[1].button.onclick()
 assert.equal(visible()[0], 'path1')
-assert.equal(root['[data-country]'][0].textContent, 'Germany')
 assert.equal(cities.hidden, true)
 tabs[1].onclick()
 root['[data-traffic-setup]'][0].button.onclick()

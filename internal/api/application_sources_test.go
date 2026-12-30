@@ -8,6 +8,7 @@ import (
 	"jangada/internal/resource"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -64,6 +65,8 @@ func TestPrivateApplications(t *testing.T) {
 			return 404, `{"message":"Missing"}`
 		case "/repos/org/demo", "/api/v1/repos/org/demo":
 			return 200, `{"id":888,"owner":{"login":"org"}}`
+		case "/api/v1/repos/org/updated":
+			return 200, `{"id":777,"owner":{"login":"org"}}`
 		case "/api/v1/repos/other/demo":
 			return 200, `{"id":999,"owner":{"login":"other"}}`
 		case "/installation/repositories":
@@ -128,7 +131,11 @@ func TestPrivateApplications(t *testing.T) {
 		}
 		api("PATCH", "applications/"+r.UUID(), map[string]any{"git_repository": "https://other.example.com/org/demo"}, 422)
 		if provider == "gitea" {
+			api("PATCH", "applications/"+r.UUID(), card{"git_repository": "org/updated"}, 200)
 			api("PATCH", "applications/"+r.UUID(), map[string]any{"git_repository": "other/demo"}, 404)
+			if v := d.Find("applications", r.ID()); v.Int("repository_project_id") != 777 || !strings.Contains(v.Str("git_repository"), "org/updated") {
+				t.Error("incorrect source change", v.Str("git_repository"))
+			}
 		}
 	}
 	for _, repo := range []string{"org/demo", "demo", "org/sub/demo"} {
@@ -407,6 +414,11 @@ func TestWebhookRouting(t *testing.T) {
 		{"github", "github2", strings.Replace(push, "id\":2", "id\":3", 1), "", 200, true},
 		{"github", "github", strings.Replace(push, "id\":2", "id\":4", 1), "", 200, true},
 		{"github", "gitea", push, "", 200, false},
+		{"gitea", "gitea", "payload=" + url.QueryEscape(push), "X-Gitea-Signature", 200, true},
+		{"gitea", "gitea", strings.Replace(push, "main", "other", 1), "X-Gitea-Signature", 200, false},
+		{"gitea", "gitea", strings.Replace(push, "888", "987", 1), "X-Gitea-Signature", 200, false},
+		{"gitea", "gitea", strings.Replace(push, `"abc1234"`, `[]`, 1), "X-Gitea-Signature", 200, false},
+		{"gitea", "gitea", strings.Replace(push, `"after"`, `"commits":[{"message":"[skip ci]"}],"after"`, 1), "X-Gitea-Signature", 200, false},
 		{"gitea", "gitea", push, "missing", 401, false},
 		{"gitea", "gitea", push, "wrong", 401, false},
 		{"gitea", "gitea", push, "X-Hub-Signature-256", 200, true},
@@ -422,7 +434,7 @@ func TestWebhookRouting(t *testing.T) {
 	} {
 		src := sources[tc.source]
 		d.Update(f.row, map[string]any{"source_type": app.Class(src.T.Name), "source_id": src.ID(), "repository_project_id": 888})
-		req := httptest.NewRequest("POST", "/webhooks/source/"+tc.provider+"/events", strings.NewReader(tc.body))
+		req := httptest.NewRequest("POST", "/webhooks/source/"+tc.provider+"/events?ref=refs/heads/main&after=abc1234", strings.NewReader(tc.body))
 		mac := hmac.New(sha256.New, []byte(secret))
 		mac.Write([]byte(tc.body))
 		sig := hex.EncodeToString(mac.Sum(nil))
@@ -550,10 +562,18 @@ func TestManualPushScope(t *testing.T) {
 			t.Error(ref)
 		}
 	}
+	for range 35 {
+		if send(main, "0") != 200 {
+			t.Fatal("identical redelivery consumed another attempt")
+		}
+	}
 	for i := range 30 {
 		if got := send(main, strconv.Itoa(i)); got != 200 {
 			t.Fatal(i, got)
 		}
+	}
+	if send(main, "fixture-webhook-value") != 429 {
+		t.Fatal("locked secret revealed a correct guess")
 	}
 	if send(main, "wrong") != 429 {
 		t.Fatal("short secret should be throttled")
@@ -613,6 +633,82 @@ func TestRollbackImages(t *testing.T) {
 	}
 }
 
+func TestManualRepositoryMatch(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	f.Jobs.Register("application_deployment", app.Kind{})
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	const secret = "manual-hook-test-fixture-32-chars"
+	d.Update(f.row, card{"build_pack": "nixpacks", "git_repository": "git@forge.example:acme/web_app.git", "git_branch": "main"})
+	dest := d.Find("standalone_dockers", 0)
+	second := resource.Clone(f.App, d, f.row, dest, "second", false)
+	third := resource.Clone(f.App, d, f.row, dest, "third", false)
+	d.Update(second, card{"git_repository": "https://forge.example/acme/web_app.git/"})
+	d.Update(third, card{"git_repository": "https://other.example/acme/web_app.git"})
+	for _, provider := range []string{"github", "gitlab", "gitea", "bitbucket"} {
+		field := "manual_webhook_secret_" + provider
+		for _, r := range []*store.Row{f.row, second} {
+			d.Update(r, card{field: secret})
+		}
+		d.Update(third, card{field: "other-organization-fixture-secret"})
+		send := func(repo, branch, key string, form bool) string {
+			raw := `{"repository":{"full_name":"REPO"},"ref":"refs/heads/BRANCH","after":"abcdef1"}`
+			if provider == "gitlab" {
+				raw = `{"object_kind":"push","project":{"path_with_namespace":"REPO"},"ref":"refs/heads/BRANCH","after":"abcdef1"}`
+			}
+			if provider == "bitbucket" {
+				raw = `{"repository":{"full_name":"REPO"},"push":{"changes":[{"new":{"type":"branch","name":"BRANCH","target":{"hash":"abcdef1"}}}]}}`
+			}
+			raw = strings.NewReplacer("REPO", repo, "BRANCH", branch).Replace(raw)
+			if form {
+				raw = "payload=" + url.QueryEscape(raw)
+			}
+			req := httptest.NewRequest("POST", "/webhooks/source/"+provider+"/events/manual?ref=refs/heads/main&after=abcdef2", strings.NewReader(raw))
+			mac := hmac.New(sha256.New, []byte(key))
+			mac.Write([]byte(raw))
+			sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+			h := req.Header
+			if form {
+				h.Set("Content-Type", "application/x-www-form-urlencoded")
+			}
+			h.Set("X-GitHub-Event", "push")
+			h.Set("X-Gitea-Event", "push")
+			h.Set("X-Hub-Signature-256", sig)
+			h.Set("X-Event-Key", "repo:push")
+			h.Set("X-Hub-Signature", sig)
+			h.Set("X-Gitlab-Token", key)
+			w := httptest.NewRecorder()
+			f.Webhooks().ServeHTTP(w, req)
+			if w.Code != 200 {
+				t.Fatal(provider, w.Code, w.Body.String())
+			}
+			return w.Body.String()
+		}
+		const repo = "acme/web_app"
+		d.Exec("UPDATE application_settings SET is_auto_deploy_enabled=1")
+		for _, form := range []bool{true, false} {
+			for _, other := range []string{"acme/web", "acme/webXapp", "acme/.git", "acme/web_app_more"} {
+				if result := send(other, "main", secret, form); other == "acme/.git" && !strings.Contains(result, "Invalid repository") {
+					t.Fatal(result)
+				}
+			}
+			send(repo, "other", secret, form)
+			send(repo, "main", "incorrect", form)
+			if d.Count("application_deployment_queues", "") != 0 {
+				t.Fatal(provider, "unmatched delivery")
+			}
+			result := send(repo, "main", secret, form)
+			if d.Count("application_deployment_queues", "") != 2 || d.Exists("application_deployment_queues", "application_id=? OR \"commit\"!='abcdef1'", third.ID()) {
+				t.Fatal(provider, form, result)
+			}
+			d.Exec("DELETE FROM application_deployment_queues")
+		}
+		d.Exec("UPDATE application_settings SET is_auto_deploy_enabled=0")
+		if result := send(repo, "main", secret, false); !strings.Contains(result, "disabled") || d.Exists("application_deployment_queues", "") {
+			t.Error(provider, result)
+		}
+	}
+}
 func TestSourceDeleteRollback(t *testing.T) {
 	a := apptest.New(t)
 	New(a)

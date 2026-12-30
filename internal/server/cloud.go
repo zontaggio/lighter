@@ -263,6 +263,9 @@ func CloudList(ctx context.Context, a *app.App, t *store.Row, resource, location
 }
 func hetznerIPv6(network string) string {
 	if p, err := netip.ParsePrefix(network); err == nil && p.Addr().Is6() {
+		if p.Bits() == 128 {
+			return p.Addr().String()
+		}
 		return p.Masked().Addr().Next().String()
 	}
 	if ip, err := netip.ParseAddr(network); err == nil && ip.Is6() {
@@ -271,17 +274,13 @@ func hetznerIPv6(network string) string {
 	return ""
 }
 
-func cloudIP(p string, v map[string]any, ipv4, ipv6 bool) string {
+func cloudAddresses(p string, v map[string]any) []string {
 	var candidates []string
 	switch p {
 	case "hetzner":
 		net := object(v["public_net"])
 		for _, key := range []string{"ipv4", "ipv6"} {
-			ip := store.String(object(net[key])["ip"])
-			if key == "ipv6" {
-				ip = hetznerIPv6(ip)
-			}
-			candidates = append(candidates, ip)
+			candidates = append(candidates, store.String(object(net[key])["ip"]))
 		}
 	case "vultr":
 		candidates = []string{store.String(v["main_ip"]), store.String(v["v6_main_ip"])}
@@ -300,7 +299,30 @@ func cloudIP(p string, v map[string]any, ipv4, ipv6 bool) string {
 			}
 		}
 	}
-	for _, ip := range candidates {
+	return candidates
+}
+
+// Hetzner assigns a whole IPv6 prefix. New servers use its first host,
+// but an existing server may have any address in that prefix.
+func cloudMatch(p string, v map[string]any, addr netip.Addr) bool {
+	for _, candidate := range cloudAddresses(p, v) {
+		if ip, err := netip.ParseAddr(candidate); err == nil && ip == addr {
+			return true
+		}
+		if p == "hetzner" && addr.Is6() {
+			if network, err := netip.ParsePrefix(candidate); err == nil && network.Contains(addr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cloudIP(p string, v map[string]any, ipv4, ipv6 bool) string {
+	for i, ip := range cloudAddresses(p, v) {
+		if p == "hetzner" && i == 1 {
+			ip = hetznerIPv6(ip)
+		}
 		if addr, e := netip.ParseAddr(ip); e == nil && !addr.IsUnspecified() && (ipv4 && addr.Is4() || ipv6 && addr.Is6()) {
 			return ip
 		}
@@ -385,7 +407,7 @@ func Provision(ctx context.Context, a *app.App, db *store.DB, t, k *store.Row, i
 		case "vultr":
 			params = map[string]any{"label": name, "hostname": name, "region": in["region"], "plan": in["plan"], "os_id": in["os_id"], "sshkey_id": keys, "enable_ipv6": ipv6, "disable_public_ipv4": !ipv4}
 		}
-		if in["cloud_init_script"] != nil {
+		if store.String(in["cloud_init_script"]) != "" {
 			params["user_data"] = in["cloud_init_script"]
 			if p == "vultr" {
 				params["user_data"] = base64.StdEncoding.EncodeToString([]byte(store.String(in["cloud_init_script"])))
@@ -504,7 +526,7 @@ func AssignCloudToken(ctx context.Context, a *app.App, h, t *store.Row) error {
 		}
 		for _, item := range items {
 			m := object(item)
-			if cloudIP(p, m, addr.Is4(), addr.Is6()) != addr.String() || store.String(m["id"]) == "" {
+			if !cloudMatch(p, m, addr) || store.String(m["id"]) == "" {
 				continue
 			}
 			a.DB.Update(h, payload{"cloud_provider_token_id": t.ID(), api.field + "_id": m["id"], api.field + "_status": m["status"]})

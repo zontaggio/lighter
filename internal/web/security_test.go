@@ -82,7 +82,14 @@ func TestCredentialPages(t *testing.T) {
 	}
 	b.must("DELETE", path, nil)
 	b.sees(integrationPath, "Cloudflare", "Vault", "Infisical", "Doppler")
-	b.sees("/security/cloud-init-scripts", "New cloud-init script")
+	legacy := x.app.DB.Create("cloud_init_scripts", body{"team_id": 0, "name": "Legacy script", "script": "echo legacy"})
+	x.app.DB.Exec("UPDATE cloud_init_scripts SET uuid=NULL WHERE id=?", legacy.ID())
+	b.sees("/security/cloud-init-scripts", "New cloud-init script", "Legacy script")
+	restored := x.app.DB.Find("cloud_init_scripts", legacy.ID()).UUID()
+	if restored == "" {
+		t.Fatal("missing script UUID")
+	}
+	b.sees("/security/cloud-init-scripts/"+restored, "echo legacy")
 	for _, test := range []struct {
 		page, api string
 		data      body

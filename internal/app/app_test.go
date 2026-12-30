@@ -549,3 +549,41 @@ func TestAuditSecrets(t *testing.T) {
 		t.Fatal("nested redaction")
 	}
 }
+
+func TestPublicIPs(t *testing.T) {
+	a := start(t)
+	for _, tc := range []struct{ old4, old6, got4, got6, want4, want6 string }{
+		{"", "", "203.0.113.1", "2001:db8::1", "203.0.113.1", "2001:db8::1"},
+		{"203.0.113.21", "2001:db8::21", "", "", "", ""},
+		{"203.0.113.21", "", "", "2001:db8::1", "", "2001:db8::1"},
+		{"", "", "invalid", "2001:db8::1", "", "2001:db8::1"},
+		{"", "", "203.0.113.1", "", "203.0.113.1", ""},
+		{"", "", "2001:db8::1", "203.0.113.1", "", ""},
+	} {
+		a.UpdateSettings(map[string]any{"public_ipv4": tc.old4, "public_ipv6": tc.old6})
+		got := a.publicIPs(true, func(network string) string {
+			if network == "tcp4" {
+				if tc.old4 != "" {
+					t.Error("looked up configured IPv4")
+				}
+				return tc.got4
+			}
+			if tc.old6 != "" {
+				t.Error("looked up configured IPv6")
+			}
+			return tc.got6
+		})
+		if store.String(got["public_ipv4"]) != tc.want4 || store.String(got["public_ipv6"]) != tc.want6 {
+			t.Error(tc, got)
+		}
+	}
+	a.UpdateSettings(map[string]any{"public_ipv4": "", "public_ipv6": "2001:db8::21"})
+	a.HTTP.Transport = testTransport(func(*http.Request) (*http.Response, error) {
+		a.UpdateSettings(map[string]any{"public_ipv4": "203.0.113.21"})
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("203.0.113.1\n"))}, nil
+	})
+	a.InitPublicIPs(t.Context())
+	if a.Settings().Str("public_ipv4") != "203.0.113.21" {
+		t.Fatal("overwrote concurrent update")
+	}
+}

@@ -33,6 +33,7 @@ type Config struct {
 	RegistryURL                          string
 	HelperImage                          string
 	HelperVersion                        string
+	HelperPinned                         bool
 	RealtimePort                         string
 	RateLimit                            int
 	FailedLimit                          int
@@ -56,7 +57,7 @@ func ConfigFromEnv() Config {
 	return Config{
 		VersionsURL: os.Getenv("VERSIONS_URL"), ChangelogURL: os.Getenv("CHANGELOG_URL"), UpdateURL: os.Getenv("UPDATE_URL"),
 		DataDir: env("DATA_DIR", "/data/jangada"), BasePath: env("BASE_CONFIG_PATH", "/data/coolify"), AppKey: os.Getenv("APP_KEY"), URL: os.Getenv("APP_URL"),
-		Listen: env("LISTEN", ":8080"), RegistryURL: registry, HelperImage: env("HELPER_IMAGE", registry+"/coollabsio/coolify-helper"), HelperVersion: env("HELPER_VERSION", "1.0.19"),
+		Listen: env("LISTEN", ":8080"), RegistryURL: registry, HelperImage: env("HELPER_IMAGE", registry+"/coollabsio/coolify-helper"), HelperVersion: env("HELPER_VERSION", "1.0.19"), HelperPinned: os.Getenv("HELPER_VERSION") != "",
 		RateLimit: int(store.ToInt(env("API_RATE_LIMIT", "200"))), FailedLimit: int(store.ToInt(env("API_FAILED_REQUEST_RATE_LIMIT", "30"))),
 		HostKeys: mode,
 	}

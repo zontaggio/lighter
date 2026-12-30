@@ -84,12 +84,17 @@ func Register(a *app.App) {
 		"start_proxy": func(j app.Job, s *store.Row) error { return StartProxy(j.Context, a, s, j.Bool("force")) },
 		"stop_proxy":  func(j app.Job, s *store.Row) error { return StopProxy(j.Context, a, s, true, 30) },
 	} {
-		a.Jobs.Register(name, app.Kind{Run: func(j app.Job) error {
+		kind := app.Kind{Run: func(j app.Job) error {
 			if s := a.DB.Find("servers", j.Int("server")); s != nil && !Transferred(s) {
 				return run(j, s)
 			}
 			return nil
-		}})
+		}}
+		if name == "get_containers_status" {
+			kind.PendingBy = "server"
+			kind.Timeout = 2 * time.Minute
+		}
+		a.Jobs.Register(name, kind)
 	}
 }
 func Resources(db *store.DB, s *store.Row, table string) []*store.Row {
@@ -133,7 +138,11 @@ func (c Container) status() string {
 func aggregate(statuses []string, preserve bool) string {
 	states := map[string]bool{}
 	for _, v := range statuses {
-		k, h, _ := strings.Cut(v, ":")
+		k, h, ok := strings.Cut(v, ":")
+		if !ok {
+			k, h, _ = strings.Cut(v, " (")
+			h = strings.TrimSuffix(h, ")")
+		}
 		states[k] = true
 		if k == "running" {
 			states["health:"+h] = true

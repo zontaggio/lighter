@@ -106,7 +106,22 @@ func TestPreviewCheckoutCompose(t *testing.T) {
 	db := a.DB
 	const base = "services: {web: {image: base-image}}"
 	db.Update(r, map[string]any{"build_pack": "dockercompose", "docker_compose_location": "/compose.yaml", "docker_compose_raw": base, "git_repository": "org/repo", "compose_parsing_version": 3})
-	db.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 3, "pull_request_html_url": "https://example.org/pull/3", "is_same_repository": true})
+	d := deployment{}
+	if d.fork() {
+		t.Fatal("normal deployment")
+	}
+	d.pr = 3
+	if !d.fork() {
+		t.Fatal("unknown repository trusted")
+	}
+	d.preview = db.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 3, "pull_request_html_url": "https://example.org/pull/3", "is_same_repository": true})
+	if d.fork() {
+		t.Fatal("same repository")
+	}
+	d.preview.Set("is_same_repository", false)
+	if !d.fork() {
+		t.Fatal("fork trusted")
+	}
 	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
 		if strings.Contains(cmd, "__COOLIFY_COMPOSE_SYMLINK__") {
 			return remote.Result{Stdout: "services: {web: {image: preview-image}}"}

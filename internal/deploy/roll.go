@@ -16,6 +16,15 @@ import (
 	"jangada/internal/store"
 )
 
+// Expand HOME in the SSH shell before sudo changes it. The SSH user's
+// registry credentials should not switch the daemon selected for deployments.
+func hostDockerConfig(s *store.Row) string {
+	if user := s.Str("user"); user != "" && user != "root" {
+		return `DOCKER_CONTEXT=default DOCKER_CONFIG="$(find "$HOME/.docker/config.json" -maxdepth 0 -exec dirname {} \; 2>/dev/null)" `
+	}
+	return ""
+}
+
 func sudo(s *store.Row, cmd string) string {
 	if u := s.Str("user"); u != "" && u != "root" {
 		return remote.SudoCommand(cmd, u)
@@ -186,7 +195,7 @@ func (d *deployment) blocked(err error) {
 
 func (d *deployment) roll() {
 	if d.pr != 0 {
-		if pull := "docker pull " + remote.Quote(d.image); d.pack == "dockerimage" {
+		if pull := hostDockerConfig(d.server) + "docker pull " + remote.Quote(d.image); d.pack == "dockerimage" {
 			d.pull(func() { d.host(pull) })
 		} else if d.builder != d.server {
 			d.host(pull)
@@ -247,9 +256,7 @@ func (d *deployment) roll() {
 		if d.pr == 0 && !pinned {
 			pull = " --pull always"
 		}
-		if d.server.Str("user") != "root" {
-			prefix = `DOCKER_CONTEXT=default DOCKER_CONFIG="$(find "$HOME/.docker/config.json" -maxdepth 0 -exec dirname {} \; 2>/dev/null)" ` + prefix
-		}
+		prefix = hostDockerConfig(d.server) + prefix
 		d.host(prefix + " " + compose + " up" + pull + " --build -d")
 	} else {
 		d.helper(prefix + " " + compose + " up --build -d")
@@ -381,7 +388,7 @@ func CleanupCancelled(ctx context.Context, a *app.App, q *store.Row) {
 			}
 			stopped = true
 			if r.Str("build_pack") == "railpack" {
-				remote.Try(ctx, a.Remote, server, remote.RailpackHelper(a.HelperImage+":"+a.HelperVersion, "true"))
+				remote.Try(ctx, a.Remote, server, remote.RailpackHelper(a.HelperImage+":"+a.HelperTag(), "true"))
 			}
 		}
 	}

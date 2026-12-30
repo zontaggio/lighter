@@ -73,9 +73,24 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 			if !localPath(source) {
 				source = fallback
 			}
-			if long == nil && source != fallback && !localPath(fallback) {
+			if localPath(source) {
+				if m := sourceVar.FindStringSubmatch(source); m != nil {
+					return fmt.Errorf("The volume %s uses the variable %s, which has no value.", target, m[1])
+				}
+				if err := validateMount(source, target); err != nil {
+					return err
+				}
+			}
+			if source != fallback && !localPath(fallback) {
 				old := p.volumeName(fallback)
 				if p.hasStorage(owner, old) {
+					// Only discard the obsolete binding recorded for this exact host
+					// path. Other services may use the same target with their own data.
+					if p.pr == 0 {
+						for _, file := range p.db.All("local_file_volumes", "resource_type=? AND resource_id=? AND mount_path=? AND fs_path=? AND content IS NULL AND is_directory=1", app.Class(owner.T.Name), owner.ID(), target, p.bindPath(source)) {
+							p.db.Purge(file)
+						}
+					}
 					if p.warn != nil {
 						p.warn(fmt.Sprintf("The volume %s stays in use, so its data does not move. Its variable gives the host path %s. To use that path, copy the data, delete the storage entry %s in Persistent Storage, and redeploy.", old, source, old))
 					}
@@ -423,6 +438,53 @@ func validateMount(source, target string) error {
 		return unsafe("volume target", target)
 	}
 	return nil
+}
+
+// DeclaredVolume protects names that a deployment could still mount.
+// An unreadable Compose file is not evidence that a volume was removed.
+func DeclaredVolume(d *store.DB, r, owner, v *store.Row) bool {
+	raw, err := doc.ParseMap(r.Str("docker_compose_raw"))
+	if err != nil || raw.Map("services") == nil {
+		return true
+	}
+	name := v.Str("name")
+	p := parser{r: r, service: r.T.Name == "services", db: d, env: env.New(d, r), vars: map[string]*store.Row{}}
+	for _, variable := range d.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=0", app.Class(r.T.Name), r.ID()) {
+		p.vars[variable.Str("key")] = variable
+	}
+	services := raw.Map("services")
+	for _, key := range services.Keys() {
+		if p.service && owner.Str("name") != key {
+			continue
+		}
+		for _, item := range services.Map(key).List("volumes") {
+			var source string
+			switch m := item.(type) {
+			case string:
+				source, _, _ = splitVolume(m)
+				if localPath(p.expandSource(source, true)) {
+					continue
+				}
+				source = p.expandSource(source, false)
+			case *doc.Map:
+				if m.Str("type") == "bind" {
+					continue
+				}
+				source = m.Str("source")
+			}
+			if source == "" || localPath(source) {
+				continue
+			}
+			base := p.volumeName(source)
+			if name == base || name == source {
+				return true
+			}
+			if id, ok := strings.CutPrefix(name, base+"-pr-"); ok && !p.service && d.Exists("application_previews", "application_id=? AND pull_request_id=?", r.ID(), id) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var arraySource = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*\}(?:[/\w.-]*)$|^\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}$`)

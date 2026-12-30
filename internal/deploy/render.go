@@ -20,7 +20,6 @@ import (
 	"jangada/internal/doc"
 	"jangada/internal/dockeropts"
 	"jangada/internal/env"
-	"jangada/internal/remote"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -153,15 +152,18 @@ func (d *deployment) generate() string {
 	svc := doc.New("image", d.image, "container_name", d.container, "restart", "unless-stopped", "expose", strings.Split(cmp.Or(r.Str("ports_exposes"), d.port), ","), "networks", doc.New(d.network, doc.New("aliases", aliases)),
 		"mem_limit", r.Str("limits_memory"), "memswap_limit", r.Str("limits_memory_swap"), "mem_swappiness", r.Int("limits_memory_swappiness"), "mem_reservation", r.Str("limits_memory_reservation"), "cpus", cpus, "cpu_shares", r.Int("limits_cpu_shares"), "env_file", []string{".env"})
 	if r.Bool("health_check_enabled") {
-		url := remote.Quote(r.Str("health_check_scheme") + "://" + r.Str("health_check_host") + ":" + cmp.Or(r.Str("health_check_port"), d.port) + r.Str("health_check_path"))
-		cmd := "curl -s -X " + remote.Quote(r.Str("health_check_method")) + " -f " + url + " > /dev/null || wget -q -O- " + url + " > /dev/null || exit 1"
-		if r.Str("health_check_type") == "cmd" {
-			cmd = r.Str("health_check_command")
+		if cmd, description := healthCommand(r, d.port, d.s.Bool("is_static")); cmd != "" {
+			if d.q != nil {
+				if r.Str("health_check_type") == "cmd" && !r.Blank("health_check_command") && cmd != description {
+					d.log("Invalid health check command. Falling back to HTTP healthcheck.", "stderr", "")
+				}
+				d.log("Health check: "+description, "stdout", "")
+			}
+			if d.drainHealth() {
+				cmd = "if [ -d " + drainMarker + " ]; then exit 1; fi; " + cmd
+			}
+			svc.Set("healthcheck", doc.New("test", []string{"CMD-SHELL", cmd}, "interval", r.Str("health_check_interval")+"s", "timeout", r.Str("health_check_timeout")+"s", "retries", r.Int("health_check_retries"), "start_period", r.Str("health_check_start_period")+"s"))
 		}
-		if d.drainHealth() {
-			cmd = "if [ -d " + drainMarker + " ]; then exit 1; fi; " + cmd
-		}
-		svc.Set("healthcheck", doc.New("test", []string{"CMD-SHELL", cmd}, "interval", r.Str("health_check_interval")+"s", "timeout", r.Str("health_check_timeout")+"s", "retries", r.Int("health_check_retries"), "start_period", r.Str("health_check_start_period")+"s"))
 	}
 	if !d.s.Null("stop_grace_period") {
 		seconds := app.StopGracePeriod(d.s)

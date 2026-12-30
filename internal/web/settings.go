@@ -1,10 +1,6 @@
 package web
 
 import (
-	"context"
-	"io"
-	"net"
-	"net/http"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -320,44 +316,11 @@ func checkSent(c *api.Ctx, all valid.Rules) body {
 // Use separate connections so the two requests cannot reuse the same IP family.
 func (s *Server) detectAddresses(c *api.Ctx) (int, any) {
 	needInstanceAdmin(c)
-	results := make(chan netip.Addr, 2)
-	for _, network := range []string{"tcp4", "tcp6"} {
-		go func() {
-			var ip netip.Addr
-			defer func() { results <- ip }()
-			client := *s.HTTP
-			client.Timeout = 10 * time.Second
-			if client.Transport == nil {
-				client.Transport = &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-					return new(net.Dialer).DialContext(ctx, network, addr)
-				}}
-			}
-			req, _ := http.NewRequestWithContext(c.R.Context(), "GET", "https://ifconfig.io", nil)
-			res, err := app.Do(&client, req)
-			if err != nil {
-				return
-			}
-			defer res.Body.Close()
-			if res.StatusCode == 200 {
-				b, _ := io.ReadAll(io.LimitReader(res.Body, 128))
-				ip, _ = netip.ParseAddr(strings.TrimSpace(string(b)))
-			}
-		}()
-	}
-	changes := body{}
+	changes := s.PublicIPs(c.R.Context(), false)
 	var found []string
-	for range 2 {
-		ip := <-results
-		if !ip.IsValid() {
-			continue
-		}
-		field := "public_ipv4"
-		if ip.Is6() {
-			field = "public_ipv6"
-		}
-		if changes[field] == nil {
-			changes[field] = ip.String()
-			found = append(found, ip.String())
+	for _, key := range []string{"public_ipv4", "public_ipv6"} {
+		if ip, ok := changes[key].(string); ok {
+			found = append(found, ip)
 		}
 	}
 	if len(found) == 0 {

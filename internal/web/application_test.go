@@ -224,13 +224,16 @@ func TestApplicationReaders(t *testing.T) {
 	if db.Find(deploymentTable, q.ID()).Str("status") != "in_progress" {
 		t.Fatal("not started")
 	}
-	db.Update(q, body{"status": "finished", "logs": `[{"output":"ordinary line","timestamp":"12:34:56"},{"output":"secret-value","hidden":true}]`, "configuration_diff": body{"changes": []any{body{"label": "secret-value"}}}, "scan_gate_result": body{"blocked": true}})
+	db.Update(q, body{"status": "finished", "logs": `[{"output":"ordinary line","timestamp":"12:34:56"},{"output":"secret-value","hidden":true}]`, "configuration_diff": body{"changes": []any{body{"label": "secret-value", "key": "environment.it's_a_key<script>", "expandable": true}}}, "scan_gate_result": body{"blocked": true}})
 	stream := "/deployment-log/" + r.UUID() + "/" + id
 	if status, page := reader.open(stream); status != 403 || strings.Contains(page, "secret-value") {
 		t.Fatal(status)
 	}
 	if status, page := reader.open(path + "/deployment/" + id); status != 200 || strings.Contains(page, "secret-value") {
 		t.Fatal(status)
+	}
+	if _, html := root.open(path + "/deployment/" + id); strings.Contains(html, "environment.it") {
+		t.Error("raw configuration key in page")
 	}
 	root.sees(path+"/deployment/"+id, "Configuration changes", "Blocked", "Show hidden lines", "Hide timestamps", "Fullscreen")
 	root.sees(path+"/deployment?status=finished", id)
@@ -419,6 +422,14 @@ func TestApplicationControls(t *testing.T) {
 	path := x.resources()["application"]
 	r := d.One("applications", "1")
 	endpoint := "/v1/applications/" + r.UUID()
+	runScript(t, "confirm")
+	b.sees(path, "Run Docker cleanup.")
+	for _, cleanup := range []bool{false, true} {
+		b.must("POST", endpoint+"/stop", body{"docker_cleanup": cleanup})
+		if got := d.Value("SELECT json_extract(args,'$.docker_cleanup') FROM jobs WHERE kind='stop_application' ORDER BY id DESC LIMIT 1"); got == nil || store.ToBool(got) != cleanup {
+			t.Fatal("stop option", got)
+		}
+	}
 	b.must("PATCH", endpoint, body{"build_pack": "railpack"})
 	for _, tc := range []struct {
 		tab, key string
@@ -609,7 +620,17 @@ func TestComposeEditor(t *testing.T) {
 	if _, html := b.open(page + "/advanced"); strings.Contains(html, "data-load-form") {
 		t.Fatal("auto load outside General")
 	}
-	b.must("POST", path, body{"docker_compose_location": "deploy/stack.yaml"})
+	raw = `services: {web: {image: nginx, environment: {VALUE: "\u007b\u007bteam.TEAM_KEY\u007d\u007d"}}}`
+	b.refused(422, "team.TEAM_KEY", "POST", path, body{"automatic": true})
+	if !db.Find("applications", r.ID()).Blank("docker_compose_raw") {
+		t.Fatal("page load granted access")
+	}
+	b.must("POST", path, body{})
+	if !strings.Contains(db.Find("applications", r.ID()).Str("docker_compose_raw"), "TEAM_KEY") {
+		t.Fatal("manual load failed")
+	}
+	raw = good
+	b.must("POST", path, body{"docker_compose_location": "deploy/stack.yaml", "automatic": true})
 	b.sees(page, "/deploy/stack.yaml", "image: nginx")
 	if _, html := b.open(page); strings.Contains(html, "data-load-form") {
 		t.Fatal("repeat load")

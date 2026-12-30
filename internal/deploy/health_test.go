@@ -50,7 +50,7 @@ func TestDockerHealth(t *testing.T) {
 		}
 	}
 	e := a.DB.Find("environments", r.Int("environment_id"))
-	d := deployment{a: a, r: r, s: a.DB.One("application_settings", "application_id=?", r.ID()), server: a.DB.Find("servers", 0), environment: e, project: a.DB.Find("projects", e.Int("project_id")), uuid: r.UUID(), container: "test", network: "main"}
+	d := deployment{a: a, r: r, s: a.DB.One("application_settings", "application_id=?", r.ID()), server: a.DB.Find("servers", 0), environment: e, project: a.DB.Find("projects", e.Int("project_id")), uuid: r.UUID(), container: "test", network: "main", port: "3000"}
 	if strings.Contains(d.generate(), "stop_grace_period:") {
 		t.Error("unexpected grace period")
 	}
@@ -89,6 +89,54 @@ func TestHealthWait(t *testing.T) {
 		})
 		if ok != (tc.state == "healthy") || count != tc.checks {
 			t.Error(tc, count, ok)
+		}
+	}
+}
+
+func TestRuntimeHealthCheck(t *testing.T) {
+	_, r := setup(t)
+	r.Fill(map[string]any{"health_check_type": "cmd", "health_check_host": "localhost", "health_check_method": "GET", "health_check_scheme": "http", "health_check_path": "/"})
+	var description string
+	check := func(port string) string { cmd, info := healthCommand(r, port, false); description = info; return cmd }
+	for _, cmd := range []string{"pg_isready -U postgres", "pg_isready\r\n-U postgres"} {
+		r.Set("health_check_command", cmd)
+		if got := check(""); got != "pg_isready -U postgres" {
+			t.Error(got)
+		}
+	}
+	for _, cmd := range []string{"", "probe; false", "probe | cat", "probe $(id)", "probe `id`", strings.Repeat("x", 1001)} {
+		r.Set("health_check_command", cmd)
+		if got := check("80"); !strings.HasPrefix(got, "curl -s -X 'GET' -f 'http://localhost:80/'") {
+			t.Error(got)
+		}
+	}
+	if check("") != "" {
+		t.Fatal("missing port")
+	}
+	r.Fill(map[string]any{"health_check_type": "http", "health_check_method": "GET; id", "health_check_host": "evil.invalid; id", "health_check_scheme": "http; id", "health_check_path": "/$(id)", "health_check_port": "8080; id"})
+	if got := check("80"); description != "GET: http://localhost:8080/" || strings.Contains(got, "id") || !strings.Contains(got, "'http://localhost:8080/'") {
+		t.Error(got)
+	}
+	for host, want := range map[string]string{":::1": "localhost", "[::1": "localhost", "[::1];id": "localhost", "2A01:4F8:0::1": "[2a01:4f8::1]", "::1": "[::1]", "[::1]": "[::1]", "127.0.0.1": "127.0.0.1", "my-app.local": "my-app.local"} {
+		r.Fill(map[string]any{"health_check_host": host, "health_check_method": "HEAD", "health_check_scheme": "https", "health_check_path": "/probe", "health_check_response_text": "hidden"})
+		if got, info := healthCommand(r, "3000", true); info != "HEAD: https://"+want+":80/probe" || !strings.Contains(got, "curl -s -I -k -f 'https://"+want+":80/probe'") || !strings.Contains(got, "--no-check-certificate") || strings.Contains(got, "hidden") {
+			t.Error(got)
+		}
+	}
+	r.Set("health_check_method", "GET")
+	for _, code := range []int{200, 301, 399, 400, 401, 500, 599, 600} {
+		r.Set("health_check_return_code", code)
+		for _, text := range []string{"", "unsafe\r\nvalue", strings.Repeat("z", 256), "-it's $ready"} {
+			r.Set("health_check_response_text", text)
+			got := check("3000")
+			if strings.Contains(description, "$ready") || strings.Contains(description, "or HTTP") != (code >= 400 && code < 600) || strings.Contains(description, "expected text") != (text == "-it's $ready") {
+				t.Error(description)
+			}
+			body := strings.HasPrefix(text, "-")
+			status := code >= 400 && code <= 599
+			if strings.Contains(got, "grep -qF -- '-it'\\''s $$ready'") != body || strings.Contains(got, "--content-on-error") != (status && body) || strings.Contains(got, "%{http_code}") != status || strings.Contains(got, "unsafe") {
+				t.Error(got)
+			}
 		}
 	}
 }

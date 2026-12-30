@@ -188,3 +188,53 @@ func TestServerResolution(t *testing.T) {
 		}
 	}
 }
+
+func TestQueuedDNSCheck(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	db := a.DB
+	type fields = map[string]any
+	server := db.Find("servers", 0)
+	p := db.Create("projects", fields{"team_id": 0, "name": "demo"})
+	r := db.Create("applications", fields{"name": "app", "environment_id": db.One("environments", "project_id=?", p.ID()).ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "build_pack": "dockerimage", "git_repository": "", "git_branch": ""})
+	preview := db.Create("application_previews", fields{"application_id": r.ID(), "pull_request_id": 1, "pull_request_html_url": "https://example.org/pull/1"})
+	const domain = "https://8.8.8.8"
+	for _, row := range []*store.Row{r, preview} {
+		state := func() fields {
+			entry, _ := db.Find(row.T.Name, row.ID()).Map("domain_dns_statuses")[domain].(fields)
+			return entry
+		}
+		queue := func() app.Job {
+			QueueCheck(a, db, row, server, domain, domain, "8.8.8.8", false)
+			return app.Job{Context: t.Context(), Args: fields{"table": row.T.Name, "id": row.ID(), "server_id": 0, "status_key": domain, "check_id": state()["check_id"], "url": domain, "expected_ip": "8.8.8.8"}}
+		}
+		run := func(j app.Job) {
+			t.Helper()
+			if err := checkJob(a, j); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.UpdateSettings(fields{"is_dns_validation_enabled": false})
+		run(queue())
+		if state()["status"] != "skipped" {
+			t.Fatal(state())
+		}
+		a.UpdateSettings(fields{"is_dns_validation_enabled": true})
+		removed := queue()
+		db.Update(db.Find(row.T.Name, row.ID()), fields{"domain_dns_statuses": nil})
+		run(removed)
+		if state() != nil {
+			t.Fatal("restored a removed status")
+		}
+		old, current := queue(), queue()
+		old.Args["expected_ip"] = "8.8.4.4"
+		run(old)
+		if state()["check_id"] != current.Str("check_id") {
+			t.Fatal("stale job", state())
+		}
+		run(current)
+		if state()["status"] != "ok" {
+			t.Fatal(state())
+		}
+	}
+}

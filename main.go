@@ -57,7 +57,9 @@ func serve([]string) error {
 	defer stopSchedule()
 	a.Jobs.Start()
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
+	detected := make(chan struct{})
+	app.Go("detect public IPs", func() { defer close(detected); a.InitPublicIPs(stop) })
+	defer func() { cancel(); <-detected }()
 	go func() {
 		<-stop.Done()
 		ctx, done := context.WithTimeout(context.Background(), 10*time.Second)

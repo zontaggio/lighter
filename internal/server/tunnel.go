@@ -36,7 +36,7 @@ func UpdateTunnel(ctx context.Context, a *app.App, h *store.Row) error {
 
 func InstallTunnel(ctx context.Context, a *app.App, h *store.Row, req dns.Request, token string) error {
 	req.Host = dns.Normalize(req.Host)
-	if h.ID() == 0 || Transferred(h) || !app.Functional(a.DB, h) {
+	if h.ID() == 0 || Transferred(h) || !a.DB.Exists("servers", "id=? AND uuid=? AND team_id=?", h.ID(), h.UUID(), h.Int("team_id")) || !app.Functional(a.DB, h) {
 		return errors.New("Select a reachable remote server.")
 	}
 	if !tunnelHost.MatchString(req.Host) || len(req.Host) > 253 {

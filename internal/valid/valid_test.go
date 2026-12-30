@@ -63,6 +63,11 @@ func TestNestedAndConditional(t *testing.T) {
 }
 
 func TestNormalizeDomains(t *testing.T) {
+	for raw, n := range map[string]int{"": 0, "   ": 0, ",,,": 0, " https://app.coolify.io ": 1, "https://app.coolify.io,https://cloud.coolify.io/dashboard": 2, "https://a.com,,https://b.com,": 2, "https://a.com, https://b.com , https://c.com": 3} {
+		if len(DomainList(raw)) != n {
+			t.Error(raw)
+		}
+	}
 	if got := NormalizeDomains("HTTPS://User:Pw@App.Example.com:443/Path?Q=1, http://B.example.com"); got != "https://User:Pw@app.example.com:443/Path?Q=1,http://b.example.com" {
 		t.Fatal(got)
 	}

@@ -12,6 +12,9 @@ import (
 
 // Patterns of app/Support/ValidationPatterns.php. Go has no lookahead, so a length limit is a separate rule.
 var (
+	HealthText          = regexp.MustCompile(`^[^\x00-\x1f\x7f]*$`)
+	HealthPath          = regexp.MustCompile(`^[a-zA-Z0-9/_.~%,;-]+$`)
+	HealthCommand       = regexp.MustCompile(`^[a-zA-Z0-9 _./:=@,+-]+$`)
 	GitRefPattern       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]*$`)
 	NamePattern         = regexp.MustCompile(`^[\p{L}\p{M}\p{N}\s\-_.@/&()#,:+]+$`)
 	DescriptionPattern  = regexp.MustCompile(`^[\p{L}\p{M}\p{N}\s\-_.,!?()'"+=*@/&]+$`)
@@ -147,9 +150,17 @@ func NormalizeDomains(value string) string {
 }
 
 // HealthCheckHost accepts a host name or an IP address.
+var healthHostname = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
 func HealthCheckHost(v any) []string {
 	s, _ := v.(string)
-	if net.ParseIP(strings.Trim(s, "[]")) != nil || regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9._-]{0,253}[a-zA-Z0-9])?$`).MatchString(s) {
+	if healthHostname.MatchString(s) {
+		return nil
+	}
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		s = s[1 : len(s)-1]
+	}
+	if ip, err := netip.ParseAddr(s); err == nil && ip.Is6() && ip.Zone() == "" {
 		return nil
 	}
 	return []string{"The health check host must be a hostname or an IP address."}

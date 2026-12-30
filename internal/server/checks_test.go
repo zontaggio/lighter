@@ -551,6 +551,44 @@ func TestSentinelSchedule(t *testing.T) {
 	}
 }
 
+func TestStatusRefreshQueue(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	const kind = "get_containers_status"
+	job := a.Jobs.Kind(kind)
+	if job.Timeout != 2*time.Minute {
+		t.Fatal(job.Timeout)
+	}
+	args := payload{"server": 0}
+	var mu sync.Mutex
+	runs := map[int64]int{}
+	job.Run = func(j app.Job) error {
+		mu.Lock()
+		defer mu.Unlock()
+		id := j.Int("server")
+		runs[id]++
+		if id == 0 && runs[id] == 1 {
+			a.Jobs.Push(kind, args)
+		}
+		return nil
+	}
+	a.Jobs.Register(kind, job)
+	a.Jobs.PushAt(time.Now().Add(-61*time.Second), "", kind, payload{"server": 1})
+	for range 3 {
+		a.Jobs.Push(kind, args)
+		a.Jobs.Push(kind, payload{"server": 1})
+	}
+	if n := a.DB.Value("SELECT COUNT(*) FROM jobs WHERE kind=?", kind); store.ToInt(n) != 3 {
+		t.Fatal(n)
+	}
+	a.Jobs.Drain()
+	mu.Lock()
+	defer mu.Unlock()
+	if runs[0] != 2 || runs[1] != 2 {
+		t.Error(runs)
+	}
+}
+
 func TestSentinelEndpoint(t *testing.T) {
 	a := apptest.New(t)
 	a.UpdateSettings(map[string]any{"fqdn": nil, "public_ipv4": nil, "public_ipv6": nil})

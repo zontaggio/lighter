@@ -182,3 +182,19 @@ func TestValidationMarkup(t *testing.T) {
 		t.Error(log)
 	}
 }
+
+func TestConcurrentIPRestore(t *testing.T) {
+	d := apptest.New(t).DB
+	const ip = "203.0.113.10"
+	start := make(chan struct{})
+	results := make(chan bool, 2)
+	for _, name := range []string{"first", "second"} {
+		h := d.Create("servers", payload{"team_id": 0, "name": name, "ip": "1.2.3.4", "private_key_id": 0, "port": 22})
+		d.Update(h, payload{"ip_previous": ip})
+		go func() { <-start; results <- RestoreIP(d, h) }()
+	}
+	close(start)
+	if (<-results) == (<-results) || d.Count("servers", "ip=? AND port=22", ip) != 1 {
+		t.Fatal("expected one successful restore")
+	}
+}

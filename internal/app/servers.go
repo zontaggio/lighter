@@ -4,6 +4,9 @@ import "jangada/internal/store"
 
 // SettingsOf returns the settings row of a server.
 func SettingsOf(db *store.DB, server *store.Row) *store.Row {
+	if server == nil {
+		return nil
+	}
 	return db.One("server_settings", "server_id = ?", server.ID())
 }
 

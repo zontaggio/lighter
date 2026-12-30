@@ -211,7 +211,7 @@ func FetchKeys(ctx context.Context, a *app.App, r *store.Row, servers []*store.R
 		}
 		var commands []string
 		for _, h := range scan {
-			commands = append(commands, fmt.Sprintf("docker run --rm %s--entrypoint ssh-keyscan %s -T 10 -p %d -- %s 2>/dev/null || true", network, remote.Quote(a.HelperImage+":"+a.HelperVersion), h.port, remote.Quote(h.host)))
+			commands = append(commands, fmt.Sprintf("docker run --rm %s--entrypoint ssh-keyscan %s -T 10 -p %d -- %s 2>/dev/null || true", network, remote.Quote(a.HelperImage+":"+a.HelperTag()), h.port, remote.Quote(h.host)))
 		}
 		output, err := remote.Run(ctx, a.Remote, server, commands...)
 		if err != nil {

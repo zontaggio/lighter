@@ -7,10 +7,12 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
+	"jangada/internal/server"
 	"jangada/internal/sshkey"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +25,18 @@ func TestConnectServer(t *testing.T) {
 		b.sees("/servers/new/"+p, "Private key", "Generate ED25519", "Add Private Key Manually")
 	}
 	k := b.must("POST", "/ui/server-key", body{"generate": true})
+	b.sees("/servers/new/manual", `data-pick="private_key_uuid"`)
+	private, _, err := sshkey.Generate(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manual := b.must("POST", "/ui/server-key", body{"name": "Manual", "private_key": private})
+	if manual["uuid"] == nil || manual["name"] != "Manual" || manual["private_key"] != nil {
+		t.Fatal("unexpected manual key response")
+	}
+	other := x.app.DB.Create("teams", body{"name": "Foreign"})
+	foreign := x.app.DB.Create("private_keys", body{"team_id": other.ID(), "name": "Foreign key", "private_key": private})
+	b.refused(404, "Private key not found", "POST", "/servers", body{"name": "Foreign host", "ip": "other.invalid", "private_key_uuid": foreign.UUID()})
 	host := b.must("POST", "/servers", body{"name": "My server", "scan_images": true, "ip": "sample.invalid", "private_key_uuid": k["uuid"]})
 	path := "/server/" + host["uuid"].(string)
 	b.sees(path, "Validate connection", "IP address or domain")
@@ -88,7 +102,23 @@ func TestServerTabs(t *testing.T) {
 	b.sees(path+"/ca-certificate", "Regenerate certificate")
 	b.must("POST", ui+"/ca", body{"regenerate": true})
 	b.sees(path+"/ca-certificate", "BEGIN CERTIFICATE")
-	b.refused(422, "must match", "POST", ui+"/ca", body{"certificate": "bad"})
+	ca := app.CA(x.app.DB, x.app.DB.ByUUID("servers", id).ID())
+	original := ca.Str("ssl_certificate")
+	b.must("POST", ui+"/ca", body{"certificate": original + "; trailing shell text"})
+	other, err := app.CreateCA(apptest.New(t).DB, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := t.TempDir() + "/authority"
+	if err := os.WriteFile(file, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"bad", "", file, "file://" + file, other.Str("ssl_certificate"), strings.Replace(original, "BEGIN", "INVALID", 1)} {
+		b.refused(422, "must match", "POST", ui+"/ca", body{"certificate": bad})
+	}
+	if got := x.app.DB.Find("ssl_certificates", ca.ID()).Str("ssl_certificate"); got != original {
+		t.Fatal("non-certificate data saved")
+	}
 	for _, pair := range []string{"proxy start_proxy", "proxy stop_proxy", "sentinel start_sentinel", "sentinel stop_sentinel", "resources get_containers_status", "sysbox install_sysbox", "patches server_patch_check"} {
 		parts := strings.Fields(pair)
 		b.sees(path+"/"+parts[0], parts[1])
@@ -250,7 +280,26 @@ func TestProxyCertificates(t *testing.T) {
 	id, _ := x.shells("running false")
 	b := x.root()
 	const backup = "acme.json.backup-20260101T100000Z-1234abcd"
-	const raw = `{"resolver":{"Account":{"PrivateKey":"never-render"},"Certificates":[{"domain":{"main":"demo.test","sans":["www.demo.test"]},"key":"never-render"}]}}`
+	d := x.app.DB
+	h := d.ByUUID("servers", id)
+	ca, err := app.CreateCA(d, h.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := t.TempDir() + "/authority"
+	for _, field := range []string{"ssl_private_key", "ssl_certificate"} {
+		v := ca.Str(field)
+		if err := os.WriteFile(file, []byte(v), 0600); err != nil {
+			t.Fatal(err)
+		}
+		d.Update(ca, body{field: file})
+		if _, err := app.CreateCertificate(d, d.New("standalone_postgresqls"), h, "test", nil, "", "", false); err == nil {
+			t.Error("accepted path", field)
+		}
+		d.Update(ca, body{field: v})
+	}
+	entry := `{"certificate":"` + base64.StdEncoding.EncodeToString([]byte(file)) + `","domain":{"main":"demo.test","sans":["www.demo.test"]},"key":"never-render"}`
+	raw := `{"resolver":{"Account":{"PrivateKey":"never-render"},"Certificates":[` + entry + `]}}`
 	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
 		if strings.Contains(cmd, "ls -1r") {
 			return remote.Result{Stdout: backup}
@@ -258,6 +307,10 @@ func TestProxyCertificates(t *testing.T) {
 		return remote.Result{Stdout: base64.StdEncoding.EncodeToString([]byte(raw))}
 	}}
 	x.app.Remote = fake
+	certs, _, err := server.ProxyCertificates(t.Context(), x.app, h)
+	if err != nil || len(certs) != 1 || certs[0].Expires != "" {
+		t.Fatal("file treated as certificate", err)
+	}
 	path := "/server/" + id
 	_, page := b.open(path + "/proxy/certificates")
 	if strings.Contains(page, "never-render") || !strings.Contains(page, "www.demo.test") || !strings.Contains(page, backup) {
@@ -268,7 +321,7 @@ func TestProxyCertificates(t *testing.T) {
 	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	b.refused(422, "Invalid backup", "POST", action, body{"operation": "restore", "id": "../other.json"})
 	b.must("POST", action, body{"operation": "restore", "id": backup})
-	ident := fmt.Sprintf("%x", sha256.Sum256([]byte("resolver\x00"+`{"domain":{"main":"demo.test","sans":["www.demo.test"]},"key":"never-render"}`)))
+	ident := fmt.Sprintf("%x", sha256.Sum256([]byte("resolver\x00"+entry)))
 	b.must("POST", action, body{"operation": "delete", "id": ident})
 	b.must("POST", action, body{"operation": "forget", "id": backup})
 	b.sees(path+"/proxy/certificates", "Restart the proxy")
@@ -301,6 +354,28 @@ func TestHostControls(t *testing.T) {
 	if db.ByUUID("servers", h.UUID()) != nil {
 		t.Error("server was not deleted")
 	}
+}
+
+func TestCaddyConfiguration(t *testing.T) {
+	x := start(t)
+	id, _ := x.shells("running false")
+	b := x.root()
+	db := x.app.DB
+	h := db.ByUUID("servers", id)
+	db.Update(h, body{"proxy": body{"type": "CADDY", "status": "running"}})
+	action := "/ui/server/" + id + "/dynamic"
+	x.app.Remote = &apptest.Remote{Reply: func(script string) remote.Result {
+		if strings.Contains(script, "create reload") {
+			return remote.Result{Code: 1}
+		}
+		return remote.Result{}
+	}}
+	b.refused(422, "global options", "POST", action, body{"name": "site.caddy", "content": "{ debug }"})
+	for _, method := range []string{"POST", "DELETE"} {
+		b.refused(422, "Invalid configuration", method, action, body{"name": "../outside.caddy", "content": "{}"})
+	}
+	db.Update(h, body{"proxy": body{"type": "CADDY", "status": "stopped"}})
+	b.must("POST", action, body{"name": "site.caddy", "content": "{$SITE} { respond ok }"})
 }
 
 func TestTrafficSettings(t *testing.T) {
@@ -540,6 +615,8 @@ func TestHostSettings(t *testing.T) {
 	if db.Value("SELECT 1 FROM jobs WHERE kind='start_sentinel'") == nil {
 		t.Error("missing proxy restart")
 	}
+	server.SetProxy(db, db.Find("servers", h.ID()), body{"type": "CADDY", "status": "running", "last_saved_settings": "new", "last_applied_settings": "old", "last_saved_proxy_configuration": "services: {caddy: {image: 'lucaslorentz/caddy-docker-proxy:2.8'}}"})
+	b.sees("/server/"+id+"/proxy", "Update caddy-docker-proxy to version 2.9 or later.")
 }
 
 func TestAdditionalServerDeletion(t *testing.T) {

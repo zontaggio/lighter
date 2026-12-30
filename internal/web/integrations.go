@@ -21,6 +21,13 @@ func (s *Server) scriptPage(c *api.Ctx) *Page {
 	} else {
 		cards := Cards{Empty: "No cloud-init scripts."}
 		for _, row := range c.DB.All("cloud_init_scripts", "team_id=? ORDER BY name", c.Team) {
+			if row.Blank("uuid") {
+				c.DB.Exec("UPDATE cloud_init_scripts SET uuid=? WHERE id=? AND team_id=? AND (uuid IS NULL OR uuid='')", store.NewID(), row.ID(), c.Team)
+				row = c.DB.One("cloud_init_scripts", "id=? AND team_id=?", row.ID(), c.Team)
+				if row == nil {
+					continue
+				}
+			}
 			cards.Items = append(cards.Items, Card{Title: row.Str("name"), URL: base + "/" + row.UUID()})
 		}
 		p.Body = append(p.Body, cards)

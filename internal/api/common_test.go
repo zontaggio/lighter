@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -170,11 +171,23 @@ func TestScheduledTask(t *testing.T) {
 
 func TestCloneApplication(t *testing.T) {
 	f := commonFixture(t, "applications")
+	f.call("PATCH", "", `{"is_consistent_container_name_enabled":true,"custom_internal_name":"taken-name"}`, 200)
 	f.call("POST", "/envs", `{"key":"VAR","value":"one"}`, 201)
 	f.call("PATCH", "/envs", `{"key":"VAR","value":"two","is_preview":true}`, 201)
 	dest := f.DB.Find("standalone_dockers", 0)
 	out := f.call("POST", "/clone", `{"destination_uuid":"`+dest.UUID()+`"}`, 201).(map[string]any)
 	clone := f.DB.ByUUID("applications", out["uuid"])
+	settings := func(id int64) string {
+		return f.DB.One("application_settings", "application_id=?", id).Str("custom_internal_name")
+	}
+	f.path = "/api/v1/applications/" + clone.UUID()
+	for _, scope := range []card{nil, {"scopes": []card{{"scope": "resource", "uuid": clone.UUID()}}}} {
+		f.token, _ = CreateToken(f.DB, 0, 0, "writer", []string{"write", "read"}, scope)
+		result := f.call("PATCH", "", `{"custom_internal_name":"taken-name"}`, 422)
+		if !strings.Contains(fmt.Sprint(result), "already in use") || settings(clone.ID()) != "" || settings(f.row.ID()) != "taken-name" {
+			t.Fatal(result)
+		}
+	}
 	labels, err := base64.StdEncoding.DecodeString(clone.Str("custom_labels"))
 	if err != nil || !strings.Contains(string(labels), clone.UUID()) || strings.Contains(string(labels), f.row.UUID()) {
 		t.Fatal("clone lacks its own routing labels")
@@ -645,15 +658,23 @@ func TestWriteWebhookSecrets(t *testing.T) {
 	f.token, _ = CreateToken(f.DB, 0, 0, "write", []string{"write"}, nil)
 	for _, provider := range []string{"github", "gitlab", "bitbucket", "gitea"} {
 		key := "manual_webhook_secret_" + provider
-		f.call("PATCH", "", `{"`+key+`":"test-fixture-0123456789"}`, 200)
-		if f.DB.Find("applications", f.row.ID()).Str(key) != "test-fixture-0123456789" {
+		f.DB.Update(f.row, card{key: "existing"})
+		f.call("PATCH", "", `{"`+key+`":"existing"}`, 200)
+		f.call("PATCH", "", `{"`+key+`":"123456789012345"}`, 422)
+		f.call("PATCH", "", `{"`+key+`":null}`, 200)
+		if !f.DB.Find("applications", f.row.ID()).Blank(key) {
+			t.Fatal("failed to clear", key)
+		}
+		f.call("PATCH", "", `{"`+key+`":"test-fixture-123"}`, 200)
+		if f.DB.Find("applications", f.row.ID()).Str(key) != "test-fixture-123" {
 			t.Error(key)
 		}
 	}
 	f.path = "/api/v1/applications"
-	data, _ := json.Marshal(map[string]any{"project_uuid": f.DB.One("projects", "").UUID(), "environment_name": "production", "server_uuid": f.DB.Find("servers", 0).UUID(), "docker_registry_image_name": "nginx", "ports_exposes": "80", "manual_webhook_secret_github": "another-fixture-0123456789"})
+	data, _ := json.Marshal(map[string]any{"project_uuid": f.DB.One("projects", "").UUID(), "environment_name": "production", "server_uuid": f.DB.Find("servers", 0).UUID(), "docker_registry_image_name": "nginx", "ports_exposes": "80", "manual_webhook_secret_github": "more-fixture-123"})
+	f.call("POST", "/dockerimage", strings.Replace(string(data), "more-fixture-123", "short", 1), 422)
 	result := f.call("POST", "/dockerimage", string(data), 201).(map[string]any)
-	if f.DB.ByUUID("applications", result["uuid"].(string)).Str("manual_webhook_secret_github") != "another-fixture-0123456789" {
+	if f.DB.ByUUID("applications", result["uuid"].(string)).Str("manual_webhook_secret_github") != "more-fixture-123" {
 		t.Error("create")
 	}
 }
@@ -687,7 +708,22 @@ func TestCloneDependencies(t *testing.T) {
 			}
 			foreign := d.Create("teams", map[string]any{"name": "outside"})
 			d.Update(token, map[string]any{"team_id": foreign.ID()})
-			another := resource.Clone(f.App, d, r, dest, "another", false)
+			source := d.Find("environments", r.Int("environment_id"))
+			target := d.Create("environments", card{"name": "staging", "project_id": source.Int("project_id")})
+			for _, e := range []*store.Row{source, target} {
+				d.Create("shared_environment_variables", card{"team_id": 0, "type": "environment", "key": "API_TOKEN", "value": e.Str("name"), "environment_id": e.ID()})
+			}
+			d.Create("environment_variables", card{"resourceable_type": class, "resourceable_id": r.ID(), "key": "TOKEN", "value": "{{environment.API_TOKEN}}"})
+			another := resource.CloneInto(f.App, d, r, dest, target.ID(), "another", false)
+			for _, row := range []*store.Row{r, another} {
+				v := d.One("environment_variables", variableScope+" AND key='TOKEN'", class, row.ID())
+				if value, ok := env.New(d, row).Local(v); !ok || value != d.Find("environments", row.Int("environment_id")).Str("name") {
+					t.Error("wrong variable scope", table, value)
+				}
+			}
+			if another.Int("environment_id") != target.ID() {
+				t.Fatal("wrong environment")
+			}
 			if d.Exists("secret_manager_links", variableScope, class, another.ID()) {
 				t.Fatal("copied a foreign credential")
 			}

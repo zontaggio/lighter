@@ -210,7 +210,7 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 		targets = append(targets, container{Server: other, Name: containerName})
 	}
 	tail := store.String(within(q.Get("lines"), 1, 50000, logLines))
-	if q.Get("all") == "1" {
+	if q.Get("all") == "1" || q.Get("lines") == "-1" {
 		tail = "all"
 	}
 	download := q.Get("download") == "1"
@@ -218,6 +218,11 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 	if !download {
 		if q.Get("stream") != "false" {
 			command += " --follow"
+		}
+		since := q.Get("since")
+		if _, err := time.Parse(time.RFC3339Nano, since); err == nil && strings.HasSuffix(since, "Z") {
+			command += " --since " + remote.Quote(since)
+			tail = "50000"
 		}
 		command += " --tail " + tail
 	}
@@ -321,7 +326,7 @@ func (s *Server) followCommand(ctx context.Context, server *store.Row, command s
 			if !open {
 				for err, text := range rest {
 					if text != "" {
-						send("", body{"text": text, "err": err})
+						send("", body{"text": ansi.ReplaceAllString(text, ""), "err": err})
 					}
 				}
 				if err := <-done; err != nil && ctx.Err() == nil {
@@ -331,13 +336,13 @@ func (s *Server) followCommand(ctx context.Context, server *store.Row, command s
 				return
 			}
 			if len(rest[p.err])+len(p.text) > maxDisplay {
-				send("", body{"text": "Log chunk exceeded 5 MB.", "err": true})
+				send("", body{"text": "[... Output truncated at 5MB limit ...]", "err": true})
 				return
 			}
-			lines := strings.Split(rest[p.err]+ansi.ReplaceAllString(p.text, ""), "\n")
+			lines := strings.Split(rest[p.err]+p.text, "\n")
 			rest[p.err] = lines[len(lines)-1]
 			if len(lines) > 1 {
-				send("", body{"text": strings.Join(lines[:len(lines)-1], "\n"), "err": p.err})
+				send("", body{"text": ansi.ReplaceAllString(strings.Join(lines[:len(lines)-1], "\n"), ""), "err": p.err})
 			}
 		case <-beat.C:
 			send("beat", 1)

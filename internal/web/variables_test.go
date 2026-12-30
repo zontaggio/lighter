@@ -6,6 +6,7 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/compose"
 	"jangada/internal/env"
 	"jangada/internal/remote"
 	"jangada/internal/resource"
@@ -122,8 +123,34 @@ func TestCloneEnvironment(t *testing.T) {
 		d.Create(resource.Files, body{"resource_type": app.Class(table), "resource_id": r.ID(), "fs_path": resource.Directory(x.app.BasePath, d, r) + "/file", "mount_path": "/etc/file", "content": "hello"})
 	}
 	path := strings.Split(paths["application"], "/application/")[0] + "/clone"
-	b.sees(path, "Clone Environment", "Copy volume data")
+	for _, url := range []string{path, paths["application"] + "/resource-operations", paths["database"] + "/resource-operations", paths["service"] + "/resource-operations"} {
+		b.sees(url, "Copy volume data", "temporarily stops running sources", `name="clone_volumes"`)
+	}
 	input := body{"name": "staging", "destination_uuid": d.One("standalone_dockers", "server_id=0").UUID()}
+	// The same browser may have switched teams after the form opened.
+	foreign := d.Create("teams", body{"name": "Elsewhere", "show_boarding": false})
+	d.Create("team_user", body{"user_id": 0, "team_id": foreign.ID(), "role": "owner"})
+	host := d.Create("servers", body{"name": "External server", "team_id": foreign.ID(), "ip": "192.0.2.137", "private_key_id": 0})
+	dest := d.One("standalone_dockers", "server_id=?", host.ID())
+	if _, page := b.open(path); strings.Contains(page, dest.UUID()) {
+		t.Error("foreign destination offered")
+	}
+	for _, project := range []bool{false, true} {
+		attempt := body{"name": "other-copy", "destination_uuid": dest.UUID(), "project": project}
+		b.refused(404, "", "POST", "/ui"+path, attempt)
+		b.must("POST", "/ui/team/switch", body{"team": foreign.ID()})
+		b.refused(404, "", "POST", "/ui"+path, attempt)
+		b.must("POST", "/ui/team/switch", body{"team": 0})
+	}
+	if d.Exists("projects", "name='other-copy'") || d.Exists("environments", "name='other-copy'") {
+		t.Fatal("clone crossed teams")
+	}
+	d.Exec("CREATE TRIGGER reject_copy BEFORE INSERT ON services BEGIN SELECT RAISE(ABORT,'reject'); END")
+	b.refused(500, "", "POST", "/ui"+path, body{"name": "failed-copy", "project": true, "destination_uuid": input["destination_uuid"]})
+	d.Exec("DROP TRIGGER reject_copy")
+	if d.Exists("projects", "name='failed-copy'") || d.Count("applications", "") != 1 {
+		t.Fatal("partial clone")
+	}
 	other := x.login(x.user("outside@example.com").Str("email"), rootPassword)
 	other.refused(404, "", "POST", "/ui"+path, input)
 	b.must("POST", "/ui"+path, input)
@@ -479,4 +506,84 @@ func TestCopyVariable(t *testing.T) {
 	reader.refused(404, "", "POST", path+"/copy", body{"id": target.ID()})
 	reader.must("POST", "/ui/team/switch", body{"team": 0})
 	reader.refused(403, "", "POST", path+"/compose-value", body{"service": "web", "key": "USER"})
+}
+func TestComposeStorageActions(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	b := x.root()
+	d := x.app.DB
+	d.Exec("UPDATE server_settings SET is_usable=1,is_reachable=1")
+	fake := &apptest.Remote{}
+	x.app.Remote = fake
+	u := x.user("viewer@example.com")
+	d.Exec("INSERT INTO team_user (team_id,user_id,role) VALUES (0,?,'member')", u.ID())
+	member := x.login(u.Str("email"), rootPassword)
+	member.must("POST", "/ui/team/switch", body{"team": 0})
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	for _, kind := range []string{"application", "service"} {
+		r := d.One(kind+"s", "")
+		if kind == "application" {
+			d.Update(r, body{"build_pack": "dockercompose"})
+		}
+		const raw = `services:
+  web:
+    image: nginx
+    volumes:
+      - '${DATA_DIR:-./local}:/data:ro'
+      - first:/first
+`
+		parse := func(content string, pr int64) string {
+			d.Update(r, body{"docker_compose_raw": content})
+			m, err := compose.Parse(d, r, pr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return m.Map("services").Map("web").List("volumes")[0].(string)
+		}
+		prev := parse(raw+"      - old:/old\n", 0)
+		d.Create("environment_variables", body{"key": "DATA_DIR", "value": "/mnt/custom", "resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID(), "is_runtime": true})
+		if got := parse(raw, 0); got != prev {
+			t.Fatal("moved existing bind", got, prev)
+		}
+		owner := r
+		if kind == "service" {
+			owner = d.One("service_applications", "service_id=? AND name='web'", r.ID())
+		}
+		file := d.One(resource.Files, resource.Scope+" AND mount_path='/data'", app.Class(owner.T.Name), owner.ID())
+		base := "/ui/storage/" + kind + "/" + r.UUID() + "/"
+		action := base + file.UUID() + "/variable"
+		b.sees(pages[kind]+map[string]string{"application": "/persistent-storage", "service": "/storages"}[kind], "Use the variable path", "Delete unused volume")
+		member.refused(403, "", "POST", action, body{})
+		b.must("POST", action, body{})
+		b.refused(422, "", "POST", action, body{})
+		if got := parse(raw, 0); got != "/mnt/custom:/data:ro" || !resource.ReadOnly(d, x.app.BasePath, r, owner, d.Find(resource.Files, file.ID())) {
+			t.Fatal(kind, got)
+		}
+		volume := func(key string) string {
+			return base + d.One(resource.Volumes, "name=?", r.UUID()+"_"+key).UUID() + "/unused"
+		}
+		b.refused(422, "", "POST", volume("first"), body{})
+		fake.Calls()
+		b.must("POST", volume("old"), body{"delete_volume": kind == "application"})
+		if strings.Contains(strings.Join(fake.Calls(), " "), "docker volume rm -f '"+r.UUID()+"_old'") != (kind == "application") {
+			t.Error("Docker removal", kind)
+		}
+		if kind == "application" {
+			preview := d.Create("application_previews", body{"application_id": r.ID(), "pull_request_id": 7, "pull_request_html_url": "https://example.org/pull/7"})
+
+			previewVar := d.One("environment_variables", "resourceable_id=? AND resourceable_type=? AND key='DATA_DIR' AND is_preview=1", r.ID(), app.Class(r.T.Name))
+			if previewVar == nil {
+				previewVar = d.Create("environment_variables", body{"resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID(), "is_preview": true, "key": "DATA_DIR"})
+			}
+			d.Update(previewVar, body{"value": "/mnt/preview"})
+			if !resource.ReadOnly(d, x.app.BasePath, r, r, d.New(resource.Files, body{"fs_path": "/mnt/preview", "mount_path": "/data"})) {
+				t.Fatal("preview path not protected")
+			}
+			parse(raw, 7)
+			path := volume("first-pr-7")
+			b.refused(422, "", "POST", path, body{})
+			d.Delete(preview)
+			b.must("POST", path, body{})
+		}
+	}
 }

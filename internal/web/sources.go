@@ -93,7 +93,11 @@ func (s *Server) sourcesPage(c *api.Ctx) *Page {
 	for _, provider := range gitProviders {
 		table := provider + "_apps"
 		for _, r := range c.DB.All(table, "(team_id=? OR is_system_wide=1) AND is_public=0 ORDER BY name", c.Team) {
-			cards.Items = append(cards.Items, Card{Title: r.Str("name"), URL: "/source/" + provider + "/" + r.UUID(), Note: gitNames[provider] + " · " + r.Str("html_url")})
+			note := gitNames[provider]
+			if provider == "gitea" && !r.Blank("organization") {
+				note += " · " + r.Str("organization")
+			}
+			cards.Items = append(cards.Items, Card{Title: r.Str("name"), URL: "/source/" + provider + "/" + r.UUID(), Note: note + " · " + r.Str("html_url")})
 		}
 		if !admin(c) {
 			continue

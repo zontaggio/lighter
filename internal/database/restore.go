@@ -135,7 +135,7 @@ func Restore(ctx context.Context, a *app.App, r *store.Row, file string, j app.J
 	}
 	if unpack := archiveDecoder(magic); unpack != "" {
 		// Only the archive enters the disposable helper. No host path or Docker socket is mounted.
-		copy = "docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint sh " + q(a.HelperImage+":"+a.HelperVersion) + " -ec " + q(unpack) + " < " + q(file)
+		copy = "docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint sh " + q(a.HelperImage+":"+a.HelperTag()) + " -ec " + q(unpack) + " < " + q(file)
 	}
 	prepare := copy + " | docker exec -i " + q(id) + " sh -ec " + q("umask 077; mkdir "+dir+"; cat > "+path+"; test -s "+path)
 	runner := a.Remote

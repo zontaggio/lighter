@@ -4,11 +4,14 @@ import (
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/compose"
+	"jangada/internal/remote"
 	"jangada/internal/resource"
 	"jangada/internal/service"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 	"maps"
 	"slices"
+	"strings"
 )
 
 func storageOwners(d *store.DB, r *store.Row) []*store.Row {
@@ -70,7 +73,8 @@ func mountPanel(x *place, owner, v *store.Row) Section {
 	write := x.can("update")
 	readonly := resource.ReadOnly(x.DB, x.BasePath, x.Row, owner, v)
 	sqlite := !file && !v.Null("standalone_sqlite_id")
-	edit := write && !readonly && !sqlite
+	managed := !file && !sqlite && owner != nil && x.Row.Has("docker_compose_raw") && !x.Row.Blank("docker_compose_raw")
+	edit := write && !readonly && !sqlite && !managed
 	s := Section{Title: v.Str("mount_path")}
 	if readonly {
 		s.Note = "Read-only mount managed by Docker Compose."
@@ -89,6 +93,9 @@ func mountPanel(x *place, owner, v *store.Row) Section {
 		s.Body = append(s.Body, Text(v.Str("fs_path")))
 		if !v.Bool("is_host_file") {
 			path := "POST /ui/storage/" + x.Kind + "/" + x.Row.UUID() + "/" + v.UUID()
+			if write && !v.Blank("variable_fs_path") {
+				s.Body = append(s.Body, Text("Variable path: "+v.Str("variable_fs_path")), Button{Label: "Use the variable path", Action: path + "/variable", Confirm: &Confirm{Title: "Use the variable path?", Text: "The next deployment will mount this path. Existing files stay where they are."}})
+			}
 			if !v.Bool("is_directory") && x.can("viewSensitive") {
 				if x.R.URL.Query().Get("file") == v.UUID() {
 					content := v.Str("content")
@@ -120,16 +127,57 @@ func mountPanel(x *place, owner, v *store.Row) Section {
 	} else {
 		s.Body = append(s.Body, f.Fields...)
 	}
-	if !readonly && !sqlite && x.can("delete") {
+	if managed {
+		if x.can("delete") && !compose.DeclaredVolume(x.DB, x.Row, owner, v) {
+			button := removeButton("Delete unused volume", "POST /ui/storage/"+x.Kind+"/"+x.Row.UUID()+"/"+v.UUID()+"/unused")
+			button.Confirm.Password = true
+			if ownedVolume(x.Row, v) {
+				button.Confirm.Checks = []Field{{Name: "delete_volume", Label: "Also delete the Docker volume and its data"}}
+			}
+			s.Body = append(s.Body, button)
+		}
+	} else if !readonly && !sqlite && x.can("delete") {
 		s.Body = append(s.Body, removeButton("Delete", "DELETE "+x.API+"/storages/"+v.UUID()))
 	}
 	return s
+}
+
+func ownedVolume(r, v *store.Row) bool {
+	name := v.Str("name")
+	return valid.VolumeNamePattern.MatchString(name) && (strings.HasPrefix(name, r.UUID()+"_") || strings.HasPrefix(name, r.UUID()+"-"))
 }
 
 func fileAction(c *api.Ctx) (int, any) {
 	r := commonResource(c, c.Param("kind"))
 	c.Authorize("update", r)
 	for _, owner := range storageOwners(c.DB, r) {
+		if c.Param("action") == "unused" {
+			c.Authorize("delete", r)
+			c.NeedPassword()
+			v := c.DB.One(resource.Volumes, resource.Scope+" AND uuid=?", app.Class(owner.T.Name), owner.ID(), c.Param("file"))
+			if v == nil {
+				continue
+			}
+			if !r.Has("docker_compose_raw") || r.Blank("docker_compose_raw") || !v.Null("standalone_sqlite_id") || compose.DeclaredVolume(c.DB, r, owner, v) {
+				c.Fail(422, "This volume is still in use.")
+			}
+			resource.CheckBackup(c.DB, v)
+			if c.Bool("delete_volume", false) {
+				if !ownedVolume(r, v) {
+					c.Fail(422, "This Docker volume is not owned by this resource.")
+				}
+				host := app.ServerOf(c.DB, r)
+				if host == nil || !app.Functional(c.DB, host) {
+					c.Fail(422, "Server is unavailable.")
+				}
+				if _, err := remote.Run(c.R.Context(), c.Remote, host, "docker volume rm -f "+remote.Quote(v.Str("name"))); err != nil {
+					c.Fail(422, "Could not remove the Docker volume.")
+				}
+			}
+			c.DB.Delete(v)
+			c.Audit("ui.storage.unused", body{"storage_uuid": v.UUID(), "resource_uuid": r.UUID(), "delete_volume": c.Bool("delete_volume", false)})
+			return 200, body{"toast": "Storage removed."}
+		}
 		v := c.DB.One(resource.Files, resource.Scope+" AND uuid = ?", app.Class(owner.T.Name), owner.ID(), c.Param("file"))
 		if v == nil {
 			continue
@@ -143,6 +191,15 @@ func fileAction(c *api.Ctx) (int, any) {
 			}
 		}
 		switch c.Param("action") {
+		case "variable":
+			if v.Blank("variable_fs_path") {
+				c.Fail(422, "This storage already uses the path of its variable.")
+			}
+			path, err := resource.Resolve(resource.Directory(c.BasePath, c.DB, owner), v.Str("variable_fs_path"), "storage path")
+			if err != nil {
+				c.Fail(422, err.Error())
+			}
+			c.DB.Update(v, body{"variable_fs_path": nil, "fs_path": path})
 		case "load":
 			c.Authorize("viewSensitive", r)
 			run("load")

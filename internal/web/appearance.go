@@ -109,14 +109,21 @@ func (s *Server) saveAppearance(c *api.Ctx) (int, any) {
 		values[f.Name] = c.Str(f.Name)
 	}
 	if c.Filled("share") || c.Filled("preset") {
-		colors := strings.Fields(strings.ReplaceAll(c.Str("share")+c.Str("preset"), ",", " "))
+		code := c.Str("share")
+		if c.Filled("preset") {
+			code = c.Str("preset")
+		}
+		colors := strings.Fields(strings.ReplaceAll(code, ",", " "))
 		if len(colors) != 4 {
-			panic(app.Invalid("share", "Enter four hex colors."))
+			panic(app.Invalid("share", "Enter four hex colors, separated by commas."))
 		}
 		for i, k := range palette {
 			c.In[k] = colors[i]
 		}
 		values["theme"] = "custom"
+		if c.Str("preset") == presets[0].Value {
+			values["theme"] = "dark"
+		}
 	}
 	for _, k := range palette {
 		if c.Has(k) {

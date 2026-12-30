@@ -229,6 +229,9 @@ func saveCompose(c *api.Ctx) (int, any) {
 		var err error
 		raw, err = deploy.LoadCompose(c.R.Context(), c.App, r)
 		if err != nil {
+			if reason, ok := err.(deploy.ComposeReadError); ok {
+				c.Fail(422, reason.Error())
+			}
 			c.Fail(422, "Could not load Compose from Git. Check the branch and file location.")
 		}
 	}
@@ -240,7 +243,9 @@ func saveCompose(c *api.Ctx) (int, any) {
 		c.Fail(422, err.Error())
 	}
 	err = c.DB.Tx(func(d *store.DB) error {
-		env.Authorize(d, r, r.Str("docker_compose_raw"), raw, "docker_compose_raw")
+		if err := env.CheckCompose(d, r, r.Str("docker_compose_raw"), raw, c.Bool("automatic", false)); err != nil {
+			return err
+		}
 		d.Update(r, body{"docker_compose_raw": raw})
 		_, err := compose.Parse(d, r, 0)
 		return err

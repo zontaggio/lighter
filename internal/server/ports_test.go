@@ -135,7 +135,7 @@ func (r *portRunner) Do(ctx context.Context, c remote.Call) (remote.Result, erro
 	if count == 1 {
 		return remote.Result{}, &remote.Lost{Err: context.DeadlineExceeded}
 	}
-	if strings.Contains(c.Script, ":20017 ") {
+	if strings.Contains(c.Script, "20017/tcp") {
 		return remote.Result{Stdout: "port_conflict|listener"}, nil
 	}
 	return remote.Result{}, nil
@@ -175,8 +175,18 @@ func TestPortScript(t *testing.T) {
 		tool, output string
 		own, busy    bool
 	}{
+		{"ss", "tcp 0 0 100.64.0.1:18080 0.0.0.0:*", false, true},
+		{"netstat", "tcp6 0 0 2001:db8::2:18080 :::* LISTEN", false, true},
+		{"lsof", "nginx 1 root 6u IPv4 1 0t0 TCP 100.64.0.1:18080 (LISTEN)", false, true},
 		{"ss", listener, false, true}, {"ss", listener, true, false}, {"ss", "", false, false},
 		{"netstat", listener + " LISTEN", false, true}, {"netstat", "tcp 0 0 :::22 :::* LISTEN", false, false},
+		{"ss", "tcp 0 0 0.0.0.0%eth0:18080 0.0.0.0:*", false, true},
+		{"ss", "tcp 0 0 203.0.113.5:180800 0.0.0.0:*", false, false},
+		{"ss", "tcp 0 0 [2001:db8::1]:18080 [::]:*", false, true},
+		{"ss", "tcp 0 0 [::]:18080 [::]:*", false, true},
+		{"netstat", "tcp6 0 0 :::18080 :::* LISTEN", false, true},
+		{"netstat", "tcp6 0 0 2001:db8::1:18080 :::* LISTEN", false, true},
+		{"lsof", "nginx 1 root 6u IPv4 1 0t0 TCP *:18080 (LISTEN)", false, true},
 		{"cat", "  0: 0200007F:46A0 00000000:0000 0A 00", false, true}, {"cat", "", false, false},
 	} {
 		dir := t.TempDir()
@@ -196,11 +206,14 @@ func TestPortScript(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		cmd := exec.Command("sh", "-c", portScript(18080, nil))
-		cmd.Env = []string{"PATH=" + dir}
-		out, err := cmd.CombinedOutput()
-		if strings.Contains(string(out), "port_conflict|") != tc.busy || err != nil && len(out) > 0 {
-			t.Error(tc, err, string(out))
+		for _, hosts := range [][]string{nil, {"203.0.113.5", "2001:db8::1"}} {
+			cmd := exec.Command("sh", "-c", portScript(18080, hosts))
+			cmd.Env = []string{"PATH=" + dir}
+			out, err := cmd.CombinedOutput()
+			other := strings.Contains(tc.output, "100.64.0.1") || strings.Contains(tc.output, "2001:db8::2")
+			if strings.Contains(string(out), "port_conflict|") != (tc.busy && (!other || hosts == nil)) || err != nil && len(out) > 0 {
+				t.Error(tc, hosts, err, string(out))
+			}
 		}
 	}
 }

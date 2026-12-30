@@ -26,10 +26,11 @@ func (j Job) Int(name string) int64  { return store.ToInt(j.Args[name]) }
 func (j Job) Bool(name string) bool  { return store.ToBool(j.Args[name]) }
 
 type Kind struct {
-	Run     func(Job) error
-	Tries   int           // default 1
-	Backoff time.Duration // wait before the next try
-	Timeout time.Duration // default 1 hour
+	Run       func(Job) error
+	PendingBy string        // collapse waiting jobs with the same argument for up to one minute
+	Tries     int           // default 1
+	Backoff   time.Duration // wait before the next try
+	Timeout   time.Duration // default 1 hour
 }
 
 // Later ends a run that has to wait for something, such as a lock. The job runs again after a while with these args and
@@ -97,6 +98,10 @@ func (q *Jobs) Enqueue(db *store.DB, at time.Time, key, kind string, args map[st
 	raw, err := json.Marshal(args)
 	if err != nil {
 		panic(fmt.Errorf("app: args of job %s: %w", kind, err))
+	}
+	if field := q.kinds[kind].PendingBy; field != "" {
+		key = kind + ":" + store.String(args[field])
+		db.Exec("UPDATE jobs SET key=NULL WHERE key=? AND run_at<=?", key, time.Now().Add(-time.Minute).UnixMilli())
 	}
 	var unique any
 	if key != "" {
@@ -180,6 +185,10 @@ func (q *Jobs) run(id int64, name, raw string, attempt int) {
 					err = fmt.Errorf("panic: %v\n%s", e, stack())
 				}
 			}()
+			if kind.PendingBy != "" {
+				// A request made during this run needs a fresh snapshot afterwards.
+				q.app.DB.Exec("UPDATE jobs SET key=NULL WHERE id=?", id)
+			}
 			q.app.settings.Store(nil) // another process may have saved settings since the last job
 			return kind.Run(Job{ctx, args, attempt})
 		}()

@@ -567,7 +567,9 @@ func applicationSource(c *Ctx, r *store.Row, kind string) {
 			if !r.Null("source_id") || !r.Null("private_key_id") {
 				panic(app.Invalid("git_https_password", "HTTPS credentials can only be used by applications that clone a repository without a Git source or deploy key."))
 			}
-			if c.Filled("git_https_username") && r.Blank("git_https_password") {
+			if c.Has("git_https_password") && !c.Filled("git_https_password") {
+				r.Set("git_https_password", nil).Set("git_https_username", nil)
+			} else if c.Filled("git_https_username") && r.Blank("git_https_password") {
 				panic(app.Invalid("git_https_password", "The git_https_password is required with git_https_username."))
 			}
 		}

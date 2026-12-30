@@ -425,3 +425,131 @@ func TestPushDelivery(t *testing.T) {
 		d.Exec("DELETE FROM application_deployment_queues")
 	}
 }
+func TestSignedPullRequests(t *testing.T) {
+	const pr = `{"action":"opened","number":"7","repository":{"id":888,"full_name":"org/demo"},"installation":{"id":2},"pull_request":{"title":"Example","html_url":"https://git.example/org/demo/pulls/7","head":{"ref":"topic","sha":"abc1234","repo":{"id":888}},"base":{"ref":"main","repo":{"id":888}}}}`
+	const mr = `{"object_kind":"merge_request","project":{"id":888,"path_with_namespace":"org/demo"},"object_attributes":{"action":"opened","iid":"7","source_branch":"topic","target_branch":"main","source_project_id":888,"target_project_id":888,"last_commit":{"id":"abc1234"}}}`
+	const bb = `{"repository":{"uuid":"abc","full_name":"org/demo"},"pullrequest":{"id":"7","title":"Example","source":{"repository":{"uuid":"abc"},"branch":{"name":"topic"},"commit":{"hash":"abc1234"}},"destination":{"repository":{"uuid":"abc"},"branch":{"name":"main"}}}}`
+	const secret = "fixture-webhook-value"
+	for _, provider := range []string{"github", "gitea", "gitlab", "bitbucket"} {
+		f := commonFixture(t, "applications")
+		d := f.DB
+		attrs := card{"name": "test", "team_id": 0, "api_url": "https://git.example", "html_url": "https://git.example", "webhook_secret": secret}
+		raw := pr
+		switch provider {
+		case "github":
+			attrs["app_id"] = 5
+			attrs["installation_id"] = 2
+		case "gitlab":
+			delete(attrs, "webhook_secret")
+			attrs["webhook_token"] = secret
+			raw = mr
+		}
+		path := "/webhooks/source/" + provider + "/events"
+		values := card{"build_pack": "railpack", "git_repository": "org/demo", "git_branch": "main", "repository_project_id": 888}
+		if provider == "bitbucket" {
+			raw = bb
+			path += "/manual"
+			values["manual_webhook_secret_bitbucket"] = secret
+		} else {
+			src := d.Create(provider+"_apps", attrs)
+			values["source_type"] = app.Class(src.T.Name)
+			values["source_id"] = src.ID()
+		}
+		d.Update(f.row, values)
+		closing := false
+		d.Exec("UPDATE application_settings SET is_preview_deployments_enabled=1,is_pr_deployments_public_enabled=0")
+		send := func(text string) {
+			t.Helper()
+			req := httptest.NewRequest("POST", path+"?number=7", strings.NewReader(text))
+			mac := hmac.New(sha256.New, []byte(secret))
+			mac.Write([]byte(text))
+			req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+			req.Header.Set("X-GitHub-Hook-Installation-Target-Id", "5")
+			req.Header.Set("X-Github-Event", "pull_request")
+			req.Header.Set("X-Gitea-Event", "pull_request")
+			req.Header.Set("X-Gitlab-Token", secret)
+			req.Header.Set("X-Hub-Signature", req.Header.Get("X-Hub-Signature-256"))
+			req.Header.Set("X-Event-Key", "pullrequest:created")
+			if closing {
+				req.Header.Set("X-Event-Key", "pullrequest:fulfilled")
+			}
+			w := httptest.NewRecorder()
+			f.Webhooks().ServeHTTP(w, req)
+			if w.Code != 200 {
+				t.Fatalf("%s %d: %.160s", provider, w.Code, w.Body.String())
+			}
+		}
+		jobs := func() int64 {
+			return d.Value("SELECT count(*) FROM jobs WHERE kind='process_github_pull_request_webhook'").(int64)
+		}
+		for _, bad := range []string{"null", "-1", "0", "true", "[]", "{}", "1.2", "2147483648", `"07"`} {
+			send(strings.Replace(raw, `"7"`, bad, 1))
+			if bad != "null" {
+				send(strings.Replace(raw, `"abc1234"`, bad, 1))
+			}
+			if jobs() != 0 || d.Exists("application_previews", "") || d.Exists("application_deployment_queues", "") {
+				t.Fatalf("%s accepted %s", provider, bad)
+			}
+		}
+		if provider == "gitea" {
+			send(strings.Replace(pr, "topic", "refs/pull/7/head", 1))
+			send(strings.Replace(pr, "Example", "[skip ci]", 1))
+			if d.Exists("application_previews", "") {
+				t.Fatal("AGit or skipped preview")
+			}
+		}
+		send(raw)
+		if provider == "github" {
+			if jobs() != 1 {
+				t.Fatal("github queue")
+			}
+			send(strings.Replace(raw, `"repo":{"id":888}`, `"repo":null`, 1))
+			if jobs() != 2 || d.Value("SELECT json_extract(args,'$.same') FROM jobs WHERE kind='process_github_pull_request_webhook' ORDER BY id DESC LIMIT 1") != int64(0) {
+				t.Fatal("unknown fork")
+			}
+			continue
+		}
+		preview := d.One("application_previews", "pull_request_id=7")
+		if preview == nil || provider == "gitlab" && !preview.Blank("pull_request_html_url") || !d.Exists("application_deployment_queues", "pull_request_id=7 AND \"commit\"='abc1234'") {
+			t.Fatal(provider, "preview not queued")
+		}
+		closing = true
+		send(strings.Replace(raw, "opened", "closed", 1))
+		if d.Exists("application_previews", "") {
+			t.Fatal(provider, "preview not closed")
+		}
+	}
+}
+
+func TestManualTokenWindow(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	d.Update(f.row, card{"build_pack": "railpack", "git_branch": "main", "git_repository": "https://gitlab.example/org/demo.git", "manual_webhook_secret_gitlab": "fixture"})
+	send := func(ip, token string) int {
+		req := httptest.NewRequest("POST", "/webhooks/source/gitlab/events/manual", strings.NewReader(`{"object_kind":"push","project":{"path_with_namespace":"org/demo"},"ref":"refs/heads/main","after":"abc1234"}`))
+		req.Header.Set("X-Gitlab-Token", token)
+		req.Header.Set("X-Forwarded-For", "192.0.2.8")
+		req.RemoteAddr = ip + ":9011"
+		w := httptest.NewRecorder()
+		f.Webhooks().ServeHTTP(w, req)
+		return w.Code
+	}
+	const ip = "192.0.2.1"
+	for range 32 {
+		if send(ip, "") != 200 || send(ip, "wrong") != 200 {
+			t.Fatal("counted missing or repeated token")
+		}
+	}
+	for i := 1; i < 30; i++ {
+		if send(ip, strings.Repeat("x", i)) != 200 {
+			t.Fatal(i)
+		}
+	}
+	if send(ip, "fixture") != 429 || send("192.0.2.2", "wrong") != 200 {
+		t.Fatal("scope not isolated by peer")
+	}
+	d.Update(f.row, card{"manual_webhook_secret_gitlab": strings.Repeat("x", 32)})
+	if send(ip, "wrong") != 200 {
+		t.Fatal("high entropy secret inherited lock")
+	}
+}

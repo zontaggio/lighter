@@ -208,12 +208,28 @@ func TestInstallationTokens(t *testing.T) {
 	}
 	check(s, false, 2)
 	check(s, true, 3)
-	r := a.DB.New("applications", map[string]any{"git_repository": "org/demo", "git_branch": "main", "source_type": app.Class("github_apps"), "source_id": s.ID()})
+	project := a.DB.Create("projects", map[string]any{"name": "project", "team_id": 0})
+	r := a.DB.Create("applications", map[string]any{"name": "test", "build_pack": "nixpacks", "environment_id": a.DB.One("environments", "project_id=?", project.ID()).ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "git_repository": "org/demo", "git_branch": "main", "source_type": app.Class("github_apps"), "source_id": s.ID()})
+	a.DB.Update(a.DB.One("application_settings", "application_id=?", r.ID()), map[string]any{"is_git_submodules_enabled": true, "is_git_lfs_enabled": true})
 	for _, fork := range []bool{false, true} {
 		x, err := Import(t.Context(), a, r, Options{UUID: "build", OnServer: true, PullRequestID: 3, Untrusted: fork})
+		for _, step := range []string{"submodule update --init --recursive", "lfs pull"} {
+			if !strings.Contains(x.Commands, x.Git+" "+step) {
+				t.Error("missing per-command credentials", step)
+			}
+		}
+		if fork && (strings.Contains(x.Commands, "--recurse-submodules") || strings.Contains(x.Commands, "github.com/.extraHeader") || strings.Contains(x.Commands, "x-access-token:")) {
+			t.Error("unscoped fork credentials")
+		}
 		if err != nil || strings.Contains(x.Commands, "git config") || strings.Contains(x.Commands, ".insteadOf=git@github.com:") == fork || strings.Contains(x.Commands, ".insteadOf=ssh://git@github.com/") == fork || strings.Contains(x.Commands, "http.https://github.com/org/demo.git.extraHeader") != fork {
 			t.Error(fork, err)
 		}
+	}
+	r.Set("source_id", nil).Set("source_type", nil).Set("private_key_id", k.ID()).Set("git_repository", "git@github.com:org/demo.git")
+	fork, err := Import(t.Context(), a, r, Options{UUID: "build", OnServer: true, PullRequestID: 3, Untrusted: true})
+	_, contents, found := strings.Cut(fork.Commands, "fetch origin pull/3/head:pr-3-coolify")
+	if err != nil || !found || strings.Contains(contents, "-i /root/.ssh/id_rsa") || !strings.Contains(contents, `IdentityFile=none -o IdentitiesOnly=yes" git submodule update`) {
+		t.Error("fork deploy key scope", err)
 	}
 	check(s, false, 2)
 	check(a.DB.Find("github_apps", s.ID()), false, 6)
@@ -476,6 +492,12 @@ func TestRollbackCheckout(t *testing.T) {
 		db.Update(settings, map[string]any{"is_git_shallow_clone_enabled": shallow, "is_git_lfs_enabled": true, "is_git_submodules_enabled": true})
 		for _, commit := range []string{"", strings.Repeat("a", 40), "HEAD"} {
 			c, err := Import(t.Context(), a, r, Options{UUID: "demo", OnServer: true, Commit: commit})
+			if commit == "test' value" {
+				if err == nil {
+					t.Fatal("invalid checkout accepted")
+				}
+				continue
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

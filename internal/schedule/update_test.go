@@ -60,7 +60,7 @@ func TestReleaseChannels(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.UpdateSettings(args{"update_channel": "preview"})
-	if selectRelease([]byte(raw), a.Settings()).Coolify.Version != "4.7.15-beta.2" || !newer("4.7.15-beta.10", "4.7.15-beta.2") {
+	if selectRelease([]byte(raw), a.Settings()).Coolify.Version != "4.7.15-beta.2" || !app.NewerVersion("4.7.15-beta.10", "4.7.15-beta.2") {
 		t.Fatal("channel")
 	}
 	a.ChangelogURL = a.VersionsURL
@@ -125,5 +125,41 @@ func TestFeedRetry(t *testing.T) {
 				t.Error(tc, calls, err)
 			}
 		})
+	}
+}
+
+func TestHelperVersion(t *testing.T) {
+	a := apptest.New(t)
+	a.HelperVersion = "1.0.19"
+	Register(a)
+	for _, version := range []string{"1.0.0", "1.0.19", "2.0.0; false", "2.0.0\n", "1.0.19-beta.1"} {
+		a.UpdateSettings(args{"helper_version": version})
+		if a.HelperTag() != "1.0.19" {
+			t.Fatal(version)
+		}
+	}
+	file := filepath.Join(a.DataDir, "versions.json")
+	if err := os.WriteFile(file, []byte(`{"stable":{"helper":{"version":"1.0.20"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { calls++; return 503, "offline" })
+	j := app.Job{Context: t.Context(), Args: args{"manual": true}}
+	if err := a.Jobs.RunStep(t.Context(), "check_helper_image", nil); err != nil || calls != 0 || a.HelperTag() != "1.0.20" {
+		t.Fatal(err, calls, a.HelperTag())
+	}
+	a.VersionsURL = "https://example.org/versions"
+	if err := update(a, j, "refresh_versions_file"); err == nil || calls != 1 || a.HelperTag() != "1.0.20" {
+		t.Fatal(err, calls, a.HelperTag())
+	}
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) {
+		return 200, `{"stable":{"coolify":{"version":"4.7.15"},"helper":{"version":"1.0.25"}}}`
+	})
+	if err := update(a, j, "check_for_updates"); err != nil || a.HelperTag() != "1.0.25" {
+		t.Fatal(err, a.HelperTag())
+	}
+	a.HelperPinned = true
+	if a.HelperTag() != "1.0.19" {
+		t.Fatal("ignored explicit pin")
 	}
 }

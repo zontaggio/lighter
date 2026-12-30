@@ -37,6 +37,8 @@ func TestBetter(t *testing.T) {
 	}{
 		{"fewer problems", find("a", "b"), find("c"), true},
 		{"as many problems", find("a"), find("c"), false},
+		{"existing signal changed", find("a", "b"), `{"id":"a","sev":"high","epss":0.9}`, true},
+		{"new signal", find("a", "b"), `{"id":"c","sev":"high","epss":0.9}`, false},
 		{"fixes an exploited one", find("Ka"), find("c", "d", "e"), true},
 		{"adds an exploited one", find("Ka", "b", "c"), find("Kd"), false},
 		{"known under an alias", find("Ka", "b"), `{"id":"other","rel":["ka"],"kev":true,"sev":"high"}`, true},

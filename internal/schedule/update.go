@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,7 +34,7 @@ func registerUpdates(a *app.App) {
 				}
 				return changelog(a, j)
 			}
-			if a.VersionsURL == "" || kind == "update_coolify" && a.UpdateURL == "" {
+			if kind != "check_helper_image" && a.VersionsURL == "" || kind == "update_coolify" && a.UpdateURL == "" {
 				return nil
 			}
 			return update(a, j, kind)
@@ -113,39 +112,6 @@ type release struct {
 	Helper  struct{ Version string }
 }
 
-var versionPattern = regexp.MustCompile(`^v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([A-Za-z0-9.-]+))?$`)
-
-func newer(a, b string) bool {
-	x, y := versionPattern.FindStringSubmatch(a), versionPattern.FindStringSubmatch(b)
-	if x == nil {
-		return false
-	}
-	if y == nil {
-		return true
-	}
-	for i := 1; i <= 3; i++ {
-		m, _ := strconv.Atoi(x[i])
-		n, _ := strconv.Atoi(y[i])
-		if m != n {
-			return m > n
-		}
-	}
-	if x[4] == "" || y[4] == "" {
-		return x[4] == "" && y[4] != ""
-	}
-	left, right := strings.Split(x[4], "."), strings.Split(y[4], ".")
-	for i := range min(len(left), len(right)) {
-		if left[i] != right[i] {
-			m, e := strconv.Atoi(left[i])
-			n, f := strconv.Atoi(right[i])
-			if e == nil && f == nil {
-				return m > n
-			}
-			return left[i] > right[i]
-		}
-	}
-	return len(left) > len(right)
-}
 func selectRelease(raw []byte, s *store.Row) release {
 	var channels map[string]release
 	if json.Unmarshal(raw, &channels) != nil {
@@ -156,7 +122,7 @@ func selectRelease(raw []byte, s *store.Row) release {
 	current, _, _ := strings.Cut(app.Version, "-")
 	for i, ch := range order {
 		r := channels[ch]
-		if newer(r.Coolify.Version, chosen.Coolify.Version) && (i <= slices.Index(order, s.Str("update_channel")) || i <= slices.Index(order, s.Str("previous_update_channel")) && newer(current, r.Coolify.Version)) {
+		if app.NewerVersion(r.Coolify.Version, chosen.Coolify.Version) && (i <= slices.Index(order, s.Str("update_channel")) || i <= slices.Index(order, s.Str("previous_update_channel")) && app.NewerVersion(current, r.Coolify.Version)) {
 			chosen = r
 		}
 	}
@@ -173,10 +139,10 @@ func update(a *app.App, j app.Job, kind string) error {
 			return err
 		}
 		fresh := selectRelease(raw, settings)
-		if !versionPattern.MatchString(fresh.Coolify.Version) {
+		if !app.NewerVersion(fresh.Coolify.Version, "") {
 			return errors.New("invalid versions file")
 		}
-		if !newer(r.Coolify.Version, fresh.Coolify.Version) && !newer(app.Version, fresh.Coolify.Version) {
+		if !app.NewerVersion(r.Coolify.Version, fresh.Coolify.Version) && !app.NewerVersion(app.Version, fresh.Coolify.Version) {
 			if err = replaceFile(file, raw); err != nil {
 				return err
 			}
@@ -187,10 +153,10 @@ func update(a *app.App, j app.Job, kind string) error {
 		a.Jobs.Push("check_traefik_version", nil)
 	}
 	changes := args{}
-	if newer(r.Helper.Version, settings.Str("helper_version")) {
+	if app.NewerVersion(r.Helper.Version, settings.Str("helper_version")) {
 		changes["helper_version"] = r.Helper.Version
 	}
-	available := settings.Str("update_channel") != "custom" && newer(r.Coolify.Version, app.Version)
+	available := settings.Str("update_channel") != "custom" && app.NewerVersion(r.Coolify.Version, app.Version)
 	if kind == "check_for_updates" || kind == "update_coolify" {
 		changes["new_version_available"] = available
 	}

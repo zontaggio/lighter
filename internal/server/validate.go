@@ -97,9 +97,12 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 		return errors.New("This server was transferred to another Jangada instance and cannot be revalidated here.")
 	}
 	if !install && !s.Null("cloud_provider_token_id") {
-		_ = cloudStatus(ctx, a, s)
-		if e := providerReady(s); e != nil {
-			return e
+		// A stale power state must not block SSH validation when the
+		// provider is temporarily unavailable.
+		if cloudStatus(ctx, a, s) == nil {
+			if e := providerReady(s); e != nil {
+				return e
+			}
 		}
 	}
 	if e := checkConnection(ctx, a, s); e != nil {

@@ -501,4 +501,29 @@ func TestMoveReferences(t *testing.T) {
 	f.call("POST", "/move", body, 422)
 	f.token = root
 	f.call("POST", "/move", body, 200)
+	if !d.Exists("audit_events", "event='api.application.moved'") || !d.Exists("environment_variables", "resourceable_id=? AND key='TEST'", f.row.ID()) {
+		t.Error("missing audit or lost resource variable")
+	}
+}
+
+func TestMassAssignment(t *testing.T) {
+	for _, table := range []string{"applications", "services"} {
+		f := commonFixture(t, table)
+		f.call("PATCH", "", `{"id":999,"name":"unexpected"}`, 422)
+		if table == "applications" {
+			f.call("PATCH", "", `{"team_id":999,"name":"unexpected"}`, 422)
+		}
+		if f.DB.Find(table, f.row.ID()).Str("name") != "Sample" {
+			t.Error(table)
+		}
+	}
+	f := commonFixture(t, "applications")
+	f.path = "/api/v1/servers/" + f.DB.Find("servers", 0).UUID()
+	for _, key := range []string{"id", "uuid", "created_at"} {
+		f.call("PATCH", "", `{"`+key+`":"999"}`, 422)
+	}
+	f.path = "/api/v1/team"
+	for _, key := range []string{"id", "use_instance_email_settings", "resend_api_key"} {
+		f.call("PATCH", "", `{"scan_images_on_new_servers":true,"`+key+`":"999"}`, 422)
+	}
 }

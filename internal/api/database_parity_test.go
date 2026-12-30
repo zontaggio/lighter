@@ -78,6 +78,7 @@ func TestDatabaseWrites(t *testing.T) {
 	for _, table := range access.DatabaseTables {
 		kind := strings.TrimPrefix(app.Snake(table), "standalone_")
 		limits := data{"limits_memory": 0, "limits_memory_swap": 1024, "limits_memory_reservation": 512, "limits_cpus": 1.5, "limits_cpuset": 1}
+		create(kind, data{"id": 999}, 422)
 		id := create(kind, limits, 201)["uuid"].(string)
 		r := d.ByUUID(table, id)
 		for key, value := range limits {
@@ -260,4 +261,36 @@ func TestBackupSchedules(t *testing.T) {
 	f.path = base
 	f.token = ""
 	send("POST", "/backups", single, 401)
+}
+func TestDatabaseDeployAbility(t *testing.T) {
+	for _, deploy := range []bool{false, true} {
+		f := commonFixture(t, "standalone_postgresqls")
+		d := f.DB
+		abilities := []string{"write"}
+		change, create := 403, 403
+		if deploy {
+			abilities = append(abilities, "deploy")
+			change, create = 200, 201
+		}
+		f.token, _ = CreateToken(d, 0, 0, "test", abilities, nil)
+		f.call("PATCH", "", `{"is_public":false}`, 200)
+		for _, bad := range []string{`{"public_port":1023}`, `{"public_port":65536}`} {
+			f.call("PATCH", "", bad, 422)
+		}
+		f.call("PATCH", "", `{"is_public":true,"public_port":45431}`, change)
+		if d.Find(f.row.T.Name, f.row.ID()).Bool("is_public") != deploy {
+			t.Error("public flag")
+		}
+		backup := f.call("POST", "/backups", `{"frequency":"daily"}`, 201).(map[string]any)
+		now := `{"frequency":"hourly","backup_now":true}`
+		f.call("PATCH", "/backups/"+backup["uuid"].(string), now, change)
+		f.call("POST", "/backups", now, create)
+		vol := d.One("local_persistent_volumes", "resource_type=? AND resource_id=?", app.Class(f.row.T.Name), f.row.ID())
+		path := "/storages/" + vol.UUID() + "/backups"
+		f.call("PUT", path, `{"frequency":"daily","stop_during_backup":true}`, create)
+		if !deploy {
+			f.call("PUT", path, `{"frequency":"daily","stop_during_backup":false}`, 201)
+			f.call("POST", path+"/run", "{}", 403)
+		}
+	}
 }

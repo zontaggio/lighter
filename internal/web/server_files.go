@@ -3,6 +3,7 @@ package web
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"regexp"
 	"strings"
 
@@ -43,6 +44,17 @@ func (s *Server) serverCA(x *place) []any {
 	}
 	return append(out, Button{Action: action, Label: "Regenerate certificate", Body: map[string]any{"regenerate": true}, Confirm: &Confirm{Title: "Replace the certificate authority?", Text: "Database certificates will be reissued. Clients must trust the new CA.", Password: true}})
 }
+
+// Docker creates an empty directory when the file is missing. Keep the
+// inode of an existing certificate so bind mounts see the replacement.
+func writeCA(path string) string {
+	return "sh -ec " + remote.Quote(`file=$1
+test ! -L "$file"
+if test -d "$file"; then rmdir "$file"; fi
+cat > "$file"
+chmod 644 "$file"`) + " sh " + remote.Quote(path)
+}
+
 func (s *Server) saveCA(c *api.Ctx) (int, any) {
 	h := s.placeOf(c, "server").Row
 	c.Authorize("update", h)
@@ -72,6 +84,7 @@ func (s *Server) saveCA(c *api.Ctx) (int, any) {
 		if e != nil || !leaf.IsCA {
 			c.Fail(422, "Invalid CA certificate.")
 		}
+		cert = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))
 		c.DB.Update(ca, map[string]any{"ssl_certificate": cert, "valid_until": leaf.NotAfter})
 	}
 	c.Audit("ui.server.ca_certificate."+event, map[string]any{"server_uuid": h.UUID(), "team_id": c.Team})
@@ -79,7 +92,11 @@ func (s *Server) saveCA(c *api.Ctx) (int, any) {
 	if _, e := remote.Run(c.R.Context(), c.Remote, h, "mkdir -p "+remote.Quote(path), "chmod 700 "+remote.Quote(path)); e != nil {
 		c.Fail(422, "Could not prepare the certificate directory.")
 	}
-	if e := remote.Write(c.R.Context(), c.Remote, h, path+"/coolify-ca.crt", ca.Str("ssl_certificate")); e != nil {
+	command := writeCA(path + "/coolify-ca.crt")
+	if user := h.Str("user"); user != "" && user != "root" {
+		command = "sudo " + command
+	}
+	if e := remote.Input(c.R.Context(), c.Remote, h, command, ca.Str("ssl_certificate")); e != nil {
 		c.Fail(422, "Could not upload the CA certificate.")
 	}
 	if regenerate {

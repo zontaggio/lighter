@@ -51,6 +51,38 @@ func TestComposeCache(t *testing.T) {
 			t.Fatal("secret reuse", build)
 		}
 	}
+	fingerprint := func(value string) string { return d.fingerprint([]string{"BUILD=" + value}, "", "services: {}") }
+	original := fingerprint("one")
+	v.Set("value", "runtime only")
+	if original != fingerprint("one") || original == fingerprint("two") {
+		t.Error("runtime and build inputs")
+	}
+	d.r.Set("docker_compose_location", "/nested/compose.yaml")
+	if original == fingerprint("one") {
+		t.Error("compose location ignored")
+	}
+	host := &apptest.Remote{}
+	a.Remote = host
+	for _, skip := range []string{"force", "pr", "raw", "custom", "head", "builder"} {
+		x := d
+		switch skip {
+		case "force":
+			x.q = a.DB.Find(queues, d.q.ID()).Set("force_rebuild", true)
+		case "pr":
+			x.pr = 1
+		case "raw":
+			x.s = a.DB.Find("application_settings", d.s.ID()).Set("is_raw_compose_deployment_enabled", true)
+		case "custom":
+			x.r = a.DB.Find("applications", r.ID()).Set("docker_compose_custom_build_command", "docker compose build")
+		case "head":
+			x.commit = "HEAD"
+		case "builder":
+			x.builder = nil
+		}
+		if x.reuseCompose(services, "ok") || len(host.Calls()) != 0 {
+			t.Fatal(skip)
+		}
+	}
 	services.Map("a").Set("image", "custom")
 	if d.reuseCompose(services, "ok") {
 		t.Fatal("custom tag")

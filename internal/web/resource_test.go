@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -99,6 +100,20 @@ func TestLogs(t *testing.T) {
 	if status, _ := x.root().open("/logs?server=" + server + "&container=" + "a%3Bb"); status != 404 {
 		t.Error("a wrong container name gives", status)
 	}
+	fake.Reply = func(string) remote.Result {
+		return remote.Result{Stdout: "\x1b[31m" + strings.Repeat("a", maxDisplay-4)}
+	}
+	viewer := Server{App: x.app}
+	var output string
+	viewer.followCommand(t.Context(), x.app.DB.Find("servers", 0), "docker logs web-1", func(event string, value any) {
+		if event == "" {
+			output += store.String(value.(body)["text"])
+		}
+	})
+	if output != "[... Output truncated at 5MB limit ...]" {
+		t.Error("raw ANSI size ignored")
+	}
+
 }
 
 // Deleting asks for the password first, as the danger zone says.
@@ -182,6 +197,25 @@ func TestLogTargets(t *testing.T) {
 	b.sees(page, "web · Degraded · 4 containers", other.UUID())
 	fake := x.app.Remote.(*apptest.Remote)
 	fake.Calls()
+	const stamp = "2026-09-28T10:00:02.123456789Z"
+	for _, tc := range []struct{ query, expected string }{
+		{"lines=-1", "--tail all"},
+		{"since=" + stamp, "--since '" + stamp + "' --tail 50000"},
+		{"since=10m", "--tail 100"},
+		{"since=" + url.QueryEscape(stamp+"; id"), "--tail 100"},
+		{"since=" + url.QueryEscape(stamp+"$(id)"), "--tail 100"},
+	} {
+		status, _ := b.open("/logs?server=" + server + "&container=web-1&" + tc.query)
+		calls := fake.Calls()
+		if cmd := calls[len(calls)-1]; status != 200 || !strings.Contains(cmd, tc.expected) || strings.Contains(cmd, "--since") != strings.HasPrefix(tc.expected, "--since") {
+			t.Error(tc.query, cmd)
+		}
+	}
+	for _, bad := range []string{"web\nid", "web;id", "web`id`", "web$(id)", "web|id"} {
+		if status, _ := b.open("/logs?server=" + server + "&container=" + url.QueryEscape(bad)); status != 404 || len(fake.Calls()) != 0 {
+			t.Error(bad, status)
+		}
+	}
 	for _, query := range []string{"download=1", "stream=false"} {
 		status, log := b.open("/logs?server=" + server + "&container=web-1&" + query)
 		if status != 200 || !strings.Contains(log, "normal line") || strings.Contains(log, "hidden-value") {
@@ -270,4 +304,32 @@ func TestResourceMetrics(t *testing.T) {
 	}}
 	b.sees(path, "45.00 %", "1.00 MB", `data-poll="5"`)
 	b.sees(path+"?span=12h", `data-poll="60"`)
+}
+
+func TestOrphanedResourcePages(t *testing.T) {
+	x := start(t)
+	paths := x.resources()
+	b := x.root()
+	db := x.app.DB
+	host := db.Create("servers", body{"team_id": 0, "name": "temporary", "ip": "192.0.2.42", "private_key_id": 0})
+	dest := db.One("standalone_dockers", "server_id=?", host.ID())
+	tables := []string{"services", "standalone_postgresqls", "applications"}
+	for _, table := range tables {
+		r := db.One(table, "1")
+		fields := body{"name": "orphan-" + table, "destination_id": dest.ID()}
+		if table == "services" {
+			fields["server_id"] = host.ID()
+		}
+		db.Update(r, fields)
+	}
+	db.Purge(host)
+	b.sees(strings.Split(paths["application"], "/application/")[0], "orphan-applications", "orphan-services", "orphan-standalone_postgresqls")
+	for _, table := range tables {
+		r := db.One(table, "1")
+		kind := kinds[table][0]
+		if server := app.ServerOf(db, r); server != nil || app.Functional(db, server) {
+			t.Fatal(kind, "orphan treated as live")
+		}
+		b.sees(paths[kind]+"/danger", "Danger zone", "Delete "+kind)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"path"
 	"regexp"
@@ -27,14 +28,21 @@ func LoadCompose(ctx context.Context, a *app.App, r *store.Row) (string, error) 
 	if s == nil {
 		return "", errors.New("Server not found.")
 	}
+	run := func(script string) (string, error) {
+		return remote.Run(ctx, a.Remote, s, "sh -c "+remote.Quote(script))
+	}
 	dir := "/tmp/" + store.NewID()
-	o := git.Options{UUID: path.Base(dir), BaseDir: dir + "/checkout", OnlyCheckout: true, OnServer: true, Commit: "HEAD"}
+	o := git.Options{UUID: path.Base(dir), BaseDir: dir + "/checkout", OnlyCheckout: true, OnServer: true}
 	ls, err := git.LsRemote(ctx, a, r, o)
 	if err != nil {
 		return "", err
 	}
-	if _, err = remote.Run(ctx, a.Remote, s, ls.Commands+" "+remote.Quote("refs/heads/"+r.Str("git_branch"))); err != nil {
-		return "", err
+	probe := ls.Commands + " " + remote.Quote("refs/heads/"+r.Str("git_branch"))
+	if ls.Git != "git" {
+		probe = "sh -c " + remote.Quote(probe)
+	}
+	if _, err = remote.Run(ctx, a.Remote, s, probe); err != nil {
+		return "", composeReadError(a, r, err, true)
 	}
 	cmd, err := git.Import(ctx, a, r, o)
 	if err != nil {
@@ -42,28 +50,82 @@ func LoadCompose(ctx context.Context, a *app.App, r *store.Row) (string, error) 
 	}
 	defer remote.Try(context.WithoutCancel(ctx), a.Remote, s, "rm -rf "+dir)
 	file := remote.Quote(strings.TrimPrefix(path.Join(r.Str("base_directory"), r.Str("docker_compose_location")), "/"))
-	clone := strings.Replace(cmd.Commands, " clone ", " clone --quiet --filter=blob:none ", 1)
-	script := "cd " + dir + " || exit 1; exec 3>&1; exec >&2 && " + clone + " && cd " + remote.Quote(o.BaseDir) + ` && git read-tree HEAD && git ls-files -s | while read -r mode object stage path; do if [ "$mode" = 160000 ]; then case ` + file + ` in "$path"/*) git submodule update --init --recursive --depth=1 -- "$path" >/dev/null || exit 1 ;; esac; fi; done && cd ` + o.BaseDir + ` && exec >&3 3>&- && { file=` + file + `; ` + enterSubmodule + ` git ls-tree HEAD -- "$file" | { read -r mode type object path; case "$mode" in 100644|100755) ;; 120000) echo 'The Docker Compose file is a symbolic link.' >&2; exit 1 ;; *) echo 'No such file' >&2; exit 1 ;; esac; if [ "$(git cat-file -s "$object" </dev/null)" -gt 5242880 ]; then echo '__COOLIFY_COMPOSE_TOO_LARGE__'; else git cat-file blob "$object" </dev/null; fi; }; }`
+	// A lazy fetch after this shell exits would lose its temporary SSH key.
+	partial := cmd.Git == "git"
+	flags := " clone --quiet "
+	if partial {
+		flags += "--filter=blob:none "
+	}
+	clone := strings.Replace(cmd.Commands, " clone ", flags, 1)
+	script := "cd " + dir + " || exit 1; exec 3>&1; exec >&2 && " + clone + " && cd " + remote.Quote(o.BaseDir) + ` && git read-tree HEAD && git ls-files -s | while read -r mode object stage path; do if [ "$mode" = 160000 ]; then case ` + file + ` in "$path"/*) ` + cmd.Git + ` submodule update --init --recursive --depth=1 -- "$path" >/dev/null || exit 1 ;; esac; fi; done && cd ` + o.BaseDir + ` && exec >&3 3>&- && { file=` + file + `; ` + enterSubmodule + ` git ls-tree HEAD -- "$file" | { read -r mode type object path; case "$mode" in 100644|100755) ;; 120000) echo 'The Docker Compose file is a symbolic link.' >&2; exit 1 ;; *) echo 'No such file' >&2; exit 1 ;; esac; if [ "$(git cat-file -s "$object" </dev/null)" -gt 5242880 ]; then echo '__COOLIFY_COMPOSE_TOO_LARGE__'; else git cat-file blob "$object" </dev/null; fi; }; }`
 	raw, err := remote.Run(ctx, a.Remote, s, "mkdir -m 700 "+dir, "sh -c "+remote.Quote(script))
 	if err != nil {
-		return "", err
+		return "", composeReadError(a, r, err, false)
+	}
+	if raw == "" {
+		return "", composeReadError(a, r, nil, false)
 	}
 	if raw == "__COOLIFY_COMPOSE_TOO_LARGE__" || len(raw) > maxComposeSize {
 		return "", errors.New("compose file exceeds 5 MiB")
 	}
 	if m, e := doc.ParseMap(raw); e == nil && m.Has("include") {
 		// Includes can reference any tracked file. Hydrate the partial clone before flattening.
-		if _, err = remote.Run(ctx, a.Remote, s, "cd "+remote.Quote(o.BaseDir)+" && "+cmd.Git+" fetch --refetch --no-filter origin"); err != nil {
-			return "", err
+		if partial {
+			if _, err = run("cd " + remote.Quote(o.BaseDir) + " && git fetch --refetch --no-filter origin"); err != nil {
+				return "", composeReadError(a, r, err, false)
+			}
 		}
 		base := strings.TrimPrefix(path.Clean("/"+r.Str("base_directory")), "/")
 		name, err := repositoryPath(base, strings.TrimPrefix(r.Str("docker_compose_location"), "/"))
 		if err != nil {
 			return "", err
 		}
-		return flatten(o.BaseDir, dir+"/flat", composeFile{name, base}, func(cmd string) (string, error) { return remote.Run(ctx, a.Remote, s, cmd) })
+		return flatten(o.BaseDir, dir+"/flat", composeFile{name, base}, run)
 	}
 	return raw, nil
+}
+
+// Only pass recognized Git diagnostics to the page. SSH stderr can include
+// the complete command, including private keys or authorization headers.
+type ComposeReadError string
+
+func (e ComposeReadError) Error() string { return string(e) }
+
+var gitStatusError = regexp.MustCompile(`The requested URL returned error: [0-9]{3}`)
+
+func composeReadError(a *app.App, r *store.Row, err error, source bool) error {
+	where := fmt.Sprintf("%s (branch: %s)", path.Join("/", r.Str("base_directory"), r.Str("docker_compose_location")), r.Str("git_branch"))
+	if err == nil {
+		return ComposeReadError("Docker Compose file at " + where + " is empty.")
+	}
+	text := err.Error()
+	message := "Failed to read the Docker Compose file from the repository."
+	if source {
+		message = "Failed to read Git source. Please verify repository access and try again."
+	}
+	switch {
+	case !source && strings.HasSuffix(text, "The Docker Compose file is a symbolic link."):
+		message = "Docker Compose file at " + where + " is a symbolic link."
+	case !source && strings.HasSuffix(text, "No such file"):
+		message = "Docker Compose file not found at: " + where
+	case strings.Contains(text, "Connection reset by peer") || strings.Contains(text, "early EOF"):
+		message += " The connection to the Git host broke while the server downloaded the repository."
+		if strings.Contains(text, "Connection reset by peer") {
+			message += " Connection reset by peer."
+		}
+		if !a.DB.One("application_settings", "application_id=?", r.ID()).Bool("is_git_shallow_clone_enabled") {
+			message += " Try to set Clone depth to Shallow clone."
+		}
+	case gitStatusError.MatchString(text):
+		message += " " + gitStatusError.FindString(text)
+
+	case strings.Contains(text, "Permission denied (publickey)"):
+		message += " Permission denied (publickey)."
+	case strings.Contains(text, "Repository not found"):
+		message += " Repository not found."
+	}
+	slog.Warn("Compose load failed", "application", r.UUID(), "message", message)
+	return ComposeReadError(message)
 }
 
 var forkFileFlag = regexp.MustCompile(`(?:^|\s)(?:-[^-\s]*f|--(?:file|env-file|project-directory)(?:=|\s|$))`)
@@ -106,6 +168,12 @@ func (d *deployment) composePack() {
 		fail("Invalid Docker Compose file.")
 	}
 	if err := compose.Validate(parsed); err != nil {
+		fail(err.Error())
+	}
+	if err := env.CheckCompose(d.a.DB, d.r, d.r.Str("docker_compose_raw"), raw, true); err != nil {
+		fail(err.Error())
+	}
+	if err := checkBuildContexts(parsed.Map("services"), d.r.Str("base_directory"), d.r.Str("docker_compose_location")); err != nil {
 		fail(err.Error())
 	}
 	if d.fork() {
@@ -203,7 +271,11 @@ func (d *deployment) composePack() {
 			dockerfile = "Dockerfile"
 		}
 		if !b.Has("dockerfile_inline") {
-			paths = append(paths, strings.TrimRight(context, "/")+"/"+dockerfile)
+			if path.IsAbs(dockerfile) {
+				paths = append(paths, dockerfile)
+			} else {
+				paths = append(paths, strings.TrimRight(context, "/")+"/"+dockerfile)
+			}
 		}
 		for _, v := range b.List("additional_contexts") {
 			_, p, ok := strings.Cut(store.String(v), "=")
@@ -295,7 +367,18 @@ func (d *deployment) composePack() {
 		d.host("docker network inspect " + n + " >/dev/null 2>&1 || docker network create --attachable " + n + " >/dev/null || true")
 		d.host("docker network connect --gw-priority -1 " + n + " coolify-proxy >/dev/null 2>&1 || docker network connect " + n + " coolify-proxy >/dev/null 2>&1 || true")
 	}
-	d.host("docker ps -aq --filter " + remote.Quote("label=com.docker.compose.project="+d.uuid) + ` | xargs -r docker inspect --format '{"name":{{json .Name}},"service":{{json (index .Config.Labels "com.docker.compose.service")}},"imageVolumes":{{json .Config.Volumes}},"mounts":{{json .Mounts}}}' 2>/dev/null || true`)
+	mounts := d.host("docker ps -aq --filter " + remote.Quote("label=com.docker.compose.project="+d.uuid) + ` | xargs -r docker inspect --format '{"name":{{json .Name}},"service":{{json (index .Config.Labels "com.docker.compose.service")}},"imageVolumes":{{json .Config.Volumes}},"mounts":{{json .Mounts}}}' 2>/dev/null || true`)
+	if mounts != "" && d.pr == 0 {
+		known := map[string]bool{}
+		for _, v := range d.a.DB.All("local_persistent_volumes", "resource_type=? AND resource_id=?", app.Class("applications"), d.r.ID()) {
+			known[v.Str("name")] = true
+		}
+		for _, old := range compose.RemovedMounts(mounts, d.uuid, services, "", known) {
+			d.log(old.Message(), "stdout", "")
+			d.call(d.server, "docker stop "+remote.Quote(old.Container), true)
+			d.host(remove(old.Container))
+		}
+	}
 	custom := d.r.Str("docker_compose_custom_start_command")
 	if custom == "" {
 		d.helper(cmd + " up -d")
@@ -425,7 +508,64 @@ func buildOptions(cmd, options string) string {
 	return cmd
 }
 
-func (d *deployment) checkPaths(paths []string) {
+var remoteContext = regexp.MustCompile(`(?i)^([a-z][a-z0-9+.-]*://|git@|service:|target:)`)
+
+func buildContext(build any) string {
+	switch b := build.(type) {
+	case string:
+		return b
+	case *doc.Map:
+		if !b.Has("context") {
+			return "."
+		}
+		v, _ := b.Get("context").(string)
+		return v
+	}
+	return ""
+}
+
+func composeDockerfile(build any) string {
+	dir := buildContext(build)
+	file := "Dockerfile"
+	if b, ok := build.(*doc.Map); ok {
+		if b.Has("dockerfile_inline") {
+			return ""
+		}
+		if b.Has("dockerfile") {
+			file, _ = b.Get("dockerfile").(string)
+		}
+	}
+	if dir == "" || file == "" || strings.Contains(dir+file, "$") || remoteContext.MatchString(dir) {
+		return ""
+	}
+	if path.IsAbs(file) {
+		return file
+	}
+	return strings.TrimRight(dir, "/") + "/" + file
+}
+
+// Compose resolves contexts against the project directory, even for a nested -f file.
+func checkBuildContexts(services *doc.Map, base, location string) error {
+	base = path.Join("/", base)
+	for _, name := range services.Keys() {
+		dir := buildContext(services.Map(name).Get("build"))
+		if dir == "" || path.IsAbs(dir) || remoteContext.MatchString(dir) || strings.Contains(dir, "$") {
+			continue
+		}
+		p := path.Join(strings.TrimPrefix(base, "/"), dir)
+		if p != ".." && !strings.HasPrefix(p, "../") {
+			continue
+		}
+		message := fmt.Sprintf("The build context %q of service %q is outside the repository. Jangada runs Docker Compose in the base directory (%s), so relative paths resolve from the base directory.", dir, name, base)
+		if sub := path.Dir(location); sub != "/" && sub != "." {
+			message += " To resolve paths from the Compose file directory, set Base Directory to " + path.Join(base, sub) + " and Docker Compose Location to /" + path.Base(location) + "."
+		}
+		return errors.New(message)
+	}
+	return nil
+}
+
+func (d *deployment) buildPathCommand(paths []string) string {
 	var args []string
 	for _, p := range paths {
 		absolute := path.Join(d.work, p)
@@ -434,7 +574,11 @@ func (d *deployment) checkPaths(paths []string) {
 		}
 		args = append(args, remote.Quote(p), remote.Quote(absolute))
 	}
-	out := d.helper("root=$(realpath " + remote.Quote(d.root) + ") && cd " + remote.Quote(d.work) + " && found=inside && for path in " + strings.Join(args, " ") + `; do if [ -e "$path" ] || [ -L "$path" ]; then real=$(realpath "$path" 2>/dev/null); case "$real/" in "$root"/*) ;; *) found="outside $path"; break ;; esac; fi; done && echo "$found"`)
+	return "root=$(realpath " + remote.Quote(d.root) + ") && cd " + remote.Quote(d.work) + " && found=inside && for path in " + strings.Join(args, " ") + `; do if [ -e "$path" ] || [ -L "$path" ]; then real=$(realpath "$path" 2>/dev/null); case "$real/" in "$root"/*) ;; *) found="outside $path"; break ;; esac; fi; done && echo "$found"`
+}
+
+func (d *deployment) checkPaths(paths []string) {
+	out := d.helper(d.buildPathCommand(paths))
 	if out != "inside" {
 		fail("Build path outside repository.")
 	}
@@ -538,20 +682,8 @@ func (d *deployment) composeDockerfiles(services *doc.Map, keys []string) {
 	}
 	seen := map[string]bool{}
 	for _, name := range services.Keys() {
-		b := services.Map(name).Map("build")
-		if b == nil || b.Has("dockerfile_inline") {
-			continue
-		}
-		file := b.Str("dockerfile")
-		if file == "" {
-			file = "Dockerfile"
-		}
-		dir := b.Str("context")
-		if path.IsAbs(dir) || path.IsAbs(file) || strings.Contains(dir, ":") {
-			continue
-		}
-		file = path.Join(dir, file)
-		if seen[file] || !safePath.MatchString(path.Join(d.work, file)) {
+		file := composeDockerfile(services.Map(name).Get("build"))
+		if file == "" || path.IsAbs(file) || seen[file] || strings.ContainsAny(file, "\x00\r\n") {
 			continue
 		}
 		seen[file] = true

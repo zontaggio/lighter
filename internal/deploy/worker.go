@@ -143,7 +143,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	d.values.Server = server
 	d.gate = imagescan.Gate{App: a, Queue: q, Row: r, Server: server, Log: func(text, stream string) { d.log(text, stream, "") }}
 	d.vars = db.All("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND is_preview = ? ORDER BY id", app.Class("applications"), r.ID(), d.pr != 0)
-	if d.pr != 0 && (d.preview == nil || !d.preview.Bool("is_same_repository")) {
+	if d.fork() {
 		d.vars = d.forkVariables()
 	}
 	d.known, d.locked = d.values.LogSecrets(d.vars, true)
@@ -438,7 +438,7 @@ func (d *deployment) prepare() {
 		extra = "-v " + ca + ":/etc/ssl/certs/ca-certificates.crt:ro "
 	}
 	d.call(b, remove(d.id), true)
-	d.call(b, "docker run -d "+network+"--name "+d.id+"  --rm "+config+"-v "+home+"/.docker/buildx:/root/.docker/buildx -v /var/run/docker.sock:/var/run/docker.sock "+extra+d.a.HelperImage+":"+d.a.HelperVersion, false)
+	d.call(b, "docker run -d "+network+"--name "+d.id+"  --rm "+config+"-v "+home+"/.docker/buildx:/root/.docker/buildx -v /var/run/docker.sock:/var/run/docker.sock "+extra+d.a.HelperImage+":"+d.a.HelperTag(), false)
 	d.helper("mkdir -p " + d.root)
 	d.helper(git.SSHSetup(d.a.DB, d.id, d.r.Str("git_ssh_known_hosts"), false))
 }

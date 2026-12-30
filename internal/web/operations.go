@@ -39,7 +39,7 @@ func cloneForm(c *api.Ctx) Form {
 			}
 		}
 	}
-	return Form{Title: "Clone", Submit: "Clone", Fields: []any{Field{Name: "name", Label: "Name"}, dest, Field{Name: "clone_volumes", Type: "check", Label: "Copy volume data", Help: "Stops running sources while copying their volumes."}}}
+	return Form{Title: "Clone", Submit: "Clone", Fields: []any{Field{Name: "name", Label: "Name"}, dest, Field{Name: "clone_volumes", Type: "check", Label: "Copy volume data", Help: "Leave unchecked to keep running resources unchanged. Copying volume data temporarily stops running sources."}}}
 }
 
 func (s *Server) operations(x *place) []any {

@@ -153,6 +153,15 @@ func TestRS256(t *testing.T) {
 }
 
 func TestIssuerNormalization(t *testing.T) {
+	for _, tc := range []struct{ provider, host, tenant, want string }{
+		{"azure", "", " Contoso ", "contoso"}, {"azure", "", "COMMON", "azure"}, {"azure", "", "consumers", "azure"}, {"azure", "", "organizations", "azure"},
+		{"gitlab", "", "", "https://gitlab.com"}, {"gitlab", "HTTPS://Git.Example:443/org/", "", "https://git.example/org"},
+		{"google", "", "", "google"}, {"oidc", "https://id.example", "", ""},
+	} {
+		if got := Issuer(tc.provider, tc.host, tc.tenant); got != tc.want {
+			t.Error(tc, got)
+		}
+	}
 	for raw, want := range map[string]string{
 		"HTTPS://GitLab.Example.COM:443/":            "https://gitlab.example.com",
 		"http://user@host.example:80/GitLab/?id=1#x": "http://host.example/GitLab",

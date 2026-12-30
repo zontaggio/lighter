@@ -193,6 +193,7 @@ func (s *Server) lifecycle(x *place) []any {
 		}
 		if !stopped {
 			stop := more[0]
+			stop.Confirm.Checks = []Field{{Name: "docker_cleanup", Label: "Run Docker cleanup.", Value: true}}
 			first = action("Redeploy", "start", nil)
 			switch {
 			case swarmApp(x) && compose:

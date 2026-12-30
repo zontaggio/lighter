@@ -228,3 +228,65 @@ func TestDeletedResource(t *testing.T) {
 		k.same(table, []any{k.DB.Count(table, column+" = ?", one.ID()), k.DB.Count(table, column+" = ?", two.ID())}, []any{0, 1})
 	}
 }
+
+func TestReportText(t *testing.T) {
+	for _, tc := range []struct{ own, related, want string }{
+		{"First issue affects all clients. Next sentence.", "", "First issue affects all clients."},
+		{"Summary: description: hidden text affects all clients", "", "Hidden text affects all clients"},
+		{"Fix [the parser](https://example.org) with **bold** and __two words__", "", "Fix the parser with bold and two words"},
+		{"The `parse()` call and the (`) character fail in `a b` mode", "", "The parse() call and the (`) character fail in a b mode"},
+		{"Issue at (see https://example.org/a). Another sentence follows.", "", "Issue at (see )."},
+		{"A test (e.g. A sample) might fail. Next one.", "", "A test (e.g. A sample) might fail."},
+		{"[1.2] - Fix a crash in the parser [Orabug: 45] - Other fix", "", "Fix a crash in the parser"},
+		{"[1.2] - Fix a crash [CVE-2025-1212]", "A better description from another source", "A better description from another source"},
+		{"short text", "", "demo 1: low vulnerability"},
+		{"", "Only four visible\nwords\u202e", "Only four visible words"},
+		{"Matching *.js uses __proto__ and 2**3 then 4**5", "", "Matching *.js uses __proto__ and 2**3 then 4**5"},
+		{strings.Repeat("word ", 40), "", strings.TrimSpace(strings.Repeat("word ", 23)) + "…"},
+	} {
+		got := reportTitle(Fields{"desc": tc.own, "rdesc": tc.related}, "demo", "1", "low")
+		if got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+	if got := storedTitle(Fields{"title": "[1.0] - Update", "package": " open  ssl ", "version": " 1.0 "}); got != "open ssl 1.0: unknown vulnerability" {
+		t.Error(got)
+	}
+	for _, tc := range []struct {
+		input    string
+		limit, n int
+		cut      bool
+	}{
+		{strings.Repeat("x", 10<<20+1), 5, 0, true},
+		{`{"id":"demo","x":[[[[[[[1]]]]]]]}`, 3, 0, false},
+		{`{"id":"a"}` + "\n" + `{"eol":{"name":"test"}}`, 1, 1, false},
+		{`{"id":"a"}` + "\n" + `{"eol":{"name":"test"}}`, 0, 0, true},
+	} {
+		got := Parse(tc.input, tc.limit)
+		if len(got.Findings) != tc.n || got.Truncated != tc.cut || strings.Contains(tc.input, "eol") && got.EOL["name"] != "test" {
+			t.Error(got)
+		}
+	}
+}
+
+func TestReportFields(t *testing.T) {
+	const scores = `"cvss":[{"source":"NVD","version":"4.0","score":"9.2"},{"version":"3.0","score":6.4},{"version":"3.1","score":7.1}]`
+	for _, tc := range []struct {
+		fields string
+		want   any
+	}{
+		{scores, 7.1}, {`"ns":"nvd:cpe",` + scores, 9.2},
+		{`"rcvss":[{"source":"nvd","version":"3.1","score":8.6}]`, 8.6},
+		{`"cvss":[{"version":2,"score":10},{"version":3,"score":11}]`, nil},
+	} {
+		f := Parse(`{"id":"GHSA-example","pkg":"test","sev":"negligible","fix":"fixed","sugg":"2","fixv":["1"],"mt":"exact","rel":["CVE-2025-1234"],`+tc.fields+`}`, 1).Findings[0]
+		if f["cvssScore"] != tc.want || f["displayId"] != "CVE-2025-1234" || f["layer"] != "app" || f["fixedIn"] != "2" || f["severity"] != "low" || f["risk"] != nil || f["epss"] != nil || f["matchType"] != "exact" {
+			t.Error(f)
+		}
+	}
+	desc := strings.Repeat("word ", 80)
+	f := Parse(`{"id":"test","sev":"missing","pkg":"`+strings.Repeat("x", 220)+`","desc":"`+desc+`","risk":"NaN"}`, 1).Findings[0]
+	if f["severity"] != "unknown" || f["risk"] != nil || f["summary"] != desc[:300] || len(f["package"].(string)) != 214 || !strings.HasSuffix(f["title"].(string), "…") {
+		t.Error(f)
+	}
+}

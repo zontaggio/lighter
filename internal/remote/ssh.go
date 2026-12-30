@@ -41,10 +41,11 @@ type SSH struct {
 }
 
 type conn struct {
-	client *ssh.Client
-	busy   int
-	used   time.Time
-	dead   bool
+	client    *ssh.Client
+	team, key int64
+	busy      int
+	used      time.Time
+	dead      bool
 }
 
 func (s *SSH) Sleep(d time.Duration) { time.Sleep(d) }
@@ -66,7 +67,7 @@ func (s *SSH) acquire(ctx context.Context, server *store.Row) (*conn, error) {
 	id := server.ID()
 	s.mu.Lock()
 	for _, c := range s.conns[id] {
-		if !c.dead && c.busy < sessionsPerConnection {
+		if !c.dead && c.busy < sessionsPerConnection && c.team == server.Int("team_id") && c.key == server.Int("private_key_id") {
 			c.busy++
 			s.mu.Unlock()
 			return c, nil
@@ -77,7 +78,7 @@ func (s *SSH) acquire(ctx context.Context, server *store.Row) (*conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &conn{client: client, busy: 1, used: time.Now()}
+	c := &conn{client: client, team: server.Int("team_id"), key: server.Int("private_key_id"), busy: 1, used: time.Now()}
 	s.mu.Lock()
 	if s.conns == nil {
 		s.conns = map[int64][]*conn{}
@@ -140,7 +141,7 @@ func (s *SSH) watch(id int64, c *conn) {
 
 func (s *SSH) dial(ctx context.Context, server *store.Row) (*ssh.Client, error) {
 	settings := s.DB.One("server_settings", "server_id = ?", server.ID())
-	key := s.DB.Find("private_keys", server.Get("private_key_id"))
+	key := s.DB.One("private_keys", "id=? AND team_id=?", server.Get("private_key_id"), server.Get("team_id"))
 	if settings == nil || key == nil {
 		return nil, errors.New("The server has no private key.")
 	}
