@@ -1,0 +1,222 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"jangada/internal/app"
+	"jangada/internal/git"
+	"jangada/internal/store"
+)
+
+func (s *Server) startSourceSetup(c *Ctx) (int, any) {
+	provider, action := c.Param("provider"), c.Param("action")
+	if !(provider == "github" && (action == "manifest" || action == "install") || (provider == "gitlab" || provider == "gitea") && action == "oauth") {
+		c.Fail(404, "Not found.")
+	}
+	source := c.need(c.DB.One(provider+"_apps", "uuid=? AND team_id=?", c.Param("uuid"), c.Team), "Source not found.")
+	c.Authorize("update", source)
+	state := s.SourceState(c.Actor.User.ID(), source, action)
+	base := strings.TrimRight(source.Str("html_url"), "/")
+	switch action {
+	case "oauth":
+		path, scope := "/oauth/authorize", "api read_user read_repository"
+		if provider == "gitea" {
+			path, scope = "/login/oauth/authorize", "read:user read:repository read:organization"
+		}
+		query := url.Values{"response_type": {"code"}, "scope": {scope}, "redirect_uri": {source.Str("redirect_uri")}, "client_id": {source.Str("client_id")}, "state": {state}}
+		return 200, map[string]any{"redirect": base + path + "?" + query.Encode()}
+	case "install":
+		return 200, map[string]any{"redirect": base + "/apps/" + url.PathEscape(source.Str("name")) + "/installations/new?state=" + state}
+	default:
+		path := "/settings/apps/new"
+		if !source.Blank("organization") {
+			path = "/organizations/" + url.PathEscape(source.Str("organization")) + path
+		}
+		return 200, map[string]any{"action": base + path + "?state=" + state}
+	}
+}
+
+// SourceState starts a manifest, install, or OAuth redirect for the authenticated user.
+func (s *Server) SourceState(user int64, source *store.Row, action string) string {
+	state := app.Secret(48)
+	now := store.Now().Unix()
+	s.DB.Exec("DELETE FROM source_states WHERE expires <= ?", now)
+	s.DB.Exec("INSERT INTO source_states (digest,user_id,team_id,provider,source_id,action,expires) VALUES (?,?,?,?,?,?,?)", hash(state), user, source.Int("team_id"), strings.TrimSuffix(source.T.Name, "_apps"), source.ID(), action, now+600)
+	return state
+}
+
+func (s *Server) sourceCallback(w http.ResponseWriter, r *http.Request, provider, action string) {
+	c := s.Open(w, r)
+	defer func() {
+		if e := recover(); e != nil {
+			c.write(problem(e))
+		}
+	}()
+	s.SignIn(c)
+	actor := c.Actor
+	if actor.User == nil {
+		c.Fail(401, "Unauthenticated.")
+	}
+	if why := c.Blocked(); why != "" {
+		c.Fail(403, why)
+	}
+	if n, _ := s.Limits.Hit("git-callback:"+actor.User.Str("id"), time.Minute); n > 60 {
+		c.Fail(429, "Too Many Attempts.")
+	}
+	q := r.URL.Query()
+	code := q.Get("code")
+	install := q.Get("installation_id")
+	redirect := func(source *store.Row) {
+		path := "/sources"
+		if source != nil {
+			path = "/source/" + provider + "/" + source.UUID()
+		}
+		http.Redirect(w, r, path, http.StatusFound)
+	}
+	if provider == "github" {
+		if action == "redirect" {
+			action = "manifest"
+			if strings.TrimSpace(code) == "" {
+				c.Fail(422, "Missing GitHub App manifest code.")
+			}
+		} else {
+			setup := q.Get("setup_action")
+			if setup != "install" && setup != "update" {
+				c.Fail(422, "Invalid GitHub App setup action.")
+			}
+			if _, err := strconv.ParseUint(install, 10, 63); err != nil {
+				c.Fail(422, "Missing GitHub App installation id.")
+			}
+			if setup == "update" {
+				if !actor.Member(c.Team) {
+					c.Fail(403, "Forbidden")
+				}
+				redirect(s.DB.One("github_apps", "team_id=? AND installation_id=?", c.Team, install))
+				return
+			}
+		}
+	} else {
+		action = "oauth"
+		if code == "" || q.Get("state") == "" {
+			redirect(nil)
+			return
+		}
+	}
+	var rows [][]any
+	if err := s.DB.Tx(func(db *store.DB) error {
+		digest := hash(q.Get("state"))
+		rows = db.Rows("SELECT user_id,team_id,source_id FROM source_states WHERE digest=? AND provider=? AND action=? AND expires>?", digest, provider, action, store.Now().Unix())
+		db.Exec("DELETE FROM source_states WHERE digest=?", digest)
+		return nil
+	}); err != nil {
+		panic(err)
+	}
+	if len(rows) == 0 {
+		if provider == "github" && strings.Contains(r.Header.Get("Accept"), "application/json") {
+			c.Fail(404, "Not Found")
+		}
+		redirect(nil)
+		return
+	}
+	team := store.ToInt(rows[0][1])
+	if store.ToInt(rows[0][0]) != actor.User.ID() || !actor.Member(team) || provider != "github" && c.Team != team {
+		if provider != "github" {
+			redirect(nil)
+			return
+		}
+		c.Fail(403, "Forbidden")
+	}
+	source := s.DB.One(provider+"_apps", "id=? AND team_id=?", rows[0][2], team)
+	if source == nil || !actor.Allow("update", source) {
+		c.Fail(403, "Forbidden")
+	}
+	if team != c.Team {
+		c.Team = team
+		if why := c.Blocked(); why != "" {
+			c.Fail(403, why)
+		}
+		c.SwitchTeam(team)
+	}
+	db := c.DB
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	switch action {
+	case "oauth":
+		path, expiry := "/oauth/token", int64(7200)
+		if provider == "gitea" {
+			path, expiry = "/login/oauth/access_token", 3600
+		}
+		form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {source.Str("redirect_uri")}, "client_id": {source.Str("client_id")}, "client_secret": {source.Str("client_secret")}}
+		res, err := git.Request(ctx, s.App, "POST", strings.TrimRight(source.Str("html_url"), "/")+path, "", form)
+		if err == nil && store.String(res.Get("access_token")) != "" && store.String(res.Get("refresh_token")) != "" {
+			if seconds := store.ToInt(res.Get("expires_in")); seconds > 0 {
+				expiry = seconds
+			}
+			db.Update(source, map[string]any{"access_token": res.Get("access_token"), "refresh_token": res.Get("refresh_token"), "expires_at": store.Now().Unix() + expiry})
+		}
+	case "manifest":
+		for _, k := range strings.Fields("app_id client_id client_secret webhook_secret private_key_id") {
+			if !source.Blank(k) {
+				c.Fail(403, "GitHub App credentials are already configured.")
+			}
+		}
+		res, err := git.Request(ctx, s.App, "POST", git.Base(source)+"/app-manifests/"+url.PathEscape(code)+"/conversions", "", nil)
+		if err != nil {
+			c.Fail(502, "GitHub App manifest conversion failed.")
+		}
+		for _, k := range strings.Fields("id slug client_id client_secret webhook_secret pem") {
+			if store.String(res.Get(k)) == "" {
+				c.Fail(422, "GitHub App manifest conversion response is incomplete.")
+			}
+		}
+		if err := db.Tx(func(tx *store.DB) error {
+			key := tx.Create("private_keys", map[string]any{"name": "github-app-" + store.String(res.Get("slug")), "team_id": team, "private_key": res.Get("pem"), "is_git_related": true})
+			values := map[string]any{"name": res.Get("slug"), "app_id": res.Get("id"), "client_id": res.Get("client_id"), "client_secret": res.Get("client_secret"), "webhook_secret": res.Get("webhook_secret"), "private_key_id": key.ID()}
+			if res.Get("owner.login") != nil {
+				values["organization"] = nil
+				if res.Get("owner.type") == "Organization" {
+					values["organization"] = res.Get("owner.login")
+				}
+			}
+			tx.Update(source, values)
+			return nil
+		}); err != nil {
+			panic(err)
+		}
+	case "install":
+		token, err := githubJWT(s.App, source)
+		if err != nil || source.Blank("app_id") {
+			c.Fail(403, "GitHub App installation could not be verified: The GitHub App ID or private key is missing.")
+		}
+		base := git.Base(source) + "/app/installations/"
+		res, err := git.Request(ctx, s.App, "GET", base+install, token, nil)
+		if err != nil {
+			c.Fail(403, "GitHub App installation could not be verified: "+err.Error())
+		}
+		if store.String(res.Get("app_id")) != source.Str("app_id") {
+			c.Fail(403, "GitHub App installation could not be verified: The installation belongs to a different GitHub App.")
+		}
+		if old := source.Str("installation_id"); old != "" && old != install {
+			prior, err := git.Request(ctx, s.App, "GET", base+old, token, nil)
+			if prior.Status != 404 && (err != nil || prior.Get("account.id") == nil || prior.Get("account.id") != res.Get("account.id")) {
+				existing := db.One("github_apps", "team_id=? AND api_url=? AND app_id=? AND installation_id=?", team, source.Str("api_url"), source.Get("app_id"), install)
+				if existing == nil {
+					values := store.Show{Row: source, Secrets: true}.ToMap()
+					for _, k := range strings.Fields("id uuid created_at updated_at installation_id installation_account deployments runner_group_id") {
+						delete(values, k)
+					}
+					existing = db.New("github_apps", values)
+				}
+				source = existing
+			}
+		}
+		source.Fill(map[string]any{"installation_id": install, "installation_account": res.Get("account.login"), "deployments": res.Get("permissions.deployments")})
+		db.Save(source)
+	}
+	redirect(source)
+}

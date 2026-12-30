@@ -1,0 +1,37 @@
+{"do":"POST /webhooks/source/github/events","status":200,"body":"pong"}
+{"do":"POST /webhooks/source/github/events","status":200,"body":"Invalid signature."}
+{"do":"POST /webhooks/source/github/events/manual","status":200,"body":"pong"}
+{"do":"POST /webhooks/source/github/events/manual","status":200,"body":"Nothing to do. Event 'other' is not supported."}
+{"do":"POST /webhooks/source/github/events/manual","status":200,"body":"Nothing to do. No branch found in the request."}
+{"do":"POST /webhooks/source/github/events/manual","status":200,"body":"Nothing to do. Branch deleted."}
+{"do":"POST /webhooks/source/github/events/manual","status":200,"body":"Nothing to do. Invalid 'after' in the request."}
+{"do":"POST /webhooks/source/github/events/manual","status":200,"body":"Nothing to do. Invalid 'number' in the request."}
+{"do":"POST /webhooks/source/gitlab/events","status":200,"body":{"message":"Event not allowed. Only push and merge_request events are allowed.","status":"failed"}}
+{"do":"POST /webhooks/source/gitlab/events","status":401,"body":{"message":"Missing X-Gitlab-Token header.","status":"failed"}}
+{"do":"POST /webhooks/source/gitlab/events","status":401,"body":{"message":"Invalid webhook token.","status":"failed"}}
+{"do":"POST /webhooks/source/gitlab/events/manual","status":200,"body":[{"message":"No matching application or invalid signature.","status":"failed"}]}
+{"do":"POST /webhooks/source/gitlab/events/manual","status":200,"body":[{"message":"Event not allowed. Only push and merge_request events are allowed.","status":"failed"}]}
+{"do":"POST /webhooks/source/gitea/events","status":200,"body":{"message":"Event not allowed. Only push and pull_request events are allowed.","status":"failed"}}
+{"do":"POST /webhooks/source/gitea/events","status":401,"body":{"message":"Missing webhook signature.","status":"failed"}}
+{"do":"POST /webhooks/source/gitea/events","status":401,"body":{"message":"Invalid webhook signature.","status":"failed"}}
+{"do":"POST /webhooks/source/gitea/events/manual","status":200,"body":"pong"}
+{"do":"POST /webhooks/source/bitbucket/events/manual","status":200,"body":{"message":"Nothing to do. Event not handled.","status":"failed"}}
+{"do":"POST /webhooks/source/bitbucket/events/manual","status":200,"body":{"message":"Nothing to do. No branch found in the request.","status":"failed"}}
+{"do":"POST /projects","status":201,"body":{"uuid":"$project"}}
+{"do":"POST /applications/public","status":201,"body":{"domains":null,"uuid":"$a"}}
+{"do":"POST /webhooks/source/github/events/manual","status":200,"body":[{"message":"No matching application or invalid signature.","status":"failed"}]}
+{"do":"POST /webhooks/source/github/events/manual","status":200,"body":[{"application_name":"Hooks","application_uuid":"$a","details":{"changed_files":["README.md"],"watch_paths":["src/**"]},"message":"Changed files do not match watch paths. Ignoring deployment.","status":"failed"}]}
+{"do":"POST /webhooks/source/github/events/manual","status":200,"body":[{"application":"Hooks","application_name":"Hooks","application_uuid":"$a","message":"All commits contain [skip cd] or [skip ci]. Skipping deployment.","status":"skipped"}]}
+{"do":"POST /webhooks/source/github/events/manual","status":200,"body":[{"application":"Hooks","message":"Preview deployments disabled.","status":"failed"}]}
+{"do":"POST /webhooks/source/github/events/manual","status":200,"body":[{"application":"Hooks","application_name":"Hooks","application_uuid":"$a","deployment_uuid":"\u003cuuid\u003e","message":"Deployment queued.","status":"success"}]}
+{"do":"POST /webhooks/source/gitlab/events/manual","status":200,"body":[{"application_name":"Hooks","application_uuid":"$a","message":"Deployment queued.","status":"success"}]}
+{"do":"POST /webhooks/source/gitea/events/manual","status":200,"body":[{"application_name":"Hooks","application_uuid":"$a","message":"Deployment queued.","status":"success"}]}
+{"do":"POST /webhooks/source/bitbucket/events/manual","status":200,"body":[{"application":"Hooks","message":"Deployment queued.","status":"success"}]}
+{"do":"PATCH /applications/$a","status":200,"body":{"uuid":"$a"}}
+{"do":"POST /webhooks/source/github/events/manual","status":200,"body":[{"application":"Hooks","message":"PR webhook received, processing queued.","status":"queued"}]}
+{"do":"DELETE /applications/$a","status":200,"body":{"message":"Application deletion request queued."}}
+{"do":"DELETE /projects/$project","status":200,"body":{"message":"Project deleted."}}
+{"do":"GET /webhooks/source/github/redirect","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"GET /webhooks/source/github/install","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"GET /webhooks/source/gitlab/redirect","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"GET /webhooks/source/gitea/redirect","status":401,"body":{"message":"Unauthenticated."}}

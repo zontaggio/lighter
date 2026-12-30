@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -27,7 +28,9 @@ func (s *Server) applicationActionRoutes() {
 		})
 		s.on("POST "+base+"/"+action, "deploy", func(c *Ctx) (int, any) { return applicationAction(c, action) })
 	}
-	s.Jobs.Register("stop_application", app.Kind{Run: func(j app.Job) error { return stopApplication(s.App, j) }})
+	for _, kind := range []string{"stop_application", "stop_application_preview"} {
+		s.Jobs.Register(kind, app.Kind{Run: func(j app.Job) error { return stopApplication(s.App, j) }})
+	}
 	s.on("GET "+base+"/rollback-images", "read", func(c *Ctx) (int, any) {
 		r := c.Application(c.Param("uuid"))
 		c.Authorize("view", r)
@@ -208,7 +211,7 @@ func appContainers(ctx context.Context, a *app.App, server, r *store.Row, pr int
 				pull = store.ToInt(n)
 			}
 		}
-		if pull == pr {
+		if pr < 0 || pull == pr {
 			out = append(out, x)
 		}
 	}
@@ -216,25 +219,51 @@ func appContainers(ctx context.Context, a *app.App, server, r *store.Row, pr int
 }
 
 func stopApplication(a *app.App, j app.Job) error {
-	r := a.DB.Find("applications", j.Int("id"))
+	id := j.Int("id")
+	if j.Args["application"] != nil {
+		id = j.Int("application")
+	}
+	var target *store.Row
+	var pr int64
+	if j.Args["preview"] != nil {
+		target = a.DB.Find("application_previews", j.Int("preview"))
+		if target == nil || target.Int("pull_request_id") < 1 {
+			return nil
+		}
+		pr = target.Int("pull_request_id")
+		id = target.Int("application_id")
+	} else if j.Bool("preview_deployments") {
+		pr = -1
+	}
+	remove := j.Args["remove_containers"] == nil || j.Bool("remove_containers")
+	present := !remove
+	r := a.DB.Find("applications", id)
 	if r == nil {
 		return nil
 	}
 	ss := a.DB.All("servers", "id IN (SELECT server_id FROM additional_destinations WHERE application_id=?)", r.ID())
+	if target != nil {
+		ss = nil
+	}
 	grace := a.DB.One("application_settings", "application_id=?", r.ID()).Int("stop_grace_period")
+	var failures []error
 	for _, server := range append(ss, app.ServerOf(a.DB, r)) {
 		if server == nil || !app.Functional(a.DB, server) {
-			return fmt.Errorf("server is not functional")
+			failures = append(failures, errors.New("server is not functional"))
+			continue
 		}
-		if app.SettingsOf(a.DB, server).Bool("is_swarm_manager") {
+		if target == nil && app.SettingsOf(a.DB, server).Bool("is_swarm_manager") {
+			present = false
 			if _, err := remote.Run(j.Context, a.Remote, server, "docker stack rm "+remote.Quote(r.UUID())); err != nil {
-				return err
+				failures = append(failures, err)
+				continue
 			}
 			continue
 		}
-		items, err := appContainers(j.Context, a, server, r, 0)
+		items, err := appContainers(j.Context, a, server, r, pr)
 		if err != nil {
-			return err
+			failures = append(failures, err)
+			continue
 		}
 		for _, x := range items {
 			name := remote.Quote(x.Names)
@@ -242,16 +271,37 @@ func stopApplication(a *app.App, j app.Job) error {
 			if grace > 0 {
 				stop += fmt.Sprintf("--time %d ", grace)
 			}
-			if _, err := remote.Run(j.Context, a.Remote, server, stop+name, "docker rm -f "+name); err != nil {
-				return err
+			commands := []string{stop + name}
+			if remove {
+				commands = append(commands, "docker rm -f "+name)
+			}
+			if _, err := remote.Run(j.Context, a.Remote, server, commands...); err != nil {
+				failures = append(failures, err)
+				continue
 			}
 		}
-		if j.Bool("docker_cleanup") {
-			a.Jobs.Push("docker_cleanup", map[string]any{"server_id": server.ID()})
+		if target == nil && remove && r.Str("build_pack") == "dockercompose" {
+			network := remote.Quote(r.UUID())
+			remote.Try(j.Context, a.Remote, server, "docker network disconnect "+network+" coolify-proxy")
+			remote.Try(j.Context, a.Remote, server, "docker network rm "+network)
+		}
+		if target == nil && j.Bool("docker_cleanup") {
+			a.Jobs.Push("docker_cleanup", map[string]any{"server": server.ID()})
 		}
 	}
-	a.DB.Update(r, map[string]any{"status": "exited", "container_present": false, "restart_count": 0, "restart_limit_reached": false, "last_restart_at": nil, "last_restart_type": nil})
-	a.DB.Exec("UPDATE additional_destinations SET status='exited' WHERE application_id=?", r.ID())
+	if len(failures) > 0 {
+		return errors.Join(failures...)
+	}
+	values := map[string]any{"status": "exited"}
+	if j.Args["reset_restart_count"] == nil || j.Bool("reset_restart_count") {
+		values["restart_count"], values["restart_limit_reached"], values["last_restart_at"], values["last_restart_type"] = 0, false, nil, nil
+	}
+	if target == nil {
+		target = r
+		values["container_present"] = present
+		a.DB.Exec("UPDATE additional_destinations SET status='exited' WHERE application_id=?", r.ID())
+	}
+	a.DB.Update(target, values)
 	return nil
 }
 

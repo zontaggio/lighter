@@ -72,6 +72,7 @@ func serve() error {
 	s := api.New(a)
 	mux := http.NewServeMux()
 	mux.Handle("/api/", s)
+	mux.Handle("/webhooks/", s.Webhooks())
 	mux.Handle("/", web.New(a, s))
 	server := &http.Server{Addr: a.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	a.Jobs.Start()

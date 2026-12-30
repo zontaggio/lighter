@@ -10,6 +10,8 @@ package contract
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,6 +36,8 @@ import (
 )
 
 type step struct {
+	Headers map[string]string // sha256:<fixture> signs the exact bytes sent to either server
+
 	Do     string            // "POST /projects": the path is below /api/v1, unless it starts with /api/
 	As     string            // the token: root (default), read, write, deploy, delete, read:sensitive, otherTeamRoot, member (reads), none
 	Body   any               // sent as JSON; a string is sent as it is
@@ -161,8 +165,17 @@ func run(t *testing.T, steps []step, do send) []answer {
 		if s.As == "" {
 			s.As = "root"
 		}
-		if !strings.HasPrefix(path, "/api/") {
+		if !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/webhooks/") {
 			path = "/api/v1" + path
+		}
+		for k, v := range s.Headers {
+			v = fill(v)
+			if key, ok := strings.CutPrefix(v, "sha256:"); ok {
+				mac := hmac.New(sha256.New, []byte(key))
+				mac.Write([]byte(body))
+				v = fmt.Sprintf("sha256=%x", mac.Sum(nil))
+			}
+			s.Headers[k] = v
 		}
 		status, raw := do(s, method, fill(path), s.As, body)
 		var v any
@@ -330,6 +343,9 @@ func official(t *testing.T, base string) send {
 			}
 		}
 		req := request(method, base+path, tokens[token], body)
+		for k, v := range st.Headers {
+			req.Header.Set(k, v)
+		}
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -401,7 +417,15 @@ func ours(t *testing.T) send {
 		a.DB.Exec("DELETE FROM jobs")
 		w := httptest.NewRecorder()
 		body = strings.NewReplacer("$localhostUUID", a.DB.Find("servers", 0).UUID(), "$hostKeyUUID", a.DB.Find("private_keys", 0).UUID()).Replace(body)
-		s.ServeHTTP(w, request(method, path, tokens[token], body))
+		req := request(method, path, tokens[token], body)
+		for k, v := range st.Headers {
+			req.Header.Set(k, v)
+		}
+		var handler http.Handler = s
+		if strings.HasPrefix(path, "/webhooks/") {
+			handler = s.Webhooks()
+		}
+		handler.ServeHTTP(w, req)
 		if st.Jobs != nil {
 			var kinds []string
 			for _, r := range a.DB.Rows("SELECT kind FROM jobs ORDER BY id") {

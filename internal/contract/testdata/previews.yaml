@@ -10,10 +10,17 @@
 - do: POST /applications/$a/previews
   body: {pull_request_id: 1, docker_tag: test, instant_deploy: false}
 - GET /applications/$a/previews
-- GET /applications/$a/previews/1
+- do: GET /applications/$a/previews/1
+  save: {preview: uuid}
 - {do: GET /applications/$a/previews/1, as: otherTeamRoot}
 - {do: PATCH /applications/$a/previews/1, body: {domains: 'https://foo.example.com:1234'}}
 - {do: PATCH /applications/$a/previews/1, body: {docker_compose_domains: []}}
+- {do: PATCH /applications/$a/previews/1, body: {domains: 'https://demo.example.com/path'}}
+- {do: PATCH /applications/$a/previews/1, body: {domains: 'https://foo.example.com:7777,https://foo.example.com:7778'}}
+- {do: POST /applications/$a/previews, body: {pull_request_id: 2, docker_tag: test, instant_deploy: false}}
+- {do: PATCH /applications/$a/previews/2, body: {domains: 'https://foo.example.com'}}
+- {do: PATCH /applications/$a/previews/2, body: {domains: 'https://foo.example.com', force_domain_override: true}}
+- DELETE /applications/$a/previews/2
 - GET /applications/$a/previews/1/logs
 - {do: POST /applications/$a/previews, body: {pull_request_id: 1, docker_tag: edited, instant_deploy: false}}
 - {do: POST /applications/$a/previews, as: deploy, body: {pull_request_id: 1}, jobs: [application_deployment]}

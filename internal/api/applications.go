@@ -11,8 +11,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"encoding/json"
 	"jangada/internal/app"
 	"jangada/internal/deploy"
+	"jangada/internal/doc"
 	"jangada/internal/git"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -20,6 +22,7 @@ import (
 
 func (s *Server) applicationRoutes() {
 	s.applicationActionRoutes()
+	s.webhookJobs()
 	s.on("GET /applications", "read", listApplications)
 	for _, kind := range strings.Fields("public private-github-app private-gitea-app private-deploy-key dockerfile dockerimage") {
 		s.on("POST /applications/"+kind, "write", func(c *Ctx) (int, any) { return saveApplication(c, kind) })
@@ -53,6 +56,7 @@ func showApplication(c *Ctx, r *store.Row, detail bool) store.Show {
 	out := c.Show(r, "id", "domain_port_overrides", "domain_dns_statuses")
 	out.Secrets = secrets
 	if !secrets {
+		r.With("git_repository", withoutGitCredentials(r.Str("git_repository")))
 		out.Except["private_key_id"] = true
 	}
 	if detail {
@@ -88,7 +92,7 @@ func applicationPlacement(c *Ctx, r *store.Row) *store.Row {
 	server := c.Server(c.Str("server_uuid"))
 	c.Authorize("placeResource", server)
 	if c.Bool("use_build_server", false) {
-		c.Authorize("useBuildServers", e)
+		c.AuthorizeCreate("build_servers", e)
 	}
 	ss := app.SettingsOf(c.DB, server)
 	if ss.Str("server_role") == "build" {
@@ -137,12 +141,24 @@ var slugSep = regexp.MustCompile(`[^a-z0-9]+`)
 func saveApplication(c *Ctx, kind string) (int, any) {
 	create := kind != ""
 	instant := c.Bool("instant_deploy", false)
-	if instant && !can(c.Actor.Token, "deploy") && !can(c.Actor.Token, "root") {
+	if instant && c.Session == nil && !can(c.Actor.Token, "deploy") && !can(c.Actor.Token, "root") {
 		c.Fail(403, "Missing required permissions: deploy")
 	}
 	c.NeedJSON()
 	var r, server *store.Row
 	rules := applicationRules()
+	for _, provider := range strings.Fields("github gitlab gitea bitbucket") {
+		field := "manual_webhook_secret_" + provider
+		rules[field] = []any{"nullable|string", func(v any) []string {
+			if r != nil && r.Stored && r.Str(field) == v {
+				return nil
+			}
+			if text, ok := v.(string); ok && utf8.RuneCountInString(text) < 16 {
+				return []string{"The " + strings.ReplaceAll(field, "_", " ") + " must be at least 16 characters."}
+			}
+			return nil
+		}}
+	}
 	if create {
 		checkApplication(c, slices.Concat(applicationFields, applicationCreateFields), valid.Rules{"project_uuid": {"required|string"}, "server_uuid": {"required|string"}, "name": valid.OptionalName, "description": valid.Description, "environment_name": {"nullable|string"}, "environment_uuid": {"nullable|string"}, "destination_uuid": {"string"}, "autogenerate_domain": {"boolean"}, "tags": {"nullable|array"}, "tags.*": {"string|min:2"}}, true)
 		if kind != "public" && (c.Has("git_https_username") || c.Has("git_https_password")) {
@@ -177,13 +193,43 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 			c.Authorize("deploy", r)
 		}
 		if c.Bool("use_build_server", false) {
-			c.Authorize("useBuildServers", r)
+			c.AuthorizeCreate("build_servers", r)
 		}
 		if c.Has("redact_all_env_values_in_logs") || c.Has("include_coolify_default_variables") {
 			c.Authorize("manageEnvironment", r)
 		}
 		server = app.ServerOf(c.DB, r)
+		if c.Has("git_repository") && !c.CanReadSecrets(r) && c.Str("git_repository") == withoutGitCredentials(r.Str("git_repository")) {
+			c.In["git_repository"] = r.Str("git_repository")
+		}
+		rules["github_app_uuid"] = []any{"string"}
+		rules["gitea_app_uuid"] = []any{"string"}
+		rules["git_repository"] = []any{"string", func(v any) []string {
+			repo := store.String(v)
+			if repo == r.Str("git_repository") || repoPath.MatchString(repo) && !strings.Contains(repo, "..") {
+				return nil
+			}
+			return repositoryErrors(v)
+		}}
 		checkApplication(c, applicationFields, rules, false)
+	}
+	if c.Filled("ports_mappings") {
+		seen := map[string]bool{}
+		for _, mapping := range strings.Split(c.Str("ports_mappings"), ",") {
+			binding, protocol, _ := strings.Cut(mapping, "/")
+			i := strings.LastIndex(binding, ":")
+			if i < 1 || binding[i-1] == ':' {
+				continue
+			}
+			if protocol == "" {
+				protocol = "tcp"
+			}
+			key := binding[:i] + "/" + protocol
+			if seen[key] {
+				panic(app.Invalid("ports_mappings", "Each host IP, port, and protocol can only be used once."))
+			}
+			seen[key] = true
+		}
 	}
 	settings := map[string]any{}
 	for k, v := range c.In {
@@ -194,18 +240,38 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		case k == "domains":
 			r.Set("fqdn", valid.NormalizeDomains(c.Str(k)))
 		case k == "docker_compose_domains":
+			var services *doc.Map
+			var old map[string]map[string]any
+			if !create {
+				if r.Blank("docker_compose_raw") {
+					panic(app.Invalid(k, "Cannot set docker_compose_domains without docker_compose_raw. Reload the compose file from the git repository first."))
+				}
+				stack, err := doc.ParseMap(r.Str("docker_compose_raw"))
+				if err != nil {
+					panic(app.Invalid(k, "The Docker Compose configuration could not be parsed."))
+				}
+				services = stack.Map("services")
+				json.Unmarshal([]byte(r.Str(k)), &old)
+			}
 			domains := map[string]any{}
 			entries, _ := v.([]any)
 			for _, item := range entries {
 				entry, _ := item.(map[string]any)
 				name := store.String(entry["name"])
 				d := map[string]any{"domain": valid.NormalizeDomains(store.String(entry["domain"]))}
-				if entry["redirect"] != nil {
-					d["redirect"] = entry["redirect"]
+				if !create && !services.Has(name) {
+					continue
+				}
+				redirect, provided := entry["redirect"]
+				if !provided {
+					redirect = old[name]["redirect"]
+				}
+				if redirect != nil {
+					d["redirect"] = redirect
 				}
 				domains[name] = d
 			}
-			r.Set(k, string(store.AppendJSON(nil, domains)))
+			r.Set(k, strings.ReplaceAll(string(store.AppendJSON(nil, domains)), "/", `\/`))
 		case k == "custom_labels" || k == "dockerfile" || k == "custom_nginx_configuration":
 			if v == nil {
 				r.Set(k, nil)
@@ -263,7 +329,7 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 	}
 	if r.Str("build_pack") == "dockercompose" {
 		if c.Has("domains") {
-			panic(app.Invalid("domains", "Docker Compose applications use per-service domains. Use docker_compose_domains instead."))
+			panic(app.Invalid("domains", "The domains field cannot be used for dockercompose applications. Use docker_compose_domains instead to set domains for individual services."))
 		}
 		if create {
 			r.Set("ports_exposes", "80")
@@ -291,7 +357,13 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		r.Set("custom_labels", "")
 	}
 	if err := c.DB.Tx(func(d *store.DB) error {
+		checkApplicationDomains(c, d, r)
 		d.Save(r)
+		if names, ok := c.In["tags"].([]any); create && ok {
+			tx := *c
+			tx.DB = d
+			tx.AttachTags(r, names, "tags")
+		}
 		s := d.One("application_settings", "application_id = ?", r.ID())
 		if len(settings) > 0 {
 			d.Update(s, settings)
@@ -320,11 +392,44 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 	return 200, map[string]any{"uuid": r.UUID()}
 }
 
+func withoutGitCredentials(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil || u.Scheme != "http" && u.Scheme != "https" {
+		return raw
+	}
+	u.User = nil
+	return u.String()
+}
 func applicationSource(c *Ctx, r *store.Row, kind string) {
+	if kind == "" {
+		if c.Has("github_app_uuid") && c.Has("gitea_app_uuid") {
+			panic(app.Invalid("gitea_app_uuid", "Send only one of github_app_uuid or gitea_app_uuid."))
+		}
+		for _, key := range []string{"github_app_uuid", "gitea_app_uuid"} {
+			if c.Has(key) && (r.Str("build_pack") == "dockerimage" || !r.Blank("dockerfile") || !r.Null("private_key_id")) {
+				panic(app.Invalid(key, "The "+key+" can only be changed for applications deployed from a Git source or public repository."))
+			}
+		}
+		if c.Has("git_https_username") || c.Has("git_https_password") {
+			if !r.Null("source_id") || !r.Null("private_key_id") {
+				panic(app.Invalid("git_https_password", "HTTPS credentials can only be used by applications that clone a repository without a Git source or deploy key."))
+			}
+			if c.Filled("git_https_username") && r.Blank("git_https_password") {
+				panic(app.Invalid("git_https_password", "The git_https_password is required with git_https_username."))
+			}
+		}
+		if r.Dirty("git_repository") && !c.Has("github_app_uuid") && !c.Has("gitea_app_uuid") {
+			if s := app.Morph(c.DB, r, "source"); s != nil && !s.Bool("is_public") {
+				verifySourceRepository(c, r, s)
+				return
+			}
+		}
+	}
 	repo := r.Str("git_repository")
 	switch {
 	case kind == "private-deploy-key":
 		k := c.need(c.DB.One("private_keys", "uuid = ? AND team_id = ?", c.Str("private_key_uuid"), c.Team), "Private Key not found.")
+		c.AuthorizeCreate("credentials", r)
 		c.Authorize("useAsDeployKey", k)
 		r.Set("private_key_id", k.ID())
 	case kind == "private-github-app" || kind == "private-gitea-app" || kind == "" && (c.Filled("github_app_uuid") || c.Filled("gitea_app_uuid")):
@@ -336,21 +441,13 @@ func applicationSource(c *Ctx, r *store.Row, kind string) {
 		if table == "gitea_apps" && (s.Blank("refresh_token") || s.Blank("access_token")) {
 			c.Fail(404, missing)
 		}
-		repo = git.RepositoryPath(repo)
-		if !repoPath.MatchString(repo) || strings.Contains(repo, "..") {
-			panic(app.Invalid("git_repository", "Invalid repository path."))
+		if kind == "" && table == "github_apps" && !s.Bool("is_public") && (s.Blank("app_id") || s.Blank("installation_id")) {
+			c.Fail(404, missing)
 		}
-		res, err := git.API(c.R.Context(), c.App, s, "GET", "/repos/"+repo, nil)
-		if res.Status == 429 || err != nil && strings.Contains(err.Error(), "rate limit exceeded") {
-			c.Fail(429, err.Error())
+		if kind != "" || r.Str("source_type") != app.Class(table) || r.Int("source_id") != s.ID() {
+			c.AuthorizeCreate("credentials", r)
 		}
-		if res.Status == 403 || res.Status == 404 || table == "gitea_apps" && err == nil && !git.Allows(s, store.String(res.Get("owner.login"))) {
-			c.Fail(404, "Repository not found or not accessible by the "+sourceNames[table]+" App.")
-		}
-		if err != nil {
-			c.Fail(400, "Failed to verify repository access: "+err.Error())
-		}
-		r.Fill(map[string]any{"git_repository": repo, "source_type": app.Class(table), "source_id": s.ID(), "private_key_id": nil, "repository_project_id": res.Get("id")})
+		verifySourceRepository(c, r, s)
 	case kind == "public":
 		if sshRepo.MatchString(repo) {
 			host, p, _ := strings.Cut(repo, ":")
@@ -379,6 +476,52 @@ func applicationSource(c *Ctx, r *store.Row, kind string) {
 			r.Fill(map[string]any{"git_repository": strings.Join(parts[:min(2, len(parts))], "/"), "source_type": app.Class("github_apps"), "source_id": 0})
 		}
 	}
+}
+
+func verifySourceRepository(c *Ctx, r, s *store.Row) {
+	table := s.T.Name
+	raw := r.Str("git_repository")
+	repo := git.RepositoryPath(raw)
+	if strings.Contains(raw, "://") || sshRepo.MatchString(raw) {
+		host, err := url.Parse(s.Str("html_url"))
+		if err != nil {
+			panic(app.Invalid("git_repository", "The repository URL must use the Git source host."))
+		}
+		remote := ""
+		if m := sshRepo.FindStringSubmatch(raw); m != nil {
+			remote = m[1]
+		} else if u, err := url.Parse(raw); err == nil {
+			remote = u.Hostname()
+		}
+		if !strings.EqualFold(host.Hostname(), remote) {
+			panic(app.Invalid("git_repository", "The repository URL must use the Git source host."))
+		}
+		if prefix := strings.Trim(host.Path, "/"); prefix != "" {
+			repo = strings.TrimPrefix(repo, prefix+"/")
+		}
+	}
+	parts := strings.Split(repo, "/")
+	if !hookRepo.MatchString(repo) || table != "gitlab_apps" && len(parts) != 2 || slices.Contains(parts, ".") || slices.Contains(parts, "..") {
+		panic(app.Invalid("git_repository", "Enter the repository path with its owner or group."))
+	}
+	path := "/repos/" + repo
+	if table == "gitlab_apps" {
+		path = "/projects/" + url.PathEscape(repo)
+	}
+	res, err := git.API(c.R.Context(), c.App, s, "GET", path, nil)
+	if res.Status == 429 || err != nil && strings.Contains(err.Error(), "rate limit exceeded") {
+		c.Fail(429, err.Error())
+	}
+	if res.Status == 403 || res.Status == 404 || table == "gitea_apps" && err == nil && !git.Allows(s, store.String(res.Get("owner.login"))) {
+		c.Fail(404, "Repository not found or not accessible by the "+sourceNames[table]+" App.")
+	}
+	if err != nil {
+		c.Fail(400, "Failed to verify repository access: "+err.Error())
+	}
+	if id, ok := res.Get("id").(int64); !ok || id < 1 {
+		c.Fail(400, "The Git source did not return a valid repository ID.")
+	}
+	r.Fill(map[string]any{"git_repository": repo, "source_type": app.Class(table), "source_id": s.ID(), "private_key_id": nil, "repository_project_id": res.Get("id")})
 }
 
 func deleteApplication(c *Ctx) (int, any) {

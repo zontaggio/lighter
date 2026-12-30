@@ -1,0 +1,25 @@
+- do: POST /projects
+  body: {name: ComposeTest}
+  save: {project: uuid}
+- do: POST /applications/public
+  body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID, autogenerate_domain: false, name: Stack, git_repository: 'https://github.com/org/demo.git', git_branch: main, build_pack: dockercompose, domains: 'https://test.example.com'}
+- do: POST /applications/public
+  body:
+    project_uuid: $project
+    environment_name: production
+    server_uuid: $localhostUUID
+    autogenerate_domain: false
+    name: Stack
+    git_repository: https://github.com/org/demo.git
+    git_branch: main
+    build_pack: dockercompose
+    docker_compose_domains: [{name: app, domain: 'https://stack.example.com'}]
+  save: {a: uuid}
+- {do: GET /applications/$a, as: read, ignore: [destination.server]}
+- {do: PATCH /applications/$a, body: {domains: 'https://test.example.com'}}
+- {do: PATCH /applications/$a, body: {docker_compose_domains: [{name: api, domain: 'https://api.example.com'}]}}
+- {do: POST /applications/$a/previews, body: {pull_request_id: 42, git_type: github, instant_deploy: false}}
+- {do: PATCH /applications/$a/previews/42, body: {docker_compose_domains: [{name: unknown, domain: 'https://test.example.com'}]}}
+- DELETE /applications/$a/previews/42
+- DELETE /applications/$a
+- DELETE /projects/$project

@@ -1,0 +1,72 @@
+{"do":"POST /projects","status":201,"body":{"uuid":"$project"}}
+{"do":"POST /applications/dockerimage","status":201,"body":{"domains":null,"uuid":"$a"}}
+{"do":"POST /applications/$a/previews","status":201,"body":{"deployment_uuid":null,"message":"Preview created.","preview":{"created_at":"\u003ctime\u003e","docker_compose_domains":null,"docker_registry_image_tag":"test","domain_port_overrides":null,"domains":null,"git_type":null,"last_online_at":"\u003ctime\u003e","pull_request_html_url":null,"pull_request_id":"\u003cnumber\u003e","status":"exited","updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e"}}}
+{"do":"POST /applications/public","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /applications/public","status":404,"body":{"message":"Project not found."}}
+{"do":"POST /applications/private-github-app","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /applications/private-github-app","status":404,"body":{"message":"Project not found."}}
+{"do":"POST /applications/private-gitea-app","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /applications/private-gitea-app","status":404,"body":{"message":"Project not found."}}
+{"do":"POST /applications/private-deploy-key","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /applications/private-deploy-key","status":404,"body":{"message":"Project not found."}}
+{"do":"POST /applications/dockerfile","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /applications/dockerfile","status":404,"body":{"message":"Project not found."}}
+{"do":"POST /applications/dockerimage","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /applications/dockerimage","status":404,"body":{"message":"Project not found."}}
+{"do":"GET /applications/$a","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /applications/$a","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/missing","status":404,"body":{"message":"Application not found."}}
+{"do":"PATCH /applications/$a","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /applications/$a","status":404,"body":{"message":"Application not found."}}
+{"do":"PATCH /applications/missing","status":404,"body":{"message":"Application not found."}}
+{"do":"DELETE /applications/$a","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /applications/$a","status":404,"body":{"message":"Application not found."}}
+{"do":"DELETE /applications/missing","status":404,"body":{"message":"Application not found."}}
+{"do":"POST /applications/$a/start","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"POST /applications/$a/start","status":404,"body":{"message":"Application not found."}}
+{"do":"POST /applications/missing/start","status":404,"body":{"message":"Application not found."}}
+{"do":"POST /applications/$a/stop","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"POST /applications/$a/stop","status":404,"body":{"message":"Application not found."}}
+{"do":"POST /applications/missing/stop","status":404,"body":{"message":"Application not found."}}
+{"do":"POST /applications/$a/restart","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"POST /applications/$a/restart","status":404,"body":{"message":"Application not found."}}
+{"do":"POST /applications/missing/restart","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/$a/rollback-images","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /applications/$a/rollback-images","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/missing/rollback-images","status":404,"body":{"message":"Application not found."}}
+{"do":"POST /applications/$a/rollback","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"POST /applications/$a/rollback","status":404,"body":{"message":"Application not found."}}
+{"do":"POST /applications/missing/rollback","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/$a/logs","status":403,"body":{"message":"Missing required permissions: read:sensitive"}}
+{"do":"GET /applications/$a/logs","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/missing/logs","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/$a/destinations","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /applications/$a/destinations","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/missing/destinations","status":404,"body":{"message":"Application not found."}}
+{"do":"POST /applications/$a/destinations","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /applications/$a/destinations","status":404,"body":{"message":"Application not found."}}
+{"do":"POST /applications/missing/destinations","status":404,"body":{"message":"Application not found."}}
+{"do":"DELETE /applications/$a/destinations/missing","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /applications/$a/destinations/missing","status":404,"body":{"message":"Application not found."}}
+{"do":"DELETE /applications/missing/destinations/missing","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/$a/previews","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /applications/$a/previews","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/missing/previews","status":404,"body":{"message":"Application not found."}}
+{"do":"POST /applications/$a/previews","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"POST /applications/$a/previews","status":404,"body":{"message":"Application not found."}}
+{"do":"POST /applications/missing/previews","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/$a/previews/5","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /applications/$a/previews/5","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/missing/previews/5","status":404,"body":{"message":"Application not found."}}
+{"do":"PATCH /applications/$a/previews/5","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /applications/$a/previews/5","status":404,"body":{"message":"Application not found."}}
+{"do":"PATCH /applications/missing/previews/5","status":404,"body":{"message":"Application not found."}}
+{"do":"DELETE /applications/$a/previews/5","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /applications/$a/previews/5","status":404,"body":{"message":"Application not found."}}
+{"do":"DELETE /applications/missing/previews/5","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/$a/previews/5/logs","status":403,"body":{"message":"Missing required permissions: read:sensitive"}}
+{"do":"GET /applications/$a/previews/5/logs","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/missing/previews/5/logs","status":404,"body":{"message":"Application not found."}}
+{"do":"DELETE /applications/$a/previews/5","status":200,"body":{"message":"Preview deletion request queued."}}
+{"do":"DELETE /applications/$a","status":200,"body":{"message":"Application deletion request queued."}}
+{"do":"DELETE /projects/$project","status":200,"body":{"message":"Project deleted."}}

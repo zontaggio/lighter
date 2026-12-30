@@ -1,0 +1,77 @@
+- do: POST /projects
+  body: {name: AccessTest}
+  save: {project: uuid}
+- do: POST /applications/dockerimage
+  body: {name: Access, server_uuid: $localhostUUID, project_uuid: $project, environment_name: production, docker_registry_image_name: nginx, autogenerate_domain: false}
+  save: {a: uuid}
+- do: POST /applications/$a/previews
+  body: {pull_request_id: 5, docker_tag: test, instant_deploy: false}
+- {do: POST /applications/public, as: read, body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID}}
+- {do: POST /applications/public, as: otherTeamRoot, body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID}}
+- {do: POST /applications/private-github-app, as: read, body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID}}
+- {do: POST /applications/private-github-app, as: otherTeamRoot, body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID}}
+- {do: POST /applications/private-gitea-app, as: read, body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID}}
+- {do: POST /applications/private-gitea-app, as: otherTeamRoot, body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID}}
+- {do: POST /applications/private-deploy-key, as: read, body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID}}
+- {do: POST /applications/private-deploy-key, as: otherTeamRoot, body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID}}
+- {do: POST /applications/dockerfile, as: read, body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID}}
+- {do: POST /applications/dockerfile, as: otherTeamRoot, body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID}}
+- {do: POST /applications/dockerimage, as: read, body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID}}
+- {do: POST /applications/dockerimage, as: otherTeamRoot, body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID}}
+- {do: GET /applications/$a, as: write}
+- {do: GET /applications/$a, as: otherTeamRoot}
+- {do: GET /applications/missing, as: root}
+- {do: PATCH /applications/$a, as: read, body: {name: Other}}
+- {do: PATCH /applications/$a, as: otherTeamRoot, body: {name: Other}}
+- {do: PATCH /applications/missing, as: root, body: {name: Other}}
+- {do: DELETE /applications/$a, as: read}
+- {do: DELETE /applications/$a, as: otherTeamRoot}
+- {do: DELETE /applications/missing, as: root}
+- {do: POST /applications/$a/start, as: read, body: {}}
+- {do: POST /applications/$a/start, as: otherTeamRoot, body: {}}
+- {do: POST /applications/missing/start, as: root, body: {}}
+- {do: POST /applications/$a/stop, as: read, body: {}}
+- {do: POST /applications/$a/stop, as: otherTeamRoot, body: {}}
+- {do: POST /applications/missing/stop, as: root, body: {}}
+- {do: POST /applications/$a/restart, as: read, body: {}}
+- {do: POST /applications/$a/restart, as: otherTeamRoot, body: {}}
+- {do: POST /applications/missing/restart, as: root, body: {}}
+- {do: GET /applications/$a/rollback-images, as: write}
+- {do: GET /applications/$a/rollback-images, as: otherTeamRoot}
+- {do: GET /applications/missing/rollback-images, as: root}
+- {do: POST /applications/$a/rollback, as: read, body: {commit: abcdef1}}
+- {do: POST /applications/$a/rollback, as: otherTeamRoot, body: {commit: abcdef1}}
+- {do: POST /applications/missing/rollback, as: root, body: {commit: abcdef1}}
+- {do: GET /applications/$a/logs, as: write}
+- {do: GET /applications/$a/logs, as: otherTeamRoot}
+- {do: GET /applications/missing/logs, as: root}
+- {do: GET /applications/$a/destinations, as: write}
+- {do: GET /applications/$a/destinations, as: otherTeamRoot}
+- {do: GET /applications/missing/destinations, as: root}
+- {do: POST /applications/$a/destinations, as: read, body: {destination_uuid: missing}}
+- {do: POST /applications/$a/destinations, as: otherTeamRoot, body: {destination_uuid: missing}}
+- {do: POST /applications/missing/destinations, as: root, body: {destination_uuid: missing}}
+- {do: DELETE /applications/$a/destinations/missing, as: read}
+- {do: DELETE /applications/$a/destinations/missing, as: otherTeamRoot}
+- {do: DELETE /applications/missing/destinations/missing, as: root}
+- {do: GET /applications/$a/previews, as: write}
+- {do: GET /applications/$a/previews, as: otherTeamRoot}
+- {do: GET /applications/missing/previews, as: root}
+- {do: POST /applications/$a/previews, as: read, body: {pull_request_id: 5, instant_deploy: false}}
+- {do: POST /applications/$a/previews, as: otherTeamRoot, body: {pull_request_id: 5, instant_deploy: false}}
+- {do: POST /applications/missing/previews, as: root, body: {pull_request_id: 5, instant_deploy: false}}
+- {do: GET /applications/$a/previews/5, as: write}
+- {do: GET /applications/$a/previews/5, as: otherTeamRoot}
+- {do: GET /applications/missing/previews/5, as: root}
+- {do: PATCH /applications/$a/previews/5, as: read, body: {domains: 'https://foo.example.com'}}
+- {do: PATCH /applications/$a/previews/5, as: otherTeamRoot, body: {domains: 'https://foo.example.com'}}
+- {do: PATCH /applications/missing/previews/5, as: root, body: {domains: 'https://foo.example.com'}}
+- {do: DELETE /applications/$a/previews/5, as: read}
+- {do: DELETE /applications/$a/previews/5, as: otherTeamRoot}
+- {do: DELETE /applications/missing/previews/5, as: root}
+- {do: GET /applications/$a/previews/5/logs, as: write}
+- {do: GET /applications/$a/previews/5/logs, as: otherTeamRoot}
+- {do: GET /applications/missing/previews/5/logs, as: root}
+- DELETE /applications/$a/previews/5
+- DELETE /applications/$a
+- DELETE /projects/$project

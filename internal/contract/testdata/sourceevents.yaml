@@ -1,0 +1,42 @@
+- do: POST /github-apps
+  body: {name: Hub, html_url: 'https://github.com', app_id: 123, installation_id: 456, client_id: demo, client_secret: fixture, webhook_secret: contract-fixture-value, private_key_uuid: $hostKeyUUID}
+  save: {hub: id, hubuuid: uuid}
+- {do: PATCH /github-apps/$hub, as: read, body: {name: test}}
+- {do: PATCH /github-apps/$hub, as: otherTeamRoot, body: {name: test}}
+- {do: GET /github-apps/$hub/repositories, as: otherTeamRoot}
+- {do: GET /github-apps/$hub/repositories/org/demo/branches, as: otherTeamRoot}
+- {do: GET /github-apps/$hub/repositories, as: write}
+- {do: GET /github-apps/$hub/repositories/org/demo/branches, as: write}
+- {do: DELETE /github-apps/$hub, as: read}
+- do: POST /webhooks/source/github/events
+  headers: &github {X-GitHub-Event: installation, X-GitHub-Hook-Installation-Target-Id: '123', X-Hub-Signature-256: 'sha256:contract-fixture-value'}
+  body: {action: created, installation: {id: 456}}
+- do: POST /webhooks/source/github/events
+  headers: {<<: *github, X-Hub-Signature-256: 'sha256:wrong'}
+  body: {action: created, installation: {id: 456}}
+- do: POST /webhooks/source/github/events
+  headers: {<<: *github, X-GitHub-Event: push}
+  body: {ref: refs/heads/main, after: abcdef123, repository: {id: 33, full_name: org/demo}, installation: {id: 456}}
+- do: POST /webhooks/source/github/events
+  headers: {<<: *github, X-GitHub-Event: push}
+  body: {ref: refs/heads/main, after: abcdef123, installation: {id: 456}}
+- do: POST /webhooks/source/github/events
+  headers: &workflow {<<: *github, X-GitHub-Event: workflow_job}
+  body: {action: queued, workflow_job: {id: 1}, installation: {id: 457}}
+- do: POST /webhooks/source/github/events
+  headers: *workflow
+  body: {action: queued, workflow_job: {id: 1}, installation: {id: 456}}
+- do: POST /webhooks/source/github/events
+  headers: *workflow
+  body: {action: completed, workflow_job: {id: 1}, installation: {id: 456}}
+- DELETE /github-apps/$hub
+- do: POST /gitlab-apps
+  body: {name: Lab, html_url: 'https://gitlab.com', webhook_token: contract-fixture-value}
+  save: {lab: id}
+- {do: PATCH /gitlab-apps/$lab, as: read, body: {name: test}}
+- {do: PATCH /gitlab-apps/$lab, as: otherTeamRoot, body: {name: test}}
+- {do: DELETE /gitlab-apps/$lab, as: read}
+- do: POST /webhooks/source/gitlab/events
+  headers: {X-Gitlab-Token: contract-fixture-value}
+  body: {object_kind: push, ref: refs/heads/main, after: abcdef123, project: {id: 33, path_with_namespace: org/demo}}
+- DELETE /gitlab-apps/$lab

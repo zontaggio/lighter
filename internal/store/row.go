@@ -21,6 +21,7 @@ type Row struct {
 	v      []any
 	dirty  map[int]any // changed columns with the earlier value
 	Stored bool
+	Local  any            `json:"-"` // temporary data for this instance only, never stored or shown
 	Extra  map[string]any // values that are shown with the row but not stored, such as relations
 }
 

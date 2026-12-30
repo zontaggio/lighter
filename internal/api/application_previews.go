@@ -10,7 +10,9 @@ import (
 	"strings"
 
 	"jangada/internal/app"
+	"jangada/internal/compose"
 	"jangada/internal/deploy"
+	"jangada/internal/doc"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -86,22 +88,25 @@ func applicationPreviews(c *Ctx) (int, any) {
 	case "PATCH":
 		if r.Str("build_pack") == "dockercompose" {
 			previewRules(c, valid.Rules{"force_domain_override": {"boolean"}, "docker_compose_domains": {"present|array"}, "docker_compose_domains.*.name": {"required|string|distinct"}, "docker_compose_domains.*.domain": valid.Domains, "docker_compose_domains.*.redirect": {"nullable|in:www,non-www,both"}}, "domains")
-			entries, _ := c.In["docker_compose_domains"].([]any)
-			domains := map[string]any{}
-			var urls []string
-			for _, item := range entries {
-				entry, _ := item.(map[string]any)
-				domain := valid.NormalizeDomains(store.String(entry["domain"]))
-				urls = append(urls, valid.DomainList(domain)...)
-				domains[store.String(entry["name"])] = map[string]any{"domain": domain, "redirect": entry["redirect"]}
-			}
-			p.Set("docker_compose_domains", string(store.AppendJSON(nil, domains)))
-			p.Set("fqdn", strings.Join(urls, ","))
+			setPreviewServices(c, r, p)
 		} else {
 			previewRules(c, valid.Rules{"force_domain_override": {"boolean"}, "domains": append([]any{"present"}, valid.Domains...)}, "docker_compose_domains")
 			p.Set("fqdn", valid.NormalizeDomains(c.Str("domains")))
 		}
-		c.DB.Save(p)
+		if err := c.DB.Tx(func(d *store.DB) error {
+			checkPreviewDomains(c, d, p)
+			fqdn, ports := valid.SplitPorts(p.Str("fqdn"), nil)
+			p.Set("fqdn", fqdn)
+			if len(ports) == 0 {
+				p.Set("domain_port_overrides", nil)
+			} else {
+				p.Set("domain_port_overrides", ports)
+			}
+			d.Save(p)
+			return nil
+		}); err != nil {
+			panic(err)
+		}
 		c.Audit("api.application.preview_updated", audit)
 		return 200, previewFields(p)
 	}
@@ -221,7 +226,7 @@ func savePreview(c *Ctx) (int, any) {
 		}
 	}
 	if changed {
-		if !can(c.Actor.Token, "write") && !can(c.Actor.Token, "root") {
+		if c.Session == nil && !can(c.Actor.Token, "write") && !can(c.Actor.Token, "root") {
 			return 403, msg("Missing required permissions: write. Opening a preview, changing its pull request URL, git type, or docker tag, or choosing a commit needs the write permission. The deploy permission only redeploys an existing preview.")
 		}
 		c.Authorize("update", r)
@@ -251,4 +256,94 @@ func savePreview(c *Ctx) (int, any) {
 		}
 	}
 	return status, map[string]any{"message": message, "deployment_uuid": uuid, "preview": formatPreview(p)}
+}
+
+func checkPreviewDomains(c *Ctx, d *store.DB, p *store.Row) {
+	urls := map[string]bool{}
+	for _, raw := range valid.DomainList(p.Str("fqdn")) {
+		domain := valid.WithoutPort(raw)
+		if urls[domain] {
+			field := "domains"
+			if c.Has("docker_compose_domains") {
+				field = "docker_compose_domains"
+			}
+			panic(app.Invalid(field, "The same domain cannot be configured more than once."))
+		}
+		urls[domain] = true
+	}
+	if len(urls) == 0 || c.Bool("force_domain_override", false) {
+		return
+	}
+	checkApplicationDomains(c, d, p)
+	const scope = `id!=? AND fqdn IS NOT NULL AND application_id IN
+ (SELECT a.id FROM applications a JOIN environments e ON e.id=a.environment_id JOIN projects p ON p.id=e.project_id
+ WHERE p.team_id=? AND a.deleted_at IS NULL)`
+	for _, other := range d.All("application_previews", scope, p.ID(), c.Team) {
+		for _, raw := range valid.DomainList(other.Str("fqdn")) {
+			domain := valid.WithoutPort(raw)
+			if !urls[domain] {
+				continue
+			}
+			problem := app.Fail(409, "Domain conflicts detected. Use force_domain_override=true to proceed.")
+			problem.Body["warning"] = "Using the same domain for multiple resources can cause routing conflicts and unpredictable behavior."
+			problem.Body["conflicts"] = []any{map[string]any{"domain": domain, "resource_name": "Preview deployment #" + other.Str("pull_request_id"), "resource_uuid": other.UUID(), "resource_type": "application", "message": "Domain is already in use by another preview deployment."}}
+			panic(problem)
+		}
+	}
+}
+
+func setPreviewServices(c *Ctx, r, p *store.Row) {
+	const field = "docker_compose_domains"
+	stack, err := doc.ParseMap(r.Str("docker_compose_raw"))
+	if err != nil && !r.Blank("docker_compose_raw") {
+		panic(app.Invalid(field, "The Docker Compose configuration could not be parsed."))
+	}
+	services := stack.Map("services")
+	if services.Len() == 0 {
+		panic(app.Invalid(field, "The Docker Compose configuration must define at least one service."))
+	}
+	var old map[string]map[string]any
+	json.Unmarshal([]byte(p.Str(field)), &old)
+	domains := map[string]map[string]any{}
+	for _, name := range services.Keys() {
+		if compose.IsDatabase(services.Map(name).Str("image")) {
+			continue
+		}
+		entry := map[string]any{"domain": ""}
+		if redirect := old[name]["redirect"]; redirect != nil {
+			entry["redirect"] = redirect
+		}
+		domains[name] = entry
+	}
+	entries, _ := c.In[field].([]any)
+	for _, item := range entries {
+		entry, _ := item.(map[string]any)
+		name := store.String(entry["name"])
+		if domains[name] == nil {
+			panic(app.Invalid(field, "One or more Docker Compose services are invalid."))
+		}
+		domains[name]["domain"] = valid.NormalizeDomains(store.String(entry["domain"]))
+		if redirect, ok := entry["redirect"]; ok {
+			domains[name]["redirect"] = redirect
+		}
+	}
+	var urls []string
+	for _, name := range services.Keys() {
+		entry := domains[name]
+		if entry == nil {
+			continue
+		}
+		list := valid.DomainList(store.String(entry["domain"]))
+		urls = append(urls, list...)
+		for i, raw := range list {
+			list[i] = valid.WithoutPort(raw)
+		}
+		entry["domain"] = strings.Join(list, ",")
+	}
+	raw, err := json.Marshal(domains)
+	if err != nil {
+		panic(err)
+	}
+	p.Set(field, string(raw))
+	p.Set("fqdn", strings.Join(urls, ","))
 }

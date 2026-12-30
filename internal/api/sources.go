@@ -21,6 +21,8 @@ import (
 var requiredField = valid.Messages{"required": "This field is required."}
 
 func (s *Server) sourceRoutes() {
+	s.DB.On("github_apps", githubAppDeleting)
+	s.UI("POST /sources/{provider}/{uuid}/{action}", Ready, s.startSourceSetup)
 	for _, table := range []string{"github_apps", "gitlab_apps", "gitea_apps"} {
 		path := "/" + strings.ReplaceAll(table, "_", "-")
 		s.on("GET "+path, "read", func(c *Ctx) (int, any) {
@@ -253,4 +255,24 @@ func githubRepositories(c *Ctx) (int, any) {
 		return strings.Compare(store.String(x), store.String(y))
 	})
 	return 200, map[string]any{"repositories": repos}
+}
+
+// The key may also belong to another installation, an SSH server or a deploy key.
+func githubAppDeleting(db *store.DB, event store.Event, source *store.Row) {
+	if event != store.Deleting {
+		return
+	}
+	if db.Exists("github_runner_configs", "github_app_id=? AND is_enabled=1", source.ID()) || db.Exists("github_runner_executions", "github_app_id=? AND status IN ('provisioning','idle','running')", source.ID()) {
+		panic(app.Fail(409, "You cannot delete this GitHub App because servers use it for GitHub Actions runners. Disable the runners on these servers and wait for running jobs to finish first."))
+	}
+	key := db.One("private_keys", "id=? AND team_id=?", source.Get("private_key_id"), source.Int("team_id"))
+	if key == nil || db.Exists("github_apps", "private_key_id=? AND id!=?", key.ID(), source.ID()) {
+		return
+	}
+	for _, table := range []string{"servers", "s3_storages", "applications", "gitlab_apps", "gitea_apps"} {
+		if db.Exists(table, "private_key_id=?", key.ID()) {
+			return
+		}
+	}
+	db.Delete(key)
 }

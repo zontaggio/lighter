@@ -1,0 +1,22 @@
+{"do":"POST /github-apps","status":201,"body":{"api_url":"https://api.github.com","app_id":"\u003cnumber\u003e","client_id":"demo","created_at":"\u003ctime\u003e","custom_port":22,"custom_user":"git","html_url":"https://github.com","id":"\u003cnumber\u003e","installation_id":"\u003cnumber\u003e","is_public":false,"is_system_wide":false,"name":"Hub","organization":null,"private_key_id":0,"team_id":"0","type":"github","updated_at":"\u003ctime\u003e","uuid":"$hubuuid"}}
+{"do":"PATCH /github-apps/$hub","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /github-apps/$hub","status":404,"body":{"message":"GitHub app not found."}}
+{"do":"GET /github-apps/$hub/repositories","status":404,"body":{"message":"GitHub app not found."}}
+{"do":"GET /github-apps/$hub/repositories/org/demo/branches","status":404,"body":{"message":"GitHub app not found."}}
+{"do":"GET /github-apps/$hub/repositories","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /github-apps/$hub/repositories/org/demo/branches","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"DELETE /github-apps/$hub","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"POST /webhooks/source/github/events","status":200,"body":"cool"}
+{"do":"POST /webhooks/source/github/events","status":200,"body":"Invalid signature."}
+{"do":"POST /webhooks/source/github/events","status":200,"body":"Nothing to do. No applications found with branch 'main'."}
+{"do":"POST /webhooks/source/github/events","status":200,"body":"Nothing to do. No id or branch found."}
+{"do":"POST /webhooks/source/github/events","status":200,"body":"Nothing to do. The job belongs to another installation of the GitHub App."}
+{"do":"POST /webhooks/source/github/events","status":200,"body":"Nothing to do. No runner configuration matches the job labels."}
+{"do":"POST /webhooks/source/github/events","status":200,"body":"Queued runner cancelled."}
+{"do":"DELETE /github-apps/$hub","status":200,"body":{"message":"GitHub app deleted successfully"}}
+{"do":"POST /gitlab-apps","status":201,"body":{"access_token":null,"api_url":"https://gitlab.com/api/v4","app_id":null,"client_id":null,"client_secret":null,"created_at":"\u003ctime\u003e","custom_port":22,"custom_user":"git","deploy_key_id":null,"expires_at":null,"group_name":null,"html_url":"https://gitlab.com","id":"\u003cnumber\u003e","is_public":false,"is_system_wide":false,"name":"Lab","oauth_id":null,"organization":null,"private_key_id":null,"public_key":null,"redirect_uri":null,"refresh_token":null,"team_id":0,"updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e","webhook_token":"contract-fixture-value"}}
+{"do":"PATCH /gitlab-apps/$lab","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /gitlab-apps/$lab","status":404,"body":{"message":"GitLab app not found."}}
+{"do":"DELETE /gitlab-apps/$lab","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"POST /webhooks/source/gitlab/events","status":200,"body":[]}
+{"do":"DELETE /gitlab-apps/$lab","status":200,"body":{"message":"GitLab app deleted successfully"}}

@@ -1,0 +1,185 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/remote"
+	"jangada/internal/session"
+	"jangada/internal/sshkey"
+)
+
+func TestWatchPaths(t *testing.T) {
+	for _, c := range []struct {
+		pattern, file string
+		want          bool
+	}{
+		{"src/**/*.go", "src/main.go", true}, {"src/**/*.go", "src/pkg/main.go", true}, {"src/*.go", "src/pkg/main.go", false}, {"!docs/**", "api.go", true}, {"!docs/**", "docs/x", false}, {"**\n!docs/**\ndocs/index.?s", "docs/index.js", true}, {"[!ab].go", "a.go", false}, {"[!ab].go", "x.go", true}, {"[z-a]", "x", false},
+	} {
+		if watchMatches(c.pattern, []string{c.file}) != c.want {
+			t.Error(c)
+		}
+	}
+	if !watchMatches("src/**", nil) || watchMatches("src/**", []string{}) {
+		t.Error("unknown vs empty file list")
+	}
+	skip := map[string]any{"message": "docs [skip ci]", "added": []any{"a", "a"}}
+	if p := readPush("", []any{skip, map[string]any{"message": "[skip cd]"}}); !p.skip || len(p.files) != 1 {
+		t.Error(p)
+	}
+	if readPush("", []any{skip, map[string]any{"message": "deploy"}}).skip {
+		t.Error("mixed push")
+	}
+}
+
+func TestPreviewTrustAndStop(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	a.Jobs.Register("application_deployment", app.Kind{})
+	p := d.Create("projects", map[string]any{"name": "test", "team_id": 0})
+	e := d.One("environments", "project_id=?", p.ID())
+	r := d.Create("applications", map[string]any{"name": "test", "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "environment_id": e.ID(), "git_repository": "org/demo", "git_branch": "main", "build_pack": "dockerfile"})
+	d.Update(d.One("application_settings", "application_id=?", r.ID()), map[string]any{"is_preview_deployments_enabled": true})
+	j := app.Job{Context: t.Context(), Args: map[string]any{"application": r.ID(), "pr": 3, "commit": "abcdef123", "action": "opened", "same": false}}
+	if err := githubPullRequest(a, j); err != nil {
+		t.Fatal(err)
+	}
+	if d.Count("application_deployment_queues", "status='skipped'") != 1 || d.Count("application_previews", "") != 0 {
+		t.Fatal("fork was trusted")
+	}
+	skipped := d.One("application_deployment_queues", "status='skipped'")
+	if !strings.Contains(skipped.Str("logs"), "comes from a fork") {
+		t.Fatal("missing skipped deployment log")
+	}
+	j.Args["same"] = true
+	if err := githubPullRequest(a, j); err != nil {
+		t.Fatal(err)
+	}
+	preview := d.One("application_previews", "pull_request_id=3")
+	if preview == nil || !preview.Bool("is_same_repository") {
+		t.Fatal("missing trusted preview")
+	}
+	d.Update(preview, map[string]any{"restart_count": 3})
+	runner := &apptest.Remote{Reply: func(text string) remote.Result {
+		return remote.Result{Stdout: `{"ID":"a","Names":"prod"}
+{"ID":"b","Names":"preview","Labels":"coolify.pullRequestId=3"}`}
+	}}
+	a.Remote = runner
+	if err := stopApplication(a, app.Job{Context: t.Context(), Args: map[string]any{"preview": preview.ID(), "reset_restart_count": false, "remove_containers": false}}); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(runner.Calls(), "\n")
+	if strings.Contains(calls, "docker rm") || strings.Contains(calls, "prod") || !strings.Contains(calls, "preview") || d.Find("application_previews", preview.ID()).Int("restart_count") != 3 {
+		t.Fatal(calls)
+	}
+}
+
+func TestSourceCallbacks(t *testing.T) {
+	a := apptest.New(t)
+	s := New(a)
+	defer s.FlushUsage()
+	user := a.DB.One("users", "").ID()
+	other := a.DB.Create("teams", map[string]any{"name": "other"})
+	a.DB.Create("team_user", map[string]any{"user_id": user, "team_id": other.ID(), "role": "owner"})
+	key, _, err := sshkey.Generate(2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		calls++
+		switch r.URL.Path {
+		case "/oauth/token", "/login/oauth/access_token":
+			if r.FormValue("grant_type") != "authorization_code" || r.FormValue("code") != "fixture" {
+				t.Error("bad grant")
+			}
+			return 200, `{"access_token":"access","refresh_token":"refresh","expires_in":7200}`
+		case "/app-manifests/fixture/conversions":
+			b, _ := json.Marshal(map[string]any{"id": 7, "slug": "demo", "pem": key, "client_id": "id", "client_secret": "fixture", "webhook_secret": "fixture"})
+			return 201, string(b)
+		case "/app":
+			return 200, `{"events":["push"],"permissions":{"contents":"read","actions":"write"}}`
+		case "/app/installations/42":
+			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+				t.Error("missing JWT")
+			}
+			return 200, `{"app_id":7,"account":{"login":"demo"},"permissions":{"deployments":"read"}}`
+		}
+		t.Fatal(r.URL.Path)
+		return 500, ""
+	})
+	for _, provider := range []string{"gitlab", "gitea", "github"} {
+		table := provider + "_apps"
+		src := a.DB.Create(table, map[string]any{"name": "test", "team_id": 0, "html_url": "https://example.com", "api_url": "https://api.github.com"})
+		action := "oauth"
+		if provider == "github" {
+			action = "manifest"
+		}
+		invoke := func(state, path string, team int64) int {
+			req := httptest.NewRequest("GET", "/webhooks/source/"+provider+"/"+path+"?state="+state+"&code=fixture&setup_action=install&installation_id=42", nil)
+			w := httptest.NewRecorder()
+			login := httptest.NewRecorder()
+			s.Sessions.Start(login, req, session.Session{User: user, Team: team})
+			req.AddCookie(login.Result().Cookies()[0])
+			s.Webhooks().ServeHTTP(w, req)
+			if w.Code != 302 {
+				t.Errorf("%s: %d %s", provider, w.Code, w.Body.String())
+			}
+			return calls
+		}
+		n := calls
+		if provider != "github" && invoke(s.SourceState(user, src, action), "redirect", other.ID()) != n {
+			t.Fatal("wrong team")
+		}
+		req := httptest.NewRequest("POST", "/api/ui/sources/"+provider+"/"+src.UUID()+"/"+action, strings.NewReader("{}"))
+		req.Header.Set("X-Requested-With", "Jangada")
+		req.Header.Set("Content-Type", "application/json")
+		login := httptest.NewRecorder()
+		s.Sessions.Start(login, req, session.Session{User: user, Team: 0})
+		req.AddCookie(login.Result().Cookies()[0])
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		var result map[string]string
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		address, err := url.Parse(result["redirect"] + result["action"])
+		if err != nil || address.Host != "example.com" {
+			t.Fatal(address, err)
+		}
+		state := address.Query().Get("state")
+		if invoke(state, "redirect", 0) != n+1 || invoke(state, "redirect", 0) != n+1 {
+			t.Fatal(provider, "state redemption", calls)
+		}
+		src = a.DB.Find(table, src.ID())
+		if provider == "github" {
+			invoke(s.SourceState(user, src, "install"), "install", 0)
+			a.Jobs.Push("github_app_permission", map[string]any{"id": src.ID()})
+			a.Jobs.Drain()
+			installed := a.DB.Find(table, src.ID())
+			if installed.Str("contents") != "read" || installed.Str("actions") != "write" || installed.Str("deployments") != "read" {
+				t.Error("permissions")
+			}
+			if installed.Int("installation_id") != 42 {
+				t.Error("installation")
+			}
+			second := a.DB.Create(table, map[string]any{"name": "second", "team_id": 0, "html_url": "https://example.com", "api_url": "https://api.github.com", "private_key_id": installed.Get("private_key_id")})
+			a.DB.Delete(installed)
+			if a.DB.Find("private_keys", installed.Get("private_key_id")) == nil {
+				t.Fatal("shared key removed")
+			}
+			a.DB.Delete(second)
+			if a.DB.Find("private_keys", installed.Get("private_key_id")) != nil {
+				t.Fatal("orphaned key")
+			}
+		} else if src.Str("access_token") != "access" {
+			t.Error("access token")
+		}
+	}
+}

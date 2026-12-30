@@ -189,10 +189,25 @@ func Request(ctx context.Context, a *app.App, method, address, token string, dat
 // Serialize refreshes of rotating OAuth credentials, and re-read after taking the lock.
 var refresh [64]sync.Mutex
 
+type installation struct {
+	base, app, installation, key, team string
+	clone                              bool
+}
+type cachedToken struct {
+	value   string
+	expires time.Time
+}
+type installationTokens map[installation]cachedToken
+
 func Token(ctx context.Context, a *app.App, s *store.Row, clone bool) (string, error) {
 	if s.T.Name == "github_apps" {
 		if s.Bool("is_public") {
 			return "", nil
+		}
+		scope := installation{Base(s), s.Str("app_id"), s.Str("installation_id"), s.Str("private_key_id"), s.Str("team_id"), clone}
+		tokens, _ := s.Local.(installationTokens)
+		if cached := tokens[scope]; cached.expires.After(store.Now()) {
+			return cached.value, nil
 		}
 		key := a.DB.One("private_keys", "id = ? AND team_id = ?", s.Get("private_key_id"), s.Int("team_id"))
 		if key == nil {
@@ -208,12 +223,26 @@ func Token(ctx context.Context, a *app.App, s *store.Row, clone bool) (string, e
 		}
 		r, err := Request(ctx, a, "POST", Base(s)+"/app/installations/"+url.PathEscape(s.Str("installation_id"))+"/access_tokens", jwt, body)
 		if err != nil {
+			if date, e := http.ParseTime(r.Header.Get("Date")); e == nil {
+				now := store.Now().UTC()
+				if delta := now.Sub(date).Abs(); delta > 50*time.Second {
+					return "", fmt.Errorf("System time is out of sync with GitHub API time:<br>- System time: %s UTC<br>- GitHub time: %s UTC<br>- Difference: %d seconds<br>Please synchronize your system clock.", now.Format(time.DateTime), date.UTC().Format(time.DateTime), int64(delta.Seconds()))
+				}
+			}
+			if err.Error() == "Not Found" {
+				err = fmt.Errorf("GitHub App installation %s was not found. Install the GitHub App again or update its installation ID.", scope.installation)
+			}
 			return "", fmt.Errorf("Failed to get installation token for %s with error: %w", s.Str("name"), err)
 		}
 		token := store.String(r.Get("token"))
 		if token == "" {
 			return "", errors.New("Missing installation token.")
 		}
+		if tokens == nil {
+			tokens = installationTokens{}
+			s.Local = tokens
+		}
+		tokens[scope] = cachedToken{token, store.Now().Add(50 * time.Minute)}
 		return token, nil
 	}
 	lock := &refresh[uint64(s.ID())%64]

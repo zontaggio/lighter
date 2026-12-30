@@ -6,9 +6,13 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
+	"jangada/internal/sshkey"
+	"jangada/internal/store"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"jangada/internal/apptest"
 )
@@ -111,5 +115,50 @@ func TestDetection(t *testing.T) {
 	}
 	if ParseDetection(`{"dockerfiles":["Dockerfile"],"envFiles":1}`).BuildPack() != "" {
 		t.Fatal("invalid output")
+	}
+}
+
+func TestInstallationTokens(t *testing.T) {
+	a := apptest.New(t)
+	a.Remote = &apptest.Remote{}
+	key, _, err := sshkey.Generate(2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := a.DB.Create("private_keys", map[string]any{"name": "test", "team_id": 0, "private_key": key})
+	s := a.DB.Create("github_apps", map[string]any{"name": "test", "team_id": 0, "app_id": 1, "installation_id": 2, "api_url": "https://api.github.com", "html_url": "https://github.com", "private_key_id": k.ID()})
+	requests := 0
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		requests++
+		if requests == 1 {
+			return 503, ""
+		}
+		return 201, fmt.Sprintf(`{"token":"fixture-%d"}`, requests)
+	})
+	check := func(src *store.Row, clone bool, want int) {
+		t.Helper()
+		token, err := Token(t.Context(), a, src, clone)
+		if err != nil || token != fmt.Sprintf("fixture-%d", want) {
+			t.Fatal(requests, want, err)
+		}
+	}
+	check(s, false, 2)
+	check(s, true, 3)
+	check(s, false, 2)
+	check(a.DB.Find("github_apps", s.ID()), false, 4)
+	s.Set("installation_id", 3)
+	check(s, false, 5)
+	for k, v := range s.Local.(installationTokens) {
+		v.expires = time.Time{}
+		s.Local.(installationTokens)[k] = v
+	}
+	check(s, false, 6)
+	if strings.Contains(string(store.AppendJSON(nil, s)), "fixture-") {
+		t.Fatal("cached token serialized")
+	}
+	s.Set("installation_id", 4)
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { requests++; return 404, `{"message":"Not Found"}` })
+	if _, err := Token(t.Context(), a, s, false); err == nil || !strings.Contains(err.Error(), "installation 4 was not found") || requests != 7 {
+		t.Fatal(requests, err)
 	}
 }
