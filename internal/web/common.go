@@ -133,7 +133,7 @@ func (s *Server) tagsPage(c *api.Ctx) *Page {
 				jobs = append(jobs, Link{Label: q.Str("status"), URL: at + "/deployment/" + q.Str("deployment_uuid")})
 			}
 		}
-		t.Rows = append(t.Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: at}, statusBadge(s.status(r)), jobs}})
+		t.Rows = append(t.Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: at}, s.resourceBadge(r), jobs}})
 	}
 	p.Body = []any{t, Facts{{"Webhook", strings.TrimRight(s.URL, "/") + "/api/v1/deploy?tag=" + url.QueryEscape(name)}}}
 	if len(active) > 0 {

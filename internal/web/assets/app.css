@@ -125,6 +125,7 @@ td .field { margin: 0; min-width: 9rem } td .field:not(.check) > label { positio
 .cards li > .row { margin-top: .5rem } .cards li > * > button { position: relative; z-index: 1 }
 section .cards li { background: var(--bg) }
 .empty { color: var(--muted) }
+time { white-space: nowrap }
 .badge { font-size: .8rem; border: 1px solid; border-radius: 99px; padding: 0 .5rem; color: var(--muted); white-space: nowrap }
 .badge.ok { color: var(--ok) } .badge.bad { color: var(--bad) } .badge.warn, .badge.busy { color: var(--warn) }
 dl { margin: 0 0 1rem }

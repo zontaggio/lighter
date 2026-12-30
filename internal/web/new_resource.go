@@ -69,10 +69,10 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 			if v := q.Get("category"); v != "" && item.Category != v {
 				continue
 			}
-			updated := ""
+			var updated any
 			if item.LastUpdated != "" {
 				day, _, _ := strings.Cut(item.LastUpdated, "T")
-				updated = "Updated " + day
+				updated = HTML("<time>Updated " + day + "</time>")
 			}
 			icon := ""
 			if key == "zammad" {

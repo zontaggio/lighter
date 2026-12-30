@@ -316,7 +316,7 @@ func (s *Server) managedResources(x *place, d *store.Row) Table {
 			if p == nil {
 				continue
 			}
-			managed.Rows = append(managed.Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}, headline(t), statusBadge(s.status(r))}})
+			managed.Rows = append(managed.Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}, headline(t), s.resourceBadge(r)}})
 		}
 	}
 	return managed

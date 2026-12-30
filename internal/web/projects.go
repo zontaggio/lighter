@@ -290,6 +290,15 @@ func resourceURL(p, e, r *store.Row) string {
 	return environmentURL(p, e) + "/" + kinds[r.T.Name][0] + "/" + r.UUID()
 }
 
+// resourceBadge shows the status of an application, a database, or a service.
+func (s *Server) resourceBadge(r *store.Row) Badge {
+	status := s.status(r)
+	if state, _, _ := strings.Cut(status, ":"); state == "exited" || state == "" {
+		status = "stopped"
+	}
+	return statusBadge(status)
+}
+
 // statusBadge shows a status such as running:healthy, exited, or in_progress.
 func statusBadge(status string) Badge {
 	parts := strings.Split(status, ":")
@@ -346,7 +355,7 @@ func (s *Server) environmentPage(c *api.Ctx) *Page {
 			if groups[g] == nil {
 				groups[g] = &Table{Head: []string{"Name", "Status", "Address", "Server"}}
 			}
-			groups[g].Rows = append(groups[g].Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}, statusBadge(s.status(r)), addresses(s.DB, r), serverName(s.DB, r)}})
+			groups[g].Rows = append(groups[g].Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}, s.resourceBadge(r), addresses(s.DB, r), serverName(s.DB, r)}})
 		}
 	}
 	for _, g := range []string{"Applications", "Databases", "Services"} {
@@ -616,7 +625,7 @@ func (s *Server) starred(c *api.Ctx) Cards {
 		}
 		p := s.DB.One("projects", "id=? AND team_id=?", e.Int("project_id"), c.Team)
 		if p != nil {
-			cards.Items = append(cards.Items, Card{Title: r.Str("name"), URL: resourceURL(p, e, r), Note: p.Str("name") + " / " + e.Str("name"), Badges: []any{statusBadge(s.status(r))}})
+			cards.Items = append(cards.Items, Card{Title: r.Str("name"), URL: resourceURL(p, e, r), Note: p.Str("name") + " / " + e.Str("name"), Badges: []any{s.resourceBadge(r)}})
 		}
 	}
 	return cards
