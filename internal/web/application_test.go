@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -975,28 +977,28 @@ func TestManagedDomainEdit(t *testing.T) {
 	d.Update(r, body{"fqdn": "https://one.example.test"})
 	token := d.Create("integration_tokens", body{"team_id": 0, "name": "fixture", "provider": "cloudflare", "token": "fixture", "capabilities": []string{"dns"}})
 	d.Create("dns_provider_zones", body{"integration_token_id": token.ID(), "name": "example.test", "provider_zone_id": "zone"})
-	var record string
-	deleted := 0
+	records, deleted := map[string]string{}, 0 // a second record can come before the first one is released
 	x.app.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
 		switch req.Method {
 		case "GET":
 			if req.URL.Query().Get("name") != "" {
 				return 200, `{"result":[]}`
 			}
-			return 200, `{"result":` + record + "}"
+			return 200, `{"result":` + records[path.Base(req.URL.Path)] + "}"
 		case "POST":
 			data, _ := io.ReadAll(req.Body)
-			record = string(data)
-			return 200, `{"result":{"id":"created"}}`
+			id := strconv.Itoa(len(records))
+			records[id] = string(data)
+			return 200, `{"result":{"id":"` + id + `"}}`
 		case "DELETE":
 			deleted++
 			return 200, "{}"
 		}
 		return 400, "{}"
 	})
-	path := "/v1/applications/" + r.UUID()
-	b.must("POST", path+"/dns", body{"hostname": "one.example.test"})
-	b.must("PATCH", path, body{"domains": "https://one.example.test/path"})
+	at := "/v1/applications/" + r.UUID()
+	b.must("POST", at+"/dns", body{"hostname": "one.example.test"})
+	b.must("PATCH", at, body{"domains": "https://one.example.test/path"})
 	x.app.Jobs.Drain()
 	if deleted != 0 || d.Count("managed_dns_records", "") != 1 {
 		t.Fatal("path edit released hostname")
@@ -1004,12 +1006,12 @@ func TestManagedDomainEdit(t *testing.T) {
 	team := d.Create("teams", body{"name": "another", "show_boarding": false})
 	d.Create("team_user", body{"user_id": 0, "team_id": team.ID(), "role": "owner"})
 	b.must("POST", "/ui/team/switch", body{"team": team.ID()})
-	b.refused(404, "", "PATCH", path, body{"domains": nil})
+	b.refused(404, "", "PATCH", at, body{"domains": nil})
 	b.must("POST", "/ui/team/switch", body{"team": 0})
 	if d.Find("applications", r.ID()).Str("fqdn") != "https://one.example.test/path" || deleted != 0 {
 		t.Fatal("foreign edit")
 	}
-	b.must("PATCH", path, body{"domains": "https://two.example.test"})
+	b.must("PATCH", at, body{"domains": "https://two.example.test"})
 	x.app.Jobs.Drain()
 	if deleted != 1 || d.Exists("managed_dns_records", "name=?", "one.example.test") {
 		t.Fatal("hostname edit did not release owned record", deleted)
