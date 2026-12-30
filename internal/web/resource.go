@@ -104,6 +104,12 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 		c.Fail(404, "This page does not exist.")
 	}
 	page := &Page{Title: x.Row.Str("name"), Heading: x.Row.Str("name"), Live: true, Body: now.View(x)}
+	if kind == "service" && now.Group == config {
+		page.Body = requiredVariables(x, page.Body)
+	}
+	if kind == "application" && now.Group == config && now.Path != "details" {
+		page.Body = applicationChanges(x, page.Body)
+	}
 	if now.Path == "analytics" {
 		page.Refresh = 60
 	}
@@ -394,17 +400,6 @@ func (s *Server) resourceDetails(x *place) []any {
 		for _, part := range service.Parts(x.DB, x.Row) {
 			add("Stack resource", part)
 		}
-
-		var missing []string
-		e := env.New(x.DB, x.Row)
-		for _, v := range x.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_required=1 ORDER BY key", app.Class("services"), x.Row.ID()) {
-			if text(e.Real(v, true, nil)) == "" {
-				missing = append(missing, v.Str("key"))
-			}
-		}
-		if len(missing) > 0 {
-			out = append(out, Alert{"warn", "Missing required variables: " + strings.Join(missing, ", ")})
-		}
 	}
 	if x.Kind == "application" {
 		hostname := "No deployed container found"
@@ -424,12 +419,31 @@ func (s *Server) resourceDetails(x *place) []any {
 			}
 		}
 		out = append(out, Facts{{"Internal hostname", hostname}, {"Network aliases", x.Row.Str("custom_network_aliases")}, {"Exposed ports", x.Row.Str("ports_exposes")}})
-		if last := x.DB.One(deploymentTable, "application_id=? AND status='finished' AND pull_request_id=0 ORDER BY id DESC", x.Row.ID()); last != nil && last.Map("configuration_snapshot") != nil {
-			diff := deploy.Diff(last.Map("configuration_snapshot"), deploy.Snapshot(x.App, x.DB, x.Row))
-			if diff["changed"] == true {
-				out = append(out, configurationChanges(diff, x.can("viewSensitive")))
-			}
-		}
+		out = applicationChanges(x, out)
 	}
 	return append([]any{t}, out...)
+}
+
+func applicationChanges(x *place, out []any) []any {
+	if last := x.DB.One(deploymentTable, "application_id=? AND status='finished' AND pull_request_id=0 ORDER BY id DESC", x.Row.ID()); last != nil && last.Map("configuration_snapshot") != nil {
+		diff := deploy.Diff(last.Map("configuration_snapshot"), deploy.Snapshot(x.App, x.DB, x.Row))
+		if diff["changed"] == true {
+			return append(out, configurationChanges(diff, x.can("viewSensitive")))
+		}
+	}
+	return out
+}
+
+func requiredVariables(x *place, out []any) []any {
+	var missing []string
+	e := env.New(x.DB, x.Row)
+	for _, v := range x.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_required=1 ORDER BY key", app.Class("services"), x.Row.ID()) {
+		if text(e.Real(v, true, nil)) == "" {
+			missing = append(missing, v.Str("key"))
+		}
+	}
+	if len(missing) > 0 {
+		out = append(out, Alert{"warn", "Missing required variables: " + strings.Join(missing, ", ")})
+	}
+	return out
 }

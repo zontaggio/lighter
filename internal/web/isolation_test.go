@@ -283,7 +283,7 @@ func TestIsolation(t *testing.T) {
 		/api/v1/applications/{uuid}/secret-manager/keys /api/v1/services/{uuid}/secret-manager/keys /api/v1/databases/{uuid}/secret-manager/keys
 		/api/v1/services/{uuid}/logs /team/{team_id}/avatar /team/members/{user_id}/avatar /project/{project}/icon /team/members/{id}/access
 		/settings/backup/{execution} /files/database/{uuid}/download /files/application/{uuid}/download /files/service/{uuid}/download /backups/{kind}/{uuid}/{schedule}/{execution}
-		/server/{uuid}/cloud /server/{uuid}/delete /project/{project}/environment/{environment}/application/{uuid}/swarm
+		/server/{uuid}/cloud /server/{uuid}/github-runners /server/{uuid}/delete /project/{project}/environment/{environment}/application/{uuid}/swarm
 		/project/{project}/environment/{environment}/database/{uuid}/connections`)
 	before := dump(db)
 	try := func(method, path string) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"jangada/internal/access"
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/githubrunner"
@@ -19,10 +20,14 @@ const runnerApps = "team_id=? AND app_id IS NOT NULL AND installation_id IS NOT 
 var runnerLabel = regexp.MustCompile("^[a-z0-9][a-z0-9._-]{0,99}$")
 
 func (s *Server) runnerPages() {
-	s.tab("server", "", "GitHub Runners", "github-runners", func(x *place) bool { return x.can("update") }, runnerTab)
+	s.tab("server", "", "GitHub Runners", "github-runners", func(x *place) bool { return !access.Localhost(x.Row) && x.can("update") }, runnerTab)
 	s.api.UI("POST /servers/{uuid}/github-runners", api.Ready, saveRunner)
 	s.api.UI("POST /servers/{uuid}/github-runners/{execution}/cancel", api.Ready, cancelRunner)
 	s.api.UI("POST /servers/{uuid}/github-runners/disable", api.Ready, disableRunner)
+}
+
+func runnerReady(source *store.Row) bool {
+	return source.Str("organization_self_hosted_runners") == "write" && slices.Contains([]string{"read", "write"}, source.Str("actions")) && contains(source.List("webhook_events"), "workflow_job")
 }
 
 func runnerTab(x *place) []any {
@@ -35,12 +40,16 @@ func runnerTab(x *place) []any {
 		labels = append(labels, store.String(item))
 	}
 	var options []Option
+	selected := cfg.Str("github_app_id")
 	for _, s := range x.DB.All("github_apps", runnerApps+" ORDER BY name", x.Team) {
+		if !cfg.Stored && selected == "" && runnerReady(s) {
+			selected = s.Str("id")
+		}
 		options = append(options, Option{Label: s.Str("name") + " · " + s.Str("organization"), Value: s.Str("id")})
 	}
 	path := "POST /ui" + x.API + "/github-runners"
 	form := Form{Title: "GitHub Actions runners", Action: path, Submit: "Save and enable", Done: "Runner configuration saved."}
-	form.Fields = []any{Field{Name: "github_app_id", Label: "GitHub App", Type: "select", Options: options, Value: cfg.Str("github_app_id"), Required: true}, Field{Name: "labels", Label: "Labels", Value: strings.Join(labels, ", "), Help: "Comma-separated custom labels requested by the workflow."}, Field{Name: "docker_mode", Label: "Docker mode", Type: "select", Options: []Option{{Value: "none", Label: "No Docker"}, {Value: "sysbox", Label: "Sysbox"}, {Value: "dind", Label: "Privileged Docker in Docker"}}, Value: cfg.Str("docker_mode")}}
+	form.Fields = []any{Field{Name: "github_app_id", Label: "GitHub App", Type: "select", Options: options, Value: selected, Required: true}, Field{Name: "labels", Label: "Labels", Value: strings.Join(labels, ", "), Help: "Comma-separated custom labels requested by the workflow."}, Field{Name: "docker_mode", Label: "Docker mode", Type: "select", Options: []Option{{Value: "none", Label: "No Docker"}, {Value: "sysbox", Label: "Sysbox"}, {Value: "dind", Label: "Privileged Docker in Docker"}}, Value: cfg.Str("docker_mode")}}
 	for _, k := range strings.Fields("max_runners capacity_wait_timeout idle_timeout job_timeout") {
 		form.Fields = append(form.Fields, Field{Name: k, Type: "number", Value: cfg.Get(k), Required: true})
 	}
@@ -50,7 +59,20 @@ func runnerTab(x *place) []any {
 	for _, k := range []string{"is_dedicated", "allow_pull_requests"} {
 		form.Fields = append(form.Fields, Field{Name: k, Type: "check", Value: cfg.Bool(k)})
 	}
+	if cfg.Stored {
+		form.Submit = "Save"
+		if !cfg.Bool("is_enabled") {
+			form.Fields = append(form.Fields, Field{Name: "enable", Label: "Enable runners", Type: "check"})
+		}
+	}
 	var out []any
+	if !app.BuildOnly(app.SettingsOf(x.DB, x.Row)) {
+		if cfg.Stored && cfg.Bool("is_enabled") {
+			out = append(out, Alert{"warn", "Runners share this server with your resources."})
+		} else {
+			form.Fields = append(form.Fields, Field{Name: "confirm_shared", Type: "check", Label: "Allow runners to share this server with your resources"})
+		}
+	}
 	if len(options) == 0 {
 		out = append(out, Text("Install a GitHub App for an organization in this team first."), Button{Label: "Sources", URL: "/sources"})
 	} else {
@@ -74,8 +96,11 @@ func saveRunner(c *api.Ctx) (int, any) {
 	wholeTeam(c)
 	host := c.Server(c.Param("uuid"))
 	c.Authorize("update", host)
-	fields := strings.Fields("github_app_id labels max_runners docker_mode runner_image cpu_limit memory_limit capacity_wait_timeout idle_timeout job_timeout is_dedicated allow_pull_requests")
-	c.Check(fields, valid.Rules{"github_app_id": {"required|integer"}, "labels": {"required|string|max:1000"}, "max_runners": {"required|integer|min:1|max:32"}, "docker_mode": {"required|in:none,dind,sysbox"}, "runner_image": {"nullable|string|max:255", regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9./:_@-]*$`)}, "cpu_limit": {"nullable|string", regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)}, "memory_limit": {"nullable|string", regexp.MustCompile(`(?i)^[0-9]+[bkmg]?$`)}, "capacity_wait_timeout": {"required|integer|min:1|max:1440"}, "idle_timeout": {"required|integer|min:1|max:1440"}, "job_timeout": {"required|integer|min:1|max:7200"}, "is_dedicated": {"required|boolean"}, "allow_pull_requests": {"required|boolean"}})
+	if access.Localhost(host) {
+		c.Fail(403, "Runners cannot run on the instance host.")
+	}
+	fields := strings.Fields("confirm_shared enable github_app_id labels max_runners docker_mode runner_image cpu_limit memory_limit capacity_wait_timeout idle_timeout job_timeout is_dedicated allow_pull_requests")
+	c.Check(fields, valid.Rules{"confirm_shared": {"boolean"}, "enable": {"boolean"}, "github_app_id": {"required|integer"}, "labels": {"required|string|max:1000"}, "max_runners": {"required|integer|min:1|max:32"}, "docker_mode": {"required|in:none,dind,sysbox"}, "runner_image": {"nullable|string|max:255", regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9./:_@-]*$`)}, "cpu_limit": {"nullable|string", regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)}, "memory_limit": {"nullable|string", regexp.MustCompile(`(?i)^[0-9]+[bkmg]?$`)}, "capacity_wait_timeout": {"required|integer|min:1|max:1440"}, "idle_timeout": {"required|integer|min:1|max:1440"}, "job_timeout": {"required|integer|min:1|max:7200"}, "is_dedicated": {"required|boolean"}, "allow_pull_requests": {"required|boolean"}})
 	source := c.DB.One("github_apps", runnerApps+" AND id=?", c.Team, c.In["github_app_id"])
 	if source == nil {
 		panic(app.Invalid("github_app_id", "Select an organization GitHub App from this team."))
@@ -98,13 +123,23 @@ func saveRunner(c *api.Ctx) (int, any) {
 	if len(labels) == 0 {
 		panic(app.Invalid("labels", "Add at least one custom label."))
 	}
+	cfg := c.DB.One("github_runner_configs", "server_id=?", host.ID())
+	event := "updated"
+	if cfg == nil {
+		event = "created"
+		cfg = c.DB.New("github_runner_configs", body{"server_id": host.ID()})
+	}
+	enabling := !cfg.Stored || !cfg.Bool("is_enabled") && c.Bool("enable", false)
+	if enabling && !app.BuildOnly(app.SettingsOf(c.DB, host)) && !c.Bool("confirm_shared", false) {
+		panic(app.Invalid("confirm_shared", "Confirm that runners can share this server with your resources."))
+	}
 	if c.Str("docker_mode") == "sysbox" {
-		if _, err := remote.Run(c.R.Context(), c.Remote, host, "docker info --format '{{range $name, $runtime := .Runtimes}}{{$name}} {{end}}' | grep -qw sysbox-runc"); err != nil {
-			panic(app.Invalid("docker_mode", "Sysbox is not installed on this server. Install it, then save again."))
+		if _, err := remote.Run(c.R.Context(), c.Remote, host, "docker info --format '{{range $name, $runtime := .Runtimes}}{{$name}} {{end}}' | grep -qw sysbox-runc && test -x /usr/bin/fusermount3"); err != nil {
+			panic(app.Invalid("docker_mode", "Sysbox and fusermount3 must be installed on this server."))
 		}
 	}
 	toast := "Runner configuration saved."
-	if source.Str("organization_self_hosted_runners") != "write" || !slices.Contains([]string{"read", "write"}, source.Str("actions")) || !contains(source.List("webhook_events"), "workflow_job") {
+	if !runnerReady(source) {
 		toast += " Update the GitHub App permissions and subscribe to workflow jobs before running jobs."
 	} else {
 		_, defaultGroup, err := githubrunner.EnsureGroup(c.R.Context(), c.App, source)
@@ -115,19 +150,20 @@ func saveRunner(c *api.Ctx) (int, any) {
 			toast += " Check repository access to the default runner group."
 		}
 	}
-	cfg := c.DB.One("github_runner_configs", "server_id=?", host.ID())
-	event := "updated"
-	if cfg == nil {
-		event = "created"
-		cfg = c.DB.New("github_runner_configs", body{"server_id": host.ID()})
-	}
 	data := c.Only(fields...)
 	data["labels"] = labels
-	data["is_enabled"] = true
+	delete(data, "enable")
+	delete(data, "confirm_shared")
+	data["is_enabled"] = enabling || cfg.Bool("is_enabled")
 	cfg.Fill(data)
 	if cfg.Dirty() {
 		c.DB.Save(cfg)
 		c.Audit("ui.server.github_runners."+event, body{"team_id": c.Team, "server_uuid": host.UUID(), "github_app_id": source.ID()})
+	}
+	if enabling {
+		for _, e := range c.DB.All("github_runner_executions", "github_app_id=? AND status='queued' ORDER BY id LIMIT 10", source.ID()) {
+			c.Jobs.PushOnce("runner:"+e.UUID(), "provision_github_runner", body{"id": e.ID()})
+		}
 	}
 	return 200, body{"toast": toast}
 }

@@ -283,3 +283,30 @@ func TestCleanupWorkflow(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerSelection(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	for i, name := range []string{"local", "disabled", "deployment", "restricted", "busy", "free"} {
+		h := d.Find("servers", 0)
+		if i > 0 {
+			h = d.Create("servers", fields{"name": name, "team_id": 0, "private_key_id": 0, "user": "root", "ip": "192.0.2." + store.String(i)})
+		}
+		role := "both"
+		if name == "deployment" {
+			role = "deployment"
+		}
+		d.Update(app.SettingsOf(d, h), fields{"is_reachable": true, "is_usable": true, "server_role": role})
+		cfg := d.Create(configs, fields{"server_id": h.ID(), "github_app_id": 0, "labels": []string{"build"}, "max_runners": 2, "is_enabled": name != "disabled", "allow_pull_requests": name != "restricted"})
+		if name == "busy" {
+			d.Create(executions, fields{"github_app_id": 0, "trigger_workflow_job_id": 100, "github_runner_config_id": cfg.ID(), "status": "running", "server_id": h.ID()})
+		}
+	}
+	for i, want := range []string{"free", "busy", "free", "", "restricted"} {
+		e := d.Create(executions, fields{"github_app_id": 0, "trigger_workflow_job_id": i + 1, "labels": []string{"build"}, "is_pull_request": i != 4})
+		_, _, h := reserve(d, e.ID())
+		if h == nil && want != "" || h != nil && h.Str("name") != want {
+			t.Errorf("job %d want %q", i, want)
+		}
+	}
+}

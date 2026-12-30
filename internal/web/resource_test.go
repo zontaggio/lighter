@@ -307,7 +307,8 @@ func TestResourceMetrics(t *testing.T) {
 		return remote.Result{Stdout: "[{\"time\":5,\"percent\":45}]\x1e[{\"time\":1,\"used\":1048576}]"}
 	}}
 	b.sees(path, "45.00 %", "1.00 MB", `data-poll="5"`)
-	b.sees(path+"?span=12h", `data-poll="60"`)
+	b.sees(path+"?span=12h", "Enable live refresh")
+	b.sees(path+"?span=12h&live=on", `data-poll="60"`)
 }
 
 func TestOrphanedResourcePages(t *testing.T) {

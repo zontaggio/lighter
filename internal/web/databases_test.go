@@ -180,6 +180,23 @@ func TestEnginePages(t *testing.T) {
 		b.sees(p, "sample-"+kind, "Image")
 		b.must("PATCH", "/v1/databases/"+id, body{"description": "Changed"})
 		b.sees(p, "Changed")
+		backupPath := "/v1/databases/" + id + "/backups"
+		switch kind {
+		case "redis", "keydb", "dragonfly":
+			b.refused(422, "not supported", "POST", backupPath, body{"frequency": "daily"})
+		case "sqlite", "clickhouse", "postgresql", "mysql", "mariadb":
+			cfg := map[string]string{"postgresql": "postgres_db", "mysql": "mysql_database", "mariadb": "mariadb_database", "clickhouse": "clickhouse_db"}[kind]
+			row := db.ByUUID("standalone_"+kind+"s", id)
+
+			if cfg != "" {
+				db.Update(row, body{cfg: "analytics"})
+			}
+			result := b.must("POST", backupPath, body{"frequency": "daily"})
+			schedule := db.ByUUID("scheduled_database_backups", text(result["uuid"]))
+			if schedule.Bool("save_s3") || !schedule.Null("s3_storage_id") || schedule.Int("team_id") != project.Int("team_id") || schedule.Int("database_id") != row.ID() || cfg != "" && schedule.Str("databases_to_backup") != "analytics" || cfg == "" && !schedule.Null("databases_to_backup") {
+				t.Error(kind, "backup defaults")
+			}
+		}
 		if option := map[string]string{"postgresql": "keep_owners", "mysql": "restore_mysql_users", "mariadb": "restore_mysql_users", "sqlite": "sqlite_database"}[kind]; option != "" {
 			table := map[string]string{"postgresql": "standalone_postgresqls", "mysql": "standalone_mysqls", "mariadb": "standalone_mariadbs", "sqlite": "standalone_sqlites"}[kind]
 			row := db.ByUUID(table, id)
@@ -593,6 +610,17 @@ func TestActivityMonitor(t *testing.T) {
 	if _, html := b.open(path); strings.Contains(html, `data-poll="2"`) || !strings.Contains(html, "activity-marker") {
 		t.Error("polling after completion")
 	}
+	for _, msg := range []string{"SSH connection failed", "The command on the server timed out after 600 seconds.", ""} {
+		p["status"], p["error"], p["exitCode"] = "error", msg, nil
+		d.Update(a, body{"properties": p, "description": "[]"})
+		if msg == "" {
+			msg = "Job permanently failed"
+		}
+		if _, html := b.open(path); strings.Contains(html, `data-poll="2"`) || !strings.Contains(html, msg) {
+			t.Error("terminal activity", msg)
+		}
+	}
+	d.Update(a, body{"description": `[{"output":"activity-marker"}]`})
 	for _, team := range []any{nil, 1, "invalid"} {
 		p["team_id"] = team
 		d.Update(a, body{"properties": p})
@@ -726,5 +754,42 @@ func TestImportFileCheck(t *testing.T) {
 	b.must("POST", action, body{"path": "/backups/database.sql"})
 	if d.Exists("activity_log", "description='Database import'") {
 		t.Fatal("file check started an import")
+	}
+}
+
+func TestMutableResources(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	d := x.app.DB
+	r := d.One("standalone_postgresqls", "1")
+	v := d.Create("local_persistent_volumes", body{"name": "test-volume", "mount_path": "/test", "resource_type": app.Class(r.T.Name), "resource_id": r.ID()})
+	s := d.Create("s3_storages", body{"team_id": 0, "name": "target", "endpoint": "https://s3.amazonaws.com", "key": "test", "secret": "test", "bucket": "sample", "is_usable": true})
+	backup := d.Create("scheduled_database_backups", body{"team_id": 0, "frequency": "daily", "database_type": app.Class(r.T.Name), "database_id": r.ID(), "s3_storage_id": s.ID(), "save_s3": true})
+	u := x.user("operator@example.org")
+	b := x.login(u.Str("email"), rootPassword)
+	for _, path := range []string{pages["server"], pages["database"], "/storages/" + s.UUID(), "/project/" + d.One("projects", "name='sea'").UUID()} {
+		if code, _ := b.open(path); code != 404 && code != 403 {
+			t.Error(path, code)
+		}
+	}
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	for _, role := range []string{"member", "admin"} {
+		d.Exec("UPDATE team_user SET role=? WHERE team_id=0 AND user_id=?", role, u.ID())
+		for _, tc := range []struct {
+			method, path string
+			in           body
+		}{
+			{"PATCH", "/ui/databases/" + r.UUID() + "/settings", body{"init_scripts": `[{"filename":"init.sql","content":"SELECT 1;"}]`}},
+			{"PATCH", "/ui/databases/" + r.UUID() + "/settings", body{"init_scripts": "[]"}},
+			{"PUT", "/v1/databases/" + r.UUID() + "/storages/" + v.UUID() + "/backups", body{"frequency": "weekly"}},
+			{"PATCH", "/ui/storages/" + s.UUID() + "/backups", body{"kind": "database", "schedule": backup.UUID(), "destination": "remove"}},
+		} {
+			if role == "member" {
+				b.refused(403, "", tc.method, tc.path, tc.in)
+			} else {
+				b.must(tc.method, tc.path, tc.in)
+			}
+		}
 	}
 }

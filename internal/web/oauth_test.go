@@ -7,11 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"jangada/internal/access"
 	"jangada/internal/account"
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/oauth"
+	"jangada/internal/session"
 	"jangada/internal/store"
 	"net/http"
 	"net/url"
@@ -317,4 +319,44 @@ func TestIdentityBinding(t *testing.T) {
 	}
 	b := x.login(u.Str("email"), rootPassword)
 	b.must("POST", "/ui/profile/two-factor", nil)
+}
+
+func TestOAuthInstanceAndConfirmation(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	for _, name := range []string{"gitlab", "oidc", "azure"} {
+		u := x.user(name + "@example.org")
+		d.Update(u, body{"email_verified_at": store.Now()})
+		c := api.Ctx{App: x.app, DB: d, Session: &session.Session{}, Actor: &access.Actor{DB: d, User: u}}
+		x.app.UpdateSettings(body{"disable_two_step_confirmation": false})
+		if c.SkipsPassword() || c.SecurityConfirmed() {
+			t.Fatal("unlinked password skipped")
+		}
+		x.app.UpdateSettings(body{"disable_two_step_confirmation": true})
+		if !c.SkipsPassword() || c.SecurityConfirmed() {
+			t.Fatal("security action bypass")
+		}
+		x.app.UpdateSettings(body{"disable_two_step_confirmation": false})
+		r := d.New("oauth_settings", body{"provider": name, "require_email_verified": false})
+		i := oauth.Identity{Issuer: "one", Subject: "subject", Email: u.Str("email"), Verified: true, Raw: body{"sub": "subject"}}
+		results := make(chan *store.Row, 2)
+		for range 2 {
+			go func() { v, _ := account.OAuth(x.app, d, r, &i); results <- v }()
+		}
+		for range 2 {
+			if got := <-results; got == nil || got.ID() != u.ID() {
+				t.Fatal(name, "concurrent link")
+			}
+		}
+		if !c.SkipsPassword() || !c.SecurityConfirmed() || c.Session.PasswordConfirmed() {
+			t.Error(name, "linked confirmation")
+		}
+		i.Issuer = "two"
+		if _, notice := account.OAuth(x.app, d, r, &i); notice != "linked" {
+			t.Error(name, "new issuer", notice)
+		}
+		if d.Count("oauth_identities", "user_id=?", u.ID()) != 1 || d.One("oauth_identities", "user_id=?", u.ID()).Map("raw_claims")["sub"] != "subject" {
+			t.Error(name, "claims")
+		}
+	}
 }

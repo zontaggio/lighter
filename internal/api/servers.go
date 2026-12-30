@@ -285,6 +285,9 @@ func saveServer(c *Ctx) (int, any) {
 		role = "both"
 	}
 	if role != "" {
+		if !create && role == "deployment" && c.DB.Exists("github_runner_configs", "server_id=? AND is_enabled=1", r.ID()) {
+			panic(app.Invalid("server_role", "Disable GitHub Actions runners before changing to deployments only."))
+		}
 		if !create && role == "build" && len(serverResources(c, r)) > 0 {
 			panic(app.Invalid("server_role", "A server with existing resources cannot be configured as build only."))
 		}

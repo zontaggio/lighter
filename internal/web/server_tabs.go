@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 )
 
 func (s *Server) serverTabs() {
+	s.api.UI("POST /fleet/metrics", api.Ready, enableFleetMetrics)
 
 	s.tab("server", "Security", "Host vulnerabilities", "security/host-vulnerabilities", serverAdmin, hostFindings)
 	s.api.UI("PATCH /server/{uuid}/cloud-token", api.Ready, s.assignCloudToken)
@@ -486,11 +489,7 @@ func (s *Server) metrics(x *place) []any {
 		}
 	}
 	out := []any{Query{Fields: []any{Field{Name: "span", Label: "Time range", Type: "select", Value: span, Options: []Option{{Label: "5 minutes", Value: "5m"}, {Label: "1 hour", Value: "1h"}, {Label: "12 hours", Value: "12h"}, {Label: "24 hours", Value: "24h"}, {Label: "7 days", Value: "7d"}, {Label: "30 days", Value: "30d"}}}}}}
-	every := 60
-	if minutes <= 60 {
-		every = 5
-	}
-	out = append(out, HTML(fmt.Sprintf(`<span data-poll="%d" hidden></span>`, every)))
+	out = append(out, metricRefresh(x.R.URL, minutes <= 60)...)
 	client := server.SentinelClient{App: x.App, Server: host}
 	series, err := client.Charts(x.R.Context(), uuid, minutes)
 	if err != nil {
@@ -512,6 +511,52 @@ func (s *Server) metrics(x *place) []any {
 	}
 	return out
 }
+func metricRefresh(u *url.URL, short bool) []any {
+	q := u.Query()
+	live := q.Get("live") == "on" || short && q.Get("live") != "off"
+	q.Set("live", "on")
+	label := "Enable live refresh"
+	var parts []any
+	if live {
+		q.Set("live", "off")
+		label = "Pause live refresh"
+		every := 60
+		if short {
+			every = 5
+		}
+		parts = append(parts, HTML(fmt.Sprintf(`<span data-poll="%d" hidden></span>`, every)))
+	}
+	return append(parts, Link{Label: label, URL: u.Path + "?" + q.Encode()})
+}
+
+// Sample the union once so a missing bucket leaves a gap on every KPI's common time axis.
+func fleetSparks(series ...[][2]float64) []HTML {
+	axis := server.MergeSeries(series, false)
+	sparks := make([]HTML, len(series))
+	for i, rows := range series {
+		if len(rows) == 0 {
+			continue
+		}
+		values := map[float64]float64{}
+		peak := 0.0
+		for _, p := range rows {
+			values[p[0]] = p[1]
+			peak = max(peak, p[1])
+		}
+		var svg strings.Builder
+		svg.WriteString(`<svg width="100" height="24" aria-hidden="true" stroke="currentColor">`)
+		n := min(40, len(axis))
+		for j := 0; j < n; j++ {
+			v, ok := values[axis[j*(len(axis)-1)/max(1, n-1)][0]]
+			if ok {
+				fmt.Fprintf(&svg, `<path d="M%.2f 24v-%.2f"/>`, 1+98*float64(j)/float64(max(1, n-1)), 1+22*v/max(1, peak))
+			}
+		}
+		sparks[i] = HTML(svg.String() + "</svg>")
+	}
+	return sparks
+}
+
 func pressure(metric string, percent float64) string {
 	switch {
 	case percent >= 90:
@@ -520,6 +565,86 @@ func pressure(metric string, percent float64) string {
 		return "warn"
 	default:
 		return "ok"
+	}
+}
+
+func eligibleHosts(c *api.Ctx) []*store.Row {
+	var hosts []*store.Row
+	for _, h := range c.DB.All("servers", "team_id=?", c.Team) {
+		st := app.SettingsOf(c.DB, h)
+		if !st.Bool("is_metrics_enabled") && server.SentinelEnabled(h, st) && app.Functional(c.DB, h) && c.Actor.Allow("update", h) {
+			hosts = append(hosts, h)
+		}
+	}
+	return hosts
+}
+
+func enableFleetMetrics(c *api.Ctx) (int, any) {
+	if !c.Actor.Admin(c.Team) {
+		c.Fail(403, "Access denied.")
+	}
+	hosts := eligibleHosts(c)
+	var failed []string
+	for _, h := range hosts {
+		if !enableHostMetrics(c, h) {
+			failed = append(failed, h.Str("name"))
+			continue
+		}
+		c.Audit("ui.server.sentinel.updated", body{"team_id": c.Team, "server_uuid": h.UUID(), "changed_fields": []string{"is_metrics_enabled"}})
+	}
+	message := fmt.Sprintf("Metrics enabled on %d servers.", len(hosts)-len(failed))
+	if len(failed) > 0 {
+		message += " Failed on " + strings.Join(failed, ", ") + "."
+	}
+	return 200, body{"toast": message}
+}
+
+// Each host commits independently. A failed settings write must not discard the other starts.
+func enableHostMetrics(c *api.Ctx, h *store.Row) bool {
+	defer func() {
+		if v := recover(); v != nil {
+			if err, ok := v.(error); !ok || !strings.HasPrefix(err.Error(), "store: ") {
+				panic(v)
+			}
+		}
+	}()
+	return c.DB.Tx(func(d *store.DB) error {
+		d.Update(app.SettingsOf(d, h), body{"is_metrics_enabled": true})
+		c.Jobs.Enqueue(d, store.Now(), "start_sentinel:"+h.UUID(), "start_sentinel", body{"server": h.ID()})
+		return nil
+	}) == nil
+}
+
+// Resolve only the ids reported by Sentinel, scoped to this team even for instance owners.
+func containerLabels(c *api.Ctx, table Table, values [][]string) {
+	ids := make([]string, len(values))
+	for i, v := range values {
+		ids[i] = v[0]
+	}
+	labels := map[string]Link{}
+	for _, resource := range append(slices.Clone(access.ResourceTables), "service_databases") {
+		from := resource + " r"
+		if resource == "service_databases" {
+			from += " JOIN services s ON s.id=r.service_id"
+		}
+		query := "SELECT r.uuid,r.name,p.uuid,e.uuid FROM " + from + " JOIN environments e ON e.id=environment_id JOIN projects p ON p.id=e.project_id WHERE p.team_id=? AND r.uuid IN (SELECT value FROM json_each(?))"
+		for _, row := range c.DB.Rows(query, c.Team, string(store.AppendJSON(nil, ids))) {
+			id := store.String(row[0])
+			link := Link{Label: store.String(row[1])}
+			if resource == "applications" {
+				link.URL = fmt.Sprintf("/project/%s/environment/%s/application/%s/metrics", row[2], row[3], id)
+			}
+			labels[id] = link
+		}
+	}
+	for i, v := range values {
+		if l, ok := labels[v[0]]; ok {
+			v[0] = l.Label
+			table.Rows[i].Cells[0] = l.Label
+			if l.URL != "" {
+				table.Rows[i].Cells[0] = l
+			}
+		}
 	}
 }
 
@@ -534,21 +659,29 @@ func (s *Server) fleet(c *api.Ctx) *Page {
 	if containers {
 		table = Table{Head: []string{"Container", "Server", "CPU", "Memory", "Disk", "Network"}, Empty: "No running containers."}
 		columns = strings.Fields("name server cpu memory disk network")
-		if q.Get("sort") == "" {
+		if !slices.Contains(columns, strings.TrimSuffix(strings.TrimSuffix(q.Get("sort"), "_asc"), "_desc")) {
 			q.Set("sort", "cpu_desc")
 		}
 	}
 	var summaries []map[string]any
 	var values [][]string
-	var cpus, memories [][][2]float64
+	histories := map[string][][][2]float64{}
 	numeric := func(v any) string { n, _ := strconv.ParseFloat(store.String(v), 64); return fmt.Sprintf("%025.5f", n) }
 	for _, h := range c.DB.All("servers", "team_id=? ORDER BY name", c.Team) {
-		if !c.Actor.Allow("view", h) || !app.SettingsOf(c.DB, h).Bool("is_metrics_enabled") {
+		settings := app.SettingsOf(c.DB, h)
+		if !c.Actor.Allow("view", h) || !settings.Bool("is_metrics_enabled") {
 			continue
 		}
 		client := server.SentinelClient{App: c.App, Server: h}
 		name := h.Str("name")
 		link := Link{Label: name, URL: "/server/" + h.UUID() + "/metrics"}
+		if !settings.Bool("is_reachable") {
+			if !containers {
+				table.Rows = append(table.Rows, Row{Cells: []any{link, Badge{"Offline", "warn"}, "", "", ""}})
+				values = append(values, []string{name, "", "", "", ""})
+			}
+			continue
+		}
 		if containers {
 			rows, _ := client.Containers(c.R.Context())
 			for _, r := range rows {
@@ -559,17 +692,20 @@ func (s *Server) fleet(c *api.Ctx) *Page {
 			continue
 		}
 		client.Prefetch(c.R.Context(), "24h")
+		for _, metric := range strings.Fields("cpu memory disk network load") {
+			data, _ := client.History(c.R.Context(), metric, "24h")
+			for k, v := range data {
+				histories[k] = append(histories[k], v)
+			}
+		}
 		m, err := client.Summary(c.R.Context())
 		cells := []any{link}
-		if err != nil {
-			cells = append(cells, Badge{"Offline", "warn"}, "", "", "")
+		if err != nil || m["cpu"] == nil {
+			summaries = append(summaries, body{"online": true, "reporting": false})
+			cells = append(cells, Badge{"No summary", "warn"}, "", "", "")
 		} else {
 			m["name"] = name
 			summaries = append(summaries, m)
-			cpu, _ := client.History(c.R.Context(), "cpu", "24h")
-			memSeries, _ := client.History(c.R.Context(), "memory", "24h")
-			cpus = append(cpus, cpu["cpu"])
-			memories = append(memories, memSeries["memory"])
 			memory := float64(0)
 			if total := store.ToInt(m["memTotal"]); total > 0 {
 				memory = 100 * float64(store.ToInt(m["memUsed"])) / float64(total)
@@ -579,14 +715,36 @@ func (s *Server) fleet(c *api.Ctx) *Page {
 		table.Rows = append(table.Rows, Row{Cells: cells})
 		values = append(values, []string{name, numeric(m["cpu"]), numeric(m["memUsed"]), numeric(m["diskPercent"]), numeric(m["load1"])})
 	}
+	if containers && len(values) > 0 {
+		containerLabels(c, table, values)
+	}
 	out := []any{Link{Label: "Servers", URL: "/fleet"}, Link{Label: "Containers", URL: "/fleet?tab=containers"}}
-	if !containers && len(values) > 0 {
-		f := server.FleetSummary(summaries)
-		out = append(out, Facts{{"Online", fmt.Sprintf("%d / %d", f.Online, len(values))}, {"Needs attention", f.Attention}, {"Busiest server", f.Busiest}, {"Average CPU", fmt.Sprintf("%.1f%%", f.CPU)}, {"Memory", fmt.Sprintf("%.1f%%", f.Memory)}, {"Disk", fmt.Sprintf("%.1f%%", f.Disk)}, {"Average load", f.Load}, {"Peak load", f.PeakLoad}, {"Received (B/s)", f.RX}, {"Sent (B/s)", f.TX}})
-		if cpu := server.MergeSeries(cpus, true); len(cpu) > 0 {
-			out = append(out, Chart{"Average CPU", "%", cpu}, Chart{"Used memory", "B", server.MergeSeries(memories, false)})
+	if !containers && len(values) == 0 && c.Actor.Admin(c.Team) {
+		if n := len(eligibleHosts(c)); n > 0 {
+			out = append(out, Button{Label: fmt.Sprintf("Enable metrics on %d servers", n), Action: "POST /ui/fleet/metrics"})
 		}
 	}
+	if !containers && len(values) > 0 {
+		f := server.FleetSummary(summaries)
+		facts := Facts{{"Online", fmt.Sprintf("%d / %d", f.Online, len(values))}, {"Needs attention", f.Attention}, {"Busiest server", f.Busiest}, {"Average CPU", fmt.Sprintf("%.1f%%", f.CPU)}, {"Memory", fmt.Sprintf("%.1f%%", f.Memory)}, {"Disk", fmt.Sprintf("%.1f%%", f.Disk)}, {"Average load", f.Load}, {"Peak load", f.PeakLoad}, {"Received (B/s)", f.RX}, {"Sent (B/s)", f.TX}}
+		out = append(out, facts)
+		var trends [][][2]float64
+		for i, k := range strings.Fields("cpu memory disk load rx tx") {
+			rows := server.MergeSeries(histories[k], i == 0 || i == 2 || i == 3)
+			trends = append(trends, rows)
+			if len(rows) > 0 {
+				out = append(out, Chart{[]string{"Average CPU", "Used memory", "Disk", "Load", "Received", "Sent"}[i], []string{"%", "B", "%", "", "bytes/s", "bytes/s"}[i], rows})
+			}
+		}
+		sparks := fleetSparks(trends[0], trends[1], trends[2], server.MergeSeries(trends[4:], false))
+		for i, index := range []int{3, 4, 5, 8} {
+
+			if sparks[i] != "" {
+				facts[index].Value = []any{facts[index].Value, sparks[i]}
+			}
+		}
+	}
+	out = append(out, metricRefresh(c.R.URL, false)...)
 	return &Page{Title: "Fleet", Live: true, Body: append(out, inventory(q, table, columns, values)...)}
 }
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 )
@@ -312,5 +313,19 @@ func TestResourceLogos(t *testing.T) {
 		if strings.Contains(string(resourceLogo(r)), "favicon") {
 			t.Fatal("protected domain fetched")
 		}
+	}
+}
+
+func TestServiceRequiredVariables(t *testing.T) {
+	x := start(t)
+	path := x.resources()["service"]
+	b := x.root()
+	d := x.app.DB
+	r := d.One("services", "1")
+	v := d.Create("environment_variables", body{"resourceable_id": r.ID(), "resourceable_type": app.Class("services"), "key": "REQUIRED_NAME", "is_required": true, "value": ""})
+	b.sees(path, "Missing required variables: REQUIRED_NAME")
+	d.Update(v, body{"value": "configured"})
+	if _, html := b.open(path); strings.Contains(html, "Missing required variables") {
+		t.Error("stale required variable warning")
 	}
 }

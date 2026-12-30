@@ -121,6 +121,18 @@ func databaseGeneral(x *place) []any {
 				if lines.Len() == 0 {
 					lines.WriteString(store.String(p["output"]))
 				}
+				if status == "error" {
+					message := store.String(p["error"])
+					if message == "" && lines.Len() == 0 {
+						message = "Job permanently failed"
+					}
+					if message != "" && !strings.Contains(lines.String(), message) {
+						if lines.Len() > 0 {
+							lines.WriteByte('\n')
+						}
+						lines.WriteString(message)
+					}
+				}
 				if p["exitCode"] == nil && (status == "queued" || status == "in_progress") {
 					parts = append(parts, HTML(`<span data-poll="2" hidden></span>`))
 					if lines.Len() == 0 {

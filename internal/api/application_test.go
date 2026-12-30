@@ -554,3 +554,17 @@ func TestRailpackSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestApplicationCommandFields(t *testing.T) {
+	f := commonFixture(t, "applications")
+	for _, field := range strings.Fields("dockerfile_location docker_compose_location base_directory dockerfile_target_build git_branch install_command build_command start_command docker_compose_custom_start_command docker_compose_custom_build_command custom_docker_run_options") {
+		for _, suffix := range []string{";bad", " & bad", " | bad", "$(bad)", "`bad`", "\nbad", "\\bad"} {
+			value := "build"
+			if strings.Contains(field, "location") || field == "base_directory" {
+				value = "/src"
+			}
+			raw, _ := json.Marshal(map[string]string{field: value + suffix})
+			f.call("PATCH", "", string(raw), 422)
+		}
+	}
+}

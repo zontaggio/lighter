@@ -128,21 +128,29 @@ func TestCredentialPages(t *testing.T) {
 func TestRunnerSettings(t *testing.T) {
 	x := start(t)
 	b := x.root()
-	host := x.resources()["server"]
-	page := host + "/github-runners"
-	path := "/ui" + strings.Replace(page, "/server/", "/servers/", 1)
-	b.sees(page, "Install a GitHub App")
+	local := x.resources()["server"]
 	d := x.app.DB
+	if code, _ := b.open(local + "/github-runners"); code != 404 {
+		t.Error("runner page on local host", code)
+	}
+	host := d.Create("servers", body{"name": "runner", "ip": "192.0.2.11", "user": "root", "private_key_id": 0, "team_id": 0})
+	page := "/server/" + host.UUID() + "/github-runners"
+	path := "/ui/servers/" + host.UUID() + "/github-runners"
+	b.sees(page, "Install a GitHub App")
 	src := d.Create("github_apps", body{"team_id": 0, "api_url": "https://api.github.com", "html_url": "https://github.com", "name": "Organization", "organization": "sample", "app_id": 10, "installation_id": 20})
-	b.sees(page, "Organization", "Save and enable")
+	b.sees(page, "Organization", "Save and enable", "Allow runners to share")
 	data := body{"github_app_id": src.ID(), "labels": "self-hosted,linux,x64", "max_runners": 3, "docker_mode": "none", "capacity_wait_timeout": 60, "idle_timeout": 10, "job_timeout": 360, "is_dedicated": false, "allow_pull_requests": false}
 	b.refused(422, "custom label", "POST", path, data)
 	data["labels"] = "Linux,Build,build, team.one"
+	b.refused(422, "confirm_shared", "POST", path, data)
+	data["confirm_shared"] = true
 	b.must("POST", path, data)
-	b.sees(page, "build, team.one", "Disable runners")
+	b.sees(page, "build, team.one", "Disable runners", "Runners share")
+	b.refused(422, "Disable GitHub Actions runners", "PATCH", "/v1/servers/"+host.UUID(), body{"server_role": "deployment"})
+	b.must("PATCH", "/v1/servers/"+host.UUID(), body{"server_role": "build"})
 	cfg := d.One("github_runner_configs", "")
 	for i, status := range []string{"idle", "running"} {
-		d.Create("github_runner_executions", body{"server_id": 0, "github_app_id": src.ID(), "github_runner_config_id": cfg.ID(), "trigger_workflow_job_id": i + 1, "status": status})
+		d.Create("github_runner_executions", body{"server_id": host.ID(), "github_app_id": src.ID(), "github_runner_config_id": cfg.ID(), "trigger_workflow_job_id": i + 1, "status": status})
 	}
 	b.must("POST", path+"/disable", nil)
 	if d.Count("github_runner_executions", "status='cancelled'") != 1 || d.Count("github_runner_executions", "status='running'") != 1 {
@@ -152,6 +160,27 @@ func TestRunnerSettings(t *testing.T) {
 	running := d.One("github_runner_executions", "status='running'")
 	queued := d.Create("github_runner_executions", body{"github_app_id": src.ID(), "trigger_workflow_job_id": 3, "status": "queued", "job_name": "Pending job"})
 	b.sees(page, "Pending job", "Cancel")
+	data["allow_pull_requests"] = true
+	b.must("POST", path, data)
+	if cfg = d.Find("github_runner_configs", cfg.ID()); cfg.Bool("is_enabled") || !cfg.Bool("allow_pull_requests") {
+		t.Fatal("saving settings re-enabled runners")
+	}
+	data["enable"] = true
+	b.must("POST", path, data)
+	if d.Value("SELECT 1 FROM jobs WHERE key=?", "runner:"+queued.UUID()) == nil {
+		t.Fatal("queued job not scheduled")
+	}
+	for field, value := range (body{"cpu_limit": "2 cores", "memory_limit": "1g;bad", "labels": "bad label", "github_app_id": 99999}) {
+		data[field] = value
+		b.refused(422, "", "POST", path, data)
+		delete(data, field)
+		if field == "labels" {
+			data[field] = "team.one"
+		}
+		if field == "github_app_id" {
+			data[field] = src.ID()
+		}
+	}
 	for _, id := range []string{queued.UUID(), running.UUID()} {
 		b.must("POST", path+"/"+id+"/cancel", nil)
 		if d.ByUUID("github_runner_executions", id).Str("status") != "cancelled" {

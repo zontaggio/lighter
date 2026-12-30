@@ -491,6 +491,39 @@ func TestMCPAccess(t *testing.T) {
 	if !strings.Contains(invoke("control", card{"resource": "application", "action": "stop", "uuid": "test"}, 200), "confirm=true") {
 		t.Fatal("stop without confirm")
 	}
+	// The token selects the team even when its owner belongs to both.
+	for _, tc := range []struct {
+		token string
+		want  bool
+	}{{outside, true}, {root, false}, {read, false}} {
+		text := send("/mcp", tc.token, "tools/call", card{"name": "list_projects", "arguments": card{}}, 200)
+		if strings.Contains(text, project.UUID()) != tc.want {
+			t.Error("wrong project scope", text)
+		}
+	}
+	for _, tool := range mcp.Tools {
+		for _, action := range tool.Actions {
+			params := card{"name": tool.Name, "arguments": card{"action": action.Name, "confirm": false}}
+			if action.Confirm {
+				if got := send("/mcp", root, "tools/call", params, 200); !strings.Contains(got, "confirm=true") {
+					t.Error(tool.Name, action.Name, got)
+				}
+			}
+			if action.Ability == "read" {
+				continue
+			}
+			visible := slices.ContainsFunc(tool.Actions, func(a mcpAction) bool { return a.Ability == "read" })
+			status, want := 400, "not found"
+			if visible {
+				status, want = 200, "Missing required permissions"
+			}
+			if got := send("/mcp", read, "tools/call", params, status); !strings.Contains(got, want) {
+				t.Error(tool.Name, action.Name, got)
+			}
+		}
+	}
+	d.Exec("DELETE FROM team_user WHERE team_id=? AND user_id=0", other.ID())
+	send("/mcp", outside, "tools/list", nil, 401)
 	s.FailedLimit = 2
 	for _, want := range []int{401, 401, 429} {
 		send("/mcp", "invalid", "ping", nil, want)

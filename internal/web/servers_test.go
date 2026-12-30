@@ -170,6 +170,9 @@ func TestFleetCharts(t *testing.T) {
 		}
 	}
 	b.sees("/fleet", "42%", "50%")
+	r := x.app.DB.One("applications", "1")
+	x.app.DB.Update(r, body{"uuid": "low-load", "name": "visible application"})
+	b.sees("/fleet?tab=containers", "visible application", "/application/low-load/metrics")
 	for _, sort := range []string{"cpu_desc", "cpu_asc"} {
 		_, html := b.open("/fleet?tab=containers&sort=" + sort)
 		high, low := strings.Index(html, "high-load"), strings.Index(html, "low-load")
@@ -879,6 +882,62 @@ func TestLocalDetails(t *testing.T) {
 	b.must("POST", "/ui"+path+"/jobs/server_connection_check", body{})
 	x.app.Jobs.Drain()
 	b.sees(path, "Alpine Linux", "Refresh server details", "2.30.1")
+}
+
+func TestFleetRefresh(t *testing.T) {
+	x := start(t)
+	id, _ := x.shells("running false")
+	b := x.root()
+	b.must("PATCH", "/servers/"+id+"/sentinel", body{"is_metrics_enabled": true})
+	x.app.DB.Exec("UPDATE server_settings SET is_reachable=0")
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result { t.Error("queried unreachable host"); return remote.Result{} }}
+	b.sees("/fleet", "Offline", "0 / 1", "Enable live refresh")
+	x.app.DB.Exec("UPDATE server_settings SET is_reachable=1")
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		return remote.Result{Stdout: "null\x1e" + `[{"time":300001,"percent":75}]` + "\x1e[]\x1e[]\x1e[]\x1e[]"}
+	}}
+	b.sees("/fleet", "No summary", "1 / 1", "75.00 %")
+	for query, want := range map[string]string{"?span=1h": "5", "?span=1h&live=off": "", "?span=7d": "", "?span=7d&live=on": "60", "/fleet": "", "/fleet?live=on": "60"} {
+		path := query
+		if query[0] == '?' {
+			path = "/server/" + id + "/metrics" + query
+		}
+		_, html := b.open(path)
+		if strings.Contains(html, `data-poll="`) != (want != "") || want != "" && !strings.Contains(html, `data-poll="`+want+`"`) {
+			t.Error(path, want)
+		}
+	}
+	var dense [][2]float64
+	for i := range 300 {
+		dense = append(dense, [2]float64{float64(i), 1})
+	}
+	sparks := fleetSparks(dense, dense[:1], dense[299:])
+	if strings.Count(string(sparks[0]), "<path") != 40 || strings.Count(string(sparks[1]), "<path") != 1 || !strings.Contains(string(sparks[1]), "M1.00 ") || !strings.Contains(string(sparks[2]), "M99.00 ") {
+		t.Error("shared time buckets")
+	}
+}
+
+func TestFleetEnable(t *testing.T) {
+	x := start(t)
+	x.shells("running false")
+	d := x.app.DB
+	for _, name := range []string{"broken", "builder", "healthy"} {
+		host := d.Create("servers", body{"team_id": 0, "name": name, "ip": "192.0.2." + fmt.Sprint(len(name)), "private_key_id": 0, "user": "root"})
+		role := "both"
+		if name == "builder" {
+			role = "build"
+		}
+		d.Update(app.SettingsOf(d, host), body{"is_reachable": true, "is_usable": true, "server_role": role, "is_build_server": name == "builder"})
+		if name == "broken" {
+			d.Exec("CREATE TRIGGER reject_settings BEFORE UPDATE ON server_settings WHEN NEW.server_id=" + host.Str("id") + " BEGIN SELECT RAISE(ABORT, 'write failed'); END")
+		}
+	}
+	b := x.root()
+	b.sees("/fleet", "Enable metrics on 3 servers")
+	out := b.must("POST", "/ui/fleet/metrics", nil)
+	if !strings.Contains(text(out["toast"]), "broken") || d.Count("server_settings", "is_metrics_enabled=1") != 2 || d.Value("SELECT count(*) FROM jobs WHERE kind='start_sentinel'") != int64(2) {
+		t.Error(out)
+	}
 }
 
 func TestDynamicLimits(t *testing.T) {

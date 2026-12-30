@@ -12,6 +12,7 @@ import (
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/deploy"
 	"jangada/internal/remote"
 	"jangada/internal/sshkey"
 	"jangada/internal/store"
@@ -189,12 +190,15 @@ func TestApplicationReaders(t *testing.T) {
 	path := x.resources()["application"]
 	db := x.app.DB
 	r := db.One("applications", "1")
+	db.Create(deploymentTable, body{"application_id": r.ID(), "server_id": 0, "status": "finished", "deployment_uuid": "before", "configuration_snapshot": deploy.Snapshot(x.app, db, r)})
 	db.Update(r, body{"build_pack": "railpack", "git_repository": "https://a:secret-value@example.org/repo", "git_https_password": "secret-value", "custom_labels": "secret-value", "build_command": "secret-value", "maintenance_page": "secret-value", "health_check_command": "secret-value"})
+	root.sees(path, "Configuration changes")
 	root.sees(path+"/source", "https://a:secret-value@example.org/repo")
 	u := x.user("viewer@example.org")
 	db.Exec("INSERT INTO team_user(team_id,user_id,role,access) VALUES(0,?,'member',?)", u.ID(), `[{"scope":"team","levels":["read"]}]`)
 	reader := x.login(u.Str("email"), rootPassword)
 	reader.must("POST", "/ui/team/switch", body{"team": 0})
+	reader.sees(path, "Configuration changes", "Hidden")
 	ui := "/ui/applications/" + r.UUID()
 	for _, suffix := range []string{"", "/source", "/domains", "/healthcheck", "/advanced", "/maintenance", "/preview-deployments", "/deployment"} {
 		if status, page := reader.open(path + suffix); status != 200 || strings.Contains(page, "secret-value") || strings.Contains(page, "/start\"") {
@@ -660,6 +664,17 @@ func TestApplicationRefresh(t *testing.T) {
 	page := x.resources()["application"]
 	db := x.app.DB
 	r := db.One("applications", "1")
+	apiPath := "/v1/applications/" + r.UUID()
+	for _, change := range []body{{"health_check_host": "[::1]", "health_check_enabled": true}, {"use_build_secrets": true, "is_env_sorting_enabled": true}} {
+		db.Create(deploymentTable, body{"application_id": r.ID(), "server_id": 0, "status": "finished", "deployment_uuid": store.NewID(), "configuration_snapshot": deploy.Snapshot(x.app, db, r)})
+		b.must("PATCH", apiPath, change)
+		b.sees(page, "Configuration changes")
+		r = db.Find("applications", r.ID())
+	}
+	b.refused(422, "health_check_host", "PATCH", apiPath, body{"health_check_host": "[::1];id"})
+	if r.Str("health_check_host") != "[::1]" || !db.One("application_settings", "application_id=?", r.ID()).Bool("is_env_sorting_enabled") {
+		t.Error("settings not persisted")
+	}
 	db.Update(r, body{"status": "running", "ports_exposes": "3000"})
 	b.sees(page, "data-live", "Running", `value="3000"`)
 	db.Update(r, body{"status": "exited", "ports_exposes": "8080"})
