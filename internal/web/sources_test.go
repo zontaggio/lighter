@@ -1,14 +1,17 @@
 package web
 
 import (
+	"encoding/json"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 	"jangada/internal/sshkey"
 	"jangada/internal/store"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGitSources(t *testing.T) {
@@ -217,6 +220,9 @@ func TestSourceEdits(t *testing.T) {
 	d := x.app.DB
 	for provider, suffix := range map[string]string{"github": "", "gitea": "/api/v1", "gitlab": "/api/v4"} {
 		path := "/ui/sources/" + provider
+		b.refused(422, "", "POST", path, body{"name": "Metadata", "html_url": "http://169.254.169.254"})
+		local := b.must("POST", path, body{"name": "Private", "html_url": "https://10.20.30.40"})
+		b.must("DELETE", path+"/"+store.String(local["uuid"]), nil)
 		out := b.must("POST", path, body{"name": "Example", "html_url": "https://" + provider + ".com"})
 		r := d.ByUUID(provider+"_apps", store.String(out["uuid"]))
 		path += "/" + r.UUID()
@@ -340,4 +346,118 @@ func TestGitHubConnection(t *testing.T) {
 	d.Update(k, body{"team_id": d.Create("teams", body{"name": "other"}).ID()})
 	b.refused(404, "Private key", "PATCH", creds, body{"private_key_uuid": k.UUID()})
 	b.refused(422, "private key", "POST", path+"/sync-name", nil)
+}
+
+type skewedGitHubClock struct{ http.RoundTripper }
+
+func (c skewedGitHubClock) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := c.RoundTripper.RoundTrip(r)
+	if res != nil && res.StatusCode == 401 {
+		res.Header.Set("Date", time.Now().UTC().Add(5*time.Minute).Format(http.TimeFormat))
+	}
+	return res, err
+}
+
+func TestGitHubInstallation(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	d := x.app.DB
+	key, _, err := sshkey.Generate(2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := d.Create("github_apps", body{"team_id": 0, "name": "new", "organization": "studio", "html_url": "https://org.ghe.com", "api_url": "https://api.org.ghe.com"})
+	owner := body{"login": "demo", "type": "User"}
+	removed := false
+	client := apptest.HTTP(func(req *http.Request) (int, string) {
+		if req.URL.Host != "api.org.ghe.com" {
+			t.Error(req.URL.Host)
+		}
+		switch req.URL.Path {
+		case "/app-manifests/code/conversions":
+			raw, _ := json.Marshal(body{"id": 123, "slug": "demo", "owner": owner, "client_id": "client", "client_secret": "secret", "webhook_secret": "hook", "pem": key})
+			return 201, string(raw)
+		case "/app/installations/1":
+			if removed {
+				return 404, "{}"
+			}
+			return 200, `{"app_id":123,"account":{"id":1,"login":"first"}}`
+		case "/app/installations/2":
+			return 200, `{"app_id":123,"account":{"id":2,"login":"second"}}`
+		case "/app/installations/3":
+			return 401, "{}"
+		case "/app/installations/4":
+			return 200, `{"app_id":999}`
+		default:
+			return 404, `{"message":"private details"}`
+		}
+	})
+	client.Transport = skewedGitHubClock{client.Transport}
+	x.app.HTTP = client
+	callback := func(path, accept string, status int) string {
+		t.Helper()
+		req := httptest.NewRequest("GET", x.url+"/webhooks/source/github/"+path, nil)
+		for _, cookie := range b.http.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		req.Header.Set("Accept", accept)
+		w := httptest.NewRecorder()
+		x.web.api.Webhooks().ServeHTTP(w, req)
+		if w.Code != status || strings.Contains(w.Body.String(), "private details") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return w.Header().Get("Location")
+	}
+	state := func(action string) string { return x.web.api.SourceState(0, source, action) }
+	path := "/source/github/" + source.UUID()
+	if callback("redirect?code=code&state="+state("manifest"), "", 302) != path || !d.Find("github_apps", source.ID()).Blank("organization") {
+		t.Fatal("personal account")
+	}
+	b.sees(path, "personal account demo", "organization studio")
+	if _, html := b.open(path); strings.Contains(html, "personal account demo") {
+		t.Error("warning repeated")
+	}
+	install := func(id string) string {
+		return "install?setup_action=install&installation_id=" + id + "&state=" + state("install")
+	}
+	callback(install("9"), "application/json", 403)
+	callback("install?setup_action=install&installation_id=1&state="+state("manifest"), "application/json", 404)
+	callback("install?setup_action=bad&installation_id=1", "", 422)
+	for id, message := range map[string]string{"9": "HTTP 404: Not Found", "3": "System time is out of sync", "4": "different GitHub App"} {
+		if callback(install(id), "", 302) != path || !d.Find("github_apps", source.ID()).Blank("installation_id") {
+			t.Fatal(id)
+		}
+		b.sees(path, message)
+	}
+	unbound := install("1")
+	d.Exec("UPDATE source_states SET user_id=NULL WHERE source_id=?", source.ID())
+	callback(unbound, "", 403)
+	callback("install?setup_action=install&installation_id=1&state="+x.web.api.SourceState(12, source, "install"), "", 403)
+	first := install("1")
+	b.must("POST", "/ui/team", body{"name": "Other"})
+	if callback(first, "", 302) != path || callback(first, "", 302) != "/sources" || callback(install("1"), "", 302) != path {
+		t.Fatal("install, replay or reinstall")
+	}
+	if callback("install?setup_action=update&installation_id=1", "", 302) != path || callback("install?setup_action=update&installation_id=9", "", 302) != "/sources" {
+		t.Fatal("update")
+	}
+	second := callback(install("2"), "", 302)
+	extra := d.One("github_apps", "installation_id=2")
+	if extra == nil || second != "/source/github/"+extra.UUID() || extra.Str("client_secret") != "secret" || extra.Str("installation_account") != "second" || d.Find("github_apps", source.ID()).Int("installation_id") != 1 || callback(install("2"), "", 302) != second {
+		t.Fatal("additional account", second)
+	}
+	removed = true
+	d.Delete(extra)
+	if callback(install("2"), "", 302) != path || d.Find("github_apps", source.ID()).Int("installation_id") != 2 {
+		t.Fatal("removed installation not replaced")
+	}
+	key, _, err = sshkey.Generate(2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner = body{"login": "studio", "type": "Organization"}
+	source = d.Create("github_apps", body{"team_id": 0, "name": "studio", "organization": "STUDIO", "html_url": "https://org.ghe.com", "api_url": "https://api.org.ghe.com"})
+	if callback("redirect?code=code&state="+state("manifest"), "", 302) != "/source/github/"+source.UUID() || d.Find("github_apps", source.ID()).Str("organization") != "studio" {
+		t.Fatal("organization ownership")
+	}
 }

@@ -118,6 +118,13 @@ func (e *Env) Local(v *store.Row) (string, bool) {
 	return e.Resolve(v.Str("value"), nil), true
 }
 
+// SameValue compares preview and production values after resolving shared references.
+func (e *Env) SameValue(a, b *store.Row) bool {
+	x, _ := e.Local(a)
+	y, _ := e.Local(b)
+	return x == y
+}
+
 // Real returns the value as API answers and the interface show it, or nil. A nil actor sees every shared variable;
 // others see those that they can read and that are not locked.
 func (e *Env) Real(v *store.Row, everything bool, actor *access.Actor) any {

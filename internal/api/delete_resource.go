@@ -173,8 +173,9 @@ func (s *Server) removeRemote(j app.Job, r *store.Row) error {
 				commands = append(commands, "rm -rf -- "+paths)
 			}
 			if volumes && len(resource.SQLiteUsers(s.App, s.DB, r)) == 0 {
+				external := compose.ExternalNames(r)
 				for _, v := range s.DB.All(resource.Volumes, resource.Scope, app.Class(r.T.Name), r.ID()) {
-					if !v.Blank("host_path") || !v.Null("standalone_sqlite_id") || !valid.VolumeNamePattern.MatchString(v.Str("name")) || s.DB.Exists(resource.Volumes, "name = ? AND id != ?", v.Str("name"), v.ID()) {
+					if external[v.Str("name")] || !v.Blank("host_path") || !v.Null("standalone_sqlite_id") || !valid.VolumeNamePattern.MatchString(v.Str("name")) || s.DB.Exists(resource.Volumes, "name = ? AND id != ?", v.Str("name"), v.ID()) {
 						continue
 					}
 					commands = append(commands, "docker volume rm -f "+remote.Quote(v.Str("name")))
@@ -280,8 +281,9 @@ func (s *Server) removePreviewStorage(ctx context.Context, host, r *store.Row, p
 				names[name+suffix] = true
 			}
 		}
+		external := compose.ExternalNames(r)
 		for _, name := range slices.Sorted(maps.Keys(names)) {
-			if !valid.VolumeNamePattern.MatchString(name) || s.DB.Exists(resource.Volumes, "name=? AND NOT (resource_type=? AND resource_id=?)", name, app.Class("applications"), r.ID()) {
+			if external[name] || !valid.VolumeNamePattern.MatchString(name) || s.DB.Exists(resource.Volumes, "name=? AND NOT (resource_type=? AND resource_id=?)", name, app.Class("applications"), r.ID()) {
 				continue
 			}
 			if _, err := remote.Run(ctx, s.Remote, host, "docker volume rm -f "+remote.Quote(name)); err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such volume") {

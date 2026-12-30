@@ -99,9 +99,15 @@ func appForm(x *place, title, names string) Form {
 				field.Name = "use_build_server"
 				field.Disabled = x.Actor.DenyCreate("build_servers", x.Team, x.Row) != ""
 			case "http_basic_auth_bcrypt_cost":
+				field.Label = "Cost factor"
 				field.When = "http_basic_auth_hash_algorithm=bcrypt"
 			case "http_basic_auth_argon2id_memory_cost", "http_basic_auth_argon2id_time_cost":
 				field.When = "http_basic_auth_hash_algorithm=argon2id"
+				field.Label = "Iterations"
+				if key == "http_basic_auth_argon2id_memory_cost" {
+					field.Label = "Memory (KiB)"
+					field.Help = "Default: 65536 KiB (64 MiB)."
+				}
 			case "custom_network_aliases":
 				field.Value = strings.Join(app.NetworkAliases(row), ",")
 			case "dockerfile", "custom_labels", "custom_nginx_configuration":
@@ -118,8 +124,12 @@ func appForm(x *place, title, names string) Form {
 				v, _ := base64.StdEncoding.DecodeString(row.Str(key))
 				field.Value = string(v)
 				field.Type = "area"
-			case "health_check_type", "health_check_method", "health_check_scheme", "redirect", "http_basic_auth_hash_algorithm":
-				opts := map[string]string{"health_check_type": "http cmd", "health_check_method": "GET HEAD POST OPTIONS", "health_check_scheme": "http https", "redirect": "both www non-www", "http_basic_auth_hash_algorithm": "bcrypt argon2id"}
+			case "http_basic_auth_hash_algorithm":
+				field.Type = "select"
+				field.Label = "Hash algorithm"
+				field.Options = []Option{{Value: "bcrypt", Label: "bcrypt"}, {Value: "argon2id", Label: "Argon2id"}}
+			case "health_check_type", "health_check_method", "health_check_scheme", "redirect":
+				opts := map[string]string{"health_check_type": "http cmd", "health_check_method": "GET HEAD POST OPTIONS", "health_check_scheme": "http https", "redirect": "both www non-www"}
 				field.Options = appSelect(key, "", "", opts[key]).Options
 				field.Type = "select"
 			}
@@ -373,22 +383,27 @@ func serversApp(x *place) []any {
 	t := Table{Head: []string{"Server", "Network", "Status", ""}}
 	attached := map[int64]bool{}
 	primary := app.Morph(x.DB, x.Row, "destination")
-	dests := x.DB.All("standalone_dockers", "id IN (SELECT standalone_docker_id FROM additional_destinations WHERE application_id=?)", x.Row.ID())
+	dests := x.DB.All("standalone_dockers", "id IN (SELECT standalone_docker_id FROM additional_destinations WHERE application_id=? AND server_id=standalone_dockers.server_id)", x.Row.ID())
 	for _, d := range append([]*store.Row{primary}, dests...) {
 		if d == nil {
 			continue
 		}
 		server := x.DB.Find("servers", d.Int("server_id"))
-		if server == nil {
+		if server == nil || server.Int("team_id") != x.Team {
 			continue
 		}
 		attached[server.ID()] = true
 		var action any = "Primary"
 		if d != primary {
-			action = ""
-			if x.can("update") {
-				action = Button{Label: "Remove", Action: "DELETE " + x.API + "/destinations/" + d.UUID(), Confirm: &Confirm{Title: "Remove destination?"}}
+			base := "POST /ui" + x.API + "/destinations/" + d.UUID() + "/"
+			var buttons []any
+			if x.can("deploy") {
+				buttons = append(buttons, Button{Label: "Redeploy", Action: base + "redeploy", Then: x.URL + "/deployment/{deployment_uuid}"}, Button{Label: "Stop", Action: base + "stop", Confirm: &Confirm{Title: "Stop on this server?"}})
 			}
+			if x.can("update") {
+				buttons = append(buttons, Button{Label: "Make primary", Action: base + "promote", Confirm: &Confirm{Title: "Make this the primary server?"}}, Button{Label: "Remove", Action: base + "remove", Confirm: &Confirm{Title: "Stop and remove this destination?", Password: true}})
+			}
+			action = buttons
 		}
 		t.Rows = append(t.Rows, Row{Cells: []any{server.Str("name"), d.Str("network"), serverBadge(x.DB, server), action}})
 	}

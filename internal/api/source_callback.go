@@ -96,10 +96,18 @@ func (s *Server) sourceCallback(w http.ResponseWriter, r *http.Request, provider
 	q := r.URL.Query()
 	code := q.Get("code")
 	install := q.Get("installation_id")
+	warning := ""
 	redirect := func(source *store.Row) {
 		path := "/sources"
 		if source != nil {
 			path = "/source/" + provider + "/" + source.UUID()
+			if warning != "" {
+				if c.Session.Data == nil {
+					c.Session.Data = map[string]string{}
+				}
+				c.Session.Data["github_source"], c.Session.Data["github_warning"] = source.UUID(), warning
+				s.Sessions.Save(c.Session)
+			}
 		}
 		http.Redirect(w, r, path, http.StatusFound)
 	}
@@ -149,7 +157,7 @@ func (s *Server) sourceCallback(w http.ResponseWriter, r *http.Request, provider
 		return
 	}
 	team := store.ToInt(rows[0][1])
-	if store.ToInt(rows[0][0]) != actor.User.ID() || !actor.Member(team) || provider != "github" && c.Team != team {
+	if rows[0][0] == nil || rows[0][1] == nil || rows[0][2] == nil || store.ToInt(rows[0][0]) != actor.User.ID() || !actor.Member(team) || provider != "github" && c.Team != team {
 		if provider != "github" {
 			redirect(nil)
 			return
@@ -168,6 +176,14 @@ func (s *Server) sourceCallback(w http.ResponseWriter, r *http.Request, provider
 		c.SwitchTeam(team)
 	}
 	db := c.DB
+	installationError := func(reason string) {
+		message := "GitHub App installation could not be verified: " + reason
+		if strings.Contains(r.Header.Get("Accept"), "application/json") {
+			c.Fail(403, message)
+		}
+		warning = message
+		redirect(source)
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	switch action {
@@ -206,6 +222,8 @@ func (s *Server) sourceCallback(w http.ResponseWriter, r *http.Request, provider
 				values["organization"] = nil
 				if res.Get("owner.type") == "Organization" {
 					values["organization"] = res.Get("owner.login")
+				} else if res.Get("owner.type") == "User" && !source.Blank("organization") {
+					warning = "GitHub registered this app on the personal account " + store.String(res.Get("owner.login")) + " instead of the organization " + source.Str("organization") + "."
 				}
 			}
 			tx.Update(source, values)
@@ -216,15 +234,25 @@ func (s *Server) sourceCallback(w http.ResponseWriter, r *http.Request, provider
 	case "install":
 		token, err := githubJWT(s.App, source)
 		if err != nil || source.Blank("app_id") {
-			c.Fail(403, "GitHub App installation could not be verified: The GitHub App ID or private key is missing.")
+			installationError("The GitHub App ID or private key is missing.")
+			return
 		}
 		base := git.Base(source) + "/app/installations/"
 		res, err := git.Request(ctx, s.App, "GET", base+install, token, nil)
 		if err != nil {
-			c.Fail(403, "GitHub App installation could not be verified: "+err.Error())
+			reason := "Could not contact GitHub."
+			if res.Status > 0 {
+				reason = "HTTP " + strconv.Itoa(res.Status) + ": " + http.StatusText(res.Status)
+			}
+			if date, e := http.ParseTime(res.Header.Get("Date")); e == nil && store.Now().Sub(date).Abs() > 50*time.Second {
+				reason = "System time is out of sync with GitHub API time. Synchronize the server clock and try again."
+			}
+			installationError(reason)
+			return
 		}
 		if store.String(res.Get("app_id")) != source.Str("app_id") {
-			c.Fail(403, "GitHub App installation could not be verified: The installation belongs to a different GitHub App.")
+			installationError("The installation belongs to a different GitHub App.")
+			return
 		}
 		if old := source.Str("installation_id"); old != "" && old != install {
 			prior, err := git.Request(ctx, s.App, "GET", base+old, token, nil)

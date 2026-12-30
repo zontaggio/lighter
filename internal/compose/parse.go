@@ -46,12 +46,13 @@ func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn
 		return doc.New(), nil
 	}
 	p := &parser{legacy: r.Int("compose_parsing_version") < 3, r: r, service: r.T.Name == "services", pr: pr, commit: commit, network: r.UUID(), services: raw.Map("services"), parts: map[string]*store.Row{}, vars: map[string]*store.Row{}, domains: doc.New(), volumes: doc.New(), networks: doc.New(), stamp: store.Now().UTC().Format("20060102T150405")}
+	var warnings []string
 	if warn != nil {
 		seen := map[string]bool{}
 		p.warn = func(message string) {
 			if !seen[message] {
 				seen[message] = true
-				warn(message)
+				warnings = append(warnings, message)
 			}
 		}
 	}
@@ -80,7 +81,7 @@ func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn
 			owner := r
 			if pr != 0 {
 				owner = d.One("application_previews", "application_id = ? AND pull_request_id = ?", r.ID(), pr)
-				p.publicPreview = p.options.Bool("is_pr_deployments_public_enabled") && (owner == nil || !owner.Bool("is_same_repository") && !owner.Bool("keeps_production_values"))
+				p.publicPreview = p.options.Bool("is_preview_deployments_enabled") && p.options.Bool("is_pr_deployments_public_enabled") && (owner == nil || !owner.Bool("is_same_repository") && !owner.Bool("keeps_production_values"))
 			}
 			if owner != nil {
 				p.domains = Domains(owner)
@@ -172,7 +173,7 @@ func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn
 			// An unchanged copy is not available to code from another repository.
 			for _, v := range d.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=0", app.Class("applications"), r.ID()) {
 				key := v.Str("key")
-				if other := p.vars[key]; other != nil && other.Str("value") == v.Str("value") {
+				if other := p.vars[key]; other != nil && p.env.SameValue(other, v) {
 					delete(p.vars, key)
 				}
 			}
@@ -246,6 +247,10 @@ func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn
 		}
 		return nil
 	})
+	// The deployment log writes through the same database connection.
+	for _, message := range warnings {
+		warn(message)
+	}
 	return result, err
 }
 

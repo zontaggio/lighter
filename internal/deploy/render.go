@@ -43,7 +43,7 @@ func (d *deployment) forkVariables() []*store.Row {
 	}
 	return slices.DeleteFunc(d.vars, func(v *store.Row) bool {
 		p := d.a.DB.One("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND is_preview = 0 AND key = ?", app.Class("applications"), d.r.ID(), v.Str("key"))
-		return p != nil && p.Str("value") == v.Str("value")
+		return p != nil && d.values.SameValue(p, v)
 	})
 }
 

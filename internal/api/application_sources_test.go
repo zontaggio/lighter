@@ -428,6 +428,11 @@ func TestWebhookRouting(t *testing.T) {
 		{"gitlab", "gitlab", strings.Replace(system, "main", "another", 1), "", 200, false},
 		{"gitlab", "gitlab", strings.Replace(system, "888", "123", 1), "", 200, false},
 		{"gitlab", "gitlab", system, "wrong", 401, false},
+		{"gitlab", "gitlab", system, "missing", 401, false},
+		{"gitlab", "gitea", system, "", 200, false},
+		{"gitlab", "gitlab", strings.Replace(system, "push", "user_create", 1), "", 200, false},
+		{"gitlab", "gitlab", system, "project", 200, false},
+		{"gitlab", "gitlab", `{"object_kind":"push","project":{"id":888},"ref":"refs/heads/main","after":"abc1234"}`, "project", 200, true},
 		{"github", "github", strings.Replace(push, "refs/heads", "refs/tags", 1), "", 200, false},
 		{"github", "github", strings.Replace(push, "refs/heads/", "", 1), "", 200, false},
 		{"github", "github", strings.Replace(push, "abc1234", "0000000", 1), "", 200, false},
@@ -457,7 +462,15 @@ func TestWebhookRouting(t *testing.T) {
 			}
 		case "gitlab":
 			h.Set("X-Gitlab-Event", "System Hook")
-			h.Set("X-Gitlab-Token", secret+tc.header)
+			if tc.header == "project" {
+				h.Set("X-Gitlab-Event", "Push Hook")
+			}
+			if tc.header != "missing" {
+				h.Set("X-Gitlab-Token", secret)
+			}
+			if tc.header == "wrong" {
+				h.Set("X-Gitlab-Token", "wrong")
+			}
 		}
 		w := httptest.NewRecorder()
 		f.Webhooks().ServeHTTP(w, req)
@@ -490,6 +503,9 @@ func TestPreviewBranchChange(t *testing.T) {
 			}
 			src := d.Create(provider+"_apps", values)
 			d.Update(f.row, map[string]any{"build_pack": "nixpacks", "git_branch": "main", "git_repository": "org/demo", "manual_webhook_secret_" + provider: secret, "source_type": app.Class(src.T.Name), "source_id": src.ID(), "repository_project_id": 888})
+			other := resource.Clone(f.App, d, f.row, d.Find("standalone_dockers", 0), f.row.Int("environment_id"), "other", false)
+			d.Update(other, card{"git_repository": "org/another", "repository_project_id": 999, "manual_webhook_secret_" + provider: secret})
+			sibling := d.Create("application_previews", card{"application_id": other.ID(), "pull_request_id": 3, "pull_request_html_url": "https://git.example/another/pull/3"})
 			for _, suffix := range []string{"", "/manual"} {
 				p := d.Create("application_previews", map[string]any{"application_id": f.row.ID(), "pull_request_id": 3, "pull_request_html_url": "https://git.example/pull/3"})
 				for _, act := range []string{"opened", "closed"} {
@@ -508,7 +524,7 @@ func TestPreviewBranchChange(t *testing.T) {
 					w := httptest.NewRecorder()
 					f.Webhooks().ServeHTTP(w, req)
 					f.Jobs.Drain()
-					if w.Code != 200 || (d.Find("application_previews", p.ID()) == nil) != (act == "closed") || d.Count("application_deployment_queues", "") != 0 {
+					if w.Code != 200 || d.Find("application_previews", sibling.ID()) == nil || (d.Find("application_previews", p.ID()) == nil) != (act == "closed") || d.Count("application_deployment_queues", "") != 0 {
 						t.Fatal(suffix, act, w.Code, w.Body)
 					}
 				}
@@ -648,6 +664,10 @@ func TestManualRepositoryMatch(t *testing.T) {
 	for _, provider := range []string{"github", "gitlab", "gitea", "bitbucket"} {
 		field := "manual_webhook_secret_" + provider
 		for _, r := range []*store.Row{f.row, second} {
+			generated := r.Str(field)
+			if len(generated) != 40 || d.Value("SELECT "+field+" FROM applications WHERE id=?", r.ID()) == generated {
+				t.Fatal(provider, "missing or unencrypted webhook secret")
+			}
 			d.Update(r, card{field: secret})
 		}
 		d.Update(third, card{field: "other-organization-fixture-secret"})
@@ -693,7 +713,12 @@ func TestManualRepositoryMatch(t *testing.T) {
 				}
 			}
 			send(repo, "other", secret, form)
-			send(repo, "main", "incorrect", form)
+			unknown := send("acme/unknown", "main", secret, form)
+			if denied := send(repo, "main", "incorrect", form); denied != unknown || !strings.Contains(denied, "No matching application or invalid signature") {
+				t.Fatal(provider, denied, unknown)
+			}
+			send(repo, "main", "", form)
+			send("", "main", secret, form)
 			if d.Count("application_deployment_queues", "") != 0 {
 				t.Fatal(provider, "unmatched delivery")
 			}
@@ -747,6 +772,28 @@ func TestRepositoryURLs(t *testing.T) {
 	for _, value := range []string{"file:///tmp/repo", "https://host/org/repo?private=yes", "https://host/a%0ab", "https://host/a#branch", "git@host:repo;other"} {
 		if len(repositoryErrors(value)) == 0 {
 			t.Error(value)
+		}
+	}
+}
+
+func TestSourceListVisibility(t *testing.T) {
+	f := commonFixture(t, "applications")
+	foreign := f.DB.Create("teams", card{"name": "outside"})
+	for _, provider := range []string{"github", "gitlab", "gitea"} {
+		for _, name := range []string{"own", "shared", "private"} {
+			id := foreign.ID()
+			if name == "own" {
+				id = 0
+			}
+			f.DB.Create(provider+"_apps", card{"name": name + "-source", "team_id": id, "html_url": "https://git.example.org", "api_url": "https://git.example.org", "client_secret": name + "-credential", "is_system_wide": name == "shared"})
+		}
+		f.path = "/api/v1/" + provider + "-apps"
+		for _, abilities := range [][]string{{"read"}, {"read", "read:sensitive"}, {"root"}} {
+			f.token, _ = CreateToken(f.DB, 0, 0, "list", abilities, nil)
+			raw := string(store.AppendJSON(nil, f.call("GET", "", "", 200)))
+			if !strings.Contains(raw, "own-source") || !strings.Contains(raw, "shared-source") || strings.Contains(raw, "private-source") || strings.Contains(raw, "shared-credential") || strings.Contains(raw, "own-credential") != (len(abilities) > 1 || abilities[0] == "root") {
+				t.Error(provider, abilities)
+			}
 		}
 	}
 }

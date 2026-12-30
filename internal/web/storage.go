@@ -137,8 +137,14 @@ func mountPanel(x *place, owner, v *store.Row) Section {
 		s.Body = append(s.Body, f.Fields...)
 	}
 	if managed {
-		if x.can("delete") && !compose.DeclaredVolume(x.DB, x.Row, owner, v) {
-			button := removeButton("Delete unused volume", "POST /ui/storage/"+x.Kind+"/"+x.Row.UUID()+"/"+v.UUID()+"/unused")
+		used, replaces := compose.VolumeUsage(x.DB, x.Row, owner, v)
+		label := "Delete unused volume"
+		if replaces != "" {
+			s.Note = "Replaces the external volume " + replaces + ". Copy the data there before deleting this entry, then redeploy."
+			label = "Delete storage entry"
+		}
+		if x.can("delete") && !used {
+			button := removeButton(label, "POST /ui/storage/"+x.Kind+"/"+x.Row.UUID()+"/"+v.UUID()+"/unused")
 			button.Confirm.Password = true
 			if ownedVolume(x.Row, v) {
 				button.Confirm.Checks = []Field{{Name: "delete_volume", Label: "Also delete the Docker volume and its data"}}

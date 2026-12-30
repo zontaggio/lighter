@@ -688,7 +688,7 @@ func TestSMTPModes(t *testing.T) {
 		mode, port      string
 		implicit, start bool
 	}{
-		{"none", "25", false, false}, {"none", "465", false, false}, {"tls", "25", true, false}, {"", "465", true, false}, {"starttls", "587", false, true}, {"", "25", false, true},
+		{"none", "25", false, false}, {"none", "465", false, false}, {"tls", "25", true, false}, {"tls", "587", true, false}, {"", "465", true, false}, {"starttls", "587", false, true}, {"", "25", false, true},
 	} {
 		i, s := smtpModes(tc.mode, tc.port)
 		if i != tc.implicit || s != tc.start {
@@ -702,6 +702,7 @@ func TestSMTPAddress(t *testing.T) {
 		{"Mail.Example.org.", "192.0.2.1", "192.0.2.1:25", "mail.example.org"},
 		{"mail.example.org", "2001:db8::1", "[2001:db8::1]:25", "mail.example.org"},
 		{"[2001:db8::1]", "2001:db8::1", "[2001:db8::1]:25", "2001:db8::1"},
+		{"2001:db8::1", "2001:db8::1", "[2001:db8::1]:25", "2001:db8::1"},
 	} {
 		address, cfg := smtpAddress(smtpHost(tc.host), tc.target, "25")
 		if address != tc.address || cfg.ServerName != tc.want || cfg.InsecureSkipVerify {

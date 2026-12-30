@@ -56,6 +56,9 @@ func TestGithubSync(t *testing.T) {
 		if strings.HasSuffix(req.URL.Path, "/access_tokens") {
 			return 201, `{"token":"test"}`
 		}
+		if req.URL.Path == "/repos/org/repo" && req.Method == "GET" {
+			return 200, `{"id":4242}`
+		}
 		var body map[string]any
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
@@ -82,6 +85,15 @@ func TestGithubSync(t *testing.T) {
 			return 404, "{}"
 		}
 	})
+
+	dep := deployment{ctx: t.Context(), a: a, r: r}
+	for _, raw := range []string{"git@example.org:org/repo.git", "ssh://git@example.org:2222/org/repo.git", "org/repo"} {
+		db.Update(r, map[string]any{"git_repository": raw, "repository_project_id": 1})
+		dep.refreshGitHubRepository()
+		if db.Find("applications", r.ID()).Int("repository_project_id") != 4242 {
+			t.Fatal("repository ID not refreshed", raw)
+		}
+	}
 	if g.sync() == nil {
 		t.Fatal("expected failed status post")
 	}

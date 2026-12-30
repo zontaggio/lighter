@@ -6,6 +6,7 @@ import (
 	"jangada/internal/remote"
 	"jangada/internal/store"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -117,6 +118,29 @@ func TestRunnerConfig(t *testing.T) {
 			if !strings.Contains(calls, part) {
 				t.Error(mode, part)
 			}
+		}
+		_, rest, found := strings.Cut(calls, "sh -c 'umask ")
+		script, input, ok := strings.Cut(rest, "'\n<<< ")
+		if !found || !ok || !strings.HasPrefix(input, "ACTIONS_RUNNER_INPUT_JITCONFIG=fixture\n") {
+			t.Fatal("expected runner configuration on stdin")
+		}
+		dir := t.TempDir()
+		if user != "root" {
+			if err := os.WriteFile(dir+"/runner.env", []byte("old"), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write := exec.Command("sh", "-c", "umask "+strings.ReplaceAll(script, file, "runner.env"))
+		write.Dir = dir
+		write.Stdin = strings.NewReader(strings.SplitN(input, "\n", 2)[0] + "\n")
+		if err := write.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := os.Stat(dir + "/runner.env"); err != nil || st.Mode().Perm() != 0600 {
+			t.Fatal("runner file permissions", st, err)
+		}
+		if raw, err := os.ReadFile(dir + "/runner.env"); err != nil || string(raw) != "ACTIONS_RUNNER_INPUT_JITCONFIG=fixture\n" {
+			t.Fatal("runner file contents", err)
 		}
 		for part, want := range map[string]bool{"sudo sh -c 'umask": user != "root", "--privileged": mode == "dind", "--runtime=sysbox-runc": mode == "sysbox", "ACTIONS_RUNNER_HOOK_JOB_STARTED": mode != "sysbox", "DOCKER_HOST=unix:///var/run/docker.sock": mode != "none"} {
 			if strings.Contains(calls, part) != want {

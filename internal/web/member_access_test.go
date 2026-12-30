@@ -17,7 +17,7 @@ func TestMemberAccess(t *testing.T) {
 	db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
 	path := "/team/members/" + u.Str("id") + "/access"
 	project := root.must("POST", "/v1/projects", body{"name": "visible"})["uuid"].(string)
-	root.must("POST", "/v1/projects", body{"name": "other"})
+	other := root.must("POST", "/v1/projects", body{"name": "hidden-project"})["uuid"].(string)
 	root.sees(path, "Member access", "Full access", "visible")
 	x.browser().redirects(path, "/login")
 	member := x.login(u.Str("email"), rootPassword)
@@ -30,6 +30,20 @@ func TestMemberAccess(t *testing.T) {
 	secret, token := api.CreateToken(db, u.ID(), 0, "full team", []string{"read"}, nil)
 	root.must("PATCH", "/ui"+path, body{"grant_deploy": []any{"project:" + project}})
 	member.sees("/projects", "visible")
+	for _, b := range []*browser{member, root} {
+		items := b.must("GET", "/ui/search?q=hidden-project", nil)["items"].([]any)
+		if (len(items) > 0) != (b == root) {
+			t.Error("search scope", items)
+		}
+	}
+	if status, _ := member.open("/project/" + other); status == 200 {
+		t.Error("hidden project opened")
+	}
+	for _, page := range []string{path, "/servers", "/sources"} {
+		if status, _ := member.open(page); status == 200 {
+			t.Error("scoped member opened", page)
+		}
+	}
 	req, _ := http.NewRequest("GET", x.url+"/api/v1/projects", nil)
 	req.Header.Set("Authorization", "Bearer "+secret)
 	res, err := http.DefaultClient.Do(req)

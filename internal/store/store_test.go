@@ -208,6 +208,12 @@ func TestCreateFields(t *testing.T) {
 				}
 			}
 			row := tx.Create(name, fields)
+			if name == "service_applications" {
+				part := tx.Create(name, map[string]any{"name": "default-redirect", "service_id": 1})
+				if !tx.Find(name, part.ID()).Bool("is_force_https_enabled") {
+					t.Error("new service application has no HTTPS redirect")
+				}
+			}
 			got := tx.Find(name, row.ID())
 			for key, want := range fields {
 				if !reflect.DeepEqual(got.Get(key), want) {

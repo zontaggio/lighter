@@ -141,6 +141,12 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 	path := "/source/" + provider + "/" + r.UUID()
 	action := "/ui/sources/" + provider + "/" + r.UUID()
 	p := &Page{Title: r.Str("name"), Note: gitNames[provider] + " · " + r.Str("html_url"), Crumbs: []Link{{Label: "Sources", URL: "/sources"}}}
+	if provider == "github" && edit && c.Session.Data["github_source"] == r.UUID() {
+		p.Body = append(p.Body, Alert{"warning", c.Session.Data["github_warning"]})
+		delete(c.Session.Data, "github_source")
+		delete(c.Session.Data, "github_warning")
+		s.api.Sessions.Save(c.Session)
+	}
 	for _, item := range []string{"", "/permissions", "/resources", "/danger"} {
 		label := headline(strings.TrimPrefix(item, "/"))
 		if item == "" {

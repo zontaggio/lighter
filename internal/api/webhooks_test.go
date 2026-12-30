@@ -460,7 +460,8 @@ func TestSignedPullRequests(t *testing.T) {
 	const mr = `{"object_kind":"merge_request","project":{"id":888,"path_with_namespace":"org/demo"},"object_attributes":{"action":"opened","iid":"7","source_branch":"topic","target_branch":"main","source_project_id":888,"target_project_id":888,"last_commit":{"id":"abc1234"}}}`
 	const bb = `{"repository":{"uuid":"abc","full_name":"org/demo"},"pullrequest":{"id":"7","title":"Example","source":{"repository":{"uuid":"abc"},"branch":{"name":"topic"},"commit":{"hash":"abc1234"}},"destination":{"repository":{"uuid":"abc"},"branch":{"name":"main"}}}}`
 	const secret = "fixture-webhook-value"
-	for _, provider := range []string{"github", "gitea", "gitlab", "bitbucket"} {
+	for _, mode := range []string{"github", "gitea", "gitlab", "gitlab-system", "bitbucket"} {
+		provider := strings.TrimSuffix(mode, "-system")
 		f := commonFixture(t, "applications")
 		d := f.DB
 		attrs := card{"name": "test", "team_id": 0, "api_url": "https://git.example", "html_url": "https://git.example", "webhook_secret": secret}
@@ -473,6 +474,9 @@ func TestSignedPullRequests(t *testing.T) {
 			delete(attrs, "webhook_secret")
 			attrs["webhook_token"] = secret
 			raw = mr
+			if mode == "gitlab-system" {
+				raw = strings.Replace(mr, `"object_kind"`, `"event_name"`, 1)
+			}
 		}
 		path := "/webhooks/source/" + provider + "/events"
 		values := card{"build_pack": "railpack", "git_repository": "org/demo", "git_branch": "main", "repository_project_id": 888}
@@ -498,6 +502,9 @@ func TestSignedPullRequests(t *testing.T) {
 			req.Header.Set("X-Github-Event", "pull_request")
 			req.Header.Set("X-Gitea-Event", "pull_request")
 			req.Header.Set("X-Gitlab-Token", secret)
+			if mode == "gitlab-system" {
+				req.Header.Set("X-Gitlab-Event", "System Hook")
+			}
 			req.Header.Set("X-Hub-Signature", req.Header.Get("X-Hub-Signature-256"))
 			req.Header.Set("X-Event-Key", "pullrequest:created")
 			if closing {
@@ -581,5 +588,81 @@ func TestManualTokenWindow(t *testing.T) {
 	d.Update(f.row, card{"manual_webhook_secret_gitlab": strings.Repeat("x", 32)})
 	if send(ip, "wrong") != 200 {
 		t.Fatal("high entropy secret inherited lock")
+	}
+}
+
+func TestManualSignatureWindow(t *testing.T) {
+	for _, provider := range []string{"github", "gitea", "bitbucket"} {
+		f := commonFixture(t, "applications")
+		d := f.DB
+		field := "manual_webhook_secret_" + provider
+		f.Jobs.Register("application_deployment", app.Kind{})
+		d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+		d.Exec("UPDATE application_settings SET is_auto_deploy_enabled=1")
+		d.Update(f.row, card{"build_pack": "railpack", "git_branch": "main", "git_repository": "org/demo", field: nil})
+		raw := `{"repository":{"full_name":"org/demo"},"ref":"refs/heads/main","after":"abcdef1"}`
+		if provider == "bitbucket" {
+			raw = `{"repository":{"full_name":"org/demo"},"push":{"changes":[{"new":{"type":"branch","name":"main","target":{"hash":"abcdef1"}}}]}}`
+		}
+		send := func(payload, signature string, status int) {
+			t.Helper()
+			req := httptest.NewRequest("POST", "/webhooks/source/"+provider+"/events/manual", strings.NewReader(payload))
+			req.Header.Set("X-GitHub-Event", "push")
+			req.Header.Set("X-Gitea-Event", "push")
+			req.Header.Set("X-Event-Key", "repo:push")
+			req.Header.Set("X-Hub-Signature-256", signature)
+			req.Header.Set("X-Hub-Signature", signature)
+			w := httptest.NewRecorder()
+			f.Webhooks().ServeHTTP(w, req)
+			if w.Code != status || status == 429 && w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), f.row.UUID()) || d.Exists("application_deployment_queues", "") {
+				t.Fatal(provider, w.Code, w.Body.String())
+			}
+		}
+		sign := func(key string) string {
+			m := hmac.New(sha256.New, []byte(key))
+			m.Write([]byte(raw))
+			return "sha256=" + hex.EncodeToString(m.Sum(nil))
+		}
+		send(raw, sign(""), 200)
+		send("payload=%zz", sign(""), 200)
+		send("{", sign(""), 200)
+		d.Update(f.row, card{field: "fixture"})
+		wrong := sign("wrong")
+		if provider == "bitbucket" {
+			send(raw, strings.Replace(sign("fixture"), "sha256=", "sha1=", 1), 200)
+		}
+		for i := range 35 {
+			send(raw, wrong, 200)
+			send(strings.Replace(raw, "main", "other", 1), wrong+strings.Repeat("a", i), 200)
+		}
+		for i := 1; i < 30; i++ {
+			send(raw+strings.Repeat(" ", i), wrong, 200)
+		}
+		send(raw, sign("fixture"), 429)
+		send(raw, wrong, 429)
+	}
+}
+
+func TestGitHubRejectedDelivery(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	src := d.Create("github_apps", card{"team_id": 0, "app_id": 10, "installation_id": 2, "name": "demo", "html_url": "https://github.com", "api_url": "https://api.github.com"})
+	d.Update(f.row, card{"source_type": app.Class("github_apps"), "source_id": src.ID(), "repository_project_id": 888, "git_branch": "main", "git_repository": "org/demo"})
+	const raw = `{"repository":{"id":888,"full_name":"org/demo"},"installation":{"id":2},"ref":"refs/heads/main","after":"abc1234"}`
+	for _, tc := range []struct{ target, secret, key string }{
+		{"10", "", ""}, {"10", "fixture", "wrong"}, {"123", "fixture", "fixture"},
+	} {
+		d.Update(src, card{"webhook_secret": tc.secret})
+		req := httptest.NewRequest("POST", "/webhooks/source/github/events", strings.NewReader(raw))
+		req.Header.Set("X-GitHub-Event", "push")
+		req.Header.Set("X-GitHub-Hook-Installation-Target-Id", tc.target)
+		m := hmac.New(sha256.New, []byte(tc.key))
+		m.Write([]byte(raw))
+		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(m.Sum(nil)))
+		w := httptest.NewRecorder()
+		f.Webhooks().ServeHTTP(w, req)
+		if w.Code != 200 || strings.TrimSpace(w.Body.String()) != "Invalid signature." || d.Exists("application_deployment_queues", "") {
+			t.Fatal(tc.target, w.Code, w.Body.String())
+		}
 	}
 }

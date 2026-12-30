@@ -159,7 +159,6 @@ Console/Commands/RunScheduledJobsManually.php = TestScheduleCommands
 Console/Commands/UpdateChannel.php = TestScheduleCommands TestUpdatePage
 Console/Commands/NotifyDemo.php = not here: development demo, use the test button of a notification channel
 Mcp/Tools/RestActionTool.php = TestMCPRoutes TestMCPBridge
-tests/Unit/ImageScan/GrypeReportParserTest.php = TestReport
 tests/Unit/ImageScan/SecurityGateTest.php = TestGate TestGateDetails TestDeploymentGate TestRelevant TestCandidateShapes
 tests/Unit/ImageScan/IgnoreMatcherTest.php = TestCurrentAndIgnores
 tests/Unit/ImageScan/SyftPackageParserTest.php = TestPackages

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
@@ -244,6 +245,39 @@ func TestLogTargets(t *testing.T) {
 	if status, _ := b.open("/logs?server=" + server + "&container=web-1&also=missing:web-2"); status != 404 {
 		t.Error(status)
 	}
+	original := fake.Reply
+	fake.Reply = func(cmd string) remote.Result {
+		if strings.Contains(cmd, " logs ") {
+			if strings.Contains(cmd, "web-1") {
+				return remote.Result{Stdout: stamp + " middle\n"}
+			}
+			return remote.Result{Stdout: stamp + " last\xff\n2026-09-28T10:00:01Z first\n"}
+		}
+		return original(cmd)
+	}
+	merged := "/logs?server=" + server + "&container=web-1&also=" + server + ":web-2"
+	for _, times := range []string{"", "&times=1"} {
+		code, out := b.open(merged + "&download=1" + times)
+		if code != 200 || !utf8.ValidString(out) || !strings.Contains(out, "first") || !strings.Contains(out, "middle") || !strings.Contains(out, "last?") || strings.Index(out, "first") > strings.Index(out, "middle") || strings.Index(out, "middle") > strings.Index(out, "last") || strings.Contains(out, stamp) != (times != "") {
+			t.Fatal(code, out)
+		}
+	}
+	fake.Calls()
+	b.open(merged + "&since=" + stamp + "&since=invalid")
+	calls := strings.Join(fake.Calls(), "\n")
+	if strings.Count(calls, "--since") != 1 || !strings.Contains(calls, "--tail 50000 --timestamps 'web-1'") {
+		t.Fatal(calls)
+	}
+	fake.Reply = func(cmd string) remote.Result {
+		if strings.Contains(cmd, " logs ") {
+			return remote.Result{Stdout: strings.Repeat("€", 900000) + "\n"}
+		}
+		return original(cmd)
+	}
+	if code, out := b.open(merged + "&stream=false"); code != 200 || !utf8.ValidString(out) || strings.Count(out, "Output truncated at 5MB limit") != 1 {
+		t.Error(code, len(out))
+	}
+	fake.Reply = original
 	d.Exec("UPDATE server_settings SET is_swarm_manager=1 WHERE server_id=0")
 	d.Exec("DELETE FROM additional_destinations")
 	task := r.UUID() + "_" + r.UUID()

@@ -75,7 +75,13 @@ func TestCloudProviders(t *testing.T) {
 			t.Error("secret visibility")
 		}
 		call("PATCH", path, root, map[string]any{"name": "Renamed"}, 200)
-		call("POST", path+"/validate", root, nil, 200)
+		if call("POST", path+"/validate", root, nil, 200)["valid"] != true {
+			t.Fatal("valid token rejected")
+		}
+		event := a.DB.One("audit_events", "event='api.cloud_token.validated' AND metadata LIKE ?", "%"+key+"%")
+		if event == nil || event.Map("metadata")["provider"] != test.provider || event.Map("metadata")["valid"] != true || strings.Contains(event.Str("metadata"), secret) {
+			t.Fatal("missing or unsafe token validation audit", test.provider)
+		}
 		for _, resource := range strings.Fields(map[string]string{
 			"hetzner":      "locations server-types images ssh-keys firewalls networks",
 			"hostinger":    "templates catalog data-centers ssh-keys post-install-scripts",
@@ -122,6 +128,36 @@ func TestCloudProviders(t *testing.T) {
 		resp := call("POST", "servers/"+test.provider, write, body, 201)
 		if resp["ip"] != fmt.Sprint("192.0.2.", i+1) {
 			t.Error(resp)
+		}
+		if test.provider == "hetzner" {
+			for _, tc := range []struct {
+				status     int
+				code, want string
+			}{
+				{401, "unauthorized", "invalid or expired"}, {403, "forbidden", "read and write access"}, {422, "invalid_input", "Invalid fields: server_type."}, {503, "unavailable", "Try again later."},
+			} {
+				calls := 0
+				a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+					if calls == 0 && strings.HasSuffix(r.URL.Path, "/ssh_keys") {
+						return 200, `{"ssh_keys":[],"ssh_key":{"id":22}}`
+					}
+					calls++
+					return tc.status, `{"error":{"message":"private detail","code":"` + tc.code + `","details":{"fields":[{"name":"server_type"},{"name":"<script>"}]}}}`
+				})
+				out := call("POST", "servers/hetzner", root, body, 502)
+				if calls != 1 || out["provider_status"] != float64(tc.status) || out["provider_error_code"] != tc.code || !strings.Contains(fmt.Sprint(out), tc.want) || strings.Contains(fmt.Sprint(out), "private detail") {
+					t.Fatal(calls, out)
+				}
+				if tc.status == 401 {
+					for _, name := range strings.Fields("locations server-types images ssh-keys firewalls networks") {
+
+						out = call("GET", "hetzner/"+name+"?cloud_provider_token_uuid="+key, root, nil, 502)
+						if out["provider_error_code"] != tc.code || strings.Contains(fmt.Sprint(out), "private detail") {
+							t.Fatal(out)
+						}
+					}
+				}
+			}
 		}
 		if test.provider == "hostinger" {
 			for _, code := range []int{401, 403, 429, 202} {

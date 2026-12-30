@@ -831,3 +831,125 @@ func TestComposeInputs(t *testing.T) {
 		t.Error("stale required flag or overwritten value")
 	}
 }
+
+func TestComposePreviewValues(t *testing.T) {
+	db := apptest.New(t).DB
+	p := db.Create("projects", map[string]any{"team_id": 0, "name": "app"})
+	e := db.One("environments", "project_id=?", p.ID())
+	db.Create("shared_environment_variables", map[string]any{"type": "team", "team_id": 0, "key": "KEY", "value": "shared-value"})
+	r := db.Create("applications", map[string]any{"name": "app", "build_pack": "dockercompose", "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "git_repository": "org/app", "git_branch": "main", "docker_compose_raw": `services: {web: {image: nginx, environment: {SAME: '', CHANGED: '', DIRECT: '{{team.KEY}}'}}}`})
+	db.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 7, "pull_request_html_url": "https://example.org/pull/7", "is_same_repository": false})
+	for key, value := range map[string]string{"SAME": "{{ team.KEY }}", "CHANGED": "production"} {
+		db.Create("environment_variables", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "key": key, "value": value})
+		db.Update(db.One("environment_variables", "key=? AND is_preview=1", key), map[string]any{"value": "{{team.KEY}}"})
+	}
+	for _, tc := range []struct {
+		pr                    int64
+		enabled, public       bool
+		same, changed, direct string
+	}{
+		{0, true, true, "shared-value", "production", "shared-value"},
+		{7, true, false, "shared-value", "shared-value", "shared-value"},
+		{7, true, true, "", "shared-value", "{{team.KEY}}"},
+		{7, false, true, "shared-value", "shared-value", "shared-value"},
+	} {
+		db.Exec("UPDATE application_settings SET is_preview_deployments_enabled=?,is_pr_deployments_public_enabled=?", tc.enabled, tc.public)
+		m, err := Parse(db, r, tc.pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values := m.Map("services").Map("web").Map("environment")
+		if values.Str("SAME") != tc.same || values.Str("CHANGED") != tc.changed || values.Str("DIRECT") != tc.direct {
+			t.Error(tc, values.Str("SAME"), values.Str("CHANGED"), values.Str("DIRECT"))
+		}
+	}
+}
+
+func TestExternalVolumes(t *testing.T) {
+	const raw = `services:
+  web:
+    image: nginx
+    volumes:
+      - shared:/data:ro
+      - {type: volume, source: shared, target: /other}
+      - remote:/nfs
+volumes:
+  remote: {driver: local, driver_opts: {type: nfs, device: ':/shared'}}
+  shared: `
+	for _, table := range []string{"applications", "services"} {
+		db := apptest.New(t).DB
+		project := db.Create("projects", map[string]any{"name": "test", "team_id": 0})
+		e := db.One("environments", "project_id=?", project.ID())
+		args := map[string]any{"name": "test", "environment_id": e.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "docker_compose_raw": raw + "{external: true}"}
+		if table == "services" {
+			args["server_id"] = 0
+		} else {
+			args["build_pack"] = "dockercompose"
+			args["git_repository"] = "org/repo"
+			args["git_branch"] = "main"
+		}
+		r := db.Create(table, args)
+		for _, bad := range []string{"$(id)", "shared-$", "$$NAME", "${NAME:?required}", "${NAME:-a b}", "bad name"} {
+			r.Set("docker_compose_raw", raw+"{external: true, name: '"+bad+"'}")
+			if _, err := Parse(db, r, 0); err == nil || !strings.Contains(err.Error(), "Invalid external") {
+				t.Fatal(bad, err)
+			}
+		}
+		for _, version := range []int{5, 2, 1} {
+			db.Update(r, map[string]any{"compose_parsing_version": version})
+			for _, name := range []string{"live", "${SHARED:-live}", "stack-${STACK}_data", "$SHARED"} {
+				decl := "{external: true, name: '" + name + "'}"
+				if name == "$SHARED" {
+					decl = "{external: {name: '" + name + "'}}"
+				}
+				db.Update(r, map[string]any{"docker_compose_raw": raw + decl})
+				parse := func(pr int64, want, warn string) {
+					t.Helper()
+					var warnings []string
+					m, err := ParseWithWarnings(db, r, pr, "", func(w string) { warnings = append(warnings, w) })
+					if err != nil {
+						t.Fatal(err)
+					}
+					services := m.Map("services")
+					mounts := services.Map(services.Keys()[0]).List("volumes")
+					if mounts[0] != want+":/data:ro" || mounts[1].(*doc.Map).Str("source") != want || pr == 0 && mounts[2] != "remote:/nfs" {
+						t.Fatal(table, version, mounts)
+					}
+					if warn == "" && len(warnings) != 0 || warn != "" && (len(warnings) != 1 || !strings.Contains(warnings[0], warn) || !strings.Contains(warnings[0], name)) {
+						t.Fatal(table, version, warnings, warn)
+					}
+					if pr != 0 && (m.Map("volumes").Has("shared") || m.Map("volumes").Map(want).Str("name") != want) {
+						t.Fatal("shared preview")
+					}
+				}
+				if table == "applications" && version < 3 {
+					if version == 1 {
+						parse(0, "shared", "")
+					} else {
+						parse(0, r.UUID()+"-shared", "old Compose parser")
+					}
+					if len(ExternalMounts(db, r, r)) != 0 {
+						t.Fatal("legacy external mount")
+					}
+					continue
+				}
+				parse(0, "shared", "")
+				owner := r
+				if table == "services" {
+					owner = db.One("service_applications", "service_id=? AND name='web'", r.ID())
+				}
+				if got := ExternalMounts(db, r, owner); len(got) != 2 || got["web /data"] != name {
+					t.Fatal(got)
+				}
+				old := r.UUID() + "_shared"
+				v := db.Create("local_persistent_volumes", map[string]any{"resource_type": app.Class(owner.T.Name), "resource_id": owner.ID(), "mount_path": "/data", "name": old})
+				parse(0, old, "delete the storage entry")
+				if table == "applications" {
+					parse(42, old+"-pr-42", "")
+				}
+				db.Purge(v)
+				parse(0, "shared", "")
+			}
+		}
+	}
+}

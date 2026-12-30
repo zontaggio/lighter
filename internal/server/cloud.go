@@ -38,6 +38,55 @@ type RateLimitError struct{ RetryAfter int }
 
 func (*RateLimitError) Error() string { return "Rate limit exceeded. Please try again later." }
 
+type HetznerError struct {
+	status int
+	code   string
+	fields []string
+}
+
+func (e *HetznerError) Error() string {
+	switch {
+	case e.code == "resource_limit_exceeded":
+		return "Your Hetzner account has reached a resource limit, for example the server limit. Remove unused resources or ask Hetzner for a higher limit."
+	case e.code == "resource_unavailable":
+		return "The selected server type, image, or location is not available now. Select a different location or server type."
+	case e.code == "uniqueness_error":
+		return "A resource with the same name already exists in your Hetzner account, for example a server or an SSH key. Use a different name."
+	case e.code == "maintenance" || e.status == 423 || e.status >= 500:
+		return "Hetzner cannot process the request now. Try again later."
+	case e.status == 401:
+		return "The Hetzner API token is invalid or expired. Update the cloud provider token in Jangada."
+	case e.status == 403:
+		return "The Hetzner API token does not have permission for this request. Use a token with read and write access."
+	case e.status == 404:
+		return "Hetzner could not find a requested resource, for example the location, server type, image, or SSH key."
+	case e.status == 409:
+		return "Hetzner rejected the request because of a conflict with an existing resource."
+	case e.status == 422:
+		msg := "Hetzner rejected the request as invalid. Check the selected values and your account limits."
+		if len(e.fields) > 0 {
+			msg += " Invalid fields: " + strings.Join(e.fields, ", ") + "."
+		}
+		return msg
+	}
+	msg := fmt.Sprintf("Hetzner returned HTTP %d", e.status)
+	if e.code != "" {
+		msg += " (error code: " + e.code + ")"
+	}
+	return msg + "."
+}
+
+func (e *HetznerError) Response(prefix string) map[string]any {
+	var code any
+	if e.code != "" {
+		code = e.code
+	}
+	return map[string]any{"message": prefix + " " + e.Error(), "provider_status": e.status, "provider_error_code": code}
+}
+
+var hetznerCode = regexp.MustCompile("^[a-z_]{1,64}$")
+var hetznerField = regexp.MustCompile(`^[a-zA-Z0-9_.\[\]]{1,64}$`)
+
 func cloudRequest(ctx context.Context, a *app.App, p, token, method, path string, body any) (any, int, error) {
 	api, ok := providers[p]
 	if !ok {
@@ -111,6 +160,25 @@ func cloudAttempt(ctx context.Context, a *app.App, endpoint, p, token, method st
 				}
 			}
 			return nil, 429, &RateLimitError{RetryAfter: max(0, seconds)}
+		}
+		if p == "hetzner" {
+			var detail struct {
+				Error struct {
+					Code    string
+					Details struct{ Fields []struct{ Name string } }
+				}
+			}
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&detail)
+			err := &HetznerError{status: resp.StatusCode}
+			if code := strings.ToLower(detail.Error.Code); hetznerCode.MatchString(code) {
+				err.code = code
+			}
+			for _, f := range detail.Error.Details.Fields {
+				if hetznerField.MatchString(f.Name) {
+					err.fields = append(err.fields, f.Name)
+				}
+			}
+			return nil, resp.StatusCode, err
 		}
 		if p == "hostinger" && (resp.StatusCode == 401 || resp.StatusCode == 403) {
 			var detail struct{ Message string }

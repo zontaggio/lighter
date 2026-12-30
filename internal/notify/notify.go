@@ -164,7 +164,7 @@ func send(a *app.App, j app.Job) error {
 					continue
 				}
 				if n.resource == nil || n.resource.T.Name == "servers" {
-					if !actor.WholeTeam(team) {
+					if n.event != "test" && !actor.WholeTeam(team) {
 						continue
 					}
 				} else if !actor.Allow("view", n.resource) {

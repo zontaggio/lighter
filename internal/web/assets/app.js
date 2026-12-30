@@ -997,7 +997,7 @@ function logViewer(log, tools) {
     frame = 0
     const needle = search.value.toLowerCase()
     if (dirty) {
-      if (rows.some(row => row.stamp)) rows.sort((a, b) => a.stamp.localeCompare(b.stamp))
+      if (rows.some(row => row.stamp)) rows.sort((a, b) => a.stamp.localeCompare(b.stamp) || a.source - b.source)
       let remove = 0
       while (rows.length - remove > 50000 || bytes > 5 * 1024 * 1024) bytes -= rows[remove++].size
       if (remove) rows.splice(0, remove)
@@ -1073,7 +1073,7 @@ function logViewer(log, tools) {
   const resize = new ResizeObserver(schedule)
   resize.observe(log)
   paint()
-  return ({ text, err, origin }) => {
+  return ({ text, err, origin, source = 0 }) => {
     const scroll = following && !search.value && log.scrollTop + log.clientHeight >= log.scrollHeight - 40
     for (let part of text.split('\n')) {
       const stamp = origin && part.match(/^\d{4}-\d\d-\d\dT\S+ /)?.[0] || ''
@@ -1081,7 +1081,7 @@ function logViewer(log, tools) {
       const key = part.match(/\b(debug|info|warn|error)\b/i)?.[1].toLowerCase() || (err ? 'error' : 'other')
       const size = encoder.encode(part).length + 1
       bytes += size
-      rows.push({ text: part, stamp, err, level: key, size })
+      rows.push({ text: part, stamp: stamp.replace(/(?:\.(\d+))?Z $/, (_, fraction = "") => "." + fraction.padEnd(9, "0")), source, err, level: key, size })
     }
     dirty = true
     schedule()

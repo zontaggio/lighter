@@ -136,6 +136,7 @@ func TestOIDC(t *testing.T) {
 	part := func(m body) string { raw, _ := json.Marshal(m); return enc(raw) }
 	claims := body{"iss": "https://id.example", "sub": "one", "aud": "id", "exp": store.Now().Unix() + 120, "email": "root@example.com"}
 	var q url.Values
+	exchanges := 0
 	info := `{"sub":"one","email":"other@example.com","email_verified":true}`
 	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
 		switch r.URL.Path {
@@ -144,6 +145,7 @@ func TestOIDC(t *testing.T) {
 		case "/keys":
 			return 200, `{"keys":[{"kid":"a","kty":"EC","crv":"P-256","x":"` + enc(key.X.FillBytes(make([]byte, 32))) + `","y":"` + enc(key.Y.FillBytes(make([]byte, 32))) + `"}]}`
 		case "/token":
+			exchanges++
 			hash := sha256.Sum256([]byte(r.FormValue("code_verifier")))
 			if enc(hash[:]) != q.Get("code_challenge") {
 				t.Error("PKCE")
@@ -173,6 +175,18 @@ func TestOIDC(t *testing.T) {
 		}
 	}
 	b.redirects("/auth/oidc/callback?code=a&state="+old.Get("state"), "/login?notice=callback")
+	q = b.beginOAuth("oidc")
+	req, _ := http.NewRequest("GET", x.url, nil)
+	for _, cookie := range b.http.Jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	expired := x.web.api.Sessions.Get(req)
+	expired.Data["until"] = "1"
+	x.web.api.Sessions.Save(expired)
+	b.redirects("/auth/oidc/callback?code=a&state="+q.Get("state"), "/login?notice=callback")
+	if exchanges != 0 {
+		t.Fatal("stale OIDC flow reached token exchange")
+	}
 	login("/login?notice=unverified")
 	claims["xms_edov"] = true
 	claims["aud"] = "other"
@@ -205,11 +219,17 @@ func TestOAuthInvitation(t *testing.T) {
 	u := db.One("users", "email='new@site.com'")
 	db.Update(u, body{"force_password_reset": false})
 	login("/login?notice=used")
+	team := db.One("team_user", "user_id=? AND role='owner'", u.ID()).Int("team_id")
+	db.Create("team_user", body{"team_id": team, "user_id": 0, "role": "member"})
+	account.Invite(x.app, db, db.Find("teams", team), "extra@site.com", "member", "link", nil)
 	db.Update(u, body{"force_password_reset": true, "two_factor_secret": app.Secret(10)})
 	login("/")
 	u = db.Find("users", u.ID())
 	if !u.Blank("password") || u.Bool("force_password_reset") || u.Bool("created_by_invitation") || !u.Blank("two_factor_secret") {
 		t.Fatal("handover incomplete")
+	}
+	if db.Exists("team_invitations", "team_id=?", team) || account.Role(db, team, 0) != "" || account.Role(db, team, u.ID()) != "owner" {
+		t.Fatal("unexpected access to the personal team after SSO handover")
 	}
 }
 

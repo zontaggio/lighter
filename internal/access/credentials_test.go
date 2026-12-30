@@ -23,7 +23,19 @@ func TestCredentialPolicies(t *testing.T) {
 			if (a.DenyCreate(table, team, nil) == "") != admin {
 				t.Errorf("%s create %s", role, table)
 			}
-			for _, ability := range strings.Fields("view update manage delete") {
+			if strings.HasSuffix(table, "_apps") {
+				if !a.Allow("viewAny", r) || a.Allow("restore", r) || a.Allow("forceDelete", r) {
+					t.Errorf("%s source list and deletion policy %s", role, table)
+				}
+			}
+			abilities := "view update manage delete"
+			if strings.HasSuffix(table, "_notification_settings") {
+				abilities += " sendTest"
+			}
+			for _, ability := range strings.Fields(abilities) {
+				if a.Allow(ability, d.New(table, map[string]any{"team_id": nil})) {
+					t.Errorf("%s %s without team %s", role, ability, table)
+				}
 				want := admin || ability == "view" && role == "member" && !strings.HasPrefix(table, "cloud_") && table != "integration_tokens"
 				if a.Allow(ability, r) != want {
 					t.Errorf("%s %s %s", role, ability, table)

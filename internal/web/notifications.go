@@ -89,7 +89,11 @@ func (s *Server) notificationPage(c *api.Ctx, ch string) *Page {
 		for _, name := range notify.Channels {
 			p.Tabs = append(p.Tabs, Link{settingLabel(name), "/notifications/" + name, ch == name})
 		}
+		sensitive := c.Actor.Allow("viewSensitive", r)
 		for _, col := range r.T.Cols {
+			if col.Hidden && !sensitive {
+				continue
+			}
 			switch col.Name {
 			case "id", "team_id", "failure_count", "smtp_servers", "smtp_server_name":
 				continue

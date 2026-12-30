@@ -758,7 +758,7 @@ func TestCloneDependencies(t *testing.T) {
 					t.Fatal(len(volumes))
 				}
 				for _, v := range volumes {
-					if v.UUID() == "" || v.Bool("ignores_compose_driver_options") || !strings.HasPrefix(v.Str("name"), clone.UUID()) {
+					if v.UUID() == "" || d.Count(resource.Volumes, "uuid=?", v.UUID()) != 1 || v.Bool("ignores_compose_driver_options") || !strings.HasPrefix(v.Str("name"), clone.UUID()) {
 						t.Error("volume identity")
 					}
 				}
@@ -1743,4 +1743,48 @@ func TestStorageUpdates(t *testing.T) {
 		f.call("PATCH", path, `{"endpoint":"sftp://1.1.1.1/a`+part+`b"}`, 422)
 	}
 	f.call("POST", "", `{"type":["sftp"]}`, 422)
+}
+
+func TestExternalVolumeCleanup(t *testing.T) {
+	const raw = `services:
+  web:
+    image: nginx
+    volumes: [shared:/shared, data:/data]
+volumes:
+  shared: {external: true, name: live}
+`
+	for _, table := range []string{"applications", "services"} {
+		f := commonFixture(t, table)
+		r := f.row
+		f.DB.Update(f.DB.One("server_settings", "server_id=0"), card{"is_usable": true, "is_reachable": true})
+		f.DB.Update(r, card{"docker_compose_raw": raw})
+		if table == "applications" {
+			f.DB.Update(r, card{"build_pack": "dockercompose", "compose_parsing_version": 2})
+			dest := f.DB.Find("standalone_dockers", 0)
+			out := f.call("POST", "/clone", `{"destination_uuid":"`+dest.UUID()+`"}`, 201).(map[string]any)
+			r = f.DB.ByUUID(table, out["uuid"])
+			if r.Int("compose_parsing_version") != 5 {
+				t.Fatal("legacy clone")
+			}
+		}
+		m, err := compose.Parse(f.DB, r, 0)
+		if err != nil || m.Map("services").Map("web").List("volumes")[0] != "shared:/shared" {
+			t.Fatal(table, err)
+		}
+		owner := r
+		if table == "services" {
+			part := f.DB.One("service_applications", "service_id=? AND name='web'", r.ID())
+			owner = part
+			f.DB.Create(resource.Volumes, card{"resource_type": app.Class(part.T.Name), "resource_id": part.ID(), "name": r.UUID() + "_shared", "mount_path": "/shared"})
+		}
+		f.DB.Create(resource.Volumes, card{"resource_type": app.Class(owner.T.Name), "resource_id": owner.ID(), "name": "live", "mount_path": "/stale"})
+		f.DB.Delete(r)
+		if err := f.Jobs.RunStep(t.Context(), "delete_resource", card{"table": table, "id": r.ID(), "delete_configurations": false}); err != nil {
+			t.Fatal(err)
+		}
+		calls := strings.Join(f.Remote.(*apptest.Remote).Calls(), "\n")
+		if strings.Contains(calls, "'live'") || strings.Contains(calls, "'shared'") || !strings.Contains(calls, "docker volume rm -f '"+r.UUID()+"_data'") || strings.Contains(calls, "docker volume rm -f '"+r.UUID()+"_shared'") != (table == "services") || table == "applications" && strings.Contains(calls, "docker compose") {
+			t.Fatal(table, calls)
+		}
+	}
 }

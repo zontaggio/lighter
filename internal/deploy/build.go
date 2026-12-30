@@ -25,6 +25,7 @@ var sha = regexp.MustCompile(`(?m)^([a-fA-F0-9]{40,64})\s`)
 var variableKey = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 func (d *deployment) resolve() git.Options {
+	d.refreshGitHubRepository()
 	o := git.Options{UUID: d.id, GitType: d.q.Str("git_type"), Untrusted: d.fork()}
 	if d.pr != 0 && o.GitType == "bitbucket" && (d.commit == "HEAD" || strings.TrimSpace(d.commit) == "") {
 		// Bitbucket doesn't advertise pull request refs. A new webhook supplies the commit.

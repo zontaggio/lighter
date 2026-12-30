@@ -383,12 +383,9 @@ func (p *parser) resolveBind(owner *store.Row, source, target string) (string, e
 
 func (p *parser) externalWarning(decl *doc.Map, source, legacy string) {
 	if p.warn != nil {
-		docker := decl.Str("name")
-		if docker == "" {
-			docker = decl.Map("external").Str("name")
-		}
+		docker := externalName(source, decl)
 		details := "external"
-		if docker != "" && docker != source && safeName.MatchString(docker) {
+		if docker != "" && docker != source && (safeName.MatchString(docker) || volumeName.MatchString(docker)) {
 			details += " (Docker volume '" + docker + "')"
 		}
 		if p.legacy && !p.service {
@@ -400,6 +397,39 @@ func (p *parser) externalWarning(decl *doc.Map, source, legacy string) {
 		}
 	}
 
+}
+
+func externalName(source string, decl *doc.Map) string {
+	if !store.ToBool(decl.Get("external")) && decl.Map("external") == nil {
+		return ""
+	}
+	if docker := decl.Str("name"); docker != "" {
+		return docker
+	}
+	if docker := decl.Map("external").Str("name"); docker != "" {
+		return docker
+	}
+	return source
+}
+
+// ExternalNames includes even unmounted declarations. A stale storage row
+// can share a name with a volume now managed outside this stack.
+func ExternalNames(r *store.Row) map[string]bool {
+	if !r.Has("docker_compose_raw") || r.Blank("docker_compose_raw") {
+		return nil
+	}
+	root, err := doc.ParseMap(r.Str("docker_compose_raw"))
+	if err != nil {
+		return nil
+	}
+	out := map[string]bool{}
+	volumes := root.Map("volumes")
+	for _, key := range volumes.Keys() {
+		if name := externalName(key, volumes.Map(key)); name != "" {
+			out[name] = true
+		}
+	}
+	return out
 }
 
 // ExternalMounts lists mounts supplied by Docker, excluding older resources
@@ -423,19 +453,12 @@ func ExternalMounts(db *store.DB, r, owner *store.Row) map[string]string {
 			if m, ok := mount.(*doc.Map); ok {
 				source, target = m.Str("source"), m.Str("target")
 			}
-			decl := root.Map("volumes").Map(source)
-			if target == "" || !store.ToBool(decl.Get("external")) && decl.Map("external") == nil {
+			docker := externalName(source, root.Map("volumes").Map(source))
+			if target == "" || docker == "" {
 				continue
 			}
 			if db.Exists("local_persistent_volumes", "resource_type=? AND resource_id=? AND name=?", app.Class(owner.T.Name), owner.ID(), r.UUID()+"_"+slug(source)) {
 				continue
-			}
-			docker := decl.Str("name")
-			if docker == "" {
-				docker = decl.Map("external").Str("name")
-			}
-			if docker == "" {
-				docker = source
 			}
 			out[name+" "+target] = docker
 		}
@@ -501,14 +524,27 @@ func validateMount(source, target string) error {
 // DeclaredVolume protects names that a deployment could still mount.
 // An unreadable Compose file is not evidence that a volume was removed.
 func DeclaredVolume(d *store.DB, r, owner, v *store.Row) bool {
+	used, _ := VolumeUsage(d, r, owner, v)
+	return used
+}
+
+// A storage entry retained from before an external declaration may be
+// released after migration. Never offer to remove the external volume itself.
+func VolumeUsage(d *store.DB, r, owner, v *store.Row) (used bool, replaces string) {
 	raw, err := doc.ParseMap(r.Str("docker_compose_raw"))
 	if err != nil || raw.Map("services") == nil {
-		return true
+		return true, ""
 	}
 	name := v.Str("name")
 	p := parser{r: r, service: r.T.Name == "services", db: d, env: env.New(d, r), vars: map[string]*store.Row{}}
 	for _, variable := range d.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=0", app.Class(r.T.Name), r.ID()) {
 		p.vars[variable.Str("key")] = variable
+	}
+	volumes := raw.Map("volumes")
+	for _, key := range volumes.Keys() {
+		if externalName(key, volumes.Map(key)) == name {
+			return true, ""
+		}
 	}
 	services := raw.Map("services")
 	for _, key := range services.Keys() {
@@ -534,15 +570,21 @@ func DeclaredVolume(d *store.DB, r, owner, v *store.Row) bool {
 				continue
 			}
 			base := p.volumeName(source)
+			if name == base && (p.service || r.Int("compose_parsing_version") >= 3 && r.Str("build_pack") == "dockercompose") {
+				if external := externalName(source, volumes.Map(source)); external != "" {
+					replaces = external
+					continue
+				}
+			}
 			if name == base || name == source {
-				return true
+				return true, ""
 			}
 			if id, ok := strings.CutPrefix(name, base+"-pr-"); ok && !p.service && d.Exists("application_previews", "application_id=? AND pull_request_id=?", r.ID(), id) {
-				return true
+				return true, ""
 			}
 		}
 	}
-	return false
+	return false, replaces
 }
 
 var arraySource = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*\}(?:[/\w.-]*)$|^\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}$`)

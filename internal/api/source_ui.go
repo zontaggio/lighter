@@ -66,7 +66,7 @@ func saveUISource(c *Ctx) (int, any) {
 	if provider == "gitlab" {
 		group, secret = "group_name", "webhook_token"
 	}
-	rules := valid.Rules{"name": {"string|max:255"}, "html_url": {"string|url", sourceURL(c, "html_url", provider == "github")}, group: {"nullable|string|max:255"}, "client_id": {"nullable|string|max:255"}, "client_secret": {"nullable|string"}, secret: {"nullable|string"}, "custom_port": {"integer|min:1|max:65535"}, "custom_user": {"string|max:255"}}
+	rules := valid.Rules{"name": {"string|max:255"}, "html_url": {"string|url", sourceURL(c, "html_url", true)}, group: {"nullable|string|max:255"}, "client_id": {"nullable|string|max:255"}, "client_secret": {"nullable|string"}, secret: {"nullable|string"}, "custom_port": {"integer|min:1|max:65535"}, "custom_user": {"string|max:255"}}
 	fields := []string{"name", "html_url", group, "client_id", "client_secret", secret, "custom_port", "custom_user"}
 	if provider == "github" {
 		rules[group] = []any{"nullable|string|max:255", organization}

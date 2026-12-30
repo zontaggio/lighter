@@ -11,7 +11,7 @@ import (
 )
 
 func TestManagedDNS(t *testing.T) {
-	for _, scenario := range []string{"delete", "changed", "unowned", "retry", "keep", "conflict", "service-conflict", "service-automatic", "service-keep", "automatic", "shared", "purge", "orphan"} {
+	for _, scenario := range []string{"round-robin", "ipv6", "delete", "changed", "unowned", "retry", "keep", "conflict", "service-conflict", "service-automatic", "service-keep", "automatic", "shared", "purge", "orphan"} {
 		t.Run(scenario, func(t *testing.T) {
 			table := "applications"
 			if name, ok := strings.CutPrefix(scenario, "service-"); ok {
@@ -31,6 +31,9 @@ func TestManagedDNS(t *testing.T) {
 				switch r.Method {
 				case "GET":
 					if r.URL.Query().Get("name") != "" {
+						if scenario == "round-robin" {
+							return 200, `{"result":[{"id":"first","name":"one.example.test","type":"A","content":"1.1.1.1"},{"id":"second","name":"one.example.test","type":"A","content":"8.8.8.8"}]}`
+						}
 						if scenario == "unowned" {
 							return 200, `{"result":[{"id":"old","name":"one.example.test","content":"8.8.8.8","type":"A"}]}`
 						}
@@ -41,6 +44,9 @@ func TestManagedDNS(t *testing.T) {
 					}
 					if scenario == "retry" {
 						return 503, ""
+					}
+					if scenario == "ipv6" {
+						record["content"] = "2606:4700:4700:0:0:0:0:1111"
 					}
 					if scenario == "changed" {
 						record["comment"] = "someone else"
@@ -65,6 +71,18 @@ func TestManagedDNS(t *testing.T) {
 			f.call("GET", "/dns", "", 200)
 			body := `{"hostname":"One.example.test."}`
 			switch scenario {
+			case "round-robin":
+				f.call("POST", "/dns/replace", `{"hostname":"one.example.test","record_id":"first","current":"1.1.1.1"}`, 400)
+				f.call("POST", "/dns", body, 201)
+				if record != nil || !f.DB.Exists("managed_dns_records", "provider_record_id='second' AND owned=0") {
+					t.Error("did not adopt matching record")
+				}
+			case "ipv6":
+				f.UpdateSettings(card{"public_ipv6": "2606:4700:4700::1111"})
+				f.call("POST", "/dns", `{"hostname":"one.example.test","address":"2606:4700:4700::1111"}`, 201)
+				if record["type"] != "AAAA" {
+					t.Fatal(record)
+				}
 			case "automatic":
 				f.Jobs.Drain()
 			case "conflict":
@@ -119,7 +137,7 @@ func TestManagedDNS(t *testing.T) {
 				}
 				f.call("DELETE", path, "", status)
 			}
-			if deleted != (scenario == "delete" || scenario == "automatic") {
+			if deleted != (scenario == "ipv6" || scenario == "delete" || scenario == "automatic") {
 				t.Fatalf("deleted=%v", deleted)
 			}
 			if f.DB.Exists("managed_dns_records", "") != (scenario == "retry" || scenario == "shared") {

@@ -519,3 +519,35 @@ func TestLargeComposeWrite(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalServiceWarning(t *testing.T) {
+	a := apptest.New(t)
+	db := a.DB
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	db.Update(db.Find("servers", 0), map[string]any{"user": "deploy"})
+	project := db.Create("projects", map[string]any{"team_id": 0, "name": "test"})
+	e := db.One("environments", "project_id=?", project.ID())
+	r := db.Create("services", map[string]any{"name": "test", "environment_id": e.ID(), "server_id": 0, "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "docker_compose_raw": "services:\n  web: {image: nginx, volumes: [shared:/data]}\nvolumes:\n  shared: {external: true}"})
+	if err := start(t.Context(), a, r, nil, false, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if calls := strings.Join(fake.Calls(), "\n"); strings.Contains(calls, "Warning: Volume") {
+		t.Fatal(calls)
+	}
+	part := Parts(db, r)[0]
+	db.Create("local_persistent_volumes", map[string]any{"resource_type": app.Class(part.T.Name), "resource_id": part.ID(), "mount_path": "/data", "name": r.UUID() + "_shared"})
+	for _, whole := range []bool{false, true} {
+		if whole {
+			part = nil
+		}
+		if err := start(t.Context(), a, r, part, false, false, false); err != nil {
+			t.Fatal(err)
+		}
+		calls := strings.Join(fake.Calls(), "\n")
+		i := strings.Index(calls, "Warning: Volume")
+		if i < 0 || i >= strings.Index(calls, " up -d ") || !strings.Contains(calls, "delete the storage entry") {
+			t.Fatal(calls)
+		}
+	}
+}

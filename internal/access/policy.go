@@ -145,6 +145,9 @@ func (a *Actor) Deny(ability string, r *store.Row) string {
 		}
 		return yes(a.Admin(team))
 	case "github_apps", "gitlab_apps", "gitea_apps":
+		if ability == "viewAny" {
+			return yes(a.User != nil)
+		}
 		if view {
 			return yes(r.Bool("is_system_wide") || r.Bool("is_public") || a.Member(team))
 		}

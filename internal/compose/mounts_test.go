@@ -136,6 +136,15 @@ volumes:
 			d.Update(value, map[string]any{"value": "/opt/unsafe;path"})
 			parse(bind, 0, false)
 
+			if table == "applications" {
+				for _, declaration := range []string{"inherited:", "inherited: {}"} {
+					m := parse(strings.Replace(raw, "inherited:", declaration, 1), 0, true)
+					extends := m.Map("services").Map("worker").Map("extends")
+					if extends.Str("file") != "./common.yaml" || extends.Str("service") != "worker" || !m.Map("volumes").Has("inherited") || m.Map("volumes").Map("inherited").Len() != 0 || m.Map("volumes").Map(data).Str("name") != data {
+						t.Fatal("lost inherited volume or extends reference", declaration)
+					}
+				}
+			}
 		})
 	}
 }
@@ -183,6 +192,8 @@ func TestComposePreviewDomains(t *testing.T) {
 	}{
 		{"web-api: {image: nginx}", `{"web_api":{"domain":"https://legacy.example.com"},"web-api":{"domain":""}}`, "https://42.legacy.example.com", 1},
 		{"web-api: {image: nginx}", `{"web_api":{"domain":""},"web-api":{"domain":"https://web.example.com"}}`, "https://42.web.example.com", 1},
+		{"web-api: {image: nginx}", `{"web_api":{"domain":"https://legacy.example.com"},"web-api":{"domain":"https://web.example.com"}}`, "https://42.web.example.com", 1},
+		{"web-api: {image: nginx}", `{"web-api":{"domain":"https://web.example.com"},"web_api":{"domain":"https://legacy.example.com"}}`, "https://42.web.example.com", 1},
 		{"api.test: {image: nginx}, api-test: {image: node}", `{"api.test":{"domain":"https://dot.example.com"},"api-test":{"domain":"https://dash.example.com"}}`, "https://42.dot.example.com,https://42.dash.example.com", 2},
 		{"", "{}", "", 0},
 	} {

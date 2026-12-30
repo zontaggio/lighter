@@ -34,6 +34,8 @@ func (s *Server) cloudRoutes() {
 						label = "SSH keys"
 					}
 					switch err := e.(type) {
+					case *server.HetznerError:
+						return 502, err.Response("Failed to fetch Hetzner " + label + ".")
 					case server.Denied:
 						c.Fail(403, "Hostinger denied access to "+label+": "+err.Error())
 					case *server.RateLimitError:
@@ -112,6 +114,7 @@ func cloudTokens(c *Ctx) (int, any) {
 	case "POST":
 		c.Authorize("view", t)
 		err := server.ValidateCloudToken(c.R.Context(), c.App, t.Str("provider"), t.Str("token"))
+		c.Audit("api.cloud_token.validated", map[string]any{"team_id": c.Team, "cloud_token_uuid": t.UUID(), "cloud_token_name": t.Str("name"), "provider": t.Str("provider"), "valid": err == nil})
 		message := "Token is valid."
 		if err != nil {
 			message = err.Error()
@@ -183,6 +186,9 @@ func createCloudServer(c *Ctx, p string) (int, any) {
 	}
 	host, result, e := server.Provision(c.R.Context(), c.App, c.DB, t, k, c.In)
 	if e != nil {
+		if err, ok := e.(*server.HetznerError); ok {
+			return 502, err.Response("Failed to create Hetzner server.")
+		}
 		if limit, ok := e.(*server.RateLimitError); ok && p == "hostinger" {
 			if limit.RetryAfter > 0 {
 				c.W.Header().Set("Retry-After", strconv.Itoa(limit.RetryAfter))

@@ -214,30 +214,38 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 		tail = "all"
 	}
 	download := q.Get("download") == "1"
-	command := "docker logs"
-	if !download {
-		if q.Get("stream") != "false" {
-			command += " --follow"
+	since := q["since"]
+	command := func(index int) string {
+		cmd := "docker logs"
+		if !download {
+			if q.Get("stream") != "false" {
+				cmd += " --follow"
+			}
+			limit := tail
+			if len(since) == 1 || index < len(since) {
+				stamp := since[min(index, len(since)-1)]
+				if _, err := time.Parse(time.RFC3339Nano, stamp); err == nil && strings.HasSuffix(stamp, "Z") {
+					cmd += " --since " + remote.Quote(stamp)
+					limit = "50000"
+				}
+			}
+			cmd += " --tail " + limit
 		}
-		since := q.Get("since")
-		if _, err := time.Parse(time.RFC3339Nano, since); err == nil && strings.HasSuffix(since, "Z") {
-			command += " --since " + remote.Quote(since)
-			tail = "50000"
+		if q.Get("times") != "" || len(targets) > 1 {
+			cmd += " --timestamps"
 		}
-		command += " --tail " + tail
-	}
-	if q.Get("times") != "" || len(targets) > 1 {
-		command += " --timestamps"
+		return cmd
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	run := func(send func(event string, v any)) {
 		var mu sync.Mutex
 		var wg sync.WaitGroup
-		for _, target := range targets {
+		remaining := maxDisplay
+		for index, target := range targets {
 			wg.Go(func() {
 				defer app.Recover("runtime log")
-				cmd := command + " " + remote.Quote(target.Name)
+				cmd := command(index) + " " + remote.Quote(target.Name)
 				if app.SettingsOf(s.DB, target.Server).Bool("is_swarm_manager") {
 					cmd = strings.Replace(cmd, "docker logs", "docker service logs", 1)
 				}
@@ -252,15 +260,27 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 					if event == "end" {
 						return
 					}
+					mu.Lock()
+					defer mu.Unlock()
+					if ctx.Err() != nil {
+						return
+					}
 					if line, ok := value.(body); ok {
+						if !download && q.Get("stream") == "false" && len(targets) > 1 {
+							remaining -= len(store.String(line["text"])) + 1
+							if remaining < 0 {
+								send("", body{"text": "[... Output truncated at 5MB limit ...]", "err": true})
+								cancel()
+								return
+							}
+						}
 						text := keys[store.ToBool(line["err"])].Filter(store.String(line["text"]))
 						line["text"] = env.RedactText(text, known, locked)
 						if len(targets) > 1 {
+							line["source"] = index
 							line["origin"] = target.Server.Str("name") + " / " + target.Name
 						}
 					}
-					mu.Lock()
-					defer mu.Unlock()
 					send(event, value)
 				})
 			})
@@ -275,27 +295,61 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", "attachment; filename=logs.txt")
+	type entry struct {
+		at     time.Time
+		source int
+		text   string
+	}
+	var merged []entry
 	remaining := 50 << 20
+	truncated := false
 	run(func(event string, value any) {
 		if event != "" || ctx.Err() != nil {
 			return
 		}
 		line := value.(body)
-		text := store.String(line["text"])
+		text := strings.ToValidUTF8(store.String(line["text"]), "�")
 		if origin, ok := line["origin"].(string); ok {
-			prefix := "[" + origin + "] "
-			text = prefix + strings.ReplaceAll(text, "\n", "\n"+prefix)
-		}
-		if len(text)+1 > remaining {
-			cancel()
-			_, _ = w.Write([]byte("Log download exceeded 50 MB.\n"))
+			for part := range strings.SplitSeq(text, "\n") {
+				stamp, message, _ := strings.Cut(part, " ")
+				at, err := time.Parse(time.RFC3339Nano, stamp)
+				if err == nil && q.Get("times") == "" {
+					part = message
+				}
+				remaining -= len(origin) + len(part) + 4
+				if remaining < 0 || len(merged) >= 500000 {
+					truncated = true
+					cancel()
+					return
+				}
+				merged = append(merged, entry{at, line["source"].(int), "[" + origin + "] " + part + "\n"})
+			}
 			return
 		}
 		remaining -= len(text) + 1
+		if remaining < 0 {
+			truncated = true
+			cancel()
+			return
+		}
 		if _, err := w.Write([]byte(text + "\n")); err != nil {
 			cancel()
 		}
 	})
+	slices.SortStableFunc(merged, func(a, b entry) int {
+		if order := a.at.Compare(b.at); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.source, b.source)
+	})
+	for _, line := range merged {
+		if _, err := w.Write([]byte(line.text)); err != nil {
+			return
+		}
+	}
+	if truncated {
+		_, _ = w.Write([]byte("Log download exceeded size limit.\n"))
+	}
 }
 
 // followCommand runs a command and sends its lines until it ends or the browser leaves.

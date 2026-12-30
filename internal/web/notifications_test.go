@@ -203,6 +203,14 @@ func TestNotificationAccess(t *testing.T) {
 		member.refused(403, "", "POST", "/ui"+path+"/test", body{})
 		member.refused(403, "", "PATCH", path, body{"deployment_failure_" + ch + "_notifications": false})
 	}
+	const topic = "telegram_notifications_restart_limit_reached_thread_id"
+	value := strings.Repeat("a", 255)
+	root.must("PATCH", "/notifications/telegram", body{topic: value})
+	root.refused(422, topic, "PATCH", "/notifications/telegram", body{topic: value + "b"})
+	root.sees("/notifications/telegram", value)
+	if _, html := member.open("/notifications/telegram"); strings.Contains(html, value) {
+		t.Error("member saw Telegram thread id")
+	}
 	if status, _ := member.open("/team/audit"); status != 403 {
 		t.Fatal(status)
 	}
@@ -273,6 +281,19 @@ func TestNotificationRecipients(t *testing.T) {
 		}
 	}
 	d.Update(d.One("email_notification_settings", "team_id=0"), body{"resend_enabled": true, "resend_from_address": "alerts@example.test", "deployment_failure_email_notifications": true, "server_unreachable_email_notifications": true})
+	testSent := false
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		testSent = true
+		var payload struct{ To []string }
+		json.NewDecoder(r.Body).Decode(&payload)
+		if len(payload.To) != 3 || !slices.Contains(payload.To, "restricted@example.test") {
+			t.Error(payload.To)
+		}
+		return 200, "{}"
+	})
+	if err := a.Jobs.Kind("notify").Run(app.Job{Context: t.Context(), Args: body{"event": "test", "team": 0, "channel": "email"}}); err != nil || !testSent {
+		t.Fatal("test email", err)
+	}
 	for _, args := range []body{{"event": "deployment_failed", "application": d.One("applications", "name='web'").ID(), "team": 0}, {"event": "unreachable", "server": 0, "team": 0}} {
 		sent := false
 		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {

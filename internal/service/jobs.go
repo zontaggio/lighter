@@ -322,9 +322,12 @@ func CleanupRemote(ctx context.Context, a *app.App, r, part *store.Row, volumes,
 		}
 	}
 	if volumes {
+		external := compose.ExternalNames(r)
 		for _, item := range parts {
 			for _, v := range a.DB.All("local_persistent_volumes", "resource_id = ? AND resource_type = ?", item.ID(), app.Class(item.T.Name)) {
-				run("docker volume rm -f " + q(v.Str("name")))
+				if !external[v.Str("name")] {
+					run("docker volume rm -f " + q(v.Str("name")))
+				}
 			}
 		}
 	}

@@ -813,3 +813,68 @@ func TestRequiredVariableOrder(t *testing.T) {
 	b.must("PATCH", "/services/"+r.UUID()+"/envs", body{"key": "MISSING_SETTING", "value": "configured"})
 	b.sees(page, "FIRST_OPTION")
 }
+
+func TestExternalVolumeMigration(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	b := x.root()
+	d := x.app.DB
+	d.Exec("UPDATE server_settings SET is_usable=1,is_reachable=1")
+	fake := &apptest.Remote{}
+	x.app.Remote = fake
+	u := x.user("viewer@example.com")
+	member := x.login(u.Str("email"), rootPassword)
+	outsider := x.login(x.user("outsider@example.com").Str("email"), rootPassword)
+	d.Exec("INSERT INTO team_user (team_id,user_id,role) VALUES (0,?,'member')", u.ID())
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	for _, kind := range []string{"application", "service"} {
+		r := d.One(kind+"s", "")
+		if kind == "application" {
+			d.Update(r, body{"build_pack": "dockercompose"})
+		}
+		const raw = `services:
+  web:
+    image: nginx
+    volumes:
+      - shared:/one:ro
+      - {type: volume, source: shared, target: /two}
+volumes:
+  shared: {external: true, name: live}
+`
+		d.Update(r, body{"docker_compose_raw": raw})
+		parse := func(source string) {
+			t.Helper()
+			m, err := compose.Parse(d, r, 0)
+			if err != nil || m.Map("services").Map("web").List("volumes")[0] != source+":/one:ro" {
+				t.Fatal(err, source)
+			}
+		}
+		parse("shared")
+		owner := r
+		if kind == "service" {
+			owner = d.One("service_applications", "service_id=? AND name='web'", r.ID())
+		}
+		old := r.UUID() + "_shared"
+		v := d.Create(resource.Volumes, body{"resource_id": owner.ID(), "resource_type": app.Class(owner.T.Name), "mount_path": "/one", "name": old})
+		parse(old)
+		page := pages[kind] + map[string]string{"application": "/persistent-storage", "service": "/storages"}[kind]
+		b.sees(page, "Replaces the external volume live", "Delete storage entry")
+		if _, html := b.open(page); strings.Contains(html, "External Docker volume: live") {
+			t.Fatal("premature migration")
+		}
+		action := "/ui/storage/" + kind + "/" + r.UUID() + "/" + v.UUID() + "/unused"
+		member.must("POST", "/ui/team/switch", body{"team": 0})
+		member.refused(403, "", "POST", action, body{})
+		fake.Calls()
+		b.must("POST", action, body{"delete_volume": kind == "application"})
+		calls := strings.Join(fake.Calls(), " ")
+		if strings.Contains(calls, "'live'") || strings.Contains(calls, "docker volume rm -f '"+old+"'") != (kind == "application") || d.Find(resource.Volumes, v.ID()) != nil {
+			t.Fatal(calls)
+		}
+		parse("shared")
+		member.sees(page, "External Docker volume: live", "web /one", "web /two")
+		if _, html := outsider.open(page); strings.Contains(html, "External Docker volume: live") {
+			t.Fatal("foreign storage")
+		}
+	}
+}

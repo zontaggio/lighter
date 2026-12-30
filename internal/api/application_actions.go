@@ -37,6 +37,7 @@ func (s *Server) applicationActionRoutes() {
 		return 200, map[string]any{"current": current, "images": images}
 	})
 	s.on("POST "+base+"/rollback", "deploy", func(c *Ctx) (int, any) { return applicationAction(c, "rollback") })
+	s.UI("POST "+base+"/destinations/{destination}/{operation}", Ready, destinationAction)
 	s.on("GET "+base+"/destinations", "read", applicationDestinations)
 	s.on("POST "+base+"/destinations", "write", applicationDestinations)
 	s.on("DELETE "+base+"/destinations/{destination}", "delete", applicationDestinations)
@@ -119,13 +120,15 @@ func applicationDestinations(c *Ctx) (int, any) {
 				return
 			}
 			item := map[string]any{"uuid": d.UUID(), "name": d.Str("name"), "network": d.Get("network"), "server_id": d.Get("server_id"), "is_primary": main, "server_uuid": nil}
-			if s := c.DB.Find("servers", d.Get("server_id")); s != nil {
-				item["server_uuid"] = s.UUID()
+			server := c.DB.One("servers", "id=? AND team_id=?", d.Get("server_id"), c.Team)
+			if server == nil {
+				return
 			}
+			item["server_uuid"] = server.UUID()
 			out = append(out, item)
 		}
 		add(primary, true)
-		for _, d := range c.DB.All("standalone_dockers", "id IN (SELECT standalone_docker_id FROM additional_destinations WHERE application_id=?)", r.ID()) {
+		for _, d := range c.DB.All("standalone_dockers", "id IN (SELECT standalone_docker_id FROM additional_destinations WHERE application_id=? AND server_id=standalone_dockers.server_id)", r.ID()) {
 			add(d, false)
 		}
 		return 200, out
@@ -143,6 +146,9 @@ func applicationDestinations(c *Ctx) (int, any) {
 			c.Fail(404, "Destination not found.")
 		}
 		c.Authorize("placeResource", server)
+		if c.Session != nil && !app.Functional(c.DB, server) {
+			c.Fail(422, "The destination server is not available.")
+		}
 	}
 	if primary != nil && primary.UUID() == uuid {
 		if remove {
@@ -150,7 +156,7 @@ func applicationDestinations(c *Ctx) (int, any) {
 		}
 		return 422, msg("Destination is already the primary destination.")
 	}
-	link := c.DB.One("additional_destinations", "application_id=? AND standalone_docker_id=?", r.ID(), dest.ID())
+	link := c.DB.One("additional_destinations", "application_id=? AND standalone_docker_id=? AND server_id=?", r.ID(), dest.ID(), server.ID())
 	audit := map[string]any{"team_id": c.Team, "application_uuid": r.UUID(), "destination_uuid": uuid}
 	if remove {
 		c.DB.Delete(c.need(link, "Destination not found."))
@@ -416,4 +422,86 @@ func applicationLogs(c *Ctx) (int, any) {
 		return 502, msg(env.RedactText(err.Error(), known, locked))
 	}
 	return 200, map[string]any{"logs": env.RedactText(appANSI.ReplaceAllString(logs, ""), known, locked)}
+}
+
+func destinationAction(c *Ctx) (int, any) {
+	r := c.Application(c.Param("uuid"))
+	op := c.Param("operation")
+	switch op {
+	case "remove", "promote":
+		c.Authorize("update", r)
+	case "redeploy", "stop":
+		c.Authorize("deploy", r)
+	default:
+		c.Fail(404, "Unknown destination action.")
+	}
+	if r.Str("destination_type") != app.Class("standalone_dockers") {
+		c.Fail(422, "Swarm applications cannot use multiple servers.")
+	}
+	const missing = "Destination not found."
+	dest := c.need(c.DB.ByUUID("standalone_dockers", c.Param("destination")), missing)
+	server := c.need(c.DB.One("servers", "id=? AND team_id=?", dest.Int("server_id"), c.Team), missing)
+	link := c.need(c.DB.One("additional_destinations", "application_id=? AND standalone_docker_id=? AND server_id=?", r.ID(), dest.ID(), server.ID()), missing)
+	if remote.Transferred(server) || dest.ID() == r.Int("destination_id") {
+		c.Fail(404, missing)
+	}
+	online := app.Functional(c.DB, server)
+	if !online && (op == "promote" || op == "redeploy") {
+		c.Fail(422, "The destination server is not available.")
+	}
+	result := map[string]any{}
+	switch op {
+	case "promote":
+		c.Authorize("placeResource", server)
+		c.DB.Tx(func(tx *store.DB) error {
+			primary := c.need(tx.Find("standalone_dockers", r.Int("destination_id")), missing)
+			c.need(tx.One("servers", "id=? AND team_id=?", primary.Int("server_id"), c.Team), missing)
+			if !tx.Exists("applications", "id=? AND destination_id=?", r.ID(), primary.ID()) || !tx.Exists("additional_destinations", "id=? AND standalone_docker_id=? AND server_id=?", link.ID(), dest.ID(), server.ID()) {
+				c.Fail(409, "The destinations changed. Reload and try again.")
+			}
+			tx.Delete(link)
+			tx.Create("additional_destinations", map[string]any{"application_id": r.ID(), "standalone_docker_id": primary.ID(), "server_id": primary.Get("server_id"), "status": r.Get("status")})
+			tx.Update(r, map[string]any{"destination_id": dest.ID(), "status": link.Get("status")})
+			return nil
+		})
+	case "redeploy":
+		if r.Blank("docker_registry_image_name") {
+			c.Fail(422, "Set a Docker image before deploying to multiple servers.")
+		}
+		q := deploy.Queue(c.App, c.DB, r, deploy.Options{Server: server, Destination: dest, OnlyThisServer: true, NoQuestionsAsked: true})
+		if q.Status != "queued" {
+			c.Fail(409, q.Message)
+		}
+		result["deployment_uuid"] = q.DeploymentUUID
+	case "remove", "stop":
+		if op == "remove" {
+			c.NeedPassword()
+		}
+		if op == "stop" || online {
+			grace := app.StopGracePeriod(c.DB.One("application_settings", "application_id=?", r.ID()))
+			items, err := appContainers(c.R.Context(), c.App, server, r, 0)
+			if err != nil {
+				c.Fail(502, "Could not list application containers.")
+			}
+			for _, item := range items {
+				labels := strings.Split(item.Labels, ",")
+				if !slices.Contains(labels, "coolify.applicationUuid="+r.UUID()) && !slices.Contains(labels, "coolify.applicationId="+r.Str("id")) {
+					continue
+				}
+				name := remote.Quote(item.Names)
+				if _, err := remote.Run(c.R.Context(), c.Remote, server, app.DockerStop(c.DB, server, grace, name)+" && docker rm -f "+name); err != nil {
+					c.Fail(502, "Could not stop the application on this server.")
+				}
+			}
+		} else {
+			result["toast"] = "Server unavailable. Application containers may still be running there."
+		}
+		if op == "remove" {
+			c.DB.Delete(link)
+		} else {
+			c.DB.Update(link, map[string]any{"status": "exited"})
+		}
+	}
+	c.Audit("ui.application.destination_"+map[string]string{"promote": "promoted", "remove": "removed", "stop": "stopped", "redeploy": "redeployed"}[op], map[string]any{"team_id": c.Team, "application_uuid": r.UUID(), "server_uuid": server.UUID(), "destination_uuid": dest.UUID()})
+	return 200, result
 }

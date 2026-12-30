@@ -28,6 +28,27 @@ func githubSource(a *app.App, db *store.DB, r *store.Row) *store.Row {
 	return db.One("github_apps", "id=? AND is_public=0 AND (team_id=? OR is_system_wide=1)", r.Get("source_id"), team)
 }
 
+// A repository may have been recreated under the same path. Keep webhook
+// matching current without overwriting a source edited during the lookup.
+func (d *deployment) refreshGitHubRepository() {
+	r := d.r
+	source := githubSource(d.a, d.a.DB, r)
+	if source == nil {
+		return
+	}
+	slug := git.RepositoryPath(r.Str("git_repository"))
+	if !repoPattern.MatchString(slug) || strings.Contains(slug, "..") {
+		return
+	}
+	ctx, cancel := context.WithTimeout(d.ctx, 10*time.Second)
+	defer cancel()
+	res, err := git.API(ctx, d.a, source, "GET", "repos/"+slug, nil)
+	id, ok := res.Get("id").(int64)
+	if err == nil && ok && id > 0 && id != r.Int("repository_project_id") {
+		d.a.DB.Exec("UPDATE applications SET repository_project_id=? WHERE id=? AND source_id=? AND source_type=? AND git_repository=? AND deleted_at IS NULL", id, r.ID(), source.ID(), r.Str("source_type"), r.Str("git_repository"))
+	}
+}
+
 func registerGitHub(a *app.App) {
 	// Serialize updates for one application, including a preview being closed
 	// while GitHub is still responding to the deployment creation request.

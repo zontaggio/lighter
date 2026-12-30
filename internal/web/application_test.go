@@ -195,7 +195,11 @@ func TestApplicationReaders(t *testing.T) {
 	r := db.One("applications", "1")
 	db.Create(deploymentTable, body{"application_id": r.ID(), "server_id": 0, "status": "finished", "deployment_uuid": "before", "configuration_snapshot": deploy.Snapshot(x.app, db, r)})
 	db.Update(r, body{"build_pack": "railpack", "git_repository": "https://a:secret-value@example.org/repo", "git_https_password": "secret-value", "custom_labels": "secret-value", "build_command": "secret-value", "maintenance_page": "secret-value", "health_check_command": "secret-value"})
-	root.sees(path, "Configuration changes")
+	db.Update(r, body{"build_command": "secret-value<script>unsafe()</script>"})
+	root.sees(path, "Configuration changes", "secret-value&lt;script&gt;unsafe()&lt;/script&gt;")
+	if _, html := root.open(path); strings.Contains(html, "<script>unsafe()") {
+		t.Fatal("unescaped configuration diff")
+	}
 	root.sees(path+"/source", "https://a:secret-value@example.org/repo")
 	u := x.user("viewer@example.org")
 	db.Exec("INSERT INTO team_user(team_id,user_id,role,access) VALUES(0,?,'member',?)", u.ID(), `[{"scope":"team","levels":["read"]}]`)
@@ -1145,4 +1149,110 @@ func TestComposeNamesWithoutSync(t *testing.T) {
 	}
 	d.Update(r, body{"docker_compose_raw": "services: ["})
 	b.sees(page, "Load the Compose file first.")
+}
+
+func TestApplicationHashSettings(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["application"] + "/domains"
+	d := x.app.DB
+	r := d.One("applications", "name='web'")
+	d.Update(d.Find("servers", 0), body{"proxy": body{"type": "CADDY", "status": "running", "last_saved_proxy_configuration": "services: {caddy: {image: 'lucaslorentz/caddy-docker-proxy:2.13-alpine'}}"}})
+	d.Update(r, body{"is_http_basic_auth_enabled": true, "http_basic_auth_username": "admin", "http_basic_auth_password": "secret"})
+	b.sees(page, `data-value="bcrypt" aria-selected="true"`, "Cost factor", "64 MiB", `name="http_basic_auth_argon2id_memory_cost" value="65536"`, `name="http_basic_auth_argon2id_time_cost" value="4"`)
+	_, html := b.open(page)
+	_, settings, ok := strings.Cut(html, `data-all data-auto novalidate>`+"\n<h2>Password hashing</h2>")
+	settings, _, _ = strings.Cut(settings, "</form>")
+	if !ok || !strings.Contains(settings, "http_basic_auth_hash_algorithm") || strings.Contains(settings, "http_basic_auth_password") {
+		t.Fatal("hash settings must save separately from credentials")
+	}
+	runScript(t, "hash")
+	for _, algorithm := range []string{"argon2id", "bcrypt"} {
+		b.must("PATCH", "/v1/applications/"+r.UUID(), body{"http_basic_auth_hash_algorithm": algorithm, "http_basic_auth_argon2id_memory_cost": 65536, "http_basic_auth_argon2id_time_cost": 4, "http_basic_auth_bcrypt_cost": 10})
+		b.sees(page, `data-value="`+algorithm+`" aria-selected="true"`)
+		if d.Find("applications", r.ID()).Str("http_basic_auth_password") != "secret" {
+			t.Fatal("lost credentials")
+		}
+	}
+}
+
+func TestAdditionalServerActions(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	path := x.resources()["application"]
+	d := x.app.DB
+	r := d.One("applications", "name='web'")
+	d.Update(r, body{"docker_registry_image_name": "org/web"})
+	server := d.Create("servers", body{"team_id": 0, "ip": "192.0.2.3", "name": "second", "user": "deploy", "private_key_id": 0})
+	dest := d.One("standalone_dockers", "server_id=?", server.ID())
+	settings := app.SettingsOf(d, server)
+	base := "/applications/" + r.UUID() + "/destinations"
+	action := "/ui" + base + "/" + dest.UUID() + "/"
+	add := body{"destination_uuid": dest.UUID()}
+	d.Update(settings, body{"is_reachable": false, "is_usable": true})
+	b.refused(422, "not available", "POST", base, add)
+	d.Update(settings, body{"is_reachable": true})
+	b.must("POST", base, add)
+	b.refused(422, "already attached", "POST", base, add)
+	b.sees(path+"/servers", "Make primary", "Redeploy", action+"remove")
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	for _, op := range []string{"stop", "remove", "redeploy", "promote"} {
+		b.refused(404, "Destination not found", "POST", "/ui"+base+"/"+d.Find("standalone_dockers", 0).UUID()+"/"+op, nil)
+	}
+	other := d.Create("teams", body{"name": "other"})
+	foreign := d.Create("servers", body{"name": "foreign", "team_id": other.ID(), "ip": "192.0.2.4", "private_key_id": 0})
+	network := d.One("standalone_dockers", "server_id=?", foreign.ID())
+	bad := d.Create("additional_destinations", body{"application_id": r.ID(), "server_id": foreign.ID(), "standalone_docker_id": network.ID()})
+	for _, op := range []string{"stop", "remove", "redeploy", "promote"} {
+		b.refused(404, "Destination not found", "POST", "/ui"+base+"/"+network.UUID()+"/"+op, nil)
+	}
+	if _, html := b.open(path + "/servers"); strings.Contains(html, network.UUID()) {
+		t.Fatal("foreign network listed")
+	}
+	d.Update(bad, body{"standalone_docker_id": dest.ID()})
+	d.Update(settings, body{"is_usable": false})
+	for _, op := range []string{"redeploy", "promote"} {
+		b.refused(422, "not available", "POST", action+op, nil)
+	}
+	if d.Exists(deploymentTable, "application_id=?", r.ID()) || d.Find("applications", r.ID()).Int("destination_id") != r.Int("destination_id") {
+		t.Fatal("unusable destination")
+	}
+	fail := false
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "docker ps") {
+			return remote.Result{Stdout: `{"ID":"one","Names":"web-one","Labels":"coolify.applicationUuid=` + r.UUID() + `"}` + "\n" + `{"ID":"two","Names":"other","Labels":"coolify.applicationId=999"}`}
+		}
+		if fail && strings.Contains(cmd, "docker stop") {
+			return remote.Result{Code: 1, Stderr: "failed"}
+		}
+		return remote.Result{}
+	}}
+	x.app.Remote = fake
+	b.must("POST", action+"stop", nil)
+	if calls := strings.Join(fake.Calls(), " "); !strings.Contains(calls, "'web-one' && sudo docker rm -f 'web-one'") || strings.Contains(calls, "'other'") {
+		t.Fatal(calls)
+	}
+	d.Update(settings, body{"is_usable": true})
+	fail = true
+	b.refused(502, "Could not stop", "POST", action+"remove", nil)
+	if !d.Exists("additional_destinations", "application_id=? AND server_id=?", r.ID(), server.ID()) {
+		t.Fatal("detached on failed stop")
+	}
+	d.Update(settings, body{"is_reachable": false})
+	if out := b.must("POST", action+"remove", nil); !strings.Contains(text(out["toast"]), "may still be running") || d.Exists("additional_destinations", "application_id=? AND server_id=?", r.ID(), server.ID()) || d.Find("additional_destinations", bad.ID()) == nil {
+		t.Fatal("offline removal", out)
+	}
+	d.Update(settings, body{"is_reachable": true})
+	b.must("POST", base, add)
+	b.must("POST", action+"redeploy", nil)
+	if !d.Exists(deploymentTable, "application_id=? AND server_id=? AND destination_id=? AND only_this_server=1", r.ID(), server.ID(), dest.ID()) {
+		t.Fatal("wrong deployment target")
+	}
+	b.must("POST", action+"promote", nil)
+	if d.Find("applications", r.ID()).Int("destination_id") != dest.ID() || !d.Exists("additional_destinations", "application_id=? AND server_id=0 AND standalone_docker_id=?", r.ID(), r.Int("destination_id")) {
+		t.Fatal("lost primary")
+	}
+	if d.Find("additional_destinations", bad.ID()) == nil {
+		t.Fatal("promotion changed another server's link")
+	}
 }

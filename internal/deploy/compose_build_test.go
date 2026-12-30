@@ -694,3 +694,44 @@ func TestRailpackEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestForkVariableValues(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	db.Create("shared_environment_variables", map[string]any{"type": "team", "team_id": 0, "key": "KEY", "value": "production"})
+	for _, key := range []string{"SAME", "CHANGED"} {
+		db.Create("environment_variables", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "key": key, "value": "{{ team.KEY }}"})
+		db.Update(db.One("environment_variables", "key=? AND is_preview=1", key), map[string]any{"value": map[string]string{"SAME": "{{team.KEY}}", "CHANGED": "preview"}[key]})
+	}
+	d := deployment{a: a, r: r, s: db.One("application_settings", "application_id=?", r.ID()), values: env.New(db, r), vars: env.Ordered(db, r, true)}
+	d.s.Set("is_pr_deployments_public_enabled", true)
+	got := d.forkVariables()
+	if len(got) != 1 || got[0].Str("key") != "CHANGED" {
+		t.Fatal("unexpected public preview variables", len(got))
+	}
+}
+
+func TestExternalVolumeLog(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{})
+	dep := deployment{a: a, r: r, q: a.DB.One(queues, "")}
+	const raw = "services:\n  web: {image: nginx, volumes: [shared:/data]}\nvolumes:\n  shared: {external: true}"
+	a.DB.Update(r, map[string]any{"build_pack": "dockercompose", "docker_compose_raw": raw})
+	for _, tc := range []struct {
+		version int
+		pr      int64
+		warning string
+	}{{5, 0, ""}, {1, 0, ""}, {2, 42, ""}, {2, 0, "old Compose parser"}, {5, 0, "delete the storage entry"}} {
+		if tc.warning == "delete the storage entry" {
+			a.DB.Create("local_persistent_volumes", map[string]any{"resource_type": app.Class("applications"), "resource_id": r.ID(), "mount_path": "/data", "name": r.UUID() + "_shared"})
+		}
+		a.DB.Update(r, map[string]any{"compose_parsing_version": tc.version})
+		a.DB.Update(dep.q, map[string]any{"logs": "[]"})
+		dep.pr = tc.pr
+		dep.parseCompose(r)
+		logs := a.DB.Find(queues, dep.q.ID()).Str("logs")
+		if strings.Contains(logs, "Warning:") != (tc.warning != "") || !strings.Contains(logs, tc.warning) {
+			t.Fatal(tc, logs)
+		}
+	}
+}
