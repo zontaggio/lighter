@@ -2,9 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"jangada/internal/compose"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +40,9 @@ func (s *Server) resourceJobs() {
 		}
 		if !j.Bool("delete_from_coolify_only") {
 			if err := s.removeRemote(j, r); err != nil {
+				if r.T.Name == "application_previews" {
+					return err
+				}
 				slog.Warn("remote cleanup failed", "table", r.T.Name, "id", r.ID(), "error", err)
 				if team, ok := s.TeamOf(s.DB, r); ok && s.Jobs.Has("notify") && app.ServerOf(s.DB, r) != nil {
 					s.Jobs.Push("notify", map[string]any{"team": team, "event": "general_notification", "resource_id": r.ID(), "table": r.T.Name, "message": "The resource was removed from Coolify, but Docker resources may still exist on the server."})
@@ -136,12 +143,15 @@ func (s *Server) removeRemote(j app.Job, r *store.Row) error {
 			}
 		}
 		dir := resource.Directory(s.BasePath, s.DB, r)
-		if dir == "" {
+		if dir == "" || !valid.ContainerPattern.MatchString(r.UUID()) {
 			return errors.New("Invalid resource directory.")
 		}
 		var commands []string
 		if pr > 0 {
 			suffix := "-pr-" + strconv.FormatInt(pr, 10)
+			if err := s.removePreviewStorage(ctx, host, r, pr, volumes, networks); err != nil {
+				return err
+			}
 			for _, v := range s.DB.All(resource.Files, resource.Scope+" AND is_host_file = 0 AND is_preview_suffix_enabled = 1", app.Class("applications"), r.ID()) {
 				if path, err := resource.Resolve(dir, v.Str("fs_path"), "storage path"); err == nil && strings.HasPrefix(path, dir+"/") {
 					commands = append(commands, "rm -rf -- "+remote.Quote(path+suffix))
@@ -150,7 +160,13 @@ func (s *Server) removeRemote(j app.Job, r *store.Row) error {
 			commands = append(commands, "rm -rf -- "+remote.Quote(dir+suffix)+" "+remote.Quote(dir+"/docker-compose"+suffix+".yaml"))
 		} else {
 			if configs {
-				commands = append(commands, "rm -rf -- "+remote.Quote(dir))
+				paths := remote.Quote(dir)
+				if r.T.Name == "applications" {
+					for _, n := range s.DB.Ints("SELECT DISTINCT pull_request_id FROM application_previews WHERE application_id=? AND pull_request_id>0", r.ID()) {
+						paths += " " + remote.Quote(dir+"-pr-"+strconv.FormatInt(n, 10))
+					}
+				}
+				commands = append(commands, "rm -rf -- "+paths)
 			}
 			if volumes {
 				for _, v := range s.DB.All(resource.Volumes, resource.Scope, app.Class(r.T.Name), r.ID()) {
@@ -233,4 +249,68 @@ func (s *Server) removeArchives(ctx context.Context, r *store.Row) error {
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (s *Server) removePreviewStorage(ctx context.Context, host, r *store.Row, pr int64, volumes, networks bool) error {
+	suffix := "-pr-" + strconv.FormatInt(pr, 10)
+	stack := r.Str("build_pack") == "dockercompose"
+	if volumes {
+		names := map[string]bool{}
+		var rows []*store.Row
+		if stack {
+			for _, name := range compose.PreviewVolumes(r, pr) {
+				names[name] = true
+			}
+		}
+		for _, v := range s.DB.All(resource.Volumes, resource.Scope, app.Class("applications"), r.ID()) {
+			if !v.Blank("host_path") || !v.Null("standalone_sqlite_id") {
+				continue
+			}
+			name := v.Str("name")
+			if stack {
+				if strings.HasPrefix(name, r.UUID()+"_") && strings.HasSuffix(name, suffix) {
+					names[name] = true
+					rows = append(rows, v)
+				}
+			} else if v.Bool("is_preview_suffix_enabled") {
+				names[name+suffix] = true
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(names)) {
+			if !valid.VolumeNamePattern.MatchString(name) || s.DB.Exists(resource.Volumes, "name=? AND NOT (resource_type=? AND resource_id=?)", name, app.Class("applications"), r.ID()) {
+				continue
+			}
+			if _, err := remote.Run(ctx, s.Remote, host, "docker volume rm -f "+remote.Quote(name)); err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such volume") {
+				return err
+			}
+		}
+		for _, v := range rows {
+			s.DB.Purge(v)
+		}
+	}
+	if !stack || !networks {
+		return nil
+	}
+	network := r.UUID() + "-" + strconv.FormatInt(pr, 10)
+	if s.DB.Exists("standalone_dockers", "server_id=? AND network=?", host.ID(), network) || s.DB.Exists("swarm_dockers", "server_id=? AND network=?", host.ID(), network) {
+		return nil
+	}
+	n := remote.Quote(network)
+	out := remote.Try(ctx, s.Remote, host, "docker network inspect --format '{{json .Containers}}' "+n)
+	var members map[string]struct{ Name string }
+	if json.Unmarshal([]byte(out), &members) != nil || members == nil {
+		return nil
+	}
+	for _, c := range members {
+		if c.Name != "coolify-proxy" {
+			return nil
+		}
+	}
+	if len(members) > 0 {
+		if _, err := remote.Run(ctx, s.Remote, host, "docker network disconnect "+n+" coolify-proxy"); err != nil {
+			return err
+		}
+	}
+	_, err := remote.Run(ctx, s.Remote, host, "docker network rm "+n)
+	return err
 }

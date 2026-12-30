@@ -51,6 +51,10 @@ func LoadCompose(ctx context.Context, a *app.App, r *store.Row) (string, error) 
 		return "", errors.New("compose file exceeds 5 MiB")
 	}
 	if m, e := doc.ParseMap(raw); e == nil && m.Has("include") {
+		// Includes can reference any tracked file. Hydrate the partial clone before flattening.
+		if _, err = remote.Run(ctx, a.Remote, s, "cd "+remote.Quote(o.BaseDir)+" && "+cmd.Git+" fetch --refetch --no-filter origin"); err != nil {
+			return "", err
+		}
 		base := strings.TrimPrefix(path.Clean("/"+r.Str("base_directory")), "/")
 		name, err := repositoryPath(base, strings.TrimPrefix(r.Str("docker_compose_location"), "/"))
 		if err != nil {
@@ -110,7 +114,7 @@ func (d *deployment) composePack() {
 			}
 		}
 	}
-	if d.pr == 0 || d.fork() {
+	if d.pr == 0 {
 		d.a.DB.Update(d.r, map[string]any{"docker_compose_raw": raw})
 	} else {
 		d.r.Set("docker_compose_raw", raw)

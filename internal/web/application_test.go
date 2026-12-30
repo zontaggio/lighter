@@ -377,3 +377,61 @@ func TestApplicationNotices(t *testing.T) {
 		t.Error("notice remained")
 	}
 }
+
+func TestComposeEditor(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["application"]
+	db := x.app.DB
+	r := db.One("applications", "1")
+	db.Update(r, body{"build_pack": "dockercompose", "docker_compose_raw": nil, "git_repository": "https://example.org/org/app", "git_branch": "main"})
+	path := "/ui/applications/" + r.UUID() + "/compose"
+	const good = "services: {web: {image: nginx}}\nvolumes: {data: {external: true, name: '${DATA:-files}'}}"
+	raw := good
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "cat-file blob") {
+			if strings.Contains(cmd, "missing.yaml") {
+				return remote.Result{Code: 1}
+			}
+			return remote.Result{Stdout: raw}
+		}
+		return remote.Result{}
+	}}
+	x.app.Remote = fake
+	b.sees(page, "data-load-form")
+	if _, html := b.open(page + "/advanced"); strings.Contains(html, "data-load-form") {
+		t.Fatal("auto load outside General")
+	}
+	b.must("POST", path, body{"docker_compose_location": "deploy/stack.yaml"})
+	b.sees(page, "/deploy/stack.yaml", "image: nginx")
+	if _, html := b.open(page); strings.Contains(html, "data-load-form") {
+		t.Fatal("repeat load")
+	}
+	if !strings.Contains(strings.Join(fake.Calls(), " "), "--filter=blob:none") {
+		t.Error("missing partial clone")
+	}
+	for _, v := range []string{"missing.yaml", "../outside", "invalid.yaml"} {
+		raw = "services: {'bad;name': {image: nginx}}"
+		b.refused(422, "", "POST", path, body{"docker_compose_location": v})
+		b.refused(422, "", "PATCH", path, body{"docker_compose_raw": raw})
+		saved := db.Find("applications", r.ID())
+		if saved.Str("docker_compose_location") != "/deploy/stack.yaml" || !strings.Contains(saved.Str("docker_compose_raw"), "image: nginx") {
+			t.Fatal("changed stored compose", v)
+		}
+	}
+}
+
+func TestApplicationRefresh(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["application"]
+	db := x.app.DB
+	r := db.One("applications", "1")
+	db.Update(r, body{"status": "running", "ports_exposes": "3000"})
+	b.sees(page, "data-live", "Running", `value="3000"`)
+	db.Update(r, body{"status": "exited", "ports_exposes": "8080"})
+	b.sees(page, "Exited", `value="8080"`)
+	if _, html := b.open(page); strings.Contains(html, `value="3000"`) || strings.Contains(html, ">Running<") {
+		t.Error("stale status or port")
+	}
+}

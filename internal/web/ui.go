@@ -66,6 +66,7 @@ type Form struct {
 	Pick        string // the field of the page that gets the new record as its value
 	All         bool   // send unchanged fields too; a form that makes a record always does
 	Auto        bool   // send each change at once
+	OnOpen      bool   // submit once on initial page load
 	Extra       map[string]any
 }
 

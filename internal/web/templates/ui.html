@@ -23,7 +23,7 @@
 
 {{define "Dialog"}}<template id="{{.ID}}"><dialog aria-labelledby="{{.ID}}-title"{{if .Wide}} class="wide"{{end}}><header><h2 id="{{.ID}}-title">{{.Title}}</h2><button type="button" class="plain" data-close aria-label="Close">×</button></header>{{render .Body}}</dialog></template>{{end}}
 
-{{define "Form"}}<form {{with .Upload}}data-upload="{{.}}" {{end}}data-method="{{method .Action}}" data-action="{{path .Action}}"{{with .Done}} data-done="{{.}}"{{end}}{{with .Then}} data-then="{{.}}"{{end}}{{with .Pick}} data-pick="{{.}}"{{end}}{{if .All}} data-all{{end}}{{if .Auto}} data-auto{{end}}{{with .Extra}} data-body="{{json .}}"{{end}} novalidate>
+{{define "Form"}}<form {{with .Upload}}data-upload="{{.}}" {{end}}data-method="{{method .Action}}" data-action="{{path .Action}}"{{with .Done}} data-done="{{.}}"{{end}}{{with .Then}} data-then="{{.}}"{{end}}{{with .Pick}} data-pick="{{.}}"{{end}}{{if .All}} data-all{{end}}{{if .Auto}} data-auto{{end}}{{if .OnOpen}} data-load-form{{end}}{{with .Extra}} data-body="{{json .}}"{{end}} novalidate>
 {{with .Title}}<h2>{{.}}</h2>{{end}}{{with .Note}}<p class="muted">{{.}}</p>{{end}}{{range .Fields}}{{render .}}{{end}}{{if .Submit}}<div class="end"><button class="primary">{{.Submit}}</button></div>{{end}}</form>{{end}}
 
 {{define "Fold"}}<div class="fold"><button type="button" class="plain" aria-expanded="false" data-fold>{{.Label}}</button><div hidden>{{range .Fields}}{{render .}}{{end}}</div></div>{{end}}

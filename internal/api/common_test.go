@@ -11,6 +11,8 @@ import (
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/compose"
+	"jangada/internal/deploy"
 	"jangada/internal/remote"
 	"jangada/internal/resource"
 	"jangada/internal/sshkey"
@@ -550,4 +552,131 @@ func TestTokenRoleChanges(t *testing.T) {
 	d.Exec("DELETE FROM team_user WHERE user_id=?", user.ID())
 	f.call("GET", "", "", 401)
 	f.call("POST", "", `{"name":"removed"}`, 401)
+}
+
+func TestPreviewCleanupResources(t *testing.T) {
+	f := commonFixture(t, "applications")
+	r, s := f.row, f.DB.Find("servers", 0)
+	f.DB.Update(s, map[string]any{"user": "deploy"})
+	f.DB.Update(r, map[string]any{"build_pack": "dockercompose", "compose_parsing_version": "5", "docker_compose_raw": `services:
+  web:
+    image: nginx
+    volumes: [app-data:/data, shared-data:/shared]
+volumes:
+  app-data: {}
+  shared-data: {external: true}
+  unused: {}
+`})
+	for _, pr := range []int64{0, 42, 43} {
+		if _, err := compose.Parse(f.DB, r, pr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		snapshot string
+		remove   bool
+	}{
+		{`{"a":{"Name":"coolify-proxy"}}`, true}, {`{"a":{"Name":"other"}}`, false}, {"", false}, {"{}", true},
+	} {
+		fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if strings.Contains(cmd, "network inspect") {
+				return remote.Result{Stdout: tc.snapshot}
+			}
+			return remote.Result{}
+		}}
+		f.Remote = fake
+		if err := f.removePreviewStorage(t.Context(), s, r, 42, true, true); err != nil {
+			t.Fatal(err)
+		}
+		calls := strings.Join(fake.Calls(), "\n")
+		if strings.Contains(calls, "network rm") != tc.remove || strings.Count(calls, "sudo docker volume rm -f") != 2 || !strings.Contains(calls, r.UUID()+"_shared-data-pr-42") || strings.Contains(calls, "unused") || strings.Contains(calls, "pr-43") {
+			t.Error(calls)
+		}
+		if f.DB.Count(resource.Volumes, "name LIKE '%-pr-42'") != 0 || f.DB.Count(resource.Volumes, "name LIKE '%-pr-43'") != 2 {
+			t.Fatal("lost sibling volumes")
+		}
+	}
+	f.DB.Update(f.DB.Find("standalone_dockers", 0), map[string]any{"network": r.UUID() + "-42"})
+	fake := &apptest.Remote{}
+	f.Remote = fake
+	if err := f.removePreviewStorage(t.Context(), s, r, 42, false, true); err != nil || len(fake.Calls()) != 0 {
+		t.Error(err, fake.Calls())
+	}
+}
+
+func TestPreviewRemoval(t *testing.T) {
+	f := commonFixture(t, "applications")
+	db, r := f.DB, f.row
+	db.Update(app.SettingsOf(db, db.Find("servers", 0)), map[string]any{"is_reachable": true, "is_usable": true})
+	p := db.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 42, "pull_request_html_url": "https://example.org/42"})
+	for _, name := range []string{"already-gone", "data", "shared", "bind"} {
+		v := map[string]any{"resource_type": app.Class("applications"), "resource_id": r.ID(), "name": name, "mount_path": "/" + name, "is_preview_suffix_enabled": name != "shared"}
+		if name == "bind" {
+			v["host_path"] = "/srv/data"
+		}
+		db.Create(resource.Volumes, v)
+	}
+	for _, fail := range []bool{true, false} {
+		fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if strings.Contains(cmd, "already-gone-pr-42") {
+				return remote.Result{Code: 1, Stderr: "no such volume"}
+			}
+			if fail && strings.Contains(cmd, "data-pr-42") {
+				return remote.Result{Code: 1, Stderr: "volume in use"}
+			}
+			return remote.Result{}
+		}}
+		f.Remote = fake
+		err := f.removeRemote(app.Job{Context: t.Context()}, p)
+		calls := strings.Join(fake.Calls(), "\n")
+		if (err != nil) != fail || strings.Count(calls, "docker volume rm") != 2 || strings.Contains(calls, "shared-pr-42") || strings.Contains(calls, "bind-pr-42") {
+			t.Error(err, calls)
+		}
+	}
+	db.Delete(p)
+	fake := &apptest.Remote{}
+	f.Remote = fake
+	if err := f.removeRemote(app.Job{Context: t.Context()}, r); err != nil || !strings.Contains(strings.Join(fake.Calls(), " "), r.UUID()+"-pr-42") {
+		t.Fatal(err, fake.Calls())
+	}
+	for _, id := range []string{"..", ".", "", "abc/..", "abc def"} {
+		r.Set("uuid", id)
+		fake = &apptest.Remote{}
+		f.Remote = fake
+		f.removeRemote(app.Job{Context: t.Context()}, r)
+		if strings.Contains(strings.Join(fake.Calls(), " "), "rm -rf") {
+			t.Error(id)
+		}
+	}
+}
+
+func TestPreviewQueue(t *testing.T) {
+	for _, direct := range []bool{true, false} {
+		f := commonFixture(t, "applications")
+		db, r := f.DB, f.row
+		if !f.Jobs.Has("application_deployment") {
+			f.Jobs.Register("application_deployment", app.Kind{})
+		}
+		db.Update(app.SettingsOf(db, db.Find("servers", 0)), map[string]any{"is_reachable": true, "is_usable": true, "concurrent_builds": 1})
+		p := db.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 7, "pull_request_html_url": "https://example.org/7"})
+		deploy.Queue(f.App, db, r, deploy.Options{PullRequestID: 7, DeploymentUUID: "active"})
+		deploy.Queue(f.App, db, r, deploy.Options{DeploymentUUID: "next"})
+		status := func(id string) string {
+			return db.One("application_deployment_queues", "deployment_uuid=?", id).Str("status")
+		}
+		if status("next") != "queued" {
+			t.Fatal(status("next"))
+		}
+		if direct {
+			cleanupPreview(t.Context(), f.App, db, r, p)
+		} else {
+			db.Delete(p)
+			if err := f.removeRemote(app.Job{Context: t.Context()}, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if status("active") != "cancelled-by-user" || status("next") != "in_progress" {
+			t.Error(direct, status("active"), status("next"))
+		}
+	}
 }

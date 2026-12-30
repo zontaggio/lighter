@@ -16,6 +16,7 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/remote"
 )
 
 func TestURLs(t *testing.T) {
@@ -311,6 +312,54 @@ func TestRepositoryLinks(t *testing.T) {
 			if RepositoryLinks(r, nil, bad).Commit != "" {
 				t.Error(bad)
 			}
+		}
+	}
+}
+
+func TestRollbackCheckout(t *testing.T) {
+	a := apptest.New(t)
+	db := a.DB
+	project := db.Create("projects", map[string]any{"team_id": 0, "name": "test"})
+	r := db.Create("applications", map[string]any{"name": "demo", "environment_id": db.One("environments", "project_id=?", project.ID()).ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "git_repository": "https://example.org/org/repo", "git_branch": "main", "git_commit_sha": "pinned", "build_pack": "dockerfile"})
+	settings := db.One("application_settings", "application_id=?", r.ID())
+	for _, shallow := range []bool{true, false} {
+		db.Update(settings, map[string]any{"is_git_shallow_clone_enabled": shallow, "is_git_lfs_enabled": true, "is_git_submodules_enabled": true})
+		for _, commit := range []string{"", strings.Repeat("a", 40), "HEAD", "test' value"} {
+			c, err := Import(t.Context(), a, r, Options{UUID: "demo", OnServer: true, Commit: commit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := commit
+			if want == "" {
+				want = "pinned"
+			}
+			if strings.Contains(c.Commands, "checkout "+remote.Quote(want)) != (want != "HEAD") || strings.Contains(c.Commands, "fetch --depth=1 origin") != (shallow && want != "HEAD") {
+				t.Error(shallow, commit)
+			}
+			for _, cmd := range []string{"git submodule update", "git lfs pull"} {
+				if !strings.Contains(c.Commands, cmd) || !strings.Contains(c.Commands, "GIT_SSH_COMMAND=") {
+					t.Error(cmd)
+				}
+			}
+		}
+	}
+}
+
+func TestPartialScan(t *testing.T) {
+	a := apptest.New(t)
+	r := a.DB.New("applications", map[string]any{"git_repository": "https://example.org/org/app", "git_branch": "main"})
+	for _, failed := range []bool{false, true} {
+		fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if strings.Contains(cmd, "cat-file blob") && failed {
+				return remote.Result{Code: 1}
+			}
+			return remote.Result{Stdout: `{"dockerfiles":["Dockerfile"]}`}
+		}}
+		a.Remote = fake
+		d, err := Detect(t.Context(), a, r, a.DB.Find("servers", 0), "/")
+		calls := strings.Join(fake.Calls(), " ")
+		if (err != nil) != failed || !failed && d.BuildPack() != "dockerfile" || !strings.Contains(calls, "--filter=blob:none") || !strings.Contains(calls, "--no-checkout") || !strings.Contains(calls, "rm -rf /tmp/") {
+			t.Error(failed, d, err)
 		}
 	}
 }

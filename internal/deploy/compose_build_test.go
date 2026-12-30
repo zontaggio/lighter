@@ -1,9 +1,12 @@
 package deploy
 
 import (
+	"fmt"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/compose"
 	"jangada/internal/doc"
+	"jangada/internal/env"
 	"jangada/internal/remote"
 	"strings"
 	"testing"
@@ -103,6 +106,16 @@ func TestBuilderCommands(t *testing.T) {
 	runner := &importRunner{}
 	a.Remote = runner
 	d := deployment{ctx: t.Context(), a: a, r: r, builder: a.DB.Find("servers", 0), id: "deploy", uuid: r.UUID(), work: "/artifacts/deploy", q: a.DB.One(queues, ""), s: a.DB.One("application_settings", "application_id=?", r.ID()), builtins: doc.New("COOLIFY_URL", "", "COOLIFY_BRANCH", "pull/7/head")}
+	d.pr = 7
+	d.image = "image:pr-7"
+	d.hosts = "--add-host db:10.0.0.1 "
+	r.Set("static_image", "nginx:alpine")
+	build := d.static("")
+	if !strings.Contains(build, "--add-host db:10.0.0.1 --network host -f /artifacts/deploy/Dockerfile") || !strings.Contains(build, "-t image:pr-7") || !strings.Contains(strings.Join(runner.calls, " "), "nginx.conf") {
+		t.Error(build)
+	}
+	d.pr = 0
+	runner.calls = nil
 	const command = "npm 'build'; echo example"
 	for _, key := range []string{"install_command", "build_command", "start_command"} {
 		r.Set(key, command)
@@ -153,5 +166,152 @@ func TestComposePreview(t *testing.T) {
 		if got := ComposePreview(a.DB, r, false); got != "docker compose -f "+file+" --env-file {workdir}/.env up" {
 			t.Error(got)
 		}
+	}
+}
+
+func TestBuildNetwork(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{DeploymentUUID: "helper"})
+	const db = `"db":{"Name":"redis-db","IPv4Address":"10.0.0.3/24"}`
+	for _, name := range strings.Fields("helper coolify-proxy coolify-sentinel coolify-proxy-error-pages backup-of-db s3-restore-id app-pr-5 app-20260908T141530 app-123456789012") {
+		raw := "{" + db + `,"other":{"Name":"` + name + `","IPv4Address":"10.0.0.2/24"}}`
+		if got := networkHosts(a.DB, raw); got != "--add-host redis-db:10.0.0.3 " {
+			t.Error(name, got)
+		}
+	}
+	if networkHosts(a.DB, `{"x":{"Name":"bad name","IPv4Address":"10.0.0.1/24"}}`) != "" {
+		t.Fatal("unsafe host")
+	}
+}
+
+func TestComposeNetworkEnvironment(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	const raw = `services: {app: {image: nginx, networks: [shared]}}
+networks:
+  shared: {external: true, name: "${SHARED_NETWORK:-traefik_public}"}
+  other: {name: "${OTHER_NETWORK}"}
+  required: {name: "${NEEDED:?please set}"}
+  plain: {name: fixed}`
+	db.Update(r, map[string]any{"build_pack": "dockercompose", "docker_compose_raw": raw})
+	if _, err := compose.Parse(db, r, 0); err != nil {
+		t.Fatal(err)
+	}
+	v := db.One("environment_variables", "key='SHARED_NETWORK' AND is_preview=0")
+	if v == nil || v.Str("value") != "traefik_public" || !v.Bool("is_buildtime") || !v.Bool("is_runtime") {
+		t.Fatal("default")
+	}
+	db.Update(v, map[string]any{"value": "custom"})
+	if _, err := compose.Parse(db, r, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, pr := range []bool{false, true} {
+		rows := db.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=?", app.Class("applications"), r.ID(), pr)
+		if len(rows) != 3 {
+			t.Fatal("network variables", len(rows))
+		}
+		values := env.New(db, r)
+		for _, v := range rows {
+			val, ok, err := values.ForDotenv(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Str("key") == "SHARED_NETWORK" {
+				if !ok || !strings.Contains(val, map[bool]string{false: "custom", true: "traefik_public"}[pr]) {
+					t.Error(pr, val)
+				}
+			} else if v.Str("value") != "" {
+				t.Error(v.Str("key"))
+			}
+		}
+	}
+	r.Set("docker_compose_raw", strings.Replace(raw, "traefik_public", "invalid default", 1))
+	if _, err := compose.Parse(db, r, 0); err == nil {
+		t.Error("unsafe network name")
+	}
+}
+
+func TestComposeRead(t *testing.T) {
+	a, r := setup(t)
+	a.DB.Update(r, map[string]any{"git_repository": "https://example.org/org/app", "build_pack": "dockercompose", "docker_compose_location": "/compose.yaml"})
+	for _, include := range []bool{true, false} {
+		fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			switch {
+			case strings.Contains(cmd, "version --short"):
+				return remote.Result{Stdout: "2.25.1"}
+			case strings.Contains(cmd, "--no-interpolate"):
+				return remote.Result{Stdout: "services: {web: {image: web}, db: {image: db}}"}
+			case strings.Contains(cmd, "git show") && strings.Contains(cmd, "extra.yaml"):
+				return remote.Result{Stdout: "services: {db: {image: db}}"}
+			case strings.Contains(cmd, "cat-file blob") || strings.Contains(cmd, "git show"):
+				raw := "services: {web: {image: web}}"
+				if include {
+					raw += "\ninclude: [extra.yaml]"
+				}
+				return remote.Result{Stdout: raw}
+			}
+			return remote.Result{}
+		}}
+		a.Remote = fake
+		raw, err := LoadCompose(t.Context(), a, r)
+		calls := strings.Join(fake.Calls(), "\n")
+		if err != nil || !strings.Contains(calls, "--filter=blob:none") || strings.Contains(calls, "fetch --refetch --no-filter") != include || strings.Contains(raw, "db") != include {
+			t.Error(include, err, raw)
+		}
+	}
+}
+
+func TestComposeAnchors(t *testing.T) {
+	for _, n := range []int{0, 140} {
+		a, r := setup(t)
+		a.DB.Update(r, map[string]any{"build_pack": "dockercompose", "docker_compose_location": "/compose.yaml", "git_repository": "org/repo"})
+		var raw strings.Builder
+		raw.WriteString("x-common: &common {restart: always}\nservices:\n")
+		for i := range n {
+			fmt.Fprintf(&raw, "  web%d: {<<: *common, image: nginx}\n", i)
+		}
+		fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if strings.Contains(cmd, "__COOLIFY_COMPOSE_SYMLINK__") {
+				return remote.Result{Stdout: raw.String()}
+			}
+			return remote.Result{}
+		}}
+		a.Remote = fake
+		Queue(a, a.DB, r, Options{Commit: strings.Repeat("a", 40)})
+		err := Run(a, a.DB.One(queues, ""))
+		if (err == "") != (n > 0) || strings.Contains(strings.Join(fake.Calls(), "\n"), " up -d") != (n > 0) {
+			t.Error(n, err)
+		}
+	}
+}
+
+func TestInlineRestart(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	db.Update(r, map[string]any{"dockerfile": "FROM nginx"})
+	settings := db.One("application_settings", "application_id=?", r.ID())
+	db.Update(settings, map[string]any{"disable_build_cache": true})
+	Queue(a, db, r, Options{})
+	db.Update(db.One(queues, ""), map[string]any{"status": "finished", "configuration_snapshot": Snapshot(a, db, r)})
+	Queue(a, db, r, Options{RestartOnly: true})
+	q := db.One(queues, "status='in_progress'")
+	d := deployment{a: a, r: r, s: settings, q: q, ctx: t.Context(), builder: db.Find("servers", 0), pack: "dockerfile", uuid: r.UUID(), id: "test", work: "/artifacts/test", builtins: doc.New()}
+	a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "docker images -q") {
+			return remote.Result{Stdout: "existing"}
+		}
+		return remote.Result{}
+	}}
+	for _, tc := range []struct{ restart, changed, cached bool }{{false, false, false}, {true, false, true}, {true, true, false}} {
+		q.Set("restart_only", tc.restart)
+		if tc.changed {
+			r.Set("dockerfile", "FROM nginx:alpine")
+		}
+		if d.cached() != tc.cached {
+			t.Error(tc)
+		}
+	}
+	if !strings.Contains(d.dockerBuild("/Dockerfile", doc.New(), nil), "--no-cache") {
+		t.Error("cache re-enabled on restart")
 	}
 }

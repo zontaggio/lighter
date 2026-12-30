@@ -82,7 +82,7 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 		if source == "/var/run/docker.sock" || source == "/etc/localtime" || source == "/etc/timezone" {
 			continue
 		}
-		if long.Str("type") == "bind" || strings.HasPrefix(source, "/") || strings.HasPrefix(source, ".") {
+		if long.Str("type") == "bind" || localPath(source) {
 			var err error
 			source, err = p.resolveBind(owner, source, target)
 			if err != nil {
@@ -178,7 +178,9 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 func (p *parser) hasStorage(owner *store.Row, name string) bool {
 	return p.db.Exists("local_persistent_volumes", "resource_type=? AND resource_id=? AND name=?", app.Class(owner.T.Name), owner.ID(), name)
 }
-func localPath(s string) bool { return strings.HasPrefix(s, ".") || strings.HasPrefix(s, "/") }
+func localPath(s string) bool {
+	return strings.HasPrefix(s, ".") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/")
+}
 func (p *parser) expandSource(source string, values bool) string {
 	return sourceVar.ReplaceAllStringFunc(source, func(v string) string {
 		m := sourceVar.FindStringSubmatch(v)
@@ -205,6 +207,7 @@ func (p *parser) volumeName(source string) string {
 	return p.r.UUID() + "_" + slug(strings.ReplaceAll(source, "/", "")) + p.suffix
 }
 func (p *parser) bindPath(source string) string {
+	source = strings.TrimPrefix(source, "~/")
 	if path.IsAbs(source) {
 		return path.Clean(source)
 	}
@@ -328,4 +331,39 @@ func validateMount(source, target string) error {
 		return unsafe("volume target", target)
 	}
 	return nil
+}
+
+// PreviewVolumes returns only the named volumes mounted by a service. An
+// external volume is replaced by an isolated one for pull requests.
+func PreviewVolumes(r *store.Row, pr int64) []string {
+	if pr <= 0 {
+		return nil
+	}
+	raw, err := doc.ParseMap(r.Str("docker_compose_raw"))
+	if err != nil {
+		return nil
+	}
+	p := parser{r: r, suffix: fmt.Sprintf("-pr-%d", pr)}
+	var names []string
+	services := raw.Map("services")
+	for _, key := range services.Keys() {
+		for _, item := range services.Map(key).List("volumes") {
+			var src string
+			switch v := item.(type) {
+			case string:
+				source, target, _ := splitVolume(v)
+				if target != "" {
+					src = source
+				}
+			case *doc.Map:
+				if v.Str("type") == "volume" {
+					src = v.Str("source")
+				}
+			}
+			if safeName.MatchString(src) {
+				names = append(names, p.volumeName(src))
+			}
+		}
+	}
+	return names
 }

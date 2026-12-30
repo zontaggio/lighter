@@ -132,7 +132,12 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 		return page
 	}
 	page.Crumbs = append(projectCrumbs(x.P, x.E), Link{Label: page.Heading, URL: x.URL})
-	page.Note = []any{statusBadge(s.status(x.Row)), HTML(" "), addresses(s.DB, x.Row)}
+	status := s.status(x.Row)
+	badge := statusBadge(status)
+	if x.Kind == "application" && strings.HasPrefix(status, "exited") {
+		badge = Badge{"Exited", ""}
+	}
+	page.Note = []any{badge, HTML(" "), addresses(s.DB, x.Row)}
 	if kind == "application" && x.Row.Bool("restart_limit_reached") {
 		page.Body = append([]any{Alert{"warn", "Restart limit reached. Check the application logs before retrying."}}, page.Body...)
 	}

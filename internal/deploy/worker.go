@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,10 +30,10 @@ type deployment struct {
 	q, r, s, server, builder      *store.Row
 	project, environment, preview *store.Row
 
-	id, uuid, name, container, network   string
-	root, work, dir, pack, commit, image string
-	branch, domains, port, compose       string
-	pr                                   int64
+	id, uuid, name, container, network    string
+	root, work, dir, pack, commit, image  string
+	branch, domains, port, compose, hosts string
+	pr                                    int64
 
 	vars                                                 []*store.Row
 	values                                               *env.Env
@@ -266,7 +269,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 		return nil
 	}
 	if d.pack == "dockerimage" {
-		tag := cmp.Or(q.Str("docker_registry_image_tag"), r.Str("docker_registry_image_tag"), "latest")
+		tag := d.imageTag()
 		d.image = r.Str("docker_registry_image_name") + ":" + tag
 		if hash, ok := strings.CutPrefix(tag, "sha256-"); ok {
 			d.image = r.Str("docker_registry_image_name") + "@sha256:" + hash
@@ -387,7 +390,10 @@ func (d *deployment) prepare() {
 	network := ""
 	if b == d.server {
 		network = "--network " + remote.Quote(d.network) + " "
-		probe("docker network inspect " + remote.Quote(d.network) + " -f '{{json .Containers}}' ")
+		raw := probe("docker network inspect " + remote.Quote(d.network) + " -f '{{json .Containers}}' ")
+		if d.s.Bool("include_network_hosts_in_build") {
+			d.hosts = networkHosts(d.a.DB, raw)
+		}
 	}
 	probe("docker version --format '{{.Server.Version}}'")
 	if probe("docker buildx version >/dev/null 2>&1 && echo 'available' || echo 'not-available'") == "not-available" && d.pack == "railpack" {
@@ -453,4 +459,39 @@ func (d *deployment) checkGate(images []string) {
 	if store.ToBool(d.a.DB.Find(queues, d.q.ID()).Map("scan_gate_result")["blocked"]) {
 		fail("Image scan blocked deployment.")
 	}
+}
+
+var transientHost = regexp.MustCompile(`^(?:backup-of-|s3-restore-|coolify-(?:proxy|sentinel|proxy-error-pages)$)|-(?:[0-9]{8}T[0-9]{6}|[0-9]{12}|pr-[0-9]+)$`)
+
+// A transient helper name invalidates every cached BuildKit RUN step.
+func networkHosts(db *store.DB, raw string) string {
+	var containers map[string]struct{ Name, IPv4Address string }
+	if json.Unmarshal([]byte(raw), &containers) != nil {
+		return ""
+	}
+	var hosts []string
+	for _, c := range containers {
+		name := c.Name
+		addr, _, _ := strings.Cut(c.IPv4Address, "/")
+		ip, err := netip.ParseAddr(addr)
+		if err != nil || !ip.Is4() || !safeName.MatchString(name) || transientHost.MatchString(name) || db.Exists(queues, "deployment_uuid=?", name) {
+			continue
+		}
+		hosts = append(hosts, "--add-host "+name+":"+ip.String())
+	}
+	slices.Sort(hosts)
+	if len(hosts) == 0 {
+		return ""
+	}
+	return strings.Join(hosts, " ") + " "
+}
+
+func (d *deployment) imageTag() string {
+	if tag := d.q.Str("docker_registry_image_tag"); tag != "" {
+		return tag
+	}
+	if (d.q.Bool("restart_only") || d.q.Bool("rollback")) && d.commit != "" && d.commit != "HEAD" {
+		return d.commit
+	}
+	return cmp.Or(d.r.Str("docker_registry_image_tag"), "latest")
 }

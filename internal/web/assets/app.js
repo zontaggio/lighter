@@ -651,7 +651,7 @@ function start(root = document) {
   $$('[data-source]', root).forEach(follow)
   $$('[data-canvas]', root).forEach(graph)
 }
-document.addEventListener('DOMContentLoaded', () => { start(); live() })
+document.addEventListener('DOMContentLoaded', () => { start(); live(); $$('form[data-load-form]').forEach(f => submit(f)) })
 
 
 // A job reports its steps while the dialog is open.

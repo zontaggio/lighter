@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -257,7 +258,16 @@ func TestPreviewStorage(t *testing.T) {
 `
 	r := db.Create("applications", map[string]any{"name": "test", "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "git_repository": "org/repo", "git_branch": "main", "build_pack": "dockercompose", "docker_compose_raw": raw})
 	dir := "/data/coolify/applications/" + r.UUID()
-	for _, pr := range []int64{7, 0, 7} {
+	p := parser{r: r}
+	for source, want := range map[string]string{"./scripts": dir + "/scripts", "../config": "/data/coolify/applications/config", "~/data": dir + "/data", "/absolute": "/absolute"} {
+		if !localPath(source) || p.bindPath(source) != want {
+			t.Error(source, p.bindPath(source))
+		}
+	}
+	if localPath("volume") {
+		t.Error("named volume")
+	}
+	for _, pr := range []int64{7, 0, 1, 9999, 7} {
 		m, err := Parse(db, r, pr)
 		if err != nil {
 			t.Fatal(err)
@@ -265,7 +275,7 @@ func TestPreviewStorage(t *testing.T) {
 		mounts := m.Map("services").Map("app").List("volumes")
 		suffix := ""
 		if pr != 0 {
-			suffix = "-pr-7"
+			suffix = fmt.Sprintf("-pr-%d", pr)
 		}
 		if mounts[0] != dir+"/data"+suffix+":/app/data" || mounts[1].(*doc.Map).Str("source") != dir+"/config/app.conf"+suffix {
 			t.Error(pr, mounts)

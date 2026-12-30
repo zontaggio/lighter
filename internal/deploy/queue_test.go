@@ -173,3 +173,25 @@ func TestAdditionalQueue(t *testing.T) {
 		t.Fatal("next deployment stalled")
 	}
 }
+
+func TestRestartSource(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	for _, tc := range []struct{ branch, previous, want string }{
+		{"main", "", "HEAD"}, {"main", "rollback", "rollback"}, {"other", "rollback", "HEAD"},
+	} {
+		db.Update(r, map[string]any{"git_branch": tc.branch})
+		Queue(a, db, r, Options{RestartOnly: true})
+		q := db.One(queues, "status='in_progress'")
+		if got := q.Str("commit"); got != tc.want {
+			t.Error(tc, got)
+		}
+		db.Update(q, map[string]any{"status": "finished", "commit": "rollback", "configuration_snapshot": Snapshot(a, db, r)})
+		d := deployment{q: q, r: r, commit: "1.27-alpine"}
+		r.Set("docker_registry_image_tag", "latest")
+		if d.imageTag() != "1.27-alpine" {
+			t.Error("lost rollback tag")
+		}
+		r.Set("docker_registry_image_tag", nil)
+	}
+}

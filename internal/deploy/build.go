@@ -301,7 +301,7 @@ func (d *deployment) dockerBuild(file string, vars, plan *doc.Map) string {
 	if d.q.Bool("force_rebuild") || d.s.Bool("disable_build_cache") {
 		space += "--no-cache "
 	}
-	return d.sourceEnv() + "DOCKER_BUILDKIT=1 docker build " + space + "--network host -f " + file + " --progress plain -t " + d.image + " " + strings.Join(args, " ") + " " + d.work
+	return d.sourceEnv() + "DOCKER_BUILDKIT=1 docker build " + space + d.hosts + "--network host -f " + file + " --progress plain -t " + d.image + " " + strings.Join(args, " ") + " " + d.work
 }
 
 func pretty(m *doc.Map) string { b, _ := json.MarshalIndent(m, "", "    "); return string(b) }
@@ -393,7 +393,7 @@ RUN sed -i 's/^worker_processes.*/worker_processes ` + strconv.Itoa(workers) + `
 		cfg = strings.ReplaceAll(strings.ReplaceAll(cfg, "index.html index.htm", "index.html"), "$uri $uri.html $uri/ =404", "$uri $uri/ /index.html")
 	}
 	d.helper("rm -f " + d.work + "/nginx.conf && " + write(d.work+"/nginx.conf", cmp.Or(d.r.Str("custom_nginx_configuration"), cfg)))
-	return "DOCKER_BUILDKIT=1 docker build  --network host -f " + file + " --progress plain -t " + d.image + " " + d.work
+	return "DOCKER_BUILDKIT=1 docker build  " + d.hosts + "--network host -f " + file + " --progress plain -t " + d.image + " " + d.work
 }
 
 func (d *deployment) push() {

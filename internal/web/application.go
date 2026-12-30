@@ -158,7 +158,7 @@ func generalApp(x *place) []any {
 		}
 		names += " dockerfile_target_build"
 	case "dockercompose":
-		names += " docker_compose_location docker_compose_custom_build_command docker_compose_custom_start_command connect_to_docker_network is_raw_compose_deployment_enabled"
+		names += " docker_compose_custom_build_command docker_compose_custom_start_command connect_to_docker_network is_raw_compose_deployment_enabled"
 	}
 	if r.Str("build_pack") != "dockercompose" {
 		names += " docker_registry_image_name docker_registry_image_tag ports_exposes ports_mappings custom_network_aliases custom_docker_run_options custom_labels is_container_label_escape_enabled"
@@ -185,7 +185,13 @@ func generalApp(x *place) []any {
 		f.Note = "A deployment checks out the Compose file from Git again."
 		out = append(out, f)
 		if x.can("update") {
-			out = append(out, loadCompose(x))
+			location := appForm(x, "Compose file location", "docker_compose_location")
+			location.Action = "POST /ui" + x.API + "/compose"
+			location.Submit = "Load compose"
+			location.All = true
+			location.Done = "Compose file loaded."
+			location.OnOpen = r.Blank("docker_compose_raw")
+			out = append(out, location)
 		}
 	}
 	return out
@@ -204,6 +210,13 @@ func saveCompose(c *api.Ctx) (int, any) {
 	}
 	raw := c.Str("docker_compose_raw")
 	if c.R.Method == "POST" {
+		if c.Filled("docker_compose_location") {
+			location := "/" + strings.TrimLeft(c.Str("docker_compose_location"), "/")
+			if !valid.FilePathPattern.MatchString(location) || len(location) > 255 || slices.Contains(strings.Split(location, "/"), "..") {
+				c.Fail(422, "Invalid Compose location.")
+			}
+			r.Set("docker_compose_location", location)
+		}
 		var err error
 		raw, err = deploy.LoadCompose(c.R.Context(), c.App, r)
 		if err != nil {
