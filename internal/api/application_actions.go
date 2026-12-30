@@ -386,6 +386,11 @@ func applicationLogs(c *Ctx) (int, any) {
 	if len(items) == 0 {
 		return 400, msg("Application is not running.")
 	}
+	if c.mcpOrigin {
+		if result := composeLogChoices(r, items, c.Str("service_name")); result != nil {
+			return 200, result
+		}
+	}
 	container := items[0]
 	if svc := c.Str("service_name"); svc != "" {
 		i := slices.IndexFunc(items, func(x appContainer) bool {

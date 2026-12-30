@@ -24,6 +24,17 @@ func Command(a *app.App, name string, argv []string, out io.Writer) error {
 	var chunk, delay, limit int
 	var dry bool
 	switch name {
+	case "cleanup:database":
+		days := flags.Int("keep-days", 60, "history in days")
+		yes := flags.Bool("yes", false, "apply changes")
+		if err := flags.Parse(argv); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || *days < 1 || *days > 36500 {
+			return errors.New("expected keep-days between 1 and 36500")
+		}
+		cleanupDatabase(a.DB, *days, *yes, out)
+		return nil
 	case "logs:scheduled":
 		return deliveryLog(a.DB, argv, out)
 	case "scheduled:diagnostics":

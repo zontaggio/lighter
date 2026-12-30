@@ -11,7 +11,7 @@
 <body class="plain-page"><main><div class="brand">{{template "logo"}}<span>{{.Instance}}</span></div><h1>{{or .Page.Heading .Page.Title}}</h1>{{render .Page.Note}}{{render .Page.Body}}</main>{{template "toasts"}}</body></html>{{end}}
 
 {{define "page"}}{{template "head" .}}
-<body{{if .Page.Live}} data-live{{end}}>
+<body{{if .Page.Refresh}} data-refresh="{{.Page.Refresh}}"{{end}}{{if .Page.Live}} data-live{{end}}>
 <a class="skip" href="#main">Skip to content</a>
 <nav aria-label="Main"><a class="brand" href="/">{{template "logo"}}<span>{{.Instance}}</span></a>
 <div class="menu team"><button type="button" title="Switch team" aria-haspopup="true" aria-expanded="false">{{template "Picture" .TeamAvatar}}{{.TeamName}}</button><div hidden>{{range .Teams}}<button type="button" data-method="POST" data-action="/api/ui/team/switch" data-body="{{json .Body}}" data-then="/">{{template "Picture" .Image}}{{.Label}}</button>{{end}}<hr><button type="button" data-opens="new-team">New team</button>{{if .CanDeleteTeam}}<a href="/team/danger">Delete team</a>{{end}}</div></div>

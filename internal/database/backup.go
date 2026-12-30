@@ -25,6 +25,25 @@ const schedules = "scheduled_database_backups"
 const volumes = "scheduled_volume_backups"
 
 func registerBackups(a *app.App) {
+	a.Jobs.Register("enforce_backup_retention", app.Kind{Run: func(j app.Job) error {
+		var failures []error
+		for _, b := range a.DB.All(schedules, "enabled=1") {
+			r := backupResource(a.DB, b)
+			if r == nil {
+				continue
+			}
+			server := app.ServerOf(a.DB, r)
+			if server == nil || transferred(server) || server.Int("team_id") != b.Int("team_id") || !app.Functional(a.DB, server) {
+				continue
+			}
+			w := backup{App: a, ctx: j.Context, schedule: b, resource: r, server: server}
+			w.kind, w.container = Target(a.DB, r)
+			if err := w.retention(); err != nil {
+				failures = append(failures, err)
+			}
+		}
+		return errors.Join(failures...)
+	}})
 	for kind, table := range map[string]string{"database_backup": schedules, "volume_backup": volumes} {
 		a.Jobs.Register(kind, app.Kind{Timeout: 11 * time.Hour, Run: func(j app.Job) error {
 			b := a.DB.Find(table, j.Int("id"))

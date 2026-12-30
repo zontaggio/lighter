@@ -37,6 +37,7 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 	if c.Actor.WholeTeam(c.Team) {
 		p.Actions = append(p.Actions, Button{Label: "Canvas", URL: "/dashboard/canvas"})
 		if summary := traffic(c, nil, true); len(summary) > 0 {
+			p.Refresh = 60
 			p.Body = append(p.Body, Section{Title: "Traffic", Body: summary})
 		}
 		servers := Cards{Empty: "No servers yet."}

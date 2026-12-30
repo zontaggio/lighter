@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -197,10 +199,16 @@ func (n *notice) deployment(name string, success bool, gate data) {
 	n.button("Deployment logs", url)
 	n.slack += "\n\n*Project:* " + project + "\n*Environment:* " + environment + "\n*<" + url + "|Deployment Logs>*"
 	n.mail = email("Coolify: "+subject, subject+"\n\nDeployment logs: "+url)
-	if pr == "" && gate["blocked"] != true {
+	if gate["blocked"] != true {
 		intro := "A new version of " + mailText(name) + " is available"
 		if !success {
 			intro = "Failed to deploy a new version of " + mailText(name)
+		}
+		if pr != "" {
+			intro = "Pull request #" + pr + " of " + mailText(name) + " deployed successfully"
+			if !success {
+				intro = "Failed to deploy a pull request #" + pr + " of " + mailText(name)
+			}
 		}
 		if strings.HasPrefix(domain, "https://") || strings.HasPrefix(domain, "http://") {
 			intro += " at <a href=\"" + html.EscapeString(domain) + "\">" + mailText(domain) + "</a> "
@@ -649,4 +657,58 @@ func (n notice) restart(a *app.App, j app.Job, base string) (notice, error) {
 	n.mail = email(fmt.Sprintf("Coolify: %s stopped - restart limit reached (%d/%d)", name, count, maxCount), text+".\n\n"+url)
 	n.mail.html = mailHTML(fmt.Sprintf("<p>%s has been automatically stopped after %d restarts (limit: %d).</p>\n<p>The application appears to be in a restart loop. Please investigate the issue and redeploy when ready.</p>\n<p><a href=\"%s\">Check what is going on</a>.</p>", mailText(name), count, maxCount, html.EscapeString(url)))
 	return n, nil
+}
+
+var commitHash = regexp.MustCompile(`(?i)^[a-f0-9]{7,64}$`)
+
+func (n *notice) commitDetails(db *store.DB, d *store.Row) {
+	sha := strings.TrimSpace(d.Str("commit"))
+	text := strings.TrimSpace(strings.ToValidUTF8(d.Str("commit_message"), "�"))
+	if chars := []rune(text); len(chars) > 1000 {
+		text = string(chars[:1000]) + "..."
+	}
+	var plain, block string
+	if commitHash.MatchString(sha) {
+		repo := n.resource.Str("git_repository")
+		if strings.HasPrefix(repo, "git@") {
+			repo = "https://" + strings.Replace(repo[4:], ":", "/", 1)
+		}
+		if !strings.Contains(repo, "://") {
+			if source := app.Morph(db, n.resource, "source"); source != nil {
+				repo = strings.TrimRight(source.Str("html_url"), "/") + "/" + repo
+			}
+		}
+		link := sha[:7]
+		if u, err := url.Parse(repo); err == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https") {
+			u.User = nil
+			u.RawQuery = ""
+			u.Fragment = ""
+			u.RawPath = ""
+			suffix := "/commit/"
+			if strings.Contains(u.Hostname(), "bitbucket") {
+				suffix = "/commits/"
+			}
+			u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git") + suffix + sha
+			link = `<a href="` + html.EscapeString(u.String()) + `">` + link + "</a>"
+		}
+		branch := ""
+		if d.Int("pull_request_id") == 0 && !n.resource.Blank("git_branch") {
+			branch = " on " + n.resource.Str("git_branch")
+		}
+		plain = "Commit: " + sha[:7] + branch + "\n\n"
+		block = "<p><strong>Commit:</strong> " + link + mailText(branch) + "</p>\n"
+	}
+	if text != "" {
+		plain += "Commit message:\n\n" + text + "\n\n"
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+		block += "<p><strong>Commit message:</strong></p>\n<p>" + strings.NewReplacer("\n\n", "</p>\n<p>", "\n", "<br />\n").Replace(mailText(text)) + "</p>\n"
+	}
+	n.mail.text = strings.Replace(n.mail.text, "Deployment logs: ", plain+"Deployment logs: ", 1)
+	i := strings.LastIndex(n.mail.html, "<p><a href=")
+	if i < 0 {
+		i = strings.LastIndex(n.mail.html, "<hr />")
+	}
+	if i >= 0 {
+		n.mail.html = n.mail.html[:i] + block + n.mail.html[i:]
+	}
 }

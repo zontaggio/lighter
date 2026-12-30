@@ -64,3 +64,23 @@ func TestPurgeTeam(t *testing.T) {
 		t.Fatal("unexpected records")
 	}
 }
+
+func TestInstanceCleanup(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	old := store.Now().AddDate(0, 0, -5)
+	for _, email := range []string{"old@example.test", "new@example.test"} {
+		d.Create("team_invitations", map[string]any{"team_id": 0, "email": email, "link": "example"})
+	}
+	d.Exec("UPDATE team_invitations SET created_at=? WHERE email='old@example.test'", old)
+	d.Exec("UPDATE users SET pending_email='change@example.test',email_change_code_expires_at=?", old)
+	for _, id := range []int{0, 99} {
+		d.Create("notification_throttles", map[string]any{"notifiable_type": `App\Models\Server`, "notifiable_id": id, "notification": "test", "sent_at": old})
+	}
+	if err := Cleanup(a); err != nil {
+		t.Fatal(err)
+	}
+	if d.Count("team_invitations", "1") != 1 || d.Exists("team_invitations", "email='old@example.test'") || d.Exists("users", "pending_email IS NOT NULL") || d.Count("notification_throttles", "1") != 1 || d.Exists("notification_throttles", "notifiable_id=99") {
+		t.Fatal("incorrect cleanup")
+	}
+}

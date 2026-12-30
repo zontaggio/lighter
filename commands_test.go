@@ -153,13 +153,13 @@ func TestMaintenanceCommands(t *testing.T) {
 	if d.Find("instance_settings", 0).Str("previous_update_channel") != "nightly" || commands["app:update-channel"]([]string{"invalid"}) == nil {
 		t.Error("channel")
 	}
-	r := d.Create("projects", map[string]any{"name": "A!  Test", "team_id": 0})
+	r := d.Create("projects", map[string]any{"name": "São!  Test", "team_id": 0})
 	run("cleanup:names", "--dry-run")
-	if d.Find("projects", r.ID()).Str("name") != "A!  Test" {
+	if d.Find("projects", r.ID()).Str("name") != "São!  Test" {
 		t.Fatal("dry run changed name")
 	}
 	run("cleanup:names", "--force", "--backup", "--model=Project")
-	if d.Find("projects", r.ID()).Str("name") != "A Test" {
+	if d.Find("projects", r.ID()).Str("name") != "São Test" {
 		t.Error("name")
 	}
 	d.Exec("INSERT INTO sessions(id,payload,last_activity) VALUES('old','{}',0)")

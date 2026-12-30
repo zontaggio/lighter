@@ -64,13 +64,17 @@ Without a command it runs the server. The other commands:
   services:delete           asks which resources to delete
   check:deployment-queue [--seconds=3600] [--force]
                             finds old deployments that never ended, and fails them
+  cleanup:database [--keep-days=60] [--yes]
+                            previews or removes expired history
+  cleanup:names [--model=Project] [--dry-run] [--backup]
+                            sanitizes names imported from older installations
   cleanup:deployment-queue --team-id=N
                             fails the active deployments of a team
 `
 
 var commands = map[string]func(args []string) error{
 	"cleanup:names":                maintenance("cleanup:names"),
-	"cleanup:database":             maintenance("cleanup:database"),
+	"cleanup:database":             scheduled("cleanup:database"),
 	"cleanup:unreachable-servers":  maintenance("cleanup:unreachable-servers"),
 	"traefik:check-version":        maintenance("traefik:check-version"),
 	"servers:close-data-directory": maintenance("servers:close-data-directory"),
@@ -520,33 +524,6 @@ func maintenance(name string) func([]string) error {
 						if !*dry {
 							a.DB.Update(r, map[string]any{"name": clean})
 						}
-					}
-				}
-			}
-		case "cleanup:database":
-			days := flags.Int("keep-days", 60, "retention")
-			yes := flags.Bool("yes", false, "delete")
-			if flags.Parse(args) != nil || flags.NArg() != 0 || *days < 1 || *days > 365000 {
-				return invalid
-			}
-			for _, table := range strings.Fields("activity_log audit_events application_deployment_queues scheduled_task_executions scheduled_database_backup_executions github_runner_executions sessions") {
-				where := "created_at < ?"
-				var cutoff any = store.Now().AddDate(0, 0, -*days)
-				switch table {
-				case "audit_events":
-					cutoff = store.Now().AddDate(0, 0, -90)
-				case "sessions":
-					where = "last_activity < ?"
-					cutoff = store.Now().Add(-session.Lifetime).Unix()
-				case "scheduled_database_backup_executions":
-					where += " AND status='failed'"
-				case "github_runner_executions":
-					where += " AND status NOT IN ('provisioning','idle','running')"
-				}
-				q := " FROM " + table + " WHERE " + where
-				fmt.Println(table, a.DB.Value("SELECT count(*)"+q, cutoff))
-				if *yes {
-					for a.DB.Exec("DELETE FROM "+table+" WHERE rowid IN (SELECT rowid"+q+" LIMIT 1000)", cutoff) > 0 {
 					}
 				}
 			}

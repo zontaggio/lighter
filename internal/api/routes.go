@@ -1,6 +1,9 @@
 package api
 
 import (
+	"jangada/internal/account"
+	"jangada/internal/app"
+
 	"jangada/internal/database"
 	"jangada/internal/deploy"
 	"jangada/internal/env"
@@ -26,6 +29,7 @@ func (s *Server) register() {
 
 	notify.Register(s.App)
 	schedule.Register(s.App)
+	s.Jobs.Register("cleanup_instance_stuffs", app.Kind{Run: func(app.Job) error { return account.Cleanup(s.App) }})
 
 	s.deployRoutes()
 	s.otherRoutes()

@@ -137,6 +137,9 @@ func (c SentinelClient) History(ctx context.Context, metric, span string) (map[s
 var trafficKey = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
 
 func (c SentinelClient) Traffic(ctx context.Context, scope, key, report, span string, limit int) (any, error) {
+	if !c.App.DB.Exists("server_settings", "server_id=? AND is_reachable=1", c.Server.ID()) {
+		return nil, errors.New("Server is unreachable.")
+	}
 	path := "/traffic/"
 	if key != "" {
 		if !trafficKey.MatchString(key) || key == "." || strings.Contains(key, "..") || scope != "app" && scope != "resource" {

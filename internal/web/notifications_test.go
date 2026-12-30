@@ -1,11 +1,14 @@
 package web
 
 import (
+	"encoding/json"
+	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/notify"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -113,4 +116,99 @@ func TestReleaseNotes(t *testing.T) {
 	}
 	other := x.login(x.user("other@example.com").Str("email"), rootPassword)
 	other.sees("/changelog", "2 unread")
+}
+
+func TestNotificationAccess(t *testing.T) {
+	x := start(t)
+	root := x.root()
+	u := x.user("member@example.test")
+	d := x.app.DB
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	member := x.login(u.Str("email"), rootPassword)
+	member.must("POST", "/ui/team/switch", body{"team": 0})
+	for _, ch := range notify.Channels {
+		path := "/notifications/" + ch
+		member.sees(path, "Events")
+		member.refused(403, "", "POST", "/ui"+path+"/test", body{})
+		member.refused(403, "", "PATCH", path, body{"deployment_failure_" + ch + "_notifications": false})
+	}
+	if status, _ := member.open("/team/audit"); status != 403 {
+		t.Fatal(status)
+	}
+	x.app.Audit(d, "ui.project.updated", body{"team_id": 0, "audit_description": "Visible record"})
+	x.app.Audit(d, "ui.project.updated", body{"team_id": u.ID() + 100, "audit_description": "Other record"})
+	status, html := root.open("/team/audit?action=updated")
+	if status != 200 || !strings.Contains(html, "Visible record") || strings.Contains(html, "Other record") {
+		t.Fatal("audit scope", status)
+	}
+}
+
+func TestEmailProviderSelection(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	if _, html := b.open("/settings/email"); !strings.Contains(html, "Transactional emails are not active") {
+		t.Fatal("test button without a provider")
+	}
+	for _, path := range []string{"/settings/email", "/notifications/email"} {
+		settings := func() body {
+			r := x.app.Settings()
+			if path != "/settings/email" {
+				r = x.app.DB.One("email_notification_settings", "team_id=0")
+			}
+			return body{"smtp": r.Bool("smtp_enabled"), "resend": r.Bool("resend_enabled"), "password": r.Str("smtp_password")}
+		}
+		b.must("PATCH", path, body{"smtp_enabled": true, "smtp_password": "sample", "smtp_from_name": "Example"})
+		b.sees(path, "Send test", "Example")
+		b.must("PATCH", path, body{"resend_enabled": true, "resend_api_key": "sample", "smtp_password": ""})
+		if v := settings(); v["smtp"] != false || v["resend"] != true || v["password"] != "sample" {
+			t.Fatal(v)
+		}
+		b.must("PATCH", path, body{"smtp_enabled": true})
+		if v := settings(); v["smtp"] != true || v["resend"] != false {
+			t.Fatal(v)
+		}
+	}
+	b.refused(422, "SMTP host", "PATCH", "/notifications/email", body{"smtp_host": "169.254.169.254"})
+}
+
+func TestLoginAudit(t *testing.T) {
+	x := start(t)
+	b := x.browser()
+	for _, id := range []string{"not-an-address", "user@example.test"} {
+		b.refused(422, wrongLogin, "POST", "/ui/login", body{"email": id, "password": "wrong"})
+	}
+	d := x.app.DB
+	if d.Exists("audit_events", "metadata LIKE '%not-an-address%'") || !d.Exists("audit_events", "event='auth.user.login_failed' AND metadata LIKE '%user@example.test%'") {
+		t.Fatal("login audit")
+	}
+}
+
+func TestNotificationRecipients(t *testing.T) {
+	x := start(t)
+	x.resources()
+	a := x.app
+	d := a.DB
+	for _, name := range []string{"restricted", "member"} {
+		u := x.user(name + "@example.test")
+		d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+		if name == "restricted" {
+			d.Exec("UPDATE team_user SET access='[]' WHERE team_id=0 AND user_id=?", u.ID())
+		}
+	}
+	d.Update(d.One("email_notification_settings", "team_id=0"), body{"resend_enabled": true, "resend_from_address": "alerts@example.test", "deployment_failure_email_notifications": true, "server_unreachable_email_notifications": true})
+	for _, args := range []body{{"event": "deployment_failed", "application": d.One("applications", "name='web'").ID(), "team": 0}, {"event": "unreachable", "server": 0, "team": 0}} {
+		sent := false
+		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+			var payload struct{ To []string }
+			json.NewDecoder(r.Body).Decode(&payload)
+			if !slices.Contains(payload.To, "root@example.com") || !slices.Contains(payload.To, "member@example.test") || slices.Contains(payload.To, "restricted@example.test") {
+				t.Fatal(payload)
+			}
+			sent = true
+			return 200, "{}"
+		})
+		if err := a.Jobs.Kind("notify").Run(app.Job{Context: t.Context(), Args: args}); err != nil || !sent {
+			t.Fatal(args, err)
+		}
+	}
 }

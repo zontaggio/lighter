@@ -101,6 +101,9 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 		c.Fail(404, "This page does not exist.")
 	}
 	page := &Page{Title: x.Row.Str("name"), Heading: x.Row.Str("name"), Live: true, Body: now.View(x)}
+	if now.Path == "analytics" {
+		page.Refresh = 60
+	}
 	if now.Label != "" {
 		page.Title = now.Label + " · " + page.Heading
 	}

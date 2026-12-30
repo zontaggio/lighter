@@ -30,6 +30,7 @@ type Page struct {
 	Actions []any  // buttons beside the heading
 	Body    []any
 	Plain   bool // without the navigation: login and setup pages
+	Refresh int  // seconds between refreshes while visible
 	Live    bool // loads itself again when something of the team changes
 }
 

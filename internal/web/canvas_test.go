@@ -48,3 +48,14 @@ func TestDeploymentIndicator(t *testing.T) {
 		t.Fatal("finished deployment")
 	}
 }
+
+func TestCanvasPreference(t *testing.T) {
+	x := start(t)
+	root := x.root()
+	for _, pair := range [][2]string{{"/projects", "/projects/canvas"}, {"/servers", "/servers/canvas"}, {"/", "/dashboard/canvas"}, {"/tags", "/canvas/tags"}, {"/shared-variables/team", "/shared-variables/team/canvas"}} {
+		root.sees(pair[1], "List view", pair[0]+"?view=list")
+		root.redirects(pair[0], pair[1])
+		root.sees(pair[0]+"?view=list", "Canvas")
+		root.sees(pair[0], "Canvas")
+	}
+}

@@ -56,7 +56,7 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal("not provisioned")
 	}
 	calls := strings.Join(fake.Calls(), "\n")
-	if !strings.Contains(calls, "ACTIONS_RUNNER_HOOK_JOB_STARTED") || strings.Contains(calls, "--privileged") || !strings.Contains(calls, "<<< ACTIONS_RUNNER_INPUT_JITCONFIG=fixture") {
+	if !strings.Contains(calls, "umask 077 && rm -f ") || !strings.Contains(calls, "--env-file") || strings.Contains(calls, "/var/run/docker.sock") || !strings.Contains(calls, "ACTIONS_RUNNER_HOOK_JOB_STARTED") || strings.Contains(calls, "--privileged") || !strings.Contains(calls, "<<< ACTIONS_RUNNER_INPUT_JITCONFIG=fixture") {
 		t.Error(calls)
 	}
 	fake.Reply = func(string) remote.Result {
@@ -165,5 +165,47 @@ func TestRunnerRecovery(t *testing.T) {
 	run()
 	if d.Count(executions, "status='timed_out'") != 2 || d.One(executions, "trigger_workflow_job_id=59").Str("status") != "queued" {
 		t.Fatal("default wait")
+	}
+}
+
+func TestWorkflowDeliveries(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	source := d.Find("github_apps", 0)
+	d.Update(source, fields{"installation_id": 42})
+	d.Create(configs, fields{"server_id": 0, "github_app_id": 0, "labels": []string{"build"}, "is_enabled": true})
+	long := strings.Repeat("é", 270)
+	job := fields{"id": 7, "name": long, "workflow_name": long, "html_url": long, "labels": []any{"build"}}
+	event := fields{"action": "queued", "installation": fields{"id": 99}, "workflow_job": job, "repository": fields{"full_name": long}}
+	deliver := func() { WorkflowJob(t.Context(), a, source, event) }
+	deliver()
+	if d.Count(executions, "1") != 0 {
+		t.Fatal("wrong installation")
+	}
+	event["installation"] = fields{"id": 42}
+	deliver()
+	deliver()
+	if d.Count(executions, "1") != 1 || d.Value("SELECT COUNT(*) FROM jobs WHERE kind='provision_github_runner'") != int64(1) {
+		t.Fatal("duplicate or missing demand")
+	}
+	r := d.One(executions, "trigger_workflow_job_id=7")
+	if !r.Null("workflow_job_html_url") {
+		t.Fatal("partial URL")
+	}
+	d.Update(r, fields{"runner_name": "sample", "status": "idle"})
+	job["runner_name"] = "sample"
+	job["conclusion"] = long
+	event["action"] = "completed"
+	deliver()
+	deliver()
+	r = d.Find(executions, r.ID())
+	for _, field := range strings.Fields("workflow_name job_name repository_full_name conclusion") {
+		if r.Str(field) != strings.Repeat("é", 255) {
+			t.Fatal(field)
+		}
+	}
+	if r.Str("status") != "completed" || d.Value("SELECT COUNT(*) FROM jobs WHERE kind='cleanup_github_runner'") != int64(1) {
+		t.Fatal("duplicate or missing cleanup")
 	}
 }

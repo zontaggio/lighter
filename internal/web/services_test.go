@@ -126,7 +126,7 @@ func TestServiceAnalytics(t *testing.T) {
 	b := x.root()
 	b.sees(page, "disabled")
 	d := x.app.DB
-	d.Exec("UPDATE server_settings SET is_traffic_analytics_enabled=1, traffic_ip_mode='off'")
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_traffic_analytics_enabled=1, traffic_ip_mode='off'")
 	id := d.One("services", "name='blog'").UUID()
 	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
 		if !strings.Contains(cmd, "/resource/"+id+"/traffic/dashboard?") || !strings.Contains(cmd, "range=7d") {

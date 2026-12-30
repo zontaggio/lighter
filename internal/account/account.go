@@ -503,3 +503,22 @@ func HandOver(a *app.App, db *store.DB, user *store.Row, reason string) {
 	}
 	a.EndSessions(db, user.ID())
 }
+
+// Cleanup removes expired invitations, pending addresses and orphaned throttles.
+func Cleanup(a *app.App) error {
+	return a.DB.Tx(func(d *store.DB) error {
+		for _, i := range d.All("team_invitations", "created_at < ?", store.Now().AddDate(0, 0, -invitationDays)) {
+			if Expired(i) {
+				Withdraw(a, d, i)
+			}
+		}
+		d.Exec("UPDATE users SET pending_email=NULL,email_change_code=NULL,email_change_code_expires_at=NULL WHERE email_change_code_expires_at < ?", store.Now())
+		for _, row := range d.Rows("SELECT DISTINCT notifiable_type FROM notification_throttles") {
+			class := store.String(row[0])
+			if table := app.TableOf(class); table != "" {
+				d.Exec("DELETE FROM notification_throttles WHERE notifiable_type=? AND notifiable_id NOT IN (SELECT id FROM "+table+")", class)
+			}
+		}
+		return nil
+	})
+}

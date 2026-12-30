@@ -100,6 +100,8 @@ func TestMCPLogs(t *testing.T) {
 	p := a.DB.Create("projects", card{"name": "test", "team_id": 0})
 	e := a.DB.One("environments", "project_id = ?", p.ID())
 	r := a.DB.Create("applications", card{"name": "web", "build_pack": "static", "git_repository": "demo", "git_branch": "main", "ports_exposes": "80", "environment_id": e.ID()})
+	a.DB.Update(r, card{"destination_type": app.Class("standalone_dockers"), "destination_id": 0})
+	a.DB.Exec("UPDATE server_settings SET is_reachable=1 WHERE server_id=0")
 	// Isolate the test from an installed application route and any real remote.
 	s.routes = router{}
 	s.on("GET /applications/{uuid}/logs", "read:sensitive", func(c *Ctx) (int, any) {
@@ -329,5 +331,89 @@ func TestMCPOverview(t *testing.T) {
 	}
 	if result := call("get_server_metrics", card{"server_uuid": d.Find("servers", 0).UUID()}, 200); !strings.Contains(result, "not enabled") {
 		t.Error(result)
+	}
+}
+
+func TestMCPContainerLogs(t *testing.T) {
+	s, call := mcpClient(t)
+	d := s.DB
+	p := d.Create("projects", card{"team_id": 0, "name": "demo"})
+	e := d.One("environments", "project_id=?", p.ID())
+	r := d.Create("applications", card{"environment_id": e.ID(), "build_pack": "dockercompose", "name": "demo", "git_branch": "main", "git_repository": "demo", "destination_type": app.Class("standalone_dockers"), "destination_id": 0})
+	args := card{"resource": "application", "uuid": r.UUID(), "lines": 1}
+	check := func(want ...string) {
+		t.Helper()
+		out := call("get_logs", args, 200)
+		for _, v := range want {
+			if !strings.Contains(out, v) {
+				t.Fatal(v, out)
+			}
+		}
+		if strings.Contains(out, "hidden-value") {
+			t.Fatal("leaked value")
+		}
+	}
+	d.Exec("UPDATE server_settings SET is_reachable=0 WHERE server_id=0")
+	check("server_unreachable", "next_tools", "list_deployments", "control")
+	d.Exec("UPDATE server_settings SET is_reachable=1 WHERE server_id=0")
+	containers := ""
+	cmd := ""
+	s.Remote = &apptest.Remote{Reply: func(q string) remote.Result {
+		if strings.Contains(q, "docker ps") {
+			return remote.Result{Stdout: containers}
+		}
+		cmd = q
+		return remote.Result{Stdout: "old\n2026-01-01T01:00:00Z password=hidden-value\n"}
+	}}
+	check("no_container")
+	containers = `{"ID":"a","State":"restarting","Labels":"com.docker.compose.service=web"}
+{"ID":"b","State":"running","Labels":"com.docker.compose.service=api"}`
+	check("multiple_containers", "choices", "api", "web")
+	args["service_name"] = "missing"
+	check("service_not_found", "choices")
+	args["service_name"] = "web"
+	args["until"] = "2h"
+	check("password=", "2026-01-01T01:00:00Z", "truncated")
+	if !strings.Contains(cmd, "--until '2h'") || !strings.Contains(cmd, "'a'") || !strings.Contains(cmd, "tail -n 2") {
+		t.Fatal(cmd)
+	}
+	delete(args, "until")
+	delete(args, "service_name")
+	d.Update(r, card{"build_pack": "static"})
+	check("password=")
+	if !strings.Contains(cmd, "'b'") || !strings.Contains(cmd, "logs -n 2") {
+		t.Fatal(cmd)
+	}
+}
+
+func TestPublicHealth(t *testing.T) {
+	s := New(apptest.New(t))
+	for _, path := range []string{"/api/health", "/api/v1/health"} {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 || w.Body.String() != "OK" || w.Header().Get("X-Coolify-Version") != "" || w.Header().Get("X-Version") != "" {
+			t.Fatal(w)
+		}
+	}
+}
+
+func TestMCPAccessLimits(t *testing.T) {
+	s, call := mcpClient(t)
+	s.UpdateSettings(card{"is_api_enabled": false})
+	s.RateLimit = 1
+	if result := call("deploy", card{"uuid": "test", "pull_request_id": 2147483648}, 200); !strings.Contains(result, "2147483647") {
+		t.Fatal(result)
+	}
+	call("list_projects", card{}, 429)
+	s.FailedLimit = 1
+	for _, want := range []int{401, 429} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/mcp", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer invalid")
+		s.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body)
+		}
 	}
 }

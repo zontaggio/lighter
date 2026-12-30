@@ -822,16 +822,49 @@ func (c *Ctx) mcpLogs(kind, uuid string, args card) (mcpResponse, string) {
 	if !c.Actor.Allow("viewSensitive", r) {
 		return fail("Unauthorized")
 	}
+	known, locked := env.New(c.DB, r).LogSecrets(c.DB.All("environment_variables", "resourceable_type = ? AND resourceable_id = ?", app.Class(r.T.Name), r.ID()), false)
+	var server card
+	unavailable := func(reason, message string, choices any) (mcpResponse, string) {
+		out := card{"ok": false, "reason": reason, "message": env.RedactText(message, known, locked), "resource": kind, "uuid": uuid, "status": r.Get("status"), "server": server, "next_tools": c.logSuggestions(kind, uuid)}
+		if choices != nil {
+			out["choices"] = choices
+		}
+		return mcpResponse{Data: out}, ""
+	}
+	host := app.ServerOf(c.DB, r)
+	if host == nil {
+		return unavailable("no_server", "Resource has no server destination; cannot fetch logs.", nil)
+	}
+	server = card{"uuid": host.UUID(), "name": host.Str("name"), "is_reachable": nil}
+	if settings := app.SettingsOf(c.DB, host); settings != nil {
+		server["is_reachable"] = settings.Bool("is_reachable")
+		if !settings.Bool("is_reachable") {
+			return unavailable("server_unreachable", "Destination server is not reachable from Coolify; cannot fetch live logs.", nil)
+		}
+	}
 	if kind == "service" {
 		children := append(c.DB.All("service_applications", "service_id = ?", r.ID()), c.DB.All("service_databases", "service_id = ?", r.ID())...)
-		if len(children) != 1 {
-			return fail("Select a service application or service database to read logs.")
+		if len(children) == 0 {
+			return unavailable("log_fetch_failed", "Service has no containers.", nil)
+		}
+		if len(children) > 1 {
+			choices := []card{}
+			for _, child := range children {
+				choices = append(choices, card{"resource": app.Snake(child.T.Name), "uuid": child.UUID(), "name": child.Str("name")})
+			}
+			return unavailable("multiple_containers", "Service has multiple containers. Call get_logs with resource=service_application or service_database and the child uuid.", choices)
 		}
 		data["sub_service_name"] = children[0].Str("name")
 	}
 	value, err := c.mcpREST("GET", path, args, data, false)
+	if err == "Application is not running." {
+		return unavailable("no_container", "Application has no container on the server.", nil)
+	}
 	if err != "" {
-		return fail(err)
+		return unavailable("log_fetch_failed", err, nil)
+	}
+	if v, ok := value.(card); ok {
+		return unavailable(store.String(v["reason"]), store.String(v["message"]), v["choices"])
 	}
 	raw := strings.TrimRight(store.String(value), "\n")
 	lines := []string{}
@@ -854,10 +887,67 @@ func (c *Ctx) mcpLogs(kind, uuid string, args card) (mcpResponse, string) {
 			}
 		}
 	}
-	known, locked := env.New(c.DB, r).LogSecrets(c.DB.All("environment_variables", "resourceable_type = ? AND resourceable_id = ?", app.Class(r.T.Name), r.ID()), false)
+
 	out := card{"ok": true, "resource": kind, "uuid": uuid, "lines": limit, "since": args["since"], "until": args["until"], "returned_lines": len(lines), "truncated": truncated, "first_timestamp": first, "last_timestamp": last, "logs": env.RedactText(strings.Join(lines, "\n"), known, locked), "redacted": true}
 	if args["service_name"] != nil {
 		out["service_name"] = args["service_name"]
 	}
 	return mcpResponse{Data: out}, ""
+}
+
+func composeLogChoices(r *store.Row, items []appContainer, service string) card {
+	if r.Str("build_pack") != "dockercompose" && service == "" {
+		return nil
+	}
+	names := []string{}
+	for _, item := range items {
+		for _, label := range strings.Split(item.Labels, ",") {
+			if name, ok := strings.CutPrefix(label, "com.docker.compose.service="); ok && name != "" {
+				if name == service {
+					return nil
+				}
+				names = append(names, name)
+			}
+		}
+	}
+	slices.Sort(names)
+	choices := []card{}
+	for _, name := range slices.Compact(names) {
+		choices = append(choices, card{"resource": "application", "uuid": r.UUID(), "service_name": name})
+	}
+	if service != "" {
+		return card{"reason": "service_not_found", "message": "No container found for service_name '" + service + "'.", "choices": choices}
+	}
+	if len(choices) > 1 {
+		return card{"reason": "multiple_containers", "message": "Application has multiple compose services. Call get_logs with resource=application, the uuid, and service_name.", "choices": choices}
+	}
+	return nil
+}
+
+func (c *Ctx) logSuggestions(kind, uuid string) []card {
+	out := []card{}
+	add := func(name string, args card, hint string) {
+		for _, tool := range mcp.Tools {
+			if tool.Name == name && tool.visible(c) {
+				out = append(out, card{"tool": name, "args": args, "hint": hint})
+				return
+			}
+		}
+	}
+	add("list_unhealthy_resources", card{}, "See all unhealthy resources")
+	filter := card{}
+	if kind == "application" {
+		filter["application_uuid"] = uuid
+	}
+	add("list_deployments", filter, "Check deploy history")
+	if kind == "application" || kind == "database" || kind == "service" {
+		add("get_"+kind, card{"uuid": uuid}, "Refresh "+kind+" status")
+		hint := "Start if token has deploy ability"
+		if kind == "application" {
+			add("get_deployment", card{"uuid": "{deployment_uuid}", "include_log_summary": true}, "If a failed deploy exists, use its UUID")
+			hint = "Start/deploy if token has deploy ability"
+		}
+		add("control", card{"resource": kind, "action": "start", "uuid": uuid}, hint)
+	}
+	return out
 }

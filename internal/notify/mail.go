@@ -76,6 +76,8 @@ func Mail(a *app.App, to, event string, data map[string]string) error {
 	return sendMail(context.Background(), a, a.Settings(), []string{to}, m, false)
 }
 
+var blockedSMTP = errors.New("SMTP host rejected")
+
 func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m message, alert bool) error {
 	instance := s.T.Name == "instance_settings"
 	from := s.Str("smtp_from_address")
@@ -124,7 +126,10 @@ func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 	if !instance {
 		ips, why := resolve(ctx, a, host, true)
 		if why != "" {
-			return errors.New("SMTP host rejected")
+			if why == "could not be resolved." {
+				return errors.New("SMTP host could not be resolved")
+			}
+			return blockedSMTP
 		}
 		target = ips[0].String()
 	}

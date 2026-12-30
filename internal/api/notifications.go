@@ -85,18 +85,26 @@ func notificationSettings(channel string) Handler {
 			c.Check(allowed, rules)
 			c.Authorize("update", r)
 			values := c.Only(fields...)
-			if instance && c.Session != nil {
-				if c.Bool("resend_enabled", false) {
-					if !c.Filled("resend_api_key") && r.Blank("resend_api_key") {
-						panic(app.Invalid("resend_api_key", "The Resend API key field is required."))
-					}
-					values["smtp_enabled"] = false
-				} else if c.Bool("smtp_enabled", false) {
-					values["resend_enabled"] = false
+			if c.Session != nil && (instance || channel == "email") {
+				if c.Bool("resend_enabled", false) && !c.Filled("resend_api_key") && r.Blank("resend_api_key") {
+					panic(app.Invalid("resend_api_key", "The Resend API key field is required."))
 				}
-				for _, key := range []string{"resend_api_key", "smtp_password"} {
-					if !c.Filled(key) {
+				for _, key := range []string{"smtp_password", "resend_api_key"} {
+					if c.Has(key) && c.Str(key) == "" {
 						delete(values, key)
+					}
+				}
+				for _, key := range []string{"smtp_enabled", "resend_enabled", "use_instance_email_settings"} {
+					if !c.Bool(key, false) {
+						continue
+					}
+					for _, other := range []string{"smtp_enabled", "resend_enabled", "use_instance_email_settings"} {
+						if key != other && r.Has(other) {
+							if c.Bool(other, false) {
+								c.Fail(422, "Choose one email provider.")
+							}
+							values[other] = false
+						}
 					}
 				}
 			}

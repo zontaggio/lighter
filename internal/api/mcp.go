@@ -390,6 +390,9 @@ func (c *Ctx) mcpREST(method, path string, args, data card, management bool) (an
 	// Only the dedicated log tool can read this field, after both the tool
 	// and the resource have passed sensitive-access checks.
 	if status == 200 && !management && method == "GET" && strings.HasSuffix(path, "/logs") && c.mcpCan("read:sensitive") {
+		if object(decoded)["choices"] != nil {
+			return decoded, ""
+		}
 		return store.String(object(decoded)["logs"]), ""
 	}
 	// Only application details may retain these configuration fields, and

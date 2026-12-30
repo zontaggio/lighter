@@ -21,6 +21,7 @@ type entry struct {
 }
 
 func Register(a *app.App) {
+	registerCleanup(a)
 	registerUpdates(a)
 	a.Jobs.Register("scheduled_task", app.Kind{Run: func(j app.Job) error { return task(a, j) }, Tries: 3, Backoff: 30 * time.Second})
 	a.Jobs.Register("api_token_expiration_warning", app.Kind{Run: func(j app.Job) error { warn(a); return nil }})
@@ -121,7 +122,7 @@ func entries(a *app.App, now time.Time) []entry {
 	}
 	s := a.Settings()
 	add("volume_backup_recovery", "kernel:volume_backup_recovery", "*/5 * * * *", "UTC", -1)
-	for expr, kinds := range map[string]string{"every_minute": "server_manager reconcile_github_runners", "*/2 * * * *": "cleanup_instance_stuffs", "hourly": "api_token_expiration_warning check_missing_database_backups check_missing_volume_backups revalidate_unusable_s3_storages prune_expired_tokens refresh_versions_file release_orphaned_records cleanup_database_import_uploads cleanup_unused_ssh_keys", "daily": "cleanup_unreachable_servers cleanup_database cleanup_orphaned_preview_containers prune_audit", "17 3 * * *": "cleanup_stucked_resources", "0 0,12 * * *": "regenerate_ssl_cert"} {
+	for expr, kinds := range map[string]string{"every_minute": "server_manager reconcile_github_runners", "*/30 * * * *": "enforce_backup_retention", "*/2 * * * *": "cleanup_instance_stuffs", "hourly": "api_token_expiration_warning check_missing_database_backups check_missing_volume_backups revalidate_unusable_s3_storages prune_expired_tokens refresh_versions_file release_orphaned_records cleanup_database_import_uploads cleanup_unused_ssh_keys", "daily": "cleanup_unreachable_servers cleanup_database cleanup_orphaned_preview_containers prune_audit", "17 3 * * *": "cleanup_stucked_resources", "0 0,12 * * *": "regenerate_ssl_cert"} {
 		for _, kind := range strings.Fields(kinds) {
 			add(kind, "kernel:"+kind, expr, "UTC", -1)
 		}

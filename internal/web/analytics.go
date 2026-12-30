@@ -18,7 +18,7 @@ import (
 func (s *Server) analyticsPages() {
 	s.page("/analytics", func(c *api.Ctx) *Page {
 		wholeTeam(c)
-		return &Page{Title: "Analytics", Body: traffic(c, nil, false)}
+		return &Page{Title: "Analytics", Refresh: 60, Body: traffic(c, nil, false)}
 	})
 	s.tab("application service server", "", "Analytics", "analytics", nil, func(x *place) []any {
 		out := traffic(x.Ctx, x.Row, false)

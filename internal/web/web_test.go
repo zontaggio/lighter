@@ -158,7 +158,6 @@ func TestPages(t *testing.T) {
 	paths := strings.Fields(`
 		/
 		/analytics
-		/canvas/tags
 		/dashboard/canvas
 		/help
 		/notifications/discord
@@ -177,7 +176,6 @@ func TestPages(t *testing.T) {
 		/security/cloud-tokens
 		/security/integration-tokens
 		/security/private-key
-		/servers/canvas
 		/settings
 		/settings/advanced
 		/settings/backup
@@ -192,6 +190,7 @@ func TestPages(t *testing.T) {
 		/shared-variables/servers
 		/shared-variables/team
 		/servers
+		/servers/canvas
 		/servers/new
 		/servers/new/manual
 		/destinations
@@ -200,6 +199,7 @@ func TestPages(t *testing.T) {
 		/sources
 		/storages
 		/tags
+		/canvas/tags
 		/team
 		/team/admin
 		/team/audit

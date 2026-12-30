@@ -383,3 +383,21 @@ func TestDeleteRunningApplication(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+func TestTaskAccessAndAudit(t *testing.T) {
+	for _, table := range []string{"applications", "services"} {
+		f := commonFixture(t, table)
+		f.token, _ = CreateToken(f.DB, 0, 0, "writer", []string{"read", "write"}, nil)
+		f.call("POST", "/scheduled-tasks", `{"name":"job","frequency":"daily","command":"sample command"}`, 403)
+		task := f.call("POST", "/scheduled-tasks", `{"name":"job","frequency":"daily","command":"sample command","enabled":false}`, 201).(map[string]any)
+		path := "/scheduled-tasks/" + task["uuid"].(string)
+		f.call("PATCH", path, `{"enabled":true}`, 403)
+		f.call("POST", path+"/execute", "", 403)
+		f.token, _ = CreateToken(f.DB, 0, 0, "all", []string{"root"}, nil)
+		f.call("PATCH", path, `{"enabled":true}`, 200)
+		f.call("DELETE", path, "", 200)
+		if f.DB.Count("audit_events", "event LIKE 'api.scheduled_task.%'") != 3 || f.DB.Exists("audit_events", "metadata LIKE '%sample command%'") {
+			t.Fatal("schedule audit")
+		}
+	}
+}

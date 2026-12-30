@@ -103,6 +103,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // page adds a page for signed-in users, guest one for everybody.
 func (s *Server) page(pattern string, v View) {
+	v = rememberCanvas(pattern, v)
 	s.mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) { s.show(w, r, false, v) })
 }
 

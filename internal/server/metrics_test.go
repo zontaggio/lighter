@@ -35,6 +35,7 @@ func TestSentinelMetrics(t *testing.T) {
 	if e != nil || len(history["disk"]) != 2 || history["disk"][1] != [2]float64{300000, 37.5} {
 		t.Error(history, e)
 	}
+	a.DB.Exec("UPDATE server_settings SET is_reachable=1 WHERE server_id=0")
 	if _, e := c.Traffic(t.Context(), "resource", "test", "breakdown/country", "7d", 8); e != nil {
 		t.Fatal(e)
 	}
@@ -68,4 +69,36 @@ func TestSentinelBatch(t *testing.T) {
 	if len(fake.Calls()) != 1 {
 		t.Error("repeated request")
 	}
+}
+
+func TestTrafficAvailability(t *testing.T) {
+	a := apptest.New(t)
+	c := SentinelClient{a, a.DB.Find("servers", 0)}
+	calls := 0
+	a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		calls++
+		first, _, _ := strings.Cut(cmd, "\n")
+		if !strings.Contains(first, "-H @-") || !strings.Contains(first, "--max-time 3") || strings.Contains(first, "sample-value") || !strings.Contains(cmd, "\nAuthorization: Bearer sample-value\n") {
+			t.Fatal("unexpected curl request")
+		}
+		if calls == 2 {
+			return remote.Result{Code: 1}
+		}
+		return remote.Result{Stdout: `{"requests":20}`}
+	}}
+	traffic := func(key string, want bool, n int) {
+		t.Helper()
+		_, err := c.Traffic(t.Context(), "resource", key, "series", "24h", 10)
+		if (err == nil) != want || calls != n {
+			t.Fatal(key, err, calls)
+		}
+	}
+	a.DB.Exec("UPDATE server_settings SET is_reachable=0")
+	traffic("sample", false, 0)
+	st := a.DB.One("server_settings", "server_id=0")
+	a.DB.Update(st, map[string]any{"is_reachable": true, "sentinel_token": "sample-value"})
+	traffic("sample", true, 1)
+	traffic("sample", true, 1)
+	traffic("other", false, 2)
+	traffic("another", false, 2)
 }

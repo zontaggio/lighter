@@ -1,6 +1,10 @@
 package web
 
-import "jangada/internal/api"
+import (
+	"jangada/internal/api"
+	"net/http"
+	"strings"
+)
 
 // Canvas displays a graph returned by one of the session canvas endpoints.
 type Canvas struct {
@@ -72,4 +76,55 @@ func (s *Server) deployCanvas(c *api.Ctx) *Page {
 		}
 	}
 	return page
+}
+
+// Pair each list with its graph at route registration. Cookies hold a view
+// name only, never a redirect target or a resource ID.
+func rememberCanvas(pattern string, view View) View {
+	base := strings.TrimSuffix(pattern, "/canvas")
+	graph := base != pattern
+	switch pattern {
+	case "/dashboard/canvas":
+		base = "/{$}"
+	case "/canvas/tags":
+		base = "/tags"
+		graph = true
+	}
+	switch base {
+	case "/{$}", "/tags", "/projects", "/servers", "/project/{project}", "/project/{project}/environment/{environment}", "/server/{uuid}", "/shared-variables/team", "/shared-variables/server/{uuid}", "/shared-variables/project/{uuid}", "/shared-variables/environments/project/{project}/environment/{uuid}":
+	default:
+		return view
+	}
+	return func(c *api.Ctx) *Page {
+		name := "view_" + c.Actor.User.Str("id") + "_" + slug(base)
+		path := strings.TrimSuffix(c.R.URL.EscapedPath(), "/canvas")
+		target := path + "/canvas"
+		if base == "/{$}" {
+			path, target = "/", "/dashboard/canvas"
+		}
+		if base == "/tags" {
+			path, target = "/tags", "/canvas/tags"
+		}
+		choice := c.R.URL.Query().Get("view")
+		if graph {
+			choice = "canvas"
+		} else if choice != "table" && choice != "grid" && choice != "list" {
+			if old, err := c.R.Cookie(name); err == nil && old.Value == "canvas" && c.R.URL.RawQuery == "" && (whole(c) || strings.HasPrefix(base, "/project")) {
+				goTo(target)
+			}
+			choice = ""
+		}
+		p := view(c)
+		if !graph && (base == "/servers" || base == "/tags") && whole(c) {
+			p.Actions = append(p.Actions, Button{Label: "Canvas", URL: target})
+		}
+		if choice == "" {
+			return p
+		}
+		if graph {
+			p.Actions = append(p.Actions, Button{Label: "List view", URL: path + "?view=list"})
+		}
+		http.SetCookie(c.W, &http.Cookie{Name: name, Value: choice, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 31536000})
+		return p
+	}
 }

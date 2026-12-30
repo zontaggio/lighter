@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
@@ -212,5 +214,167 @@ func TestTokenNotices(t *testing.T) {
 		if err != nil || n.webhook["event"] != event || n.webhook["token_name"] != "reports" || !strings.Contains(n.webhook["message"].(string), "reports") {
 			t.Fatal(n.webhook, err)
 		}
+	}
+}
+
+func TestProviderRetry(t *testing.T) {
+	a := apptest.New(t)
+	for _, x := range []struct {
+		code, attempts int
+		reply          string
+		bad            bool
+	}{{429, 3, "", false}, {503, 3, "", false}, {403, 1, "", false}, {400, 1, `{"token":"invalid"}`, true}, {400, 1, `{"message":"too long"}`, false}, {200, 1, "", false}} {
+		synctest.Test(t, func(t *testing.T) {
+			count := 0
+			a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { count++; return x.code, x.reply })
+			start := time.Now()
+			err := (notice{}).request(a, app.Job{Context: t.Context()}, "pushover", "https://api.pushover.net/1/messages.json", data{})
+			_, bad := err.(badSettings)
+			if (err == nil) != (x.code == 200) || bad != x.bad || count != x.attempts || time.Since(start) != time.Duration(count-1)*10*time.Second {
+				t.Fatal(x, count, err)
+			}
+		})
+	}
+}
+func TestTelegramFallback(t *testing.T) {
+	a := apptest.New(t)
+	r := a.DB.One("telegram_notification_settings", "team_id=0")
+	a.DB.Update(r, data{"telegram_token": " test ", "telegram_chat_id": " 123 "})
+	calls := 0
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+		calls++
+		var b data
+		if json.NewDecoder(req.Body).Decode(&b) != nil || b["chat_id"] != "123" || req.URL.Path != "/bottest/sendMessage" {
+			t.Fatal(b)
+		}
+		if calls == 1 && b["reply_markup"] != nil {
+			return 400, `{"description":"Bad Request: BUTTON_URL_INVALID"}`
+		}
+		if b["reply_markup"] != nil || b["text"] != "Hello\n\nView: https://example.test" {
+			t.Fatal(b)
+		}
+		return 200, "{}"
+	})
+	n := notice{telegram: "Hello", buttons: []data{{"text": "View", "url": "https://example.test"}}}
+	if err := n.post(a, app.Job{Context: t.Context()}, r, "telegram"); err != nil || calls != 2 {
+		t.Fatal(err, calls)
+	}
+}
+
+func TestCommitDetails(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	p := d.Create("projects", data{"team_id": 0, "name": "demo"})
+	e := d.One("environments", "project_id=?", p.ID())
+	r := d.Create("applications", data{"name": "demo", "environment_id": e.ID(), "git_repository": "https://github.com/example/demo.git", "git_branch": "main", "build_pack": "static"})
+	q := d.Create("application_deployment_queues", data{"application_id": r.ID(), "deployment_uuid": "build", "commit": "abcdef12345", "commit_message": "Fix <script>\n[Verify](https://example.test)"})
+	j := app.Job{Args: data{"team": 0, "application": r.ID(), "deployment": q.ID(), "event": "deployment_success"}}
+	check := func(enabled, preview bool) {
+		t.Helper()
+		n, err := render(a, j)
+		if err != nil || strings.Contains(n.mail.html, "https://github.com/example/demo/commit/abcdef12345") != enabled || strings.Contains(n.mail.html, "&lt;script&gt;") != enabled || strings.Contains(n.mail.html, " on main") != (enabled && !preview) || strings.Contains(n.mail.html, `href="https://example.test"`) || strings.Contains(n.slack, "abcdef1") {
+			t.Fatal(err, n.mail.html)
+		}
+	}
+	check(false, false)
+	d.Exec("UPDATE email_notification_settings SET deployment_commit_details_email_notifications=1 WHERE team_id=0")
+	check(true, false)
+	j.Args["event"] = "deployment_failed"
+	d.Update(q, data{"pull_request_id": 7})
+	check(true, true)
+	d.Update(q, data{"commit": "HEAD", "commit_message": nil})
+	check(false, true)
+}
+
+func TestMailIdentity(t *testing.T) {
+	a := apptest.New(t)
+	a.UpdateSettings(data{"resend_enabled": true, "resend_from_address": "account@example.test", "resend_from_name": "Account", "notification_from_name": "Alerts", "notification_from_address": "alerts@example.test"})
+	for _, alert := range []bool{false, true} {
+		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+			var payload data
+			json.NewDecoder(r.Body).Decode(&payload)
+			want := `"Account" <account@example.test>`
+			if alert {
+				want = `"Alerts" <alerts@example.test>`
+			}
+			if payload["from"] != want {
+				t.Fatal(payload["from"])
+			}
+			return 200, "{}"
+		})
+		if err := sendMail(t.Context(), a, a.Settings(), []string{"receiver@example.test"}, email("Subject", "body"), alert); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTelegramTopics(t *testing.T) {
+	a := apptest.New(t)
+	r := a.DB.One("telegram_notification_settings", "team_id=0")
+	for _, event := range []string{"server_patch", "traefik_outdated", "status_change", "deployment_failure"} {
+		key := "telegram_notifications_" + event + "_thread_id"
+		a.DB.Update(r, data{key: "123"})
+		a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+			var b data
+			json.NewDecoder(req.Body).Decode(&b)
+			if b["message_thread_id"] != "123" {
+				t.Fatal(event, b)
+			}
+			return 200, "{}"
+		})
+		if err := (notice{event: event}).post(a, app.Job{Context: t.Context()}, r, "telegram"); err != nil {
+			t.Fatal(err)
+		}
+		a.DB.Update(r, data{key: nil})
+	}
+}
+
+func TestNotificationChannelsEnabled(t *testing.T) {
+	a := apptest.New(t)
+	for _, ch := range Channels {
+		r := a.DB.One(ch+"_notification_settings", "team_id=0")
+		key := ch + "_enabled"
+		if ch == "email" {
+			key = "use_instance_email_settings"
+		}
+		if Enabled(a.DB, 0, "deployment_failure") {
+			t.Fatal(ch)
+		}
+		a.DB.Update(r, data{key: true, "deployment_failure_" + ch + "_notifications": true})
+		if !Enabled(a.DB, 0, "deployment_failure") {
+			t.Fatal(ch)
+		}
+		a.DB.Update(r, data{key: false})
+	}
+}
+
+func TestBlockedSMTP(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	r := a.DB.One("email_notification_settings", "team_id=0")
+	a.DB.Update(r, data{"smtp_enabled": true, "smtp_from_address": "sender@example.test", "smtp_host": "169.254.169.254"})
+	err := sendMail(t.Context(), a, r, []string{"recipient@example.test"}, email("Example", "text"), true)
+	if err != blockedSMTP {
+		t.Fatal(err)
+	}
+	track(a, r, "email", err)
+	if a.DB.Find(r.T.Name, r.ID()).Int("failure_count") != 1 {
+		t.Fatal("missing failure")
+	}
+}
+func TestInvitationMarkdown(t *testing.T) {
+	a := apptest.New(t)
+	a.UpdateSettings(data{"resend_enabled": true, "smtp_from_address": "sender@example.test"})
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		var payload data
+		json.NewDecoder(r.Body).Decode(&payload)
+		body := payload["html"].(string)
+		if strings.Count(body, "<a href=") != 2 || !strings.Contains(body, "[test](https://example.test)") || strings.Contains(body, "<img") {
+			t.Fatal(body)
+		}
+		return 200, "{}"
+	})
+	if err := Mail(a, "member@example.test", "invitation_link", map[string]string{"team": "[test](https://example.test)<img>", "url": "https://example.test/join"}); err != nil {
+		t.Fatal(err)
 	}
 }

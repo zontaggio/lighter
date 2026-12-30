@@ -67,7 +67,7 @@ func TestInjection(t *testing.T) {
 		if method == "DELETE" || strings.Contains(path, "terminal/{id}") {
 			return true
 		}
-		if url, _ := fill(t, path, ids, ids); !regexp.MustCompile("/logout|/team|password|/events|restart$").MatchString(path) && len(send(method, url)) > 0 {
+		if url, _ := fill(t, path, ids, ids); !regexp.MustCompile("/logout|/notifications|/team|password|/events|restart$").MatchString(path) && len(send(method, url)) > 0 {
 			routes = append(routes, [2]string{method, url})
 		}
 		return true

@@ -173,3 +173,39 @@ func TestInstanceBackupSchedule(t *testing.T) {
 		t.Fatal("expected one backup")
 	}
 }
+
+func TestTaskApplicationContainers(t *testing.T) {
+	a := apptest.New(t)
+	a.Remote = &apptest.Remote{Reply: func(string) remote.Result {
+		return remote.Result{Stdout: `{"Names":"old","State":"exited"}
+{"Names":"preview","State":"running","Labels":"coolify.pullRequestId=3"}
+{"Names":"ready","State":"running","CreatedAt":"2026-01-01"}
+{"Names":"starting","State":"running","Status":"(health: starting)","CreatedAt":"2026-01-02"}`}
+	}}
+	for _, x := range []struct{ pack, container, want string }{{"static", "", "ready"}, {"dockercompose", "", "ready,starting"}, {"static", "starting", "ready,starting"}} {
+		p := a.DB.New("applications", args{"uuid": "demo", "build_pack": x.pack})
+		task := a.DB.New("scheduled_tasks", args{"container": x.container})
+		names, err := containers(a, app.Job{Context: t.Context()}, a.DB.Find("servers", 0), p, task)
+		if err != nil || strings.Join(names, ",") != x.want {
+			t.Fatal(names, err)
+		}
+	}
+}
+
+func TestPeriodicUnique(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	cron, _ := Parse("every_minute")
+	now := time.Now().UTC().Truncate(time.Minute)
+	e := entry{"periodic", "prune_audit", -1, cron, time.UTC, now}
+	e.run(a, now)
+	e.run(a, now.Add(time.Minute))
+	if a.DB.Value("SELECT COUNT(*) FROM jobs WHERE key='periodic'") != int64(1) {
+		t.Fatal("duplicate dispatch")
+	}
+	a.Jobs.Drain()
+	e.run(a, now.Add(2*time.Minute))
+	if a.DB.Value("SELECT COUNT(*) FROM jobs WHERE key='periodic'") != int64(1) {
+		t.Fatal("lock not released")
+	}
+}

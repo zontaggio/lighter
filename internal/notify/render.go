@@ -62,6 +62,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 	text := j.Str("message")
 	subject := n.title
 	var name string
+	var deployment *store.Row
 	var gate data
 	var bodyHTML string
 	if j.Args["server"] == nil && j.Args["server_id"] != nil {
@@ -124,6 +125,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 			uuid := j.Str("deployment_uuid")
 			if d := a.DB.One("application_deployment_queues", "application_id = ? AND id = ?", r.ID(), j.Int("deployment")); d != nil {
 				uuid = d.Str("deployment_uuid")
+				deployment = d
 				gate = d.Map("scan_gate_result")
 				if pr := d.Int("pull_request_id"); pr > 0 {
 					if preview := a.DB.One("application_previews", "application_id = ? AND pull_request_id = ?", r.ID(), pr); preview != nil {
@@ -238,6 +240,9 @@ func render(a *app.App, j app.Job) (notice, error) {
 		n.push = mailText(text)
 	case "deployment_success", "deployment_failed":
 		n.deployment(name, success, gate)
+		if deployment != nil && a.DB.Exists("email_notification_settings", "team_id=? AND deployment_commit_details_email_notifications=1", j.Int("team")) {
+			n.commitDetails(a.DB, deployment)
+		}
 		return n, nil
 	case "status_changed":
 		for _, key := range []string{"service_application", "service_database"} {

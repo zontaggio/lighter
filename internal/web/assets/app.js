@@ -584,6 +584,16 @@ async function confirm(button, c, resume) {
 
 let waiting
 function live() {
+  const seconds = Number(document.body.dataset.refresh)
+  if (seconds > 0) {
+    const tick = async () => {
+      try {
+        if (!document.hidden) await refresh()
+      } catch { /* Try again when the connection comes back. */ }
+      setTimeout(tick, seconds * 1000)
+    }
+    setTimeout(tick, seconds * 1000)
+  }
   if (!('live' in document.body.dataset)) return
   const events = new EventSource('/events')
   events.onmessage = e => {

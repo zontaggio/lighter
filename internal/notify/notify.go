@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/store"
@@ -91,6 +92,9 @@ func send(a *app.App, j app.Job) error {
 			var to, limited []string
 			for _, u := range a.DB.All("users", "id IN (SELECT user_id FROM team_user WHERE team_id = ?)", team) {
 				actor := access.Actor{DB: a.DB, User: u}
+				if n.event == "server_patch" && !actor.Admin(team) {
+					continue
+				}
 				if n.resource == nil || n.resource.T.Name == "servers" {
 					if !actor.WholeTeam(team) {
 						continue
@@ -154,6 +158,13 @@ func track(a *app.App, r *store.Row, ch string, err error) {
 		return
 	}
 	code, ok := err.(status)
+	if config, yes := err.(badSettings); yes {
+		code, ok = status(config), true
+	}
+	if errors.Is(err, blockedSMTP) {
+		ok = true
+		code = 403
+	}
 	if !ok {
 		return
 	}
@@ -164,7 +175,10 @@ func track(a *app.App, r *store.Row, ch string, err error) {
 	case "slack":
 		permanent = code == 403 || code == 404 || code == 410
 	case "pushover":
-		permanent = permanent || code == 400
+		_, permanent = err.(badSettings)
+	case "telegram":
+		_, chat := err.(badSettings)
+		permanent = permanent || chat
 	}
 	if !permanent {
 		return
@@ -264,16 +278,72 @@ func (n notice) post(a *app.App, j app.Job, r *store.Row, ch string) error {
 			body = data{"username": "Coolify", "attachments": []data{{"title": n.title, "color": color, "text": n.slack, "footer": "Coolify"}}}
 		}
 	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return err
+	return n.request(a, j, ch, endpoint, body)
+}
+
+// Only the failing channel is retried. A second pass through send would
+// duplicate other deliveries or be suppressed by the notification throttle.
+type badSettings status
+
+func (s badSettings) Error() string { return status(s).Error() }
+
+func (n notice) request(a *app.App, j app.Job, ch, endpoint string, body data) error {
+	for attempt := 1; ; attempt++ {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(j.Context, "POST", endpoint, bytes.NewReader(raw))
+		if err != nil {
+			return errors.New("invalid notification URL")
+		}
+		req.Header.Set("Content-Type", "application/json")
+		res, err := Do(a, req)
+		if err == nil {
+			code := res.StatusCode
+			var reply struct{ Description, Token, User string }
+			if code >= 400 && code < 500 && (ch == "telegram" || ch == "pushover") {
+				json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&reply)
+			}
+			res.Body.Close()
+			if code >= 200 && code < 300 {
+				return nil
+			}
+			if code != 429 && code < 500 {
+				if ch == "pushover" && (reply.Token == "invalid" || reply.User == "invalid") {
+					return badSettings(code)
+				}
+				if ch == "telegram" && code == 400 {
+					desc := strings.ToLower(reply.Description)
+					if strings.Contains(desc, "chat not found") {
+						return badSettings(code)
+					}
+					if buttons := n.telegramButtons(); len(buttons) > 0 && body["reply_markup"] != nil && (strings.Contains(desc, "button url") || strings.Contains(desc, "button_url")) {
+						links := []string{}
+						for _, b := range buttons {
+							links = append(links, store.String(b["text"])+": "+store.String(b["url"]))
+						}
+						delete(body, "reply_markup")
+						body["text"] = n.telegram + "\n\n" + strings.Join(links, "\n")
+						attempt--
+						continue
+					}
+				}
+				return status(code)
+			}
+			err = status(code)
+		} else {
+			err = errors.New("provider request failed")
+		}
+		if attempt >= 3 {
+			return err
+		}
+		select {
+		case <-j.Context.Done():
+			return j.Context.Err()
+		case <-time.After(10 * time.Second):
+		}
 	}
-	req, err := http.NewRequestWithContext(j.Context, "POST", endpoint, bytes.NewReader(raw))
-	if err != nil {
-		return errors.New("invalid notification URL")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	return deliver(a, req)
 }
 
 func Enabled(db *store.DB, team int64, event string) bool {
