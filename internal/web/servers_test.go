@@ -151,6 +151,7 @@ func TestFleetCharts(t *testing.T) {
 		}
 	}
 	b.sees("/", "72.00 %", "Memory")
+	b.sees("/servers", "72.00 %", "Memory")
 	b.sees("/metrics", "42%", "50%")
 	b.sees("/server/"+id+"/metrics?span=24h", "72.00 %", "0.0,46.0 600.0,4.0")
 }
@@ -727,4 +728,52 @@ func TestPressure(t *testing.T) {
 			t.Error(tc)
 		}
 	}
+}
+
+func TestCloudLink(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	d := x.app.DB
+	h := d.Create("servers", body{"team_id": 0, "name": "Manual", "ip": "192.0.2.61", "private_key_id": 0})
+	path := "/server/" + h.UUID() + "/cloud"
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.URL.Path != "/api/vps/v1/virtual-machines" {
+			t.Error(r.URL.Path)
+		}
+		return 200, `[{"id":61,"status":"running","ipv4":[{"address":"192.0.2.61"}]}]`
+	})
+	id := b.must("POST", "/v1/cloud-tokens", body{"provider": "hostinger", "name": "VPS", "token": "fixture", "description": "Test fleet"})["uuid"].(string)
+	b.sees("/security/cloud-tokens", "Test fleet")
+	b.sees("/security/cloud-tokens/"+id, "Test fleet")
+	b.must("PATCH", "/v1/cloud-tokens/"+id, body{"name": "Test", "description": "Managed hosts"})
+	b.must("POST", "/v1/cloud-tokens/"+id+"/validate", nil)
+	b.sees(path, "Managed hosts", "Link by IP address")
+	b.must("PATCH", "/ui/server/"+h.UUID()+"/cloud-token", body{"cloud_provider_token_uuid": id})
+	if d.Find("servers", h.ID()).Int("hostinger_virtual_machine_id") != 61 {
+		t.Fatal("not linked")
+	}
+	b.sees(path, "Validate and save")
+	b.refused(400, "Cannot delete", "DELETE", "/v1/cloud-tokens/"+id, nil)
+	d.Update(d.Find("servers", h.ID()), body{"cloud_provider_token_id": nil})
+	b.must("DELETE", "/v1/cloud-tokens/"+id, nil)
+}
+
+func TestLocalDetails(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	id, _ := x.shells("running false")
+	path := "/server/" + id
+	b.sees(path, "Fetch server details")
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "docker version") {
+			return remote.Result{Stdout: `{"Server":{"Version":"28.1"}}`}
+		}
+		if strings.Contains(cmd, "docker compose version") {
+			return remote.Result{Stdout: "v2.30.1"}
+		}
+		return remote.Result{Stdout: "---ARCH---\nx86_64\n---PRETTY_NAME---\nAlpine Linux"}
+	}}
+	b.must("POST", "/ui"+path+"/jobs/server_connection_check", body{})
+	x.app.Jobs.Drain()
+	b.sees(path, "Alpine Linux", "Refresh server details", "2.30.1")
 }

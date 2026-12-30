@@ -94,10 +94,26 @@ func Addresses(ctx context.Context, a *app.App, server *store.Row) []string {
 		host := strings.Trim(server.Str("ip"), "[]")
 		ip, err := netip.ParseAddr(host)
 		if err != nil && server.ID() != 0 && host != "" {
-			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			defer cancel()
-			if values, _ := net.DefaultResolver.LookupNetIP(ctx, "ip", host); len(values) > 0 {
-				ip = values[0]
+			key := "resolved-ip:" + strings.ToLower(host)
+			type cached struct {
+				ip    netip.Addr
+				until time.Time
+			}
+			if value, ok := a.ServerProgress.Load(key); ok && store.Now().Before(value.(cached).until) {
+				ip = value.(cached).ip
+			} else {
+				ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				values, _ := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+				for _, candidate := range values {
+					ip = candidate.Unmap()
+					if ip.Is4() {
+						break
+					}
+				}
+				if ip.IsValid() {
+					a.ServerProgress.Store(key, cached{ip, store.Now().Add(time.Minute)})
+				}
 			}
 		}
 		if ip.Is4() && ips[0] == "" {

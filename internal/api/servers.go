@@ -54,7 +54,7 @@ func serverSettings(c *Ctx, r *store.Row) store.Show {
 		_, prints := hostKeys(st.Str(key))
 		st.With(key+"_fingerprints", prints)
 	}
-	st.With("is_build_server", st.Str("server_role") == "build" || st.Blank("server_role") && st.Bool("is_build_server"))
+	st.With("is_build_server", app.BuildOnly(st))
 	return c.Show(st, "geoip_maxmind_license_key")
 }
 func listServers(c *Ctx) (int, any) {

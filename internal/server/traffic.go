@@ -146,7 +146,7 @@ func ConfigureTraffic(ctx context.Context, a *app.App, h *store.Row, values map[
 	st.Fill(values)
 	enable := st.Bool("is_traffic_analytics_enabled")
 	proxy := ProxyType(h) == "TRAEFIK" || ProxyType(h) == "CADDY"
-	if enable && (!proxy || swarm(st) || buildOnly(st)) {
+	if enable && (!proxy || swarm(st) || app.BuildOnly(st)) {
 		return errors.New("Traffic analytics needs Traefik or Caddy on a standalone server.")
 	}
 	if old != enable && proxy {

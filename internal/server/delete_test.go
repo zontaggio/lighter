@@ -1,10 +1,14 @@
 package server
 
 import (
+	"io"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"net/http"
+	"strconv"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestDeleteCloudServer(t *testing.T) {
@@ -150,3 +154,40 @@ func TestHetznerAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudRetries(t *testing.T) {
+	a := apptest.New(t)
+	synctest.Test(t, func(t *testing.T) {
+		for provider := range providers {
+			for _, method := range []string{"GET", "DELETE", "POST"} {
+				for _, code := range []int{403, 429, 503, 0} {
+					calls := 0
+					a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+						calls++
+						if calls == 3 {
+							return 200, "{}"
+						}
+						return code, "{}"
+					})
+					if code == 0 {
+						a.HTTP.Transport = failedDial{&calls}
+					}
+					_, _, err := cloudRequest(t.Context(), a, provider, "test", method, "/test", payload{"name": "test"})
+					retry := code == 429 && provider != "hostinger" || (code == 503 || code == 0) && (method == "GET" || method == "DELETE" && provider != "hostinger")
+					if retry && (calls != 3 || code != 0 && err != nil) || !retry && (calls != 1 || err == nil) {
+						t.Error(provider, method, code, calls, err)
+					}
+				}
+			}
+			reset := strconv.FormatInt(time.Now().Unix()+500, 10)
+			delay, _ := cloudRetry(provider, "GET", 429, reset, 1)
+			if (delay == time.Minute) != (provider == "hetzner" || provider == "digitalocean") {
+				t.Error(provider, delay)
+			}
+		}
+	})
+}
+
+type failedDial struct{ calls *int }
+
+func (d failedDial) RoundTrip(*http.Request) (*http.Response, error) { *d.calls++; return nil, io.EOF }

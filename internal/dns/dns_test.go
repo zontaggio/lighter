@@ -169,3 +169,22 @@ func TestOrphanRecords(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+func TestServerResolution(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Create("servers", map[string]any{"name": "server", "ip": "localhost", "team_id": 0, "private_key_id": 0})
+	Addresses(t.Context(), a, h)
+	if _, ok := a.ServerProgress.Load("resolved-ip:localhost"); !ok {
+		t.Fatal("hostname not cached")
+	}
+	for _, addr := range []string{"8.8.8.8", "2606:4700:4700::1111"} {
+		h.Set("ip", "["+addr+"]")
+		ips := Addresses(t.Context(), a, h)
+		if len(ips) != 1 || ips[0] != addr {
+			t.Error(ips)
+		}
+		if _, ok := a.ServerProgress.Load("resolved-ip:" + addr); ok {
+			t.Error("cached literal")
+		}
+	}
+}

@@ -141,3 +141,49 @@ func TestProxyConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeNetworks(t *testing.T) {
+	cmd := exec.Command("sh", "-c", `exec 3>&1; docker(){
+ case "$1 $2" in
+ "ps -a") echo stopped;;
+ "inspect stopped") printf 'bridge\nhost\nnone\ndefault\nprivate-net\nprivate-net\n';;
+ "network inspect") echo "$3" >&3;;
+ esac
+ }
+ `+connect)
+	out, err := cmd.CombinedOutput()
+	if err != nil || string(out) != "private-net\n" {
+		t.Error(string(out), err)
+	}
+}
+
+func TestDatabaseProxyRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		public, complete bool
+		version, job     string
+	}{
+		{true, true, "2", "start_database_proxy"}, {true, true, "3", ""}, {true, true, "missing", "start_database_proxy"}, {false, true, "3", "stop_database_proxy"}, {true, false, "missing", ""},
+	} {
+		a := apptest.New(t)
+		d := a.DB
+		for _, kind := range []string{"start_database_proxy", "stop_database_proxy"} {
+			a.Jobs.Register(kind, app.Kind{})
+		}
+		project := d.Create("projects", payload{"name": "demo", "team_id": 0})
+		r := d.Create("standalone_postgresqls", payload{"name": "cache", "image": "postgres:17", "postgres_password": "fixture", "environment_id": d.One("environments", "project_id=?", project.ID()).ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "is_public": tc.public, "public_port": 16379})
+		item := payload{"name": r.UUID(), "state": "running", "labels": payload{"coolify.managed": true, "com.docker.compose.service": r.UUID()}}
+		entries := []any{item, item}
+		if tc.version != "missing" {
+			entries = append(entries, payload{"name": r.UUID() + "-proxy", "state": "running", "labels": payload{"coolify.databaseProxyConfigVersion": tc.version}})
+		}
+		for range 2 {
+			if err := pushServerUpdate(a, app.Job{Context: t.Context(), Args: payload{"containers": entries, "complete": tc.complete}}, d.Find("servers", 0)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		jobs := d.Rows("SELECT kind FROM jobs WHERE kind LIKE '%database_proxy'")
+		if tc.job == "" && len(jobs) != 0 || tc.job != "" && (len(jobs) != 1 || jobs[0][0] != tc.job) {
+			t.Error(tc, jobs)
+		}
+	}
+}

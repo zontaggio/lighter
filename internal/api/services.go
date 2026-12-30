@@ -174,7 +174,7 @@ func saveService(c *Ctx) (int, any) {
 		c.AuthorizeCreate("services", e)
 		server := c.Server(c.Str("server_uuid"))
 		c.Authorize("placeResource", server)
-		if app.SettingsOf(c.DB, server).Str("server_role") == "build" {
+		if app.BuildOnly(app.SettingsOf(c.DB, server)) {
 			panic(app.Invalid("server_uuid", "The specified server is configured as a build server and cannot host resources."))
 		}
 		dests := append(c.DB.All("standalone_dockers", "server_id = ?", server.ID()), c.DB.All("swarm_dockers", "server_id = ?", server.ID())...)

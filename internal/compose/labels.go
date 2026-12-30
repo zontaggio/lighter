@@ -81,7 +81,7 @@ func (p *parser) labels(name string, s *doc.Map, cn, domain string, opt *store.R
 		if p.options.Bool("is_container_label_escape_enabled") {
 			labels[i] = strings.ReplaceAll(l, "$", "$$")
 		}
-		if strings.HasPrefix(l, "traefik.docker.network=") {
+		if l == "traefik.docker.network" || strings.HasPrefix(l, "traefik.docker.network=") {
 			network = true
 		}
 		if rest, ok := strings.CutPrefix(l, "traefik.http.middlewares."); ok {

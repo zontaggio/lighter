@@ -104,7 +104,7 @@ func applicationPlacement(c *Ctx, r *store.Row) *store.Row {
 		c.AuthorizeCreate("build_servers", e)
 	}
 	ss := app.SettingsOf(c.DB, server)
-	if ss.Str("server_role") == "build" {
+	if app.BuildOnly(ss) {
 		panic(app.Invalid("server_uuid", "The specified server is configured as a build server and cannot host resources."))
 	}
 	table := "standalone_dockers"

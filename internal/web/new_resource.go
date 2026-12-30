@@ -19,7 +19,7 @@ var buildPacks = []Option{{Value: "railpack", Label: "Railpack"}, {Value: "nixpa
 
 func targets(c *api.Ctx) []*store.Row {
 	return slices.DeleteFunc(c.DB.All("servers", "team_id=? ORDER BY name", c.Team), func(r *store.Row) bool {
-		return !c.Actor.Allow("placeResource", r) || !app.Functional(c.DB, r) || app.SettingsOf(c.DB, r).Str("server_role") == "build"
+		return !c.Actor.Allow("placeResource", r) || !app.Functional(c.DB, r) || app.BuildOnly(app.SettingsOf(c.DB, r))
 	})
 }
 

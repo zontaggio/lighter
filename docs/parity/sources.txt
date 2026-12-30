@@ -1,4 +1,4 @@
-Jobs/CleanupGithubRunnerJob.php = TestLifecycle
+Jobs/CleanupGithubRunnerJob.php = TestLifecycle TestCleanupWorkflow
 Jobs/CleanupUnusedSshKeys.php = TestCredentialJobs
 Jobs/DeregisterGithubRunnerJob.php = TestLifecycle
 Jobs/GithubAppPermissionJob.php = TestSourceCallbacks

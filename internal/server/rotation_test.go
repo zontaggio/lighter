@@ -1,6 +1,7 @@
 package server
 
 import (
+	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 	"jangada/internal/sshkey"
@@ -32,13 +33,22 @@ func TestRotate(t *testing.T) {
 	if a.DB.Find("servers", 0).Int("private_key_id") != next.ID() || a.DB.Value("SELECT 1 FROM jobs WHERE kind='remove_rotated_authorized_key'") == nil {
 		t.Fatal("delayed removal")
 	}
-	f.Calls()
+	BeginRotation(a.DB, h, old, "Pending")
+	reopened, err := app.New(a.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	Register(reopened)
+	if Rotation(reopened.DB, h, old) != "Pending" || Rotation(reopened.DB, h, next) != "" {
+		t.Fatal("rotation after initialization")
+	}
 	a.DB.Exec("UPDATE jobs SET run_at=0 WHERE kind='remove_rotated_authorized_key'")
 	a.Jobs.Drain()
 	if !strings.Contains(strings.Join(f.Calls(), " "), "grep -vF") {
 		t.Error("missing removal")
 	}
-	if v, _ := a.ServerProgress.Load("rotation:" + h.UUID()); v != "Old key removed" {
+	if v := Rotation(a.DB, h, old); v != "Old key removed" {
 		t.Error(v)
 	}
 }

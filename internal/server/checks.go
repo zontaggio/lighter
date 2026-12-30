@@ -73,7 +73,7 @@ func registerChecks(a *app.App) {
 	for name, run := range map[string]func(app.Job, *store.Row) error{
 		"server_check": func(j app.Job, s *store.Row) error {
 			st := app.SettingsOf(a.DB, s)
-			if !app.Functional(a.DB, s) || buildOnly(st) || st.Bool("is_swarm_worker") {
+			if !app.Functional(a.DB, s) || app.BuildOnly(st) || st.Bool("is_swarm_worker") {
 				return nil
 			}
 			cs, err := inspect(j.Context, a, s)
@@ -227,7 +227,7 @@ func scheduleServer(a *app.App, s *store.Row, now time.Time) {
 		if stale || !SentinelEnabled(s, st) || !app.Functional(a.DB, s) {
 			queueCheck(a, s, "server_connection_check")
 		}
-		if stale && !buildOnly(st) && !st.Bool("is_swarm_worker") {
+		if stale && !app.BuildOnly(st) && !st.Bool("is_swarm_worker") {
 			queueCheck(a, s, "server_check")
 		}
 	}
@@ -293,6 +293,9 @@ func probe(ctx context.Context, a *app.App, s *store.Row) error {
 	docker := app.DockerVersion(remote.Try(ctx, a.Remote, s, "docker version --format json"))
 	values := map[string]any{"is_reachable": true, "is_usable": docker != ""}
 	if docker != "" {
+		if s.ID() == 0 {
+			gatherMetadata(ctx, a, s)
+		}
 		values["docker_version"] = docker
 		values["docker_version_checked_at"] = store.Now()
 		if compose := remote.Try(ctx, a.Remote, s, "docker compose version --short"); compose != "" {

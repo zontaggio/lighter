@@ -300,10 +300,22 @@ func TestSentinelUpdates(t *testing.T) {
 	if a.DB.Value("SELECT 1 FROM jobs WHERE kind='check_and_start_sentinel'") != nil {
 		t.Error("hourly limit")
 	}
-	current = "1.1.5"
+	current = "1.1.5\n" + `{"consecutive_failures":1,"last_error":"offline"}`
 	a.DB.Update(h, payload{"sentinel_updated_at": store.Now(), "sentinel_waiting_since": nil})
 	if err := checkSentinel(t.Context(), a, h); err != nil || strings.Contains(strings.Join(f.Calls(), " "), "docker run") {
 		t.Error("current agent restarted")
+	}
+	if !strings.Contains(SentinelProblem(a, h), "offline") {
+		t.Error("push error missing")
+	}
+	SetSentinelProblem(a, h, strings.Repeat("x", 510))
+	if len(SentinelProblem(a, h)) != 503 {
+		t.Error("diagnostic size")
+	}
+	key := "sentinel-problem:" + h.UUID()
+	a.ServerProgress.Store(key, pushProblem{"offline", store.Now().Add(-time.Second)})
+	if SentinelProblem(a, h) != "" {
+		t.Error("expired diagnostic")
 	}
 }
 
@@ -424,6 +436,20 @@ func TestOfflineDestinations(t *testing.T) {
 	a.Jobs.Drain()
 	if !app.SettingsOf(d, h).Bool("force_disabled") || !Transferred(d.Find("servers", h.ID())) {
 		t.Fatal("re-enabled transferred server")
+	}
+}
+
+func TestHostRoles(t *testing.T) {
+	a := apptest.New(t)
+	st := app.SettingsOf(a.DB, a.DB.Find("servers", 0))
+	for _, tc := range []struct {
+		role          any
+		legacy, build bool
+	}{{nil, true, true}, {nil, false, false}, {"both", true, false}, {"deployment", true, false}, {"build", false, true}} {
+		st.Fill(payload{"server_role": tc.role, "is_build_server": tc.legacy})
+		if app.BuildOnly(st) != tc.build {
+			t.Error(tc)
+		}
 	}
 }
 

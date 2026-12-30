@@ -72,7 +72,7 @@ type App struct {
 	Remote          remote.Runner
 	HTTP            *http.Client // for calls to other services
 	ValidateStorage func(context.Context, *App, *store.Row) error
-	ServerProgress  sync.Map // validation and key rotation by server UUID
+	ServerProgress  sync.Map // server checks, cached addresses and validation progress
 	SentinelCache   sync.Map // server UUID to the cached Sentinel responses for this instance
 	settings        atomic.Pointer[store.Row]
 

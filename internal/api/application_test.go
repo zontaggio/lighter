@@ -387,3 +387,19 @@ func TestAdditionalStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestDomainsByServer(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	d.Update(f.row, map[string]any{"fqdn": "https://one.example.org,https://[2001:db8::5]:8080"})
+	f.path = "/api/v1/servers/" + d.Find("servers", 0).UUID() + "/domains"
+	got, _ := json.Marshal(f.call("GET", "", "", 200))
+	if !strings.Contains(string(got), "one.example.org") || !strings.Contains(string(got), "[2001:db8::5]") || strings.Contains(string(got), "8080") {
+		t.Error(string(got))
+	}
+	f.call("GET", "?uuid="+f.row.UUID(), "", 200)
+	f.call("GET", "?uuid=missing", "", 404)
+	team := d.Create("teams", map[string]any{"name": "other"})
+	d.Update(d.One("projects", "name='Project'"), map[string]any{"team_id": team.ID()})
+	f.call("GET", "?uuid="+f.row.UUID(), "", 404)
+}

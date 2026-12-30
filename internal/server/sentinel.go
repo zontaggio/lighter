@@ -30,7 +30,7 @@ func pushServerUpdate(a *app.App, j app.Job, s *store.Row) error {
 	for _, entry := range entries {
 		item, _ := entry.(map[string]any)
 		labels, _ := item["labels"].(map[string]any)
-		if _, managed := labels["coolify.managed"]; !managed {
+		if _, managed := labels["coolify.managed"]; !managed && !strings.HasSuffix(store.String(item["name"]), "-proxy") {
 			continue
 		}
 		c := Container{Name: store.String(item["name"]), RestartCount: store.ToInt(item["restart_count"])}
@@ -73,7 +73,36 @@ func ReportSentinelVersion(a *app.App, s *store.Row, v string) {
 }
 
 func SentinelEnabled(s, st *store.Row) bool {
-	return !buildOnly(st) && !swarm(st) && !st.Bool("force_disabled") && !Transferred(s)
+	return !app.BuildOnly(st) && !swarm(st) && !st.Bool("force_disabled") && !Transferred(s)
+}
+
+type pushProblem struct {
+	message string
+	until   time.Time
+}
+
+func SetSentinelProblem(a *app.App, h *store.Row, message string) {
+	key := "sentinel-problem:" + h.UUID()
+	if message == "" {
+		a.ServerProgress.Delete(key)
+		return
+	}
+	if chars := []rune(message); len(chars) > 500 {
+		message = string(chars[:500]) + "..."
+	}
+	a.ServerProgress.Store(key, pushProblem{message, store.Now().Add(24 * time.Hour)})
+}
+
+func SentinelProblem(a *app.App, h *store.Row) string {
+	key := "sentinel-problem:" + h.UUID()
+	if value, ok := a.ServerProgress.Load(key); ok {
+		problem := value.(pushProblem)
+		if store.Now().Before(problem.until) {
+			return problem.message
+		}
+		a.ServerProgress.CompareAndDelete(key, value)
+	}
+	return ""
 }
 
 func checkSentinel(ctx context.Context, a *app.App, s *store.Row) error {
@@ -82,9 +111,22 @@ func checkSentinel(ctx context.Context, a *app.App, s *store.Row) error {
 		return nil
 	}
 	latest := sentinelVersion(a)
-	status := remote.Try(ctx, a.Remote, s, "docker ps -a --filter 'name=^coolify-sentinel$' --format '{{.State}} {{.Status}}'")
-	if strings.HasPrefix(status, "running") && !strings.Contains(status, "unhealthy") {
-		current := strings.TrimSpace(remote.Try(ctx, a.Remote, s, "docker exec coolify-sentinel curl -sf --max-time 5 http://127.0.0.1:8888/api/version"))
+	status, err := remote.Run(ctx, a.Remote, s, "docker ps -a --filter 'name=^coolify-sentinel$' --format '{{.State}} {{.Status}}'")
+	if err != nil {
+		return err
+	}
+	if strings.Contains(status, "unhealthy") {
+		SetSentinelProblem(a, s, "The Sentinel container was unhealthy. Coolify restarted it.")
+	} else if strings.HasPrefix(status, "running") {
+		output := remote.Try(ctx, a.Remote, s, `docker exec coolify-sentinel sh -c 'curl -s --max-time 5 http://127.0.0.1:8888/api/version; echo; printf "Authorization: Bearer %s\n" "$TOKEN" | curl -sf --max-time 5 -H @- http://127.0.0.1:8888/api/push-status || true'`)
+		current, diagnostic, _ := strings.Cut(strings.TrimSpace(output), "\n")
+		var push struct {
+			Failures int    `json:"consecutive_failures"`
+			Error    string `json:"last_error"`
+		}
+		if json.Unmarshal([]byte(diagnostic), &push) == nil && push.Failures > 0 && strings.TrimSpace(push.Error) != "" {
+			SetSentinelProblem(a, s, "Sentinel cannot push to Coolify: "+push.Error)
+		}
 		last := s.Time("sentinel_waiting_since")
 		if last.IsZero() {
 			last = s.Time("sentinel_updated_at")

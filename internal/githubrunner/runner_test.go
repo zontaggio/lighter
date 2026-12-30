@@ -254,3 +254,32 @@ func TestWorkflowDeliveries(t *testing.T) {
 		t.Fatal("duplicate or missing cleanup")
 	}
 }
+
+func TestCleanupWorkflow(t *testing.T) {
+	a := apptest.New(t)
+	var calls []string
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		if r.Method == "GET" {
+			return 200, `{"status":"in_progress","run_id":23}`
+		}
+		return 202, "{}"
+	})
+	for _, tc := range []struct {
+		status      string
+		started, id any
+		repo        string
+		cancel      bool
+	}{
+		{"completed", store.Now(), 1, "sample/demo", false}, {"failed", nil, 1, "sample/demo", false}, {"failed", store.Now(), nil, "sample/demo", false}, {"failed", store.Now(), 1, "", false}, {"failed", store.Now(), 1, "sample/demo", true}, {"cancelled", store.Now(), 1, "sample/demo", true},
+	} {
+		calls = nil
+		e := a.DB.New(executions, fields{"github_app_id": 0, "status": tc.status, "started_at": tc.started, "workflow_job_id": tc.id, "repository_full_name": tc.repo})
+		if err := cleanup(a, t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+		if tc.cancel && strings.Join(calls, " ") != "GET /repos/sample/demo/actions/jobs/1 POST /repos/sample/demo/actions/runs/23/cancel" || !tc.cancel && len(calls) > 0 {
+			t.Error(tc, calls)
+		}
+	}
+}

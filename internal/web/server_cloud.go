@@ -26,7 +26,7 @@ func (s *Server) cloudForm(c *api.Ctx, page *Page, provider string, form *Form) 
 		if !c.Actor.Allow("view", r) {
 			continue
 		}
-		token.Options = append(token.Options, Option{Label: r.Str("name"), Value: r.UUID()})
+		token.Options = append(token.Options, Option{Label: strings.TrimSpace(r.Str("name") + " " + r.Str("description")), Value: r.UUID()})
 		if r.UUID() == id {
 			selected = r
 		}
@@ -34,7 +34,7 @@ func (s *Server) cloudForm(c *api.Ctx, page *Page, provider string, form *Form) 
 	if id != "" && selected == nil {
 		c.Fail(404, "Cloud provider token not found.")
 	}
-	page.Body = append(page.Body, Query{Fields: []any{token}}, Fold{Label: "Add cloud token", Fields: []any{Form{Action: "POST /cloud-tokens", Then: "/servers/new/" + provider + "?token={uuid}", Extra: map[string]any{"provider": provider}, Fields: []any{Field{Name: "name", Label: "Name", Required: true}, Field{Name: "token", Label: "Token", Type: "password", Required: true}}, Submit: "Save"}}})
+	page.Body = append(page.Body, Query{Fields: []any{token}}, Fold{Label: "Add cloud token", Fields: []any{Form{Action: "POST /cloud-tokens", Then: "/servers/new/" + provider + "?token={uuid}", Extra: map[string]any{"provider": provider}, Fields: []any{Field{Name: "name", Label: "Name", Required: true}, Field{Name: "description"}, Field{Name: "token", Label: "Token", Type: "password", Required: true}}, Submit: "Save"}}})
 	form.Action += "/" + provider
 	form.Extra = map[string]any{"cloud_provider_token_uuid": id}
 	form.Fields = append(form.Fields, Field{Name: "name", Label: "Name"})

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -42,6 +43,42 @@ func cloudRequest(ctx context.Context, a *app.App, p, token, method, path string
 	if !ok {
 		return nil, 0, errors.New("Unsupported provider.")
 	}
+	var result any
+	var status int
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		var reset string
+		result, status, err = cloudAttempt(ctx, a, api.base+path, p, token, method, body, &reset)
+		if err == nil || attempt == 3 {
+			break
+		}
+		delay, retry := cloudRetry(p, method, status, reset, attempt)
+		if !retry {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, 0, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	return result, status, err
+}
+
+func cloudRetry(p, method string, status int, reset string, attempt int) (time.Duration, bool) {
+	delay := time.Duration(attempt) * 100 * time.Millisecond
+	if status == 429 && p != "hostinger" {
+		if (p == "digitalocean" || p == "hetzner") && reset != "" {
+			if at, err := strconv.ParseInt(reset, 10, 64); err == nil {
+				delay = time.Duration(min(60, max(0, at-store.Now().Unix()))) * time.Second
+			}
+		}
+		return delay, true
+	}
+	return delay, (status == 0 || status >= 500) && (method == "GET" || method == "DELETE" && p != "hostinger")
+}
+
+func cloudAttempt(ctx context.Context, a *app.App, endpoint, p, token, method string, body any, reset *string) (any, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var reader io.Reader
@@ -52,42 +89,27 @@ func cloudRequest(ctx context.Context, a *app.App, p, token, method, path string
 		}
 		reader = bytes.NewReader(b)
 	}
-	req, e := http.NewRequestWithContext(ctx, method, api.base+path, reader)
+	req, e := http.NewRequestWithContext(ctx, method, endpoint, reader)
 	if e != nil {
 		return nil, 0, e
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
-	var resp *http.Response
-	for attempt := 0; ; attempt++ {
-		resp, e = app.Do(a.HTTP, req)
-		if e != nil {
-			return nil, 0, errors.New("Failed to contact provider API.")
-		}
-		// Never repeat an order with an unknown outcome. Only an explicit
-		// rate-limit rejection is safe to retry on a create.
-		retry := resp.StatusCode == 429 || method == "GET" && resp.StatusCode >= 500
-		if attempt >= 2 || !retry || p != "vultr" && p != "digitalocean" {
-			break
-		}
-		resp.Body.Close()
-		select {
-		case <-ctx.Done():
-			return nil, 0, ctx.Err()
-		case <-time.After(time.Duration(attempt+1) * 250 * time.Millisecond):
-		}
-		if req.GetBody != nil {
-			req.Body, e = req.GetBody()
-			if e != nil {
-				return nil, 0, e
-			}
-		}
+	resp, e := a.HTTP.Do(req)
+	if e != nil {
+		return nil, 0, errors.New("Failed to contact provider API.")
 	}
 	defer resp.Body.Close()
+	*reset = resp.Header.Get("RateLimit-Reset")
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if resp.StatusCode == 429 {
 			seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+			if resp.Header.Get("Retry-After") == "" && (p == "digitalocean" || p == "hetzner") {
+				if at, err := strconv.Atoi(*reset); err == nil {
+					seconds = at - int(store.Now().Unix())
+				}
+			}
 			return nil, 429, &RateLimitError{RetryAfter: max(0, seconds)}
 		}
 		if p == "vultr" || p == "digitalocean" {
@@ -466,8 +488,29 @@ func CloudProvider(h *store.Row) string {
 
 func AssignCloudToken(ctx context.Context, a *app.App, h, t *store.Row) error {
 	p := CloudProvider(h)
-	if p == "" || Transferred(h) || h.Int("team_id") != t.Int("team_id") || t.Str("provider") != p {
+	if Transferred(h) || h.Int("team_id") != t.Int("team_id") || p != "" && t.Str("provider") != p {
 		return errors.New("This token cannot be used for this server.")
+	}
+	if p == "" {
+		p = t.Str("provider")
+		api, ok := providers[p]
+		addr, err := netip.ParseAddr(app.NormalizeHost(h.Str("ip")))
+		if !ok || err != nil || pendingAddress(h.Str("ip")) || h.ID() == 0 {
+			return errors.New("This server needs a valid IP address.")
+		}
+		items, err := CloudList(ctx, a, t, path.Base(api.machines), "")
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			m := object(item)
+			if cloudIP(p, m, addr.Is4(), addr.Is6()) != addr.String() || store.String(m["id"]) == "" {
+				continue
+			}
+			a.DB.Update(h, payload{"cloud_provider_token_id": t.ID(), api.field + "_id": m["id"], api.field + "_status": m["status"]})
+			return nil
+		}
+		return errors.New("No server with this IP address was found for the selected token.")
 	}
 	api := providers[p]
 	id := h.Str(api.field + "_id")

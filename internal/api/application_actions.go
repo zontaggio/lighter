@@ -140,7 +140,7 @@ func applicationDestinations(c *Ctx) (int, any) {
 	dest := c.need(c.DB.One("standalone_dockers", "uuid=? AND server_id IN (SELECT id FROM servers WHERE team_id=? AND deleted_at IS NULL)", uuid, c.Team), "Destination not found.")
 	server := c.DB.Find("servers", dest.Get("server_id"))
 	if !remove {
-		if app.SettingsOf(c.DB, server).Str("server_role") == "build" {
+		if app.BuildOnly(app.SettingsOf(c.DB, server)) {
 			c.Fail(404, "Destination not found.")
 		}
 		c.Authorize("placeResource", server)

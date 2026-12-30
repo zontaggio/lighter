@@ -10,16 +10,13 @@ import (
 	"strings"
 )
 
-func buildOnly(settings *store.Row) bool {
-	return settings.Str("server_role") == "build" || settings.Blank("server_role") && settings.Bool("is_build_server")
-}
 func proxyDisabled(s, settings *store.Row) bool {
-	return ProxyType(s) == "" || ProxyType(s) == "NONE" || store.ToBool(s.Map("proxy")["force_stop"]) || buildOnly(settings)
+	return ProxyType(s) == "" || ProxyType(s) == "NONE" || store.ToBool(s.Map("proxy")["force_stop"]) || app.BuildOnly(settings)
 }
 
 func CheckProxy(ctx context.Context, a *app.App, s *store.Row, manual bool) (bool, error) {
 	settings := app.SettingsOf(a.DB, s)
-	if !app.Functional(a.DB, s) || buildOnly(settings) || !manual && proxyDisabled(s, settings) {
+	if !app.Functional(a.DB, s) || app.BuildOnly(settings) || !manual && proxyDisabled(s, settings) {
 		return false, nil
 	}
 	if ProxyType(s) == "NONE" || ProxyType(s) == "" {
@@ -116,7 +113,7 @@ func StartProxy(ctx context.Context, a *app.App, s *store.Row, force bool) error
 // Fetch the replacement before interrupting a working proxy.
 func restartProxy(ctx context.Context, a *app.App, s *store.Row) error {
 	settings := app.SettingsOf(a.DB, s)
-	if ProxyType(s) == "NONE" || ProxyType(s) == "" || buildOnly(settings) {
+	if ProxyType(s) == "NONE" || ProxyType(s) == "" || app.BuildOnly(settings) {
 		return nil
 	}
 	config, err := GetProxyConfiguration(ctx, a, s, false)

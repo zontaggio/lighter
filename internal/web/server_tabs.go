@@ -78,7 +78,7 @@ func (s *Server) serverTabs() {
 				}
 				out = append(out, Button{Label: "Run cleanup", Action: "POST " + path + "/run", Confirm: &Confirm{Title: "Remove unused Docker data?", Checks: []Field{{Name: "delete_unused_volumes", Label: "Delete unused volumes"}, {Name: "delete_unused_networks", Label: "Delete unused networks"}}}}, table)
 			case "sentinel":
-				if problem, ok := x.ServerProgress.Load("sentinel-problem:" + x.Row.UUID()); ok {
+				if problem := server.SentinelProblem(x.App, x.Row); problem != "" {
 					out = append(out, Alert{"warn", store.String(problem)})
 				}
 				out = append(out, hostButton(x, "Start Sentinel", "start_sentinel"), hostButton(x, "Stop Sentinel", "stop_sentinel"), hostButton(x, "Restore defaults", "restore_sentinel"))
@@ -115,7 +115,9 @@ func (s *Server) serverTabs() {
 	s.tab("server", "Security", "Security patches", "patches", serverAdmin, s.hostPatches)
 	s.tab("server", config, "Transfer", "transfer", serverAdmin, s.hostTransfer)
 	s.tab("server", config, "Registries", "registries", serverAdmin, s.hostRegistries)
-	s.tab("server", config, "Cloud provider", "cloud", func(x *place) bool { return serverAdmin(x) && server.CloudProvider(x.Row) != "" }, s.hostCloud)
+	s.tab("server", config, "Cloud provider", "cloud", func(x *place) bool {
+		return serverAdmin(x) && (server.CloudProvider(x.Row) != "" || x.Row.ID() != 0 && x.DB.Exists("cloud_provider_tokens", "team_id=?", x.Team))
+	}, s.hostCloud)
 	s.tab("server", config, "Sysbox", "sysbox", serverAdmin, func(x *place) []any {
 		return []any{Text("Install the Sysbox runtime for isolated containers."), hostButton(x, "Install Sysbox", "install_sysbox")}
 	})
@@ -194,7 +196,7 @@ func (s *Server) hostJob(c *api.Ctx) (int, any) {
 		}
 		c.Authorize("update", old)
 		c.Authorize("view", next)
-		c.ServerProgress.Store("rotation:"+h.UUID(), "Queued")
+		server.BeginRotation(c.DB, h, old, "Queued")
 		args["old_private_key_id"] = old.ID()
 		args["new_private_key_id"] = next.ID()
 	case "update_packages":
@@ -295,7 +297,7 @@ func (s *Server) serverKey(x *place) []any {
 		return []any{Alert{"warn", "No private key assigned."}}
 	}
 	facts := Facts{{"Fingerprint", k.Str("fingerprint")}}
-	if status, ok := x.ServerProgress.Load("rotation:" + x.Row.UUID()); ok {
+	if status := server.Rotation(x.DB, x.Row, nil); status != "" {
 		facts = append(facts, Fact{"Rotation", status})
 	}
 	return []any{facts, Form{Action: "PATCH " + x.API, Fields: keyPicker(x.Ctx, k.UUID()), Submit: "Save"}, Form{Title: "Rotate private key", Note: "Install the replacement on all eligible servers using this key. Each server must accept the new key before the old one is removed.", Action: "POST /ui" + x.URL + "/jobs/rotate_private_key", Fields: keyPicker(x.Ctx, "")[:1], Submit: "Rotate key"}}
@@ -400,14 +402,18 @@ func (s *Server) hostCloud(x *place) []any {
 		}
 	}
 	field := Field{Name: "cloud_provider_token_uuid", Type: "select", Label: "Cloud token", Required: true}
-	for _, token := range x.DB.All("cloud_provider_tokens", "team_id=? AND provider=? ORDER BY name", x.Team, server.CloudProvider(x.Row)) {
+	provider := server.CloudProvider(x.Row)
+	for _, token := range x.DB.All("cloud_provider_tokens", "team_id=? AND (?='' OR provider=?) ORDER BY name", x.Team, provider, provider) {
 		if !x.Actor.Allow("view", token) {
 			continue
 		}
-		field.Options = append(field.Options, Option{Label: token.Str("name"), Value: token.UUID()})
+		field.Options = append(field.Options, Option{Label: strings.TrimSpace(token.Str("provider") + " " + token.Str("name") + " " + token.Str("description")), Value: token.UUID()})
 		if token.ID() == x.Row.Int("cloud_provider_token_id") {
 			field.Value = token.UUID()
 		}
+	}
+	if provider == "" {
+		return []any{Form{Action: "PATCH /ui" + x.URL + "/cloud-token", Fields: []any{field}, Submit: "Link by IP address"}}
 	}
 	return []any{details, hostButton(x, "Refresh provider status", "server_cloud_provider_status_check"), Form{Action: "PATCH /ui" + x.URL + "/cloud-token", Fields: []any{field}, Submit: "Validate and save"}}
 }

@@ -43,18 +43,23 @@ func (s *Server) sentinelRoutes() {
 			c.W.Header().Set("Retry-After", "86400")
 			c.Fail(410, "Server not found")
 		}
-		problem := "sentinel-problem:" + host.UUID()
+
 		if !app.Functional(c.DB, host) {
-			c.ServerProgress.Store(problem, "This server is marked unreachable or unusable.")
+			server.SetSentinelProblem(c.App, host, "This server is marked unreachable or unusable.")
 			c.W.Header().Set("Retry-After", "300")
 			c.Fail(401, "Server is not functional")
 		}
 		if subtle.ConstantTimeCompare([]byte(app.SettingsOf(c.DB, host).Str("sentinel_token")), []byte(token)) != 1 {
-			c.ServerProgress.Store(problem, "The Sentinel token does not match this server.")
+			server.SetSentinelProblem(c.App, host, "The Sentinel token does not match this server.")
 			c.Fail(401, "Unauthorized")
 		}
+		switch c.In["containers"].(type) {
+		case []any, map[string]any:
+		default:
+			server.SetSentinelProblem(c.App, host, "Coolify rejected the push: the payload is not valid.")
+		}
 		c.Check(nil, valid.Rules{"containers": {"present", "array"}})
-		c.ServerProgress.Delete(problem)
+		server.SetSentinelProblem(c.App, host, "")
 		containers, _ := c.In["containers"].([]any)
 		snapshot, _ := c.In["snapshot"].(map[string]any)
 		complete := snapshot["complete"] != false

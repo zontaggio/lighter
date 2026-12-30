@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"slices"
@@ -314,13 +315,21 @@ func cleanup(a *app.App, ctx context.Context, e *store.Row) error {
 	if s != nil && server.Transferred(s) {
 		return nil
 	}
+	var err error
+	if s != nil {
+		err = remove(ctx, a, s, e.UUID())
+	}
+	if e.Str("status") != "completed" && !e.Null("started_at") && !e.Null("workflow_job_id") && !e.Blank("repository_full_name") {
+		if src := a.DB.Find("github_apps", e.Get("github_app_id")); src != nil {
+			if _, cancelErr := CancelUnfinished(ctx, a, src, e.Str("repository_full_name"), e.Int("workflow_job_id")); cancelErr != nil {
+				slog.Warn("Could not cancel runner workflow", "execution", e.UUID(), "error", cancelErr)
+			}
+		}
+	}
 	if e.Int("runner_id") > 0 {
 		a.Jobs.PushOnce("deregister:"+e.Str("github_app_id")+":"+e.Str("runner_id"), "deregister_github_runner", fields{"github_app": e.Int("github_app_id"), "runner": e.Int("runner_id")})
 	}
-	if s != nil {
-		return remove(ctx, a, s, e.UUID())
-	}
-	return nil
+	return err
 }
 func finish(a *app.App, e *store.Row, status, reason string) {
 	if a.DB.Exec("UPDATE "+executions+" SET status = ?,error_message = ?,completed_at = ? WHERE id = ? AND status = ?", status, reason, store.Now(), e.ID(), e.Str("status")) > 0 {

@@ -160,9 +160,11 @@ func (s *Server) serversPage(c *api.Ctx) *Page {
 		page.Actions = append(page.Actions, Button{Label: "Add server", Kind: "primary", URL: "/servers/new"})
 	}
 	cards := Cards{Empty: "No servers yet."}
+	var hosts []*store.Row
 	counts := server.ResourceCounts(c.DB, c.Team)
 	for _, h := range c.DB.All("servers", "team_id=? ORDER BY name COLLATE NOCASE", c.Team) {
 		if c.Actor.Allow("view", h) {
+			hosts = append(hosts, h)
 			badges := []any{serverBadge(c.DB, h), Badge{fmt.Sprintf("Resources: %d", counts[h.ID()]), ""}}
 			if c.Actor.Allow("update", h) {
 				st := app.SettingsOf(c.DB, h)
@@ -178,6 +180,7 @@ func (s *Server) serversPage(c *api.Ctx) *Page {
 			cards.Items = append(cards.Items, Card{Title: h.Str("name"), Note: h.Str("description"), URL: "/server/" + h.UUID(), Badges: badges})
 		}
 	}
+	dashboardCharts(c, hosts, cards.Items)
 	page.Body = []any{cards}
 	return page
 }
@@ -239,7 +242,22 @@ func (s *Server) serverGeneral(x *place) []any {
 		validate.Label = "Restore previous IP"
 		validate.Body = map[string]any{"restore": true}
 	}
-	return []any{validate, Facts{{"Docker", st.Str("docker_version")}, {"Compose", st.Str("compose_version")}}, Form{Action: "PATCH " + x.API, Fields: serverAddress(h), Submit: "Save"}}
+	var details Facts
+	var refresh any
+	if h.ID() == 0 && app.Functional(x.DB, h) {
+		meta := h.Map("server_metadata")
+		label := "Fetch server details"
+		if meta["arch"] != nil {
+			label = "Refresh server details"
+			details = Facts{{"Operating system", meta["os"]}, {"Architecture", meta["arch"]}, {"Kernel", meta["kernel"]}, {"CPUs", meta["cpus"]}, {"Memory in bytes", meta["memory_bytes"]}}
+		}
+		refresh = hostButton(x, label, "server_connection_check")
+	}
+	out := []any{validate, Facts{{"Docker", st.Str("docker_version")}, {"Compose", st.Str("compose_version")}}, Form{Action: "PATCH " + x.API, Fields: serverAddress(h), Submit: "Save"}}
+	if refresh != nil {
+		out = append(out, details, refresh)
+	}
+	return out
 }
 func (s *Server) destinationsPage(c *api.Ctx) *Page {
 	if !c.Actor.WholeTeam(c.Team) {

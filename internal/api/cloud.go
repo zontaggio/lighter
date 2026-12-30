@@ -48,9 +48,13 @@ func cloudTokens(c *Ctx) (int, any) {
 		}
 		return 200, out
 	}
+	var values map[string]any
 	if c.Param("uuid") == "" || c.R.Method == "PATCH" {
 		create := c.Param("uuid") == ""
 		rules := valid.Rules{"name": {"required", "string", "max:255"}}
+		if c.Session != nil {
+			rules["description"] = []any{"nullable", "string", "max:1000"}
+		}
 		if create {
 			c.AuthorizeCreate("cloud_provider_tokens", nil)
 			rules["token"] = []any{"required", "string"}
@@ -58,11 +62,18 @@ func cloudTokens(c *Ctx) (int, any) {
 		}
 		c.NeedJSON()
 		c.Check(slices.Sorted(maps.Keys(rules)), rules, valid.Messages{"name.required": "This field is required.", "token.required": "This field is required.", "provider.required": "This field is required."})
+		values = c.Only("name")
+		if c.Session != nil && c.Has("description") {
+			values["description"] = nil
+			if v := strings.TrimSpace(c.Str("description")); v != "" {
+				values["description"] = v
+			}
+		}
 		if create {
 			if e := server.ValidateCloudToken(c.R.Context(), c.App, c.Str("provider"), c.Str("token")); e != nil {
 				c.Fail(400, e.Error())
 			}
-			values := c.Only("name", "provider", "token")
+			values["provider"], values["token"] = c.Str("provider"), c.Str("token")
 			values["team_id"] = c.Team
 			t := c.DB.Create("cloud_provider_tokens", values)
 			c.Audit("api.cloud_token.created", map[string]any{"team_id": c.Team, "cloud_token_uuid": t.UUID(), "provider": t.Str("provider")})
@@ -73,7 +84,7 @@ func cloudTokens(c *Ctx) (int, any) {
 	switch c.R.Method {
 	case "PATCH":
 		c.Authorize("update", t)
-		c.DB.Update(t, c.Only("name"))
+		c.DB.Update(t, values)
 		return 200, map[string]any{"uuid": t.UUID()}
 	case "DELETE":
 		c.Authorize("delete", t)

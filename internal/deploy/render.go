@@ -267,7 +267,7 @@ func (d *deployment) proxyLabels(db *store.DB) []string {
 		caddyAuth = "basic_auth"
 	}
 	proxy := store.String(d.server.Map("proxy")["type"])
-	resolver := cmp.Or(d.s.Str("traefik_certificate_resolver"), st.Str("traefik_certificate_resolver"), "letsencrypt")
+	resolver := cmp.Or(d.s.Str("traefik_certificate_resolver"), st.Str("traefik_certificate_resolver"))
 	auth := "http-basic-auth-" + d.name
 	user := d.r.Str("http_basic_auth_username")
 	hash, caddyHash := "", ""
@@ -355,7 +355,10 @@ func (d *deployment) proxyLabels(db *store.DB) []string {
 			}
 			t = append(t, router+"entryPoints="+scheme, router+"rule=Host(\x60"+strings.Trim(p.Host, "[]")+"\x60) && PathPrefix(\x60"+prefix+"\x60)", router+"service="+service, "traefik.http.services."+service+".loadbalancer.server.port="+port)
 			if scheme == "https" {
-				t = append(t, router+"tls.certresolver="+resolver, router+"tls=true")
+				if resolver != "" {
+					t = append(t, router+"tls.certresolver="+resolver)
+				}
+				t = append(t, router+"tls=true")
 			}
 		}
 		key := "caddy_" + strconv.Itoa(i)

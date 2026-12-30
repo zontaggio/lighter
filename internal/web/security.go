@@ -105,7 +105,7 @@ func (s *Server) cloudTokensPage(c *api.Ctx) *Page {
 			c.Fail(404, "Cloud token not found.")
 		}
 		path := "/cloud-tokens/" + id
-		p.Body = []any{Form{Title: t.Str("provider"), Action: "PATCH " + path, Fields: []any{Field{Name: "name", Label: "Name", Value: t.Str("name")}}, Submit: "Save"}, Button{Label: "Validate", Action: "POST " + path + "/validate"}, Button{Label: "Delete", Kind: "danger", Action: "DELETE " + path, Then: "/security/cloud-tokens", Confirm: &Confirm{Title: "Delete cloud token?", Text: t.Str("name"), Password: true}}}
+		p.Body = []any{Form{Title: t.Str("provider"), Action: "PATCH " + path, Fields: []any{Field{Name: "name", Label: "Name", Value: t.Str("name")}, Field{Name: "description", Value: t.Str("description")}}, Submit: "Save"}, Button{Label: "Validate", Action: "POST " + path + "/validate"}, Button{Label: "Delete", Kind: "danger", Action: "DELETE " + path, Then: "/security/cloud-tokens", Confirm: &Confirm{Title: "Delete cloud token?", Text: t.Str("name"), Password: true}}}
 		cards := Cards{Empty: "No servers use this token."}
 		for _, h := range c.DB.All("servers", "team_id=? AND cloud_provider_token_id=?", c.Team, t.ID()) {
 			cards.Items = append(cards.Items, Card{Title: h.Str("name"), URL: "/server/" + h.UUID()})
@@ -115,13 +115,13 @@ func (s *Server) cloudTokensPage(c *api.Ctx) *Page {
 	}
 	cards := Cards{Empty: "No cloud tokens."}
 	for _, r := range c.DB.All("cloud_provider_tokens", "team_id=? ORDER BY name", c.Team) {
-		cards.Items = append(cards.Items, Card{Title: r.Str("name"), Note: r.Str("provider"), URL: "/security/cloud-tokens/" + r.UUID()})
+		cards.Items = append(cards.Items, Card{Title: r.Str("name"), Note: strings.TrimSpace(r.Str("provider") + " " + r.Str("description")), URL: "/security/cloud-tokens/" + r.UUID()})
 	}
 	providers := []Option{}
 	for _, provider := range []string{"Hetzner", "DigitalOcean", "Vultr", "Hostinger"} {
 		providers = append(providers, Option{Label: provider, Value: strings.ToLower(provider)})
 	}
-	p.Body = []any{cards, Form{Title: "Add cloud token", Action: "POST /cloud-tokens", Then: "/security/cloud-tokens/{uuid}", Fields: []any{Field{Name: "provider", Label: "Provider", Type: "select", Options: providers}, Field{Name: "name", Label: "Name", Required: true}, Field{Name: "token", Label: "Token", Type: "password", Required: true}}, Submit: "Validate and save"}}
+	p.Body = []any{cards, Form{Title: "Add cloud token", Action: "POST /cloud-tokens", Then: "/security/cloud-tokens/{uuid}", Fields: []any{Field{Name: "provider", Label: "Provider", Type: "select", Options: providers}, Field{Name: "name", Label: "Name", Required: true}, Field{Name: "description"}, Field{Name: "token", Label: "Token", Type: "password", Required: true}}, Submit: "Validate and save"}}
 	return p
 }
 
@@ -190,9 +190,7 @@ func (s *Server) keyPage(c *api.Ctx) *Page {
 	var progress Facts
 	queued := c.DB.Value("SELECT 1 FROM jobs WHERE key=?", "rotate-key:"+k.UUID()) != nil
 	for _, h := range c.DB.All("servers", "team_id=? ORDER BY name", c.Team) {
-		old, _ := c.ServerProgress.Load("rotation-key:" + h.UUID())
-		status, ok := c.ServerProgress.Load("rotation:" + h.UUID())
-		if old == k.UUID() && ok {
+		if status := server.Rotation(c.DB, h, k); status != "" {
 			progress = append(progress, Fact{h.Str("name"), status})
 		} else if queued && h.Int("private_key_id") == k.ID() {
 			progress = append(progress, Fact{h.Str("name"), "Queued"})

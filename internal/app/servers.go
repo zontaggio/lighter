@@ -38,3 +38,7 @@ func ServerOf(db *store.DB, r *store.Row) *store.Row {
 	}
 	return nil
 }
+
+func BuildOnly(settings *store.Row) bool {
+	return settings.Str("server_role") == "build" || settings.Blank("server_role") && settings.Bool("is_build_server")
+}

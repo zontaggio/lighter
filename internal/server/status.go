@@ -15,6 +15,9 @@ import (
 
 func Register(a *app.App) {
 	a.DB.On("servers", func(db *store.DB, event store.Event, h *store.Row) {
+		if event == store.Purging || event == store.Deleting {
+			db.Exec("DELETE FROM key_rotations WHERE server_id=?", h.ID())
+		}
 		if event == store.Purging {
 			db.Exec("DELETE FROM additional_destinations WHERE server_id=?", h.ID())
 		}
@@ -23,8 +26,7 @@ func Register(a *app.App) {
 			db.AfterCommit(func() {
 				a.SentinelCache.Delete(id)
 				if event == store.Deleting {
-					a.ServerProgress.Delete("rotation:" + id)
-					a.ServerProgress.Delete("rotation-key:" + id)
+
 					a.ServerProgress.Delete("sentinel-lock:" + id)
 					a.ServerProgress.Delete("sentinel-problem:" + id)
 					a.ServerProgress.Delete("tunnel-conflict:" + id)
@@ -345,10 +347,15 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 			groups[r] = nil
 		}
 	}
+	proxies := map[string]string{}
 	for _, c := range cs {
 		l := c.Config.Labels
+		if id, ok := strings.CutSuffix(strings.TrimPrefix(c.Name, "/"), "-proxy"); ok && c.State.Status == "running" {
+			proxies[id] = l["coolify.databaseProxyConfigVersion"]
+			continue
+		}
 		if strings.TrimPrefix(c.Name, "/") == "coolify-log-drain" && c.State.Status == "running" && l["coolify.logDrainConfigVersion"] != "4" {
-			if drain := DrainType(app.SettingsOf(db, s)); drain != "" && drain != "cloudwatch" && a.Limits.Once("refresh-log-drain:"+s.UUID(), time.Hour) {
+			if drain := DrainType(app.SettingsOf(db, s)); drain != "" && drain != "cloudwatch" && a.Limits.Once("refresh-log-drain:"+s.UUID(), 10*time.Minute) {
 				queueCheck(a, s, "start_log_drain")
 			}
 		}
@@ -410,6 +417,23 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 		status := group[len(group)-1].status()
 		if r.T.Name == "applications" || strings.HasPrefix(r.T.Name, "service_") {
 			status = composeStatus(group, raw[r], false)
+		}
+		if complete && strings.HasPrefix(status, "running") && r.Has("is_public") && (databases[r.UUID()] == r || r.T.Name == "service_databases") {
+			version, found := proxies[r.UUID()]
+			kind := ""
+			if r.Bool("is_public") {
+				if !found || version != "3" && a.Limits.Once("database-proxy-refresh:"+r.UUID(), 10*time.Minute) {
+					kind = "start_database_proxy"
+				}
+			} else if found {
+				kind = "stop_database_proxy"
+			}
+			if kind != "" && a.Jobs.Has(kind) {
+				a.Jobs.PushOnce(kind+":"+r.UUID(), kind, payload{"id": r.ID(), "table": r.T.Name})
+				if !found && a.Jobs.Has("notify") {
+					a.Jobs.PushOnce("proxy-notice:"+r.UUID(), "notify", payload{"event": "container_restarted", "team": s.Int("team_id"), "server_id": s.ID(), "database_id": r.ID(), "message": "TCP Proxy for " + r.Str("name")})
+				}
+			}
 		}
 		updateStatus(a, s, r, group, status)
 	}

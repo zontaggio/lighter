@@ -64,7 +64,20 @@ tmp=$(mktemp "$f.cpk-XXXXXX")
 cp -p "$f" "$tmp"
 `
 
+func Rotation(db *store.DB, h *store.Row, key *store.Row) string {
+	q := "SELECT status FROM key_rotations WHERE server_id=?"
+	if key != nil {
+		return store.String(db.Value(q+" AND old_key=?", h.ID(), key.ID()))
+	}
+	return store.String(db.Value(q, h.ID()))
+}
+
+func BeginRotation(db *store.DB, h, old *store.Row, status string) {
+	db.Exec("INSERT OR REPLACE INTO key_rotations(server_id,old_key,status) VALUES(?,?,?)", h.ID(), old.ID(), status)
+}
+
 func registerRotation(a *app.App) {
+	a.DB.Exec("CREATE TABLE IF NOT EXISTS key_rotations(server_id INTEGER PRIMARY KEY,old_key INTEGER NOT NULL,status TEXT NOT NULL)")
 	a.Jobs.Register("rotate_private_key", app.Kind{Run: func(j app.Job) error {
 		old := a.DB.Find("private_keys", j.Int("old_private_key_id"))
 		if old == nil {
@@ -76,19 +89,19 @@ func registerRotation(a *app.App) {
 		}
 		var failures []error
 		for _, h := range a.DB.All("servers", "team_id=? AND private_key_id=?", old.Int("team_id"), old.ID()) {
-			a.ServerProgress.Store("rotation-key:"+h.UUID(), old.UUID())
+
 			if !canEditKeys(a, h) {
-				a.ServerProgress.Store("rotation:"+h.UUID(), "Skipped")
+				BeginRotation(a.DB, h, old, "Skipped")
 				continue
 			}
-			a.ServerProgress.Store("rotation:"+h.UUID(), "Testing replacement key")
+			BeginRotation(a.DB, h, old, "Testing replacement key")
 			err := rotateKey(j.Context, a, h, old, next)
 			result := "moved_old_pending"
 			if err != nil {
 				result = "failed"
 				failures = append(failures, err)
 			}
-			a.ServerProgress.Store("rotation:"+h.UUID(), app.Headline(result))
+			BeginRotation(a.DB, h, old, app.Headline(result))
 			a.Audit(a.DB, "system.server.ssh_key_rotated", map[string]any{"team_id": h.Int("team_id"), "server_uuid": h.UUID(), "old_private_key_uuid": old.UUID(), "new_private_key_uuid": next.UUID(), "result": result})
 		}
 		return errors.Join(failures...)
@@ -98,18 +111,21 @@ func registerRotation(a *app.App) {
 		if h == nil {
 			return nil
 		}
+		setStatus := func(status string) {
+			a.DB.Exec("UPDATE key_rotations SET status=? WHERE server_id=? AND old_key=?", status, h.ID(), j.Int("old_private_key_id"))
+		}
 		body := j.Str("old_public_key_body")
 		if !canEditKeys(a, h) || len(strings.Fields(body)) != 2 || strings.ContainsAny(body, "\r\n") || h.Int("private_key_id") == j.Int("old_private_key_id") || keyShared(j.Context, a, h, body) {
-			a.ServerProgress.Store("rotation:"+h.UUID(), "Old key retained")
+			setStatus("Old key retained")
 			return nil
 		}
 		_, err := remote.RunRaw(j.Context, a.Remote, h, lockKeys+"rc=0\ngrep -vF -- "+remote.Quote(body)+` "$f" > "$tmp" || rc=$?
 test "$rc" -le 1
 mv -f "$tmp" "$f"`)
 		if err == nil {
-			a.ServerProgress.Store("rotation:"+h.UUID(), "Old key removed")
+			setStatus("Old key removed")
 		} else {
-			a.ServerProgress.Store("rotation:"+h.UUID(), "Old key removal failed")
+			setStatus("Old key removal failed")
 		}
 		return err
 	}})
