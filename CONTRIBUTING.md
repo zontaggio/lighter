@@ -75,6 +75,8 @@ to `internal/api/routes.go`.
   `jobs`, and what commands and other services answer in `remote` and `http`. `ignore` is only for values that differ on each run.
 - **Golden:** `internal/golden` replays upstream's fixtures of commands, files, and HTTP calls. Fill `operations`.
 - **Ported:** port upstream tests of behavior that the API does not show. Prefer a table to many functions.
+- **Real:** the tests above answer for Docker themselves. `bench/e2e.sh` runs upstream's black-box suite, and
+  `bench/smoke.mjs` uses logs, terminals, and files of real containers. Run both after changes to commands or labels.
 
 Slots 1 to 9 let several people run the official image at once. End with `SLOT=n bench/baseline/run.sh down`.
 
