@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"jangada/internal/app"
 	"jangada/internal/compose"
@@ -16,7 +17,12 @@ import (
 	"jangada/internal/valid"
 )
 
+// TakeImagePins consumes the image tags and fully qualified digest references
+// selected by the image scanner for the next start of this service.
+var TakeImagePins func(*app.App, *store.Row) map[string]string
+
 func Register(a *app.App) {
+	registerStatus(a)
 	for _, kind := range strings.Fields("start_service restart_service stop_service deploy_service_application restart_service_application stop_service_application") {
 		a.Jobs.Register(kind, app.Kind{Run: func(j app.Job) error {
 			table := j.Str("table")
@@ -37,6 +43,7 @@ func Register(a *app.App) {
 					return start(j.Context, a, r, part, j.Bool("latest"), j.Bool("force"), false)
 				}
 				server := app.ServerOf(a.DB, r)
+				expectStop(a, part)
 				command := "docker restart "
 				if kind == "stop_service_application" {
 					command = "docker stop "
@@ -137,11 +144,15 @@ func stopped(db *store.DB, part *store.Row) {
 	db.Update(part, fields)
 }
 func Stop(ctx context.Context, a *app.App, r *store.Row) error {
+	a.Limits.Clear("start-service:" + r.UUID())
 	server := app.ServerOf(a.DB, r)
 	if server == nil || !app.Functional(a.DB, server) {
 		return errors.New("Server is not functional")
 	}
 	parts := Parts(a.DB, r)
+	for _, part := range parts {
+		expectStop(a, part)
+	}
 	for i, cmd := range stopCommands(a.DB, server, r, parts) {
 		if _, err := remote.Run(ctx, a.Remote, server, cmd); err != nil {
 			for _, line := range strings.Split(err.Error(), "\n") {
@@ -160,7 +171,8 @@ func Stop(ctx context.Context, a *app.App, r *store.Row) error {
 }
 
 func start(ctx context.Context, a *app.App, r, part *store.Row, latest, force, restart bool) error {
-	parsed, err := compose.Parse(a.DB, r, 0)
+	var messages []string
+	parsed, err := compose.ParseWithWarnings(a.DB, r, 0, "", func(w string) { messages = append(messages, "echo "+remote.Quote("Warning: "+w)) })
 	if err != nil {
 		return err
 	}
@@ -207,7 +219,6 @@ func start(ctx context.Context, a *app.App, r, part *store.Row, latest, force, r
 		}
 		files = append(files, a.DB.All("local_file_volumes", "resource_type = ? AND resource_id = ?", app.Class(item.T.Name), item.ID())...)
 	}
-	var messages []string
 	resource.EnsureContentFilesOnServer(ctx, a, server, files, func(message, stream string) {
 		messages = append(messages, "echo "+q(message))
 	})
@@ -226,6 +237,11 @@ func start(ctx context.Context, a *app.App, r, part *store.Row, latest, force, r
 	}
 	if latest {
 		commands = append(commands, "echo 'Pulling images.'", command+" pull"+target+" < /dev/null")
+	}
+	if TakeImagePins != nil {
+		for tag, pull := range TakeImagePins(a, r) {
+			commands = append(commands, "echo "+q("Pulling the scanned build of "+tag+"."), "docker pull "+q(pull)+" && docker tag "+q(pull)+" "+q(tag)+" || docker pull "+q(tag))
+		}
 	}
 	if parsed.Map("networks").Len() > 0 {
 		commands = append(commands, "echo 'Creating Docker network.'", "docker network inspect "+project+" >/dev/null 2>&1 || docker network create --attachable "+project)
@@ -248,7 +264,23 @@ func start(ctx context.Context, a *app.App, r, part *store.Row, latest, force, r
 			}
 		}
 	}
+	for _, item := range parts {
+		if part == nil || item.UUID() == part.UUID() {
+			expectStop(a, item)
+		}
+	}
+	key := "start-service:" + r.UUID()
+	a.Limits.Hit(key, time.Hour)
+	defer func() {
+		a.Limits.Clear(key)
+		if team, ok := a.TeamOf(a.DB, r); ok {
+			a.Events.Send(app.Message{Team: team, Type: "service_status_changed", UUID: r.UUID()})
+		}
+	}()
 	_, err = remote.Run(ctx, a.Remote, server, commands...)
+	if err == nil && a.Jobs.Has("scan_resource_images") && app.SettingsOf(a.DB, server).Bool("is_image_scan_enabled") {
+		a.Jobs.PushAt(store.Now().Add(30*time.Second), "", "scan_resource_images", map[string]any{"table": "services", "id": r.ID(), "after_start": true})
+	}
 	if err == nil && a.Jobs.Has("get_containers_status") {
 		a.Jobs.PushOnce("get_containers_status:"+store.String(server.ID()), "get_containers_status", map[string]any{"server": server.ID()})
 	}

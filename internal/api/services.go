@@ -85,7 +85,7 @@ func showService(c *Ctx, r *store.Row) store.Show {
 			dbs = append(dbs, showPart(c, part, true))
 		}
 	}
-	r.With("applications", apps).With("databases", dbs).With("status", service.Status(parts))
+	r.With("applications", apps).With("databases", dbs).With("status", service.CurrentStatus(c.App, r, parts))
 	server := app.ServerOf(c.DB, r)
 	r.With("server_status", server != nil && app.Functional(c.DB, server))
 	if server != nil {

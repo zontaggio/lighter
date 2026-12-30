@@ -15,6 +15,10 @@ import (
 )
 
 type parser struct {
+	legacy                                               bool
+	warn                                                 func(string)
+	comments                                             map[string]string
+	saved                                                *doc.Map
 	rename                                               bool
 	db                                                   *store.DB
 	r, server, settings, options                         *store.Row
@@ -32,11 +36,28 @@ func Parse(db *store.DB, r *store.Row, pr int64) (*doc.Map, error) {
 
 // ParseCommit also assigns a rollback tag to images built from source.
 func ParseCommit(db *store.DB, r *store.Row, pr int64, commit string) (*doc.Map, error) {
+	return ParseWithWarnings(db, r, pr, commit, nil)
+}
+
+// ParseWithWarnings reports retained legacy storage paths to the deployment log.
+func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn func(string)) (*doc.Map, error) {
 	raw, err := doc.ParseMap(r.Str("docker_compose_raw"))
 	if err != nil || raw.Map("services") == nil {
 		return doc.New(), nil
 	}
-	p := &parser{r: r, service: r.T.Name == "services", pr: pr, commit: commit, network: r.UUID(), services: raw.Map("services"), parts: map[string]*store.Row{}, vars: map[string]*store.Row{}, domains: doc.New(), volumes: doc.New(), networks: doc.New(), stamp: store.Now().UTC().Format("20060102T150405")}
+	p := &parser{legacy: r.Int("compose_parsing_version") < 3, r: r, service: r.T.Name == "services", pr: pr, commit: commit, network: r.UUID(), services: raw.Map("services"), parts: map[string]*store.Row{}, vars: map[string]*store.Row{}, domains: doc.New(), volumes: doc.New(), networks: doc.New(), stamp: store.Now().UTC().Format("20060102T150405")}
+	if warn != nil {
+		seen := map[string]bool{}
+		p.warn = func(message string) {
+			if !seen[message] {
+				seen[message] = true
+				warn(message)
+			}
+		}
+	}
+	if p.service {
+		p.comments = environmentComments(r.Str("docker_compose_raw"))
+	}
 	if pr != 0 {
 		p.network += fmt.Sprint("-", pr)
 		p.suffix = fmt.Sprint("-pr-", pr)
@@ -92,6 +113,15 @@ func ParseCommit(db *store.DB, r *store.Row, pr int64, commit string) (*doc.Map,
 				}
 			}
 		}
+		existing := map[string]map[string]*store.Row{}
+		if p.service {
+			for _, table := range []string{"service_applications", "service_databases"} {
+				existing[table] = map[string]*store.Row{}
+				for _, row := range d.All(table, "service_id = ?", r.ID()) {
+					existing[table][row.Str("name")] = row
+				}
+			}
+		}
 		for _, name := range p.services.Keys() {
 			s := p.services.Map(name)
 			if !safeName.MatchString(name) {
@@ -110,12 +140,12 @@ func ParseCommit(db *store.DB, r *store.Row, pr int64, commit string) (*doc.Map,
 				}
 			}
 			if p.service {
-				p.parts[name] = p.part(name, s)
+				p.parts[name] = p.part(name, s, existing)
 			}
 		}
 		if p.service && len(p.parts) > 0 {
-			for _, table := range []string{"service_applications", "service_databases"} {
-				for _, row := range d.All(table, "service_id = ?", r.ID()) {
+			for _, rows := range existing {
+				for _, row := range rows {
 					part := p.parts[row.Str("name")]
 					removed := part == nil || part.T != row.T || part.ID() != row.ID()
 					if removed != row.Bool("is_removed_from_compose") {
@@ -124,22 +154,37 @@ func ParseCommit(db *store.DB, r *store.Row, pr int64, commit string) (*doc.Map,
 				}
 			}
 		}
+		defaults := map[string]string{}
+		if p.service && !p.legacy {
+			defaults = bareDefaults(r.Str("docker_compose_raw"))
+			for key := range p.vars {
+				delete(defaults, key)
+			}
+		}
 		p.declarations()
-		clean := raw.Clone()
-		changed := false
+		var clean *doc.Map
 		for _, name := range p.services.Keys() {
-			for _, v := range clean.Map("services").Map(name).List("volumes") {
+			for i, v := range p.services.Map(name).List("volumes") {
 				if m, ok := v.(*doc.Map); ok {
 					for _, k := range []string{"content", "is_directory", "isDirectory"} {
 						if m.Has(k) {
-							changed = true
-							m.Delete(k)
+							if clean == nil {
+								clean = raw.Clone()
+							}
+							clean.Map("services").Map(name).List("volumes")[i].(*doc.Map).Delete(k)
 						}
 					}
 				}
 			}
+		}
+		for _, name := range p.services.Keys() {
 			if err := p.render(name, p.services.Map(name)); err != nil {
 				return err
+			}
+		}
+		for key, value := range defaults {
+			if v := p.vars[key]; v != nil && v.Null("value") {
+				d.Update(v, map[string]any{"value": value})
 			}
 		}
 		if p.rename {
@@ -169,12 +214,14 @@ func ParseCommit(db *store.DB, r *store.Row, pr int64, commit string) (*doc.Map,
 			}
 			if m.Len() > 0 {
 				result.Set(k, m)
+			} else if p.legacy {
+				result.Set(k, []any{})
 			}
 		}
-		if pr == 0 {
+		if pr == 0 || p.legacy {
 			updates := map[string]any{"docker_compose": doc.Dump(result, 10, 2)}
-			if changed {
-				updates["docker_compose_raw"] = doc.Dump(clean, 10, 2)
+			if clean != nil {
+				updates["docker_compose_raw"] = cleanSource(r.Str("docker_compose_raw"), clean)
 			}
 			if !p.service && p.domains.Len() > 0 {
 				b, _ := json.Marshal(p.domains)
@@ -274,21 +321,21 @@ func DatabaseService(s *doc.Map) bool {
 	return false
 }
 
-func (p *parser) part(name string, s *doc.Map) *store.Row {
+func (p *parser) part(name string, s *doc.Map, existing map[string]map[string]*store.Row) *store.Row {
 	tables := []string{"service_applications", "service_databases"}
 	if DatabaseService(s) {
 		tables[0], tables[1] = tables[1], tables[0]
 	}
 	var part *store.Row
 	for _, table := range tables {
-		v := p.db.One(table, "service_id = ? AND name = ?", p.r.ID(), name)
+		v := existing[table][name]
 		if v != nil && (part == nil || v.Bool("is_migrated")) {
 			part = v
 		}
 	}
 	if part == nil {
 		fields := map[string]any{"service_id": p.r.ID(), "name": name}
-		if tables[0] == "service_applications" {
+		if tables[0] == "service_applications" && strings.HasSuffix(p.r.Str("name"), "-"+p.r.UUID()) {
 			switch p.r.Str("service_type") + "/" + name {
 			case "beszel/beszel":
 				fields["is_gzip_enabled"] = false
@@ -336,13 +383,21 @@ func (p *parser) render(name string, s *doc.Map) error {
 		return err
 	}
 	entries := p.environmentFor(name, s, cn, domain)
+	if !p.legacy && p.service && options.Has("fqdn") {
+		if special := p.specialDomains(options, domain); special != domain {
+			domain = special
+			entries.Delete("COOLIFY_URL")
+			entries.Delete("COOLIFY_FQDN")
+			setDomainEntries(entries, domain, true)
+		}
+	}
 	s.Delete("exclude_from_hc")
 	s.Set("container_name", cn)
 	if !s.Has("restart") {
 		s.Set("restart", "unless-stopped")
 	}
 	s.Set("labels", p.labels(name, s, cn, domain, options))
-	if p.service && !s.Has("stop_grace_period") && !s.Has("extends") {
+	if !p.legacy && p.service && !s.Has("stop_grace_period") && !s.Has("extends") {
 		s.Set("stop_grace_period", "30s")
 	}
 	if s.Get("network_mode") == nil {
@@ -377,9 +432,16 @@ func (p *parser) render(name string, s *doc.Map) error {
 			s.Delete(k)
 		}
 	}
-	s.Set("environment", entries)
+	if !p.legacy || p.service {
+		s.Set("environment", entries)
+	} else if !s.Has("environment") {
+		s.Set("environment", []any{})
+	}
 	if options.Bool("is_log_drain_enabled") && (p.settings.Bool("is_logdrain_custom_enabled") || p.settings.Bool("is_logdrain_axiom_enabled") || p.settings.Bool("is_logdrain_newrelic_enabled") || p.settings.Bool("is_logdrain_cloudwatch_enabled")) {
 		s.Set("logging", doc.New("driver", "fluentd", "options", doc.New("fluentd-address", "tcp://127.0.0.1:24224", "fluentd-async", "true", "fluentd-sub-second-precision", "true", "env", "COOLIFY_APP_NAME,COOLIFY_PROJECT_NAME,COOLIFY_SERVER_IP,COOLIFY_ENVIRONMENT_NAME", "labels", "coolify.projectName,coolify.environmentName,coolify.resourceName,coolify.serviceName")))
+	}
+	if p.legacy {
+		return nil
 	}
 	files := s.List("env_file")
 	if s.Map("env_file") != nil || files == nil && s.Str("env_file") != "" {

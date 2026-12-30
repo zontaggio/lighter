@@ -9,9 +9,11 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/doc"
+	"jangada/internal/env"
 	"jangada/internal/store"
 )
 
+var previewPath = regexp.MustCompile(`-pr-[0-9]+$`)
 var sourceVar = regexp.MustCompile(`\$\{(\w+)(?::?-([^}]*))?\}`)
 
 func (p *parser) mounts(name string, s *doc.Map) error {
@@ -46,16 +48,43 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 			}
 			continue
 		}
-		source = sourceVar.ReplaceAllStringFunc(source, func(v string) string {
-			m := sourceVar.FindStringSubmatch(v)
-			if row := p.vars[m[1]]; row != nil && !row.Blank("value") {
-				return row.Str("value")
+		if long != nil {
+			if dst, mode, ok := strings.Cut(target, ":"); ok && (mode == "ro" || mode == "rw") {
+				target = dst
+				long.Set("target", target).Set("read_only", mode == "ro")
 			}
-			if m[2] == "" {
-				return "${" + m[1] + "}"
+		}
+		fallback := source
+		if long.Str("type") == "bind" {
+			if m := sourceVar.FindStringSubmatch(source); m != nil && m[0] == source && strings.Contains(source, ":-") {
+				if v := p.vars[m[1]]; v != nil && (p.service || v.Bool("is_runtime")) {
+					value, _ := p.env.Local(v)
+					if strings.Contains(value, "$") || env.HasSecretRef(value) {
+						continue
+					}
+					source = p.expandSource(source, true)
+				} else {
+					source = p.expandSource(source, false)
+				}
+			} else {
+				source = p.expandSource(source, false)
 			}
-			return m[2]
-		})
+		} else if long == nil && strings.Contains(source, "${") {
+			fallback = p.expandSource(source, false)
+			source = p.expandSource(source, true)
+			if !localPath(source) {
+				source = fallback
+			}
+			if long == nil && source != fallback && !localPath(fallback) {
+				old := p.volumeName(fallback)
+				if p.hasStorage(owner, old) {
+					if p.warn != nil {
+						p.warn(fmt.Sprintf("The volume %s stays in use, so its data does not move. Its variable gives the host path %s. To use that path, copy the data, delete the storage entry %s in Persistent Storage, and redeploy.", old, source, old))
+					}
+					source = fallback
+				}
+			}
+		}
 		if strings.ContainsAny(source, ";&|\x60<>\n\r\x00") || strings.Contains(source, "$(") {
 			return unsafe("volume source", source)
 		}
@@ -66,8 +95,20 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 			continue
 		}
 		if long.Str("type") == "bind" || strings.HasPrefix(source, "/") || strings.HasPrefix(source, ".") {
-			if !path.IsAbs(source) {
-				source = path.Join("/data/coolify", p.r.T.Name, p.r.UUID(), source)
+			var err error
+			source, err = p.resolveBind(owner, source, target)
+			if err != nil {
+				return err
+			}
+			var variable any
+			if long == nil && localPath(fallback) && p.bindPath(fallback) != source {
+				saved := p.bindPath(fallback)
+				if p.db.Exists("local_file_volumes", "resource_type=? AND resource_id=? AND mount_path=? AND fs_path=?", app.Class(owner.T.Name), owner.ID(), target, saved) {
+					if p.warn != nil {
+						p.warn(fmt.Sprintf("The storage %s keeps its saved host path %s. Its variable gives %s. To use that path, open the storage and click Use the variable path.", target, saved, source))
+					}
+					variable, source = source, saved
+				}
 			}
 			keep := true
 			if long != nil {
@@ -81,6 +122,11 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 				}
 				keep = store.ToBool(bind.Get("create_host_path"))
 			}
+			if !keep {
+				for _, row := range p.db.All("local_file_volumes", "resource_type=? AND resource_id=? AND mount_path=? AND fs_path=?", app.Class(owner.T.Name), owner.ID(), target, source) {
+					p.db.Purge(row)
+				}
+			}
 			if keep {
 				file := p.db.One("local_file_volumes", "resource_type = ? AND resource_id = ? AND mount_path = ? AND fs_path = ?", app.Class(owner.T.Name), owner.ID(), target, source)
 				if file == nil {
@@ -92,32 +138,45 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 					}
 					file = p.db.Create("local_file_volumes", map[string]any{"resource_type": app.Class(owner.T.Name), "resource_id": owner.ID(), "mount_path": target, "fs_path": source, "fs_path_hash": fmt.Sprintf("%x", sha256.Sum256([]byte(source))), "content": long.Get("content"), "is_directory": dir})
 				}
+				if file.Get("variable_fs_path") != variable {
+					p.db.Update(file, map[string]any{"variable_fs_path": variable})
+				}
 				if file.Bool("is_preview_suffix_enabled") {
 					source += p.suffix
 				}
 			}
 		} else {
 			decl := p.volumes.Map(source)
-			external := store.ToBool(decl.Get("external")) || decl.Map("external") != nil || strings.HasPrefix(decl.Map("driver_opts").Str("type"), "nfs")
+			legacy := p.volumeName(source)
+			external := store.ToBool(decl.Get("external")) || decl.Map("external") != nil
 			if external && p.pr == 0 {
+				if (p.service || !p.legacy) && (legacy == source || !p.hasStorage(owner, legacy)) {
+					continue
+				}
+				p.externalWarning(decl, source, legacy)
+				decl = nil
+			} else if external || p.pr != 0 && (decl.Map("driver_opts").Str("type") == "nfs" || decl.Map("driver_opts").Str("type") == "cifs") {
+				p.volumes.Delete(source)
+			} else if driver := decl.Map("driver_opts").Str("type"); driver == "nfs" || driver == "cifs" {
 				continue
 			}
-			if external {
-				p.volumes.Delete(source)
+			source = legacy
+			if !p.service && p.r.Int("compose_parsing_version") < 3 {
+				decl = nil
 			}
-			source = p.r.UUID() + "_" + source + p.suffix
 			if decl == nil || p.pr != 0 {
 				decl = doc.New()
 			} else {
 				decl = decl.Clone()
 			}
 			p.volumes.Set(source, decl.Set("name", source))
-			if !p.db.Exists("local_persistent_volumes", "resource_type = ? AND resource_id = ? AND name = ? AND mount_path = ?", app.Class(owner.T.Name), owner.ID(), source, target) {
+			if (p.service || !p.legacy) && !p.db.Exists("local_persistent_volumes", "resource_type = ? AND resource_id = ? AND name = ? AND mount_path = ?", app.Class(owner.T.Name), owner.ID(), source, target) {
 				p.db.Create("local_persistent_volumes", map[string]any{"name": source, "mount_path": target, "resource_type": app.Class(owner.T.Name), "resource_id": owner.ID()})
 			}
 		}
 		if long != nil {
 			long.Set("source", source)
+			long.Delete("mode")
 			long.Delete("content")
 			long.Delete("is_directory")
 			long.Delete("isDirectory")
@@ -126,4 +185,104 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 		}
 	}
 	return nil
+}
+
+func (p *parser) hasStorage(owner *store.Row, name string) bool {
+	return p.db.Exists("local_persistent_volumes", "resource_type=? AND resource_id=? AND name=?", app.Class(owner.T.Name), owner.ID(), name)
+}
+func localPath(s string) bool { return strings.HasPrefix(s, ".") || strings.HasPrefix(s, "/") }
+func (p *parser) expandSource(source string, values bool) string {
+	return sourceVar.ReplaceAllStringFunc(source, func(v string) string {
+		m := sourceVar.FindStringSubmatch(v)
+		if row := p.vars[m[1]]; values && row != nil && (p.service || row.Bool("is_runtime")) {
+			if value, _ := p.env.Local(row); value != "" && !strings.Contains(value, "$") && !env.HasSecretRef(value) {
+				return value
+			}
+		}
+		if m[2] != "" {
+			return m[2]
+		}
+		return "${" + m[1] + "}"
+	})
+}
+func (p *parser) volumeName(source string) string {
+	if !p.service {
+		switch p.r.Int("compose_parsing_version") {
+		case 1:
+			return source + p.suffix
+		case 2:
+			return p.r.UUID() + "-" + source + p.suffix
+		}
+	}
+	return p.r.UUID() + "_" + slug(strings.ReplaceAll(source, "/", "")) + p.suffix
+}
+func (p *parser) bindPath(source string) string {
+	if path.IsAbs(source) {
+		return path.Clean(source)
+	}
+	dir := p.r.T.Name
+	if p.service {
+		switch p.r.Int("compose_parsing_version") {
+		case 1, 2:
+			return source
+		case 3:
+			dir = "applications"
+		}
+	}
+	return path.Join("/data/coolify", dir, p.r.UUID(), source)
+}
+
+func (p *parser) resolveBind(owner *store.Row, source, target string) (string, error) {
+	if strings.Contains(source, "..") {
+		base := p.bindPath(".")
+		depth := 0
+		full := source
+		if !path.IsAbs(source) {
+			full = base + "/" + source
+		}
+		for segment := range strings.SplitSeq(full, "/") {
+			switch segment {
+			case "", ".":
+			case "..":
+				depth--
+			default:
+				depth++
+			}
+			if depth < 0 {
+				return "", fmt.Errorf("Invalid Docker volume definition: the source path resolves above the root directory.")
+			}
+		}
+		if strings.HasPrefix(source, "../") {
+			old := base + source[1:]
+			for _, row := range p.db.All("local_file_volumes", "resource_type=? AND resource_id=? AND mount_path=?", app.Class(owner.T.Name), owner.ID(), target) {
+				if previewPath.ReplaceAllString(row.Str("fs_path"), "") == old {
+					source = old
+					break
+				}
+			}
+		}
+	}
+	return p.bindPath(source), nil
+
+}
+
+func (p *parser) externalWarning(decl *doc.Map, source, legacy string) {
+	if p.warn != nil {
+		docker := decl.Str("name")
+		if docker == "" {
+			docker = decl.Map("external").Str("name")
+		}
+		details := "external"
+		if docker != "" && docker != source && safeName.MatchString(docker) {
+			details += " (Docker volume '" + docker + "')"
+		}
+		if p.legacy && !p.service {
+			if legacy != source {
+				p.warn(fmt.Sprintf("Volume '%s' is declared as %s, but this application uses an old Compose parser, so Coolify uses '%s'. To use the external volume, copy your data into it, then clone this application or create it again.", source, details, legacy))
+			}
+		} else {
+			p.warn(fmt.Sprintf("Volume '%s' is declared as %s, but Coolify still uses '%s' because this resource used it before. To use the external volume, copy your data into it and delete the storage entry '%s', then redeploy.", source, details, legacy, legacy))
+		}
+	}
+
 }

@@ -151,3 +151,47 @@ func TestCommonTools(t *testing.T) {
 	call("manage_dns", card{"resource": "application", "uuid": r.UUID(), "action": "status"}, "hostnames")
 	call("manage_secret_manager", card{"resource": "application", "uuid": r.UUID(), "action": "get"}, "linked")
 }
+
+func TestMCPServices(t *testing.T) {
+	a, call := mcpClient(t)
+	a.Remote = &apptest.Remote{}
+	db := a.DB
+	p := db.Create("projects", card{"name": "mcp", "team_id": 0})
+	host := db.Find("servers", 0)
+	templates := call("list_service_templates", card{"search": " UmAMI "}, 200)
+	if !strings.Contains(templates, `"type":"umami"`) || strings.Contains(templates, "compose:") {
+		t.Fatal(templates)
+	}
+	create := call("create_service", card{"action": "template", "data": card{"project_uuid": p.UUID(), "server_uuid": host.UUID(), "environment_name": "production", "type": "umami", "name": "stack"}}, 200)
+	r := db.One("services", "name=?", "stack")
+	if r == nil || !strings.Contains(create, r.UUID()) {
+		t.Fatal(create)
+	}
+	if got := call("list_services", card{"project_uuid": p.UUID(), "name": "STACK"}, 200); !strings.Contains(got, r.UUID()) || !strings.Contains(got, "status") {
+		t.Fatal(got)
+	}
+	if got := call("get_service", card{"uuid": r.UUID()}, 200); !strings.Contains(got, r.UUID()) {
+		t.Fatal(got)
+	}
+	for _, kind := range []string{"application", "database"} {
+		part := db.One("service_"+kind+"s", "service_id=?", r.ID())
+		if got := call("list_service_"+kind+"s", card{"uuid": r.UUID()}, 200); !strings.Contains(got, part.UUID()) {
+			t.Fatal(got)
+		}
+		if got := call("get_service_"+kind, card{"service_uuid": r.UUID(), "uuid": part.UUID()}, 200); !strings.Contains(got, part.UUID()) {
+			t.Fatal(got)
+		}
+	}
+	token := db.Create("integration_tokens", card{"team_id": 0, "name": "test", "token": "dummy", "capabilities": []string{"dns"}, "provider": "cloudflare"})
+	db.Create("dns_provider_zones", card{"integration_token_id": token.ID(), "provider_zone_id": "zone", "name": "example.test"})
+	part := db.One("service_applications", "service_id=?", r.ID())
+	if got := call("manage_service", card{"action": "update_application", "uuid": r.UUID(), "app_uuid": part.UUID(), "data": card{"url": "https://web.example.test"}}, 200); db.Value("SELECT 1 FROM jobs WHERE kind='configure_dns_record' AND args LIKE '%web.example.test%'") == nil {
+		t.Fatal(got)
+	}
+	if got := call("manage_service", card{"action": "update", "uuid": r.UUID(), "data": card{"name": "renamed"}}, 200); db.Find("services", r.ID()).Str("name") != "renamed" {
+		t.Fatal(got)
+	}
+	if got := call("manage_service", card{"action": "delete", "uuid": r.UUID()}, 200); !strings.Contains(got, "confirm=true") {
+		t.Fatal(got)
+	}
+}

@@ -189,3 +189,112 @@ func TestDatabaseType(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceEvents(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	db := a.DB
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	var notifications atomic.Int32
+	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error {
+		if j.Str("event") == "status_changed" && j.Int("service_application") != 0 {
+			notifications.Add(1)
+		}
+		return nil
+	}})
+	a.Jobs.Register("scan_resource_images", app.Kind{Run: func(j app.Job) error { return nil }})
+	db.Update(app.SettingsOf(db, db.Find("servers", 0)), map[string]any{"is_image_scan_enabled": true, "is_logdrain_custom_enabled": true})
+	p := db.Create("projects", map[string]any{"name": "test", "team_id": 0})
+	e := db.One("environments", "project_id=?", p.ID())
+	r := db.Create("services", map[string]any{"server_id": 0, "name": "stack", "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "connect_to_docker_network": true, "docker_compose_raw": "services:\n  web: {image: nginx, restart: always}\n  init: {image: nginx, restart: 'no', network_mode: host}\n"})
+	if _, err := compose.Parse(db, r, 0); err != nil {
+		t.Fatal(err)
+	}
+	parts := Parts(db, r)
+	web := parts[0]
+	if !parts[1].Bool("exclude_from_status") {
+		t.Fatal("one-shot included")
+	}
+	db.Update(web, map[string]any{"status": "running:healthy", "is_log_drain_enabled": true})
+	events, unsubscribe := a.Events.Subscribe(0)
+	defer unsubscribe()
+	db.Update(web, map[string]any{"status": "exited"})
+	found := false
+	for len(events) > 0 {
+		m := <-events
+		if m.Type == "service_status_changed" && m.UUID == r.UUID() {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no live status event")
+	}
+	if db.Value("SELECT 1 FROM jobs WHERE kind='confirm_service_stop' AND run_at>?", store.Now().UnixMilli()) == nil {
+		t.Fatal("missing delay")
+	}
+	db.Exec("UPDATE jobs SET run_at=0 WHERE kind='confirm_service_stop'")
+	a.Jobs.Drain()
+	if notifications.Load() != 1 {
+		t.Fatal("missing unplanned stop notification")
+	}
+	db.Update(web, map[string]any{"status": "running:healthy"})
+	if err := Stop(t.Context(), a, r); err != nil {
+		t.Fatal(err)
+	}
+	if db.Value("SELECT 1 FROM jobs WHERE kind='confirm_service_stop'") != nil {
+		t.Fatal("expected stop notified")
+	}
+	TakeImagePins = func(*app.App, *store.Row) map[string]string {
+		return map[string]string{"nginx": "docker.io/library/nginx@sha256:" + strings.Repeat("1", 64)}
+	}
+	defer func() { TakeImagePins = nil }()
+	checked := false
+	fake.Reply = func(command string) remote.Result {
+		if strings.Contains(command, " up -d ") {
+			checked = CurrentStatus(a, r, parts) == "starting:unhealthy"
+		}
+		return remote.Result{}
+	}
+	if err := start(t.Context(), a, r, nil, true, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if !checked || CurrentStatus(a, r, parts) == "starting:unhealthy" {
+		t.Fatal("incorrect start status")
+	}
+	if db.Value("SELECT 1 FROM jobs WHERE kind='scan_resource_images' AND run_at>?", store.Now().UnixMilli()) == nil {
+		t.Fatal("no delayed scan")
+	}
+	calls := strings.Join(fake.Calls(), "\n")
+	for _, want := range []string{"docker tag 'docker.io/library/nginx@sha256:", "|| docker pull 'nginx'", "docker network connect --alias 'web-", "coolify-log-drain", "--no-start", " start < /dev/null"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if strings.Contains(calls, "connect --alias 'init-") {
+		t.Fatal("host network container")
+	}
+	m, _ := doc.ParseMap(r.Str("docker_compose"))
+	svc := m.Map("services").Map("web")
+	if svc.Str("restart") != "always" || svc.Map("logging").Str("driver") != "fluentd" {
+		t.Fatal("logging or restart")
+	}
+}
+
+func TestProxyBasicAuth(t *testing.T) {
+	db := apptest.New(t).DB
+	part := db.New("service_applications", map[string]any{"name": "web"})
+	for _, tc := range []struct {
+		labels string
+		want   bool
+	}{
+		{"[traefik.http.middlewares.login.basicauth.users=reader]", true},
+		{"{caddy_0.basic_auth.reader: value}", true},
+		{"{unrelated: basicauth}", false}, {"[BASIC_AUTH]", true}, {"bad: [", false},
+	} {
+		r := db.New("services", map[string]any{"docker_compose_raw": "services:\n  web:\n    labels: " + tc.labels})
+		if HasProxyBasicAuth(r, part) != tc.want {
+			t.Error(tc.labels)
+		}
+	}
+}

@@ -214,6 +214,18 @@ func render(a *app.App, j app.Job) (notice, error) {
 		n.deployment(name, success, gate)
 		return n, nil
 	case "status_changed":
+		for _, key := range []string{"service_application", "service_database"} {
+			if j.Args[key] == nil {
+				continue
+			}
+			part := a.DB.Find(key+"s", j.Int(key))
+			if team, ok := a.TeamOf(a.DB, part); !ok || team != j.Int("team") {
+				return n, errors.New("unknown service container")
+			}
+			name = part.Str("name")
+			n.resource = a.DB.Find("services", part.Int("service_id"))
+			w["resource_name"], w["resource_uuid"] = name, part.UUID()
+		}
 		subject = name + " has stopped"
 		text = subject + "."
 	case "task_success", "task_failed":

@@ -23,7 +23,7 @@ const Key = "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
 
 // New returns an app with the root user, the root team, and the server localhost. Commands and HTTP calls would be
 // real: set a.Remote and a.HTTP in tests that make them.
-func New(t *testing.T) *app.App {
+func New(t testing.TB) *app.App {
 	t.Helper()
 	dir := t.TempDir()
 	key, _, err := sshkey.Generate(0)

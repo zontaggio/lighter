@@ -45,7 +45,7 @@ func serviceAction(c *Ctx, kind, action string) (int, any) {
 	} else {
 		c.Authorize("deploy", r)
 	}
-	status := service.Status(service.Parts(c.DB, r))
+	status := service.CurrentStatus(c.App, r, service.Parts(c.DB, r))
 	if action == "start" && strings.Contains(status, "running") {
 		c.Fail(400, "Service is already running.")
 	}

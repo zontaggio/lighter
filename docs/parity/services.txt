@@ -1,0 +1,14 @@
+Mcp/Tools/CreateService.php = TestMCPServices
+Mcp/Tools/GetService.php = TestMCPServices
+Mcp/Tools/GetServiceApplication.php = TestMCPServices
+Mcp/Tools/GetServiceDatabase.php = TestMCPServices
+Mcp/Tools/ListServiceApplications.php = TestMCPServices
+Mcp/Tools/ListServiceDatabases.php = TestMCPServices
+Mcp/Tools/ListServiceTemplates.php = TestMCPServices
+Mcp/Tools/ListServices.php = TestMCPServices
+Mcp/Tools/ManageService.php = TestMCPServices
+Jobs/NotifyResourceStoppedJob.php = TestServiceEvents TestServiceStopMessage
+Notifications/Application/StatusChanged.php = TestServiceStopMessage
+Console/Commands/Generate/Services.php = not here: the maintainers of Coolify build their catalog with it
+Console/Commands/ServicesDelete.php = TestDeleteServices
+Console/Commands/UpdateServiceVersions.php = not here: the maintainers of Coolify update their templates with it

@@ -11,11 +11,9 @@ import (
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/env"
+	"jangada/internal/service"
 	"jangada/internal/store"
 )
-
-// ServiceTemplates supplies the public one-click catalog from the service package.
-var ServiceTemplates func() []map[string]any
 
 // ServerMetrics supplies Sentinel measurements for a server already checked for ownership.
 var ServerMetrics func(*Ctx, *store.Row, int) (any, error)
@@ -105,12 +103,22 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 		}
 		return page(list)
 	case "list_service_templates":
-		if ServiceTemplates != nil {
-			for _, item := range ServiceTemplates() {
-				if strings.Contains(strings.ToLower(fmt.Sprint(item)), strings.ToLower(str("search"))) {
-					list = append(list, item)
+		search := strings.ToLower(strings.TrimSpace(str("search")))
+		for _, key := range service.Templates() {
+			_, item, _ := service.Lookup(key)
+			fields := key + " " + item.Slogan + " " + item.Category + " " + strings.Join(item.Tags, " ")
+			if !strings.Contains(strings.ToLower(fields), search) {
+				continue
+			}
+			entry := card{"type": key, "tags": append([]string{}, item.Tags...)}
+			for field, value := range map[string]string{"slogan": item.Slogan, "category": item.Category, "documentation": item.Documentation, "port": item.Port} {
+				if value == "" {
+					entry[field] = nil
+				} else {
+					entry[field] = value
 				}
 			}
+			list = append(list, entry)
 		}
 		return page(list)
 	case "list_servers":
@@ -413,6 +421,9 @@ func (c *Ctx) mcpRows(args card) []card {
 				continue
 			}
 			v := mcpFields(r, "uuid name status fqdn")
+			if table == "services" {
+				v["status"] = service.CurrentStatus(c.App, r, service.Parts(c.DB, r))
+			}
 			v["project_uuid"] = p.UUID()
 			v["project_name"] = p.Str("name")
 			v["environment_uuid"] = e.UUID()
@@ -439,6 +450,18 @@ func (c *Ctx) mcpRows(args card) []card {
 	return rows
 }
 func (c *Ctx) mcpResources(name string, args card) (mcpResponse, string) {
+	if name == "list_services" {
+		for _, key := range []string{"project_uuid", "environment_uuid", "server_uuid", "status", "name"} {
+			if v, ok := args[key]; ok && v != nil {
+				if text, ok := v.(string); !ok || strings.TrimSpace(text) == "" {
+					if key == "name" {
+						key += " argument"
+					}
+					return mcpResponse{}, key + " must be a non-empty string."
+				}
+			}
+		}
+	}
 	if name == "search_resources" && store.String(args["query"]) == "" {
 		return mcpResponse{}, "query argument is required."
 	}

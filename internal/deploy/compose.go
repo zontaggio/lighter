@@ -114,7 +114,7 @@ func (d *deployment) composePack() {
 	if !d.s.Bool("is_preserve_repository_enabled") {
 		d.helper("rm -fr " + d.root + "/.git")
 	}
-	m, err := compose.ParseCommit(d.a.DB, d.r, d.pr, d.commit)
+	m, err := compose.ParseWithWarnings(d.a.DB, d.r, d.pr, d.commit, func(w string) { d.log("Warning: "+w, "stdout", "") })
 	if err != nil {
 		fail(err.Error())
 	}

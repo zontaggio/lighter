@@ -48,10 +48,12 @@ const usage = `usage:
   jangada check:deployment-queue [--seconds=3600] [--force]
                                                finds old deployments that never ended, and fails them
   jangada cleanup:deployment-queue --team-id=N fails the active deployments of a team
+  jangada services:delete                      asks which resources to delete
   jangada user:allow-sso-link EMAIL [--force]  lets the next SSO sign-in take over an invited account
 `
 
 var commands = map[string]func(args []string) error{
+	"services:delete":          deleteServices,
 	"health":                   health,
 	"import":                   importCoolify,
 	"check:deployment-queue":   checkDeploymentQueue,

@@ -98,7 +98,8 @@ func withoutPort(value string) string {
 	}
 	return u.String()
 }
-func (p *parser) address(n string) string {
+func (p *parser) address(n string) string { return p.addressFor(n, p.r.UUID()) }
+func (p *parser) addressFor(n, id string) string {
 	wildcard := strings.TrimSuffix(p.settings.Str("wildcard_domain"), "/")
 	if wildcard == "" {
 		wildcard = "http://" + p.server.Str("ip") + ".sslip.io"
@@ -108,7 +109,7 @@ func (p *parser) address(n string) string {
 		scheme = "http"
 		host = wildcard
 	}
-	return scheme + "://" + strings.ToLower(n) + "-" + p.r.UUID() + "." + strings.TrimPrefix(host, "*.")
+	return scheme + "://" + strings.ToLower(n) + "-" + id + "." + strings.TrimPrefix(host, "*.")
 }
 func (p *parser) save(key string, value any, required, overwrite bool) {
 	if key == "" || strings.HasPrefix(key, "COOLIFY_") || strings.HasPrefix(key, "SERVICE_NAME_") {
@@ -116,7 +117,11 @@ func (p *parser) save(key string, value any, required, overwrite bool) {
 	}
 	v := p.vars[key]
 	if v == nil {
-		p.vars[key] = p.db.Create("environment_variables", map[string]any{"key": key, "value": value, "is_required": required, "is_preview": p.pr != 0, "resourceable_type": app.Class(p.r.T.Name), "resourceable_id": p.r.ID()})
+		var comment any
+		if c := p.comments[key]; c != "" {
+			comment = c
+		}
+		p.vars[key] = p.db.Create("environment_variables", map[string]any{"comment": comment, "key": key, "value": value, "is_required": required, "is_preview": p.pr != 0, "resourceable_type": app.Class(p.r.T.Name), "resourceable_id": p.r.ID()})
 	} else if overwrite && v.Get("value") != value || required && !v.Bool("is_required") {
 		change := map[string]any{}
 		if overwrite {
@@ -152,6 +157,9 @@ func (p *parser) declarations() {
 		for _, k := range entries.Keys() {
 			value := entries.Str(k)
 			if m := domainKey.FindStringSubmatch(k); m != nil {
+				if p.legacy {
+					continue
+				}
 				key, port := m[2], m[3]
 				ports[k] = true
 				id := key + ":" + port + ":" + value
@@ -160,7 +168,11 @@ func (p *parser) declarations() {
 				}
 				seen[id] = true
 				if p.service {
-					domain := p.address(key) + strings.TrimSuffix(value, "/")
+					suffix := strings.TrimSuffix(value, "/")
+					if strings.HasPrefix(suffix, "$") {
+						suffix = ""
+					}
+					domain := p.address(key) + suffix
 					part := p.parts[n]
 					if part.Has("fqdn") {
 						if !part.Blank("fqdn") {
@@ -183,7 +195,11 @@ func (p *parser) declarations() {
 				continue
 			}
 			if value == "" {
-				p.save(k, nil, false, false)
+				if g := generated.FindStringSubmatch(k); g != nil && p.vars[k] == nil {
+					p.save(k, generate(g[1], g[2]), false, false)
+				} else {
+					p.save(k, nil, false, false)
+				}
 			}
 			for _, r := range reference.FindAllStringSubmatch(value, -1) {
 				key := r[1]
@@ -194,7 +210,11 @@ func (p *parser) declarations() {
 					ports["SERVICE_URL_"+m[2]+"_"+m[3]] = true
 					ports["SERVICE_FQDN_"+m[2]+"_"+m[3]] = true
 					if p.service && p.vars[key] == nil {
-						p.domainVars(m[2], p.address(m[2]), m[3])
+						domain := p.address(m[2])
+						if part := p.parts[n]; keyName(n) == m[2] && part.Has("fqdn") && part.Blank("fqdn") && !part.Bool("is_domain_removed") {
+							p.db.Update(part, map[string]any{"fqdn": domain})
+						}
+						p.domainVars(m[2], domain, m[3])
 					}
 				} else if p.vars[key] == nil || strings.HasSuffix(r[2], "?") {
 					var val any
@@ -283,25 +303,41 @@ func generate(kind, size string) string {
 }
 func (p *parser) environmentFor(name string, s *doc.Map, cn, domain string) *doc.Map {
 	entries := assignments(s)
-	for _, k := range entries.Keys() {
-		value := entries.Str(k)
-		if strings.HasPrefix(k, "SERVICE_FQDN_") {
-			entries.Delete(k)
-			continue
+	if p.legacy {
+		for _, item := range s.List("environment") {
+			if key, _, ok := strings.Cut(doc.Text(item), "="); !ok {
+				entries.Set(key, nil)
+			}
 		}
-		if value == "" {
-			if v := p.vars[k]; v != nil && !v.Null("value") {
-				x, _ := p.env.Local(v)
-				entries.Set(k, p.env.Compose(v, x))
-			} else if v != nil && v.Bool("preserve_compose_null") {
-				entries.Set(k, "")
+		for _, k := range entries.Keys() {
+			if v := p.vars[k]; v != nil && !strings.HasPrefix(entries.Str(k), "$") {
+				entries.Set(k, v.Get("value"))
 			}
-		} else if r := plainRef.FindStringSubmatch(value); r != nil && !strings.HasPrefix(r[1], "SERVICE_") {
-			if v := p.vars[r[1]]; v != nil && !entries.Has(r[1]) {
-				entries.Set(r[1], v.Get("value"))
+		}
+	} else {
+		for _, k := range entries.Keys() {
+			value := entries.Str(k)
+			if strings.HasPrefix(k, "SERVICE_FQDN_") {
+				entries.Delete(k)
+				continue
 			}
-		} else if strings.Contains(value, "{{") {
-			entries.Set(k, p.env.Resolve(value, nil))
+			if value == "" {
+				if entries.Get(k) == nil && domainKey.MatchString(k) {
+					continue
+				}
+				if v := p.vars[k]; v != nil && !v.Null("value") {
+					x, _ := p.env.Local(v)
+					entries.Set(k, p.env.Compose(v, x))
+				} else if v != nil && v.Bool("preserve_compose_null") {
+					entries.Set(k, "")
+				}
+			} else if r := plainRef.FindStringSubmatch(value); r != nil && !strings.HasPrefix(r[1], "SERVICE_") {
+				if v := p.vars[r[1]]; v != nil && !entries.Has(r[1]) {
+					entries.Set(r[1], v.Get("value"))
+				}
+			} else if strings.Contains(value, "{{") {
+				entries.Set(k, p.env.Resolve(value, nil))
+			}
 		}
 	}
 	if !p.service && p.vars["COOLIFY_BRANCH"] == nil {
@@ -325,21 +361,14 @@ func (p *parser) environmentFor(name string, s *doc.Map, cn, domain string) *doc
 			}
 		}
 	}
-	if domain != "" {
-		urls, hosts := []string{}, []string{}
-		for _, d := range strings.Split(domain, ",") {
-			d = withoutPort(d)
-			urls = append(urls, d)
-			h := strings.SplitN(d, "://", 2)
-			hosts = append(hosts, h[len(h)-1])
-		}
-		if p.service {
-			entries.Set("COOLIFY_FQDN", strings.Join(hosts, ","))
-		}
-		entries.Set("COOLIFY_URL", strings.Join(urls, ",")).Set("COOLIFY_FQDN", strings.Join(hosts, ","))
+	if !p.legacy {
+		setDomainEntries(entries, domain, p.service)
 	}
 	if !p.r.Has("include_coolify_default_variables") || p.r.Bool("include_coolify_default_variables") {
 		entries.Set("COOLIFY_APP_NAME", p.r.Str("name")).Set("COOLIFY_PROJECT_NAME", p.project).Set("COOLIFY_ENVIRONMENT_NAME", p.environment).Set("COOLIFY_SERVER_IP", p.server.Str("ip"))
+	}
+	if p.legacy {
+		return entries
 	}
 	for _, n := range p.services.Keys() {
 		value := n
@@ -376,4 +405,94 @@ func PreviewDomains(db *store.DB, r, preview *store.Row) {
 	}
 	data, _ := domains.MarshalJSON()
 	db.Update(preview, map[string]any{"docker_compose_domains": string(data), "fqdn": strings.Join(all, ",")})
+}
+
+func (p *parser) specialDomains(part *store.Row, fallback string) string {
+	image, _, _ := strings.Cut(part.Str("image"), ":")
+	type endpoint struct{ key, prefix, port string }
+	var endpoints []endpoint
+	switch image {
+	case "quay.io/minio/minio", "minio/minio", "ghcr.io/coollabsio/minio", "coollabsio/minio", "pgsty/silo", "docker.io/pgsty/silo":
+		endpoints = []endpoint{{"MINIO_BROWSER_REDIRECT_URL", "console", "9001"}, {"MINIO_SERVER_URL", "minio", "9000"}}
+	case "svhd/logto":
+		endpoints = []endpoint{{"LOGTO_ENDPOINT", "logto", "3001"}, {"LOGTO_ADMIN_ENDPOINT", "logto-admin", "3002"}}
+	case "dxflrs/garage":
+		endpoints = []endpoint{{"GARAGE_S3_API_URL", "s3", "3900"}, {"GARAGE_WEB_URL", "web", "3902"}, {"GARAGE_ADMIN_URL", "admin", "3903"}}
+	default:
+		return fallback
+	}
+	for _, e := range endpoints {
+		if p.vars[e.key] == nil {
+			return ""
+		}
+	}
+	var out []string
+	for _, e := range endpoints {
+		value := p.vars[e.key].Str("value")
+		if value == "" {
+			value = p.addressFor(e.prefix, part.UUID())
+			if image != "svhd/logto" {
+				value = strings.Replace(value, "http://", "https://", 1)
+			}
+			p.save(e.key, value, false, true)
+		}
+		out = append(out, value+":"+e.port)
+	}
+	return strings.Join(out, ",")
+}
+
+func setDomainEntries(entries *doc.Map, domain string, service bool) {
+	if domain != "" {
+		urls, hosts := []string{}, []string{}
+		for _, d := range strings.Split(domain, ",") {
+			d = withoutPort(d)
+			urls = append(urls, d)
+			h := strings.SplitN(d, "://", 2)
+			hosts = append(hosts, h[len(h)-1])
+		}
+		if service {
+			entries.Set("COOLIFY_FQDN", strings.Join(hosts, ","))
+		}
+		entries.Set("COOLIFY_URL", strings.Join(urls, ",")).Set("COOLIFY_FQDN", strings.Join(hosts, ","))
+	}
+}
+
+// A bare reference in another container cannot see the default on a
+// declaration. Export it only when the source supplies one unambiguous value.
+func bareDefaults(raw string) map[string]string {
+	bare := map[string]bool{}
+	reject := map[string]bool{}
+	values := map[string]string{}
+	for _, match := range reference.FindAllStringSubmatchIndex(raw, -1) {
+		if match[2] < 0 || match[0] > 0 && raw[match[0]-1] == '$' {
+			continue
+		}
+		key := raw[match[2]:match[3]]
+		if raw[match[0]+1] != '{' || strings.HasPrefix(raw[match[3]:], "}") {
+			bare[key] = true
+			continue
+		}
+		if match[4] < 0 {
+			continue
+		}
+		switch raw[match[5]-1] {
+		case '?':
+			reject[key] = true
+		case '-':
+			value, _, ok := strings.Cut(raw[match[5]:], "}")
+			if !ok {
+				continue
+			}
+			if old, exists := values[key]; exists && old != value || strings.Contains(value, "$") || strings.TrimSpace(value) == "" {
+				reject[key] = true
+			}
+			values[key] = value
+		}
+	}
+	for k := range values {
+		if !bare[k] || reject[k] {
+			delete(values, k)
+		}
+	}
+	return values
 }

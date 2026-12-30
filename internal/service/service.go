@@ -152,3 +152,35 @@ func DatabaseType(part *store.Row) string {
 		return name
 	}
 }
+
+// CurrentStatus includes the remote start in progress, before Docker reports new containers.
+func CurrentStatus(a *app.App, r *store.Row, parts []*store.Row) string {
+	if a.Limits.Left("start-service:"+r.UUID()) > 0 {
+		return "starting:unhealthy"
+	}
+	return Status(parts)
+}
+
+// HasProxyBasicAuth checks the user's middleware labels, before generated labels are added.
+func HasProxyBasicAuth(r, part *store.Row) bool {
+	raw, err := doc.ParseMap(r.Str("docker_compose_raw"))
+	if err != nil {
+		return false
+	}
+	svc := raw.Map("services").Map(part.Str("name"))
+	matches := func(label string) bool {
+		label = strings.ToLower(label)
+		return strings.Contains(label, "basicauth") || strings.Contains(label, "basic_auth")
+	}
+	for _, k := range svc.Map("labels").Keys() {
+		if matches(k) {
+			return true
+		}
+	}
+	for _, v := range svc.List("labels") {
+		if matches(doc.Text(v)) {
+			return true
+		}
+	}
+	return false
+}

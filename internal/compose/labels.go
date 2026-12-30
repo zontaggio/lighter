@@ -92,7 +92,7 @@ func (p *parser) labels(name string, s *doc.Map, cn, domain string, opt *store.R
 		if opt.T.Name == "service_databases" {
 			sub = "database"
 		}
-		labels = append(labels, "coolify.service.subUuid="+opt.UUID(), "coolify.service.subType="+sub, "coolify.service.subName="+name)
+		labels = append(labels, "coolify.service.subUuid="+opt.UUID(), "coolify.service.subType="+sub, "coolify.service.subName="+slug(name))
 	}
 	if domain == "" {
 		return labels
@@ -146,8 +146,10 @@ func (p *parser) labels(name string, s *doc.Map, cn, domain string, opt *store.R
 			if p.service {
 				port = ServicePort(s, p.r.Str("service_type"))
 				if port == "" && p.r.Blank("service_type") && !p.r.Blank("docker_compose") {
-					saved, _ := doc.ParseMap(p.r.Str("docker_compose"))
-					port = LegacyPort(s, saved.Map("services").Map(name))
+					if p.saved == nil {
+						p.saved, _ = doc.ParseMap(p.r.Str("docker_compose"))
+					}
+					port = LegacyPort(s, p.saved.Map("services").Map(name))
 				}
 			} else {
 				port = RequiredPort(doc.New("ports", s.Get("ports"), "expose", s.Get("expose")))
@@ -156,7 +158,7 @@ func (p *parser) labels(name string, s *doc.Map, cn, domain string, opt *store.R
 		id := fmt.Sprintf("%d-%s", i, p.network)
 		router := fmt.Sprintf("%s-%s-%.2x", id, segment.ReplaceAllString(name, "-"), md5.Sum([]byte(name)))
 		noindex := p.pr != 0 || opt.Has("noindex_domains") && slices.Contains(opt.List("noindex_domains"), any(d))
-		ghost := strings.HasPrefix(s.Str("image"), "ghost:") && path != "/"
+		ghost := strings.Contains(s.Str("image"), "ghost")
 		www := redirect == "www" && !strings.HasPrefix(host, "www.")
 		nonwww := redirect == "non-www" && strings.HasPrefix(host, "www.")
 		if tr {
@@ -237,7 +239,7 @@ func (p *parser) labels(name string, s *doc.Map, cn, domain string, opt *store.R
 			if !force && u.Scheme == "https" {
 				site = "http://" + host + ", " + site
 			}
-			caddy = append(caddy, prefix+"="+site, handle+"="+path+"*", handle+".0_reverse_proxy.stream_close_delay=24h", handle+".0_reverse_proxy={{upstreams"+port+"}}", prefix+".try_files={path} /index.html /index.php")
+			caddy = append(caddy, prefix+"="+site, handle+"="+path+"*", handle+"."+strconv.Itoa(i)+"_reverse_proxy.stream_close_delay=24h", handle+"."+strconv.Itoa(i)+"_reverse_proxy={{upstreams"+port+"}}", prefix+".try_files={path} /index.html /index.php")
 			if gzip {
 				caddy = append(caddy, prefix+".encode=zstd gzip")
 			}

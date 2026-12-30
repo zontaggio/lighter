@@ -166,3 +166,23 @@ func TestBlockedDeploy(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceStopMessage(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	p := d.Create("projects", data{"name": "test", "team_id": 0})
+	e := d.One("environments", "project_id=?", p.ID())
+	r := d.Create("services", data{"name": "stack", "docker_compose_raw": "services: {}", "environment_id": e.ID(), "server_id": 0})
+	for _, k := range []string{"service_application", "service_database"} {
+		part := d.Create(k+"s", data{"service_id": r.ID(), "name": "example", "image": "example"})
+		args := data{"team": 0, "event": "status_changed", k: part.ID()}
+		n, err := render(a, app.Job{Args: args})
+		if err != nil || n.webhook["resource_uuid"] != part.UUID() || n.resource.UUID() != r.UUID() {
+			t.Fatal(k, err)
+		}
+		args["team"] = 2
+		if _, err := render(a, app.Job{Args: args}); err == nil {
+			t.Fatal("wrong team")
+		}
+	}
+}

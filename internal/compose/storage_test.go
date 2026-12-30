@@ -1,0 +1,191 @@
+package compose
+
+import (
+	"strings"
+	"testing"
+
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/doc"
+)
+
+func TestSavedStorage(t *testing.T) {
+	db := apptest.New(t).DB
+	project := db.Create("projects", map[string]any{"name": "test", "team_id": 0})
+	e := db.One("environments", "project_id=?", project.ID())
+	const raw = `services:
+  web:
+    image: nginx
+    volumes:
+      - data:/data
+      - ${HOST:-./local}:/host
+      - ${CACHE:-cache}:/cache
+    environment:
+      - FOO # visible
+      - BAR="a # inside"
+`
+	r := db.Create("services", map[string]any{"name": "test", "environment_id": e.ID(), "server_id": 0, "docker_compose_raw": raw})
+	if _, err := Parse(db, r, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !db.Exists("environment_variables", "key='FOO' AND comment='visible'") {
+		t.Fatal("missing comment")
+	}
+	for _, k := range []string{"HOST", "CACHE"} {
+		db.Create("environment_variables", map[string]any{"key": k, "value": "/new", "resourceable_type": app.Class("services"), "resourceable_id": r.ID()})
+	}
+	db.Update(r, map[string]any{"docker_compose_raw": raw + "volumes:\n  data: {external: true, name: other}\n"})
+	var warnings []string
+	m, err := ParseWithWarnings(db, r, 0, "", func(w string) { warnings = append(warnings, w) })
+	if err != nil || len(warnings) != 3 {
+		t.Fatal(err, warnings)
+	}
+	mounts := m.Map("services").Map("web").List("volumes")
+	if mounts[0] != r.UUID()+"_data:/data" || mounts[1] != "/data/coolify/services/"+r.UUID()+"/local:/host" || mounts[2] != r.UUID()+"_cache:/cache" {
+		t.Fatal(mounts)
+	}
+	if !db.Exists("local_file_volumes", "variable_fs_path='/new'") {
+		t.Fatal("variable path missing")
+	}
+	if !strings.Contains(warnings[0], "Docker volume 'other'") {
+		t.Fatal(warnings)
+	}
+}
+
+func TestLegacyVolumes(t *testing.T) {
+	db := apptest.New(t).DB
+	for _, tc := range []struct{ version, dir, name string }{{"1", "./file", "Data"}, {"2", "./file", "id-Data"}, {"3", "/data/coolify/applications/id/file", "id_data"}, {"4", "/data/coolify/services/id/file", "id_data"}} {
+		p := parser{r: db.New("services", map[string]any{"uuid": "id", "compose_parsing_version": tc.version}), service: true}
+		if got := p.bindPath("./file"); got != tc.dir {
+			t.Error(tc.version, got)
+		}
+		p.service = false
+		if got := p.volumeName("Data"); got != tc.name {
+			t.Error(tc.version, got)
+		}
+	}
+}
+
+func TestEnvironmentComments(t *testing.T) {
+	c := environmentComments(`services:
+  web:
+    environment:
+      TOKEN: "text # inside"
+      KEY: ok # keep
+      VALUE: |
+        text # hidden
+  worker:
+    environment:
+      - WORKER=value # worker
+      - 'PASSWORD=value # private'
+`)
+	if len(c) != 2 || c["KEY"] != "keep" || c["WORKER"] != "worker" {
+		t.Fatal(c)
+	}
+}
+
+func TestComposeLongBindOptions(t *testing.T) {
+	db := apptest.New(t).DB
+	proj := db.Create("projects", map[string]any{"team_id": 0, "name": "project"})
+	e := db.One("environments", "project_id=?", proj.ID())
+	const raw = `# keep the header
+services:
+  web:
+    image: nginx
+    environment:
+      - FOO # keep this too
+    volumes:
+      - type: bind
+        source: '${MOUNT:-./file}'
+        target: /fixture:ro
+        content: |
+          line one
+          line two
+        is_directory: false
+        bind:
+          create_host_path: true
+      - type: volume
+        source: '${DATA_VOLUME:-pgdata}'
+        target: /db
+`
+	r := db.Create("services", map[string]any{"name": "test", "server_id": 0, "environment_id": e.ID(), "docker_compose_raw": raw})
+	parse := func() *doc.Map {
+		t.Helper()
+		m, err := Parse(db, r, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mounts := m.Map("services").Map("web").List("volumes")
+		if mounts[1].(*doc.Map).Str("source") != r.UUID()+"_data-volume-pgdata" {
+			t.Fatal(mounts)
+		}
+		return mounts[0].(*doc.Map)
+	}
+	v := parse()
+	if v.Str("target") != "/fixture" || v.Get("read_only") != true || v.Has("content") || v.Has("is_directory") {
+		t.Fatal(v)
+	}
+	updated := r.Str("docker_compose_raw")
+	if !strings.HasPrefix(updated, "# keep") || !strings.Contains(updated, "# keep this too") || strings.Contains(updated, "line one") {
+		t.Fatal(updated)
+	}
+	if !db.Exists("local_file_volumes", "mount_path='/fixture' AND is_directory=0") {
+		t.Fatal("not a file")
+	}
+	db.Update(r, map[string]any{"docker_compose_raw": strings.Replace(updated, "create_host_path: true", "create_host_path: false", 1)})
+	parse()
+	if db.Exists("local_file_volumes", "mount_path='/fixture'") {
+		t.Fatal("still managing missing path")
+	}
+	variable := db.Create("environment_variables", map[string]any{"resourceable_type": app.Class("services"), "resourceable_id": r.ID(), "key": "MOUNT", "value": "/mnt/data"})
+	if parse().Str("source") != "/mnt/data" {
+		t.Fatal("override not used")
+	}
+	db.Update(variable, map[string]any{"value": "$BASE/file"})
+	if parse().Str("source") != "${MOUNT:-./file}" {
+		t.Fatal("unresolved reference was replaced")
+	}
+	for _, bad := range []string{"../../../../../../../outside", "/mnt;bad"} {
+		db.Update(variable, map[string]any{"value": bad})
+		if _, err := Parse(db, r, 0); err == nil {
+			t.Error("accepted invalid bind path")
+		}
+	}
+}
+
+func TestServicePrerequisites(t *testing.T) {
+	db := apptest.New(t).DB
+	proj := db.Create("projects", map[string]any{"team_id": 0, "name": "project"})
+	e := db.One("environments", "project_id=?", proj.ID())
+	for _, tc := range []struct{ kind, name, image, flag string }{
+		{"beszel", "beszel", "example/beszel", "is_gzip_enabled"},
+		{"appwrite", "appwrite", "example/appwrite", "is_stripprefix_enabled"},
+		{"appwrite", "appwrite-console", "example/console", "is_stripprefix_enabled"},
+		{"appwrite", "appwrite-realtime", "example/realtime", "is_stripprefix_enabled"},
+		{"rybbit", "rybbit_backend", "example/analytics", "is_stripprefix_enabled"},
+		{"custom", "store", "example/pocketbase:latest", "is_gzip_enabled"},
+	} {
+		r := db.Create("services", map[string]any{"name": tc.kind, "service_type": tc.kind, "server_id": 0, "environment_id": e.ID(), "docker_compose_raw": "services:\n  " + tc.name + ":\n    image: " + tc.image + "\n"})
+		db.Update(r, map[string]any{"name": tc.kind + "-" + r.UUID()})
+		if _, err := Parse(db, r, 0); err != nil {
+			t.Fatal(err)
+		}
+		part := db.One("service_applications", "service_id=? AND name=?", r.ID(), tc.name)
+		if part == nil || part.Bool(tc.flag) {
+			t.Error(tc.name, tc.flag)
+		}
+	}
+}
+
+func TestBareDefaults(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"$DB ${DB:-umami}", "umami"}, {"${DB} ${DB-test} ${DB:-test}", "test"},
+		{"$DB ${DB:-a} ${DB:-b}", ""}, {"$$DB ${DB:-a}", ""}, {"$DB ${DB:+a}", ""},
+		{"$DB ${DB:-${OTHER}}", ""}, {"$DB ${DB:?required} ${DB:-a}", ""},
+		{"$DB ${DB:-a} ${DB:+b}", "a"}, {"$DB_NAME ${DB:-a}", ""},
+	} {
+		if got := bareDefaults(tc.raw)["DB"]; got != tc.want {
+			t.Errorf("%s: %q", tc.raw, got)
+		}
+	}
+}

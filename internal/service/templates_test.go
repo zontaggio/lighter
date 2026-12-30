@@ -1,6 +1,14 @@
 package service
 
 import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+
+	"os"
+	"strings"
 	"testing"
 
 	"jangada/internal/app"
@@ -15,17 +23,116 @@ func TestTemplates(t *testing.T) {
 	if name, _, ok := Lookup("denoKV"); !ok || name != "deno-kv" {
 		t.Fatal(name)
 	}
+	const file = "testdata/templates.json.gz"
+	expected := map[string]string{}
+	full := map[string]string{}
+	if source := os.Getenv("TEMPLATE_RECORD"); source != "" {
+		data, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+			key, raw, ok := bytes.Cut(line, []byte("\t"))
+			var name string
+			if !ok || json.Unmarshal(key, &name) != nil {
+				t.Fatal("invalid template record")
+			}
+			full[name] = canonical(t, raw)
+			expected[name] = fmt.Sprintf("%x", sha256.Sum256([]byte(full[name])))
+		}
+		if len(expected) != 407 {
+			t.Fatal("incomplete PHP recording", len(expected))
+		}
+		var out bytes.Buffer
+		gz := gzip.NewWriter(&out)
+		if err := json.NewEncoder(gz).Encode(expected); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, out.Bytes(), 0644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		f, err := os.Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gz.Close()
+		if err := json.NewDecoder(gz).Decode(&expected); err != nil {
+			t.Fatal(err)
+		}
+	}
 	db := apptest.New(t).DB
+	server := db.Find("servers", 0)
+	db.Update(server, map[string]any{"ip": "10.0.0.1", "name": "reference-server"})
+	db.Update(app.SettingsOf(db, server), map[string]any{"generate_exact_labels": false})
 	p := db.Create("projects", map[string]any{"name": "test", "team_id": 0})
 	e := db.One("environments", "project_id = ?", p.ID())
 	dest := db.One("standalone_dockers", "server_id = 0")
 	for name, template := range catalog() {
 		t.Run(name, func(t *testing.T) {
 			r := db.Create("services", map[string]any{"name": name, "service_type": name, "docker_compose_raw": template.Compose, "server_id": 0, "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": dest.ID()})
+			db.Update(r, map[string]any{"uuid": "referenceservice00000001"})
 			parsed, err := compose.Parse(db, r, 0)
 			if err != nil || parsed.Map("services").Len() == 0 {
 				t.Fatalf("%s: %v", name, err)
 			}
+			b, _ := json.Marshal(parsed)
+			text := string(b)
+			for _, part := range Parts(db, r) {
+				text = strings.ReplaceAll(text, part.UUID(), "part-"+part.Str("name"))
+			}
+			got := canonical(t, []byte(text))
+			if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(got))); sum != expected[name] {
+				if want := full[name]; want != "" {
+					t.Logf("PHP %s\nGo %s", want, got)
+				}
+				t.Errorf("%s got %s want %s", name, sum, expected[name])
+			}
+			db.Purge(r)
 		})
+	}
+}
+
+// Sort mapping keys, preserve list order, and replace randomly generated
+// credentials by their length. All remaining values come from the parser.
+func canonical(t *testing.T, b []byte) string {
+	var root map[string]any
+	if err := json.Unmarshal(b, &root); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range root["services"].(map[string]any) {
+		vars := item.(map[string]any)["environment"].(map[string]any)
+		for k, v := range vars {
+			if value, ok := v.(string); ok && (strings.HasPrefix(k, "SERVICE_PASSWORD_") || strings.HasPrefix(k, "SERVICE_USER_")) && !strings.Contains(value, "$") {
+				vars[k] = fmt.Sprintf("<generated:%d>", len(value))
+			}
+		}
+	}
+	data, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func BenchmarkParse(b *testing.B) {
+	db := apptest.New(b).DB
+	p := db.Create("projects", map[string]any{"name": "test", "team_id": 0})
+	e := db.One("environments", "project_id=?", p.ID())
+	r := db.Create("services", map[string]any{"name": "supabase", "service_type": "supabase", "server_id": 0, "environment_id": e.ID(), "docker_compose_raw": catalog()["supabase"].Compose})
+	b.ReportAllocs()
+	for b.Loop() {
+		parsed, err := compose.Parse(db, r, 0)
+		if err != nil || parsed.Map("services").Len() < 5 {
+			b.Fatal(err)
+		}
 	}
 }
