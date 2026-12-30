@@ -2,10 +2,28 @@
 
 # Jangada
 
+[![CI](https://github.com/zontaggio/jangada/actions/workflows/ci.yml/badge.svg)](https://github.com/zontaggio/jangada/actions/workflows/ci.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-0b6e7f)](LICENSE)
+
 Deploy applications, databases, and 400 one-click services on your own servers. Jangada is [Coolify](https://coolify.io) 4.7.13
 rewritten as one Go program with SQLite: no PHP, no Postgres, no Redis, no Node.
 
 A *jangada* is the light sailing raft of Brazil's northeast.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.webp">
+  <img alt="The dashboard, with recent deployments and projects" src="docs/dashboard-light.webp">
+</picture>
+
+<details>
+<summary>Live logs of a database</summary>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logs-dark.webp">
+  <img alt="The log of a PostgreSQL database, with search, levels, and download" src="docs/logs-light.webp">
+</picture>
+</details>
+
+## Numbers
 
 Both versions on the same machine, one after the other, with 20 projects and 100 applications:
 
@@ -30,6 +48,7 @@ results are in [bench/results](bench/results), and `bench/bench.py` measures the
 On a Linux server with Docker and SSH, as root:
 
 ```sh
+git clone https://github.com/zontaggio/jangada && cd jangada
 ROOT_USER_EMAIL=you@example.com ROOT_USER_PASSWORD='…' ./install.sh
 ```
 
