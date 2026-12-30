@@ -260,6 +260,10 @@ func backupExecutions(c *Ctx) (int, any) {
 	out := []any{}
 	for _, x := range c.DB.All("scheduled_database_backup_executions", "scheduled_database_backup_id = ? ORDER BY created_at DESC, id DESC", b.ID()) {
 		c.redactBackup(r, x)
+		if c.mcpOrigin {
+			out = append(out, mcpFields(x, "uuid filename size created_at updated_at message status"))
+			continue
+		}
 		out = append(out, map[string]any{"uuid": x.UUID(), "filename": x.Get("filename"), "size": x.Get("size"), "created_at": x.Time("created_at").Format("2006-01-02T15:04:05-07:00"), "message": x.Get("message"), "status": x.Get("status")})
 	}
 	return 200, map[string]any{"executions": out}

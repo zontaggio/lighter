@@ -81,8 +81,50 @@ func Mail(a *app.App, to, event string, data map[string]string) error {
 }
 
 var blockedSMTP = errors.New("SMTP host rejected")
+var smtpAuth = errors.New("SMTP authentication failed")
+var smtpTemporary = errors.New("SMTP temporarily unavailable")
+
+func retryMail(ctx context.Context, send func() error) error {
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := send()
+		if err == nil || attempt >= 5 {
+			return err
+		}
+		var reply *textproto.Error
+		if errors.As(err, &reply) && (reply.Code == 530 || reply.Code == 535) {
+			return smtpAuth
+		}
+		code, httpFailure := err.(status)
+		if !errors.Is(err, smtpTemporary) && !(httpFailure && (code == 429 || code >= 500)) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt) * 10 * time.Second):
+		}
+	}
+}
 
 func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m message, alert bool) error {
+	send := func() error {
+		err := sendOnce(ctx, a, s, to, m, alert)
+		var reply *textproto.Error
+		var network net.Error
+		if errors.As(err, &reply) && reply.Code >= 400 && reply.Code < 500 || errors.As(err, &network) {
+			return smtpTemporary
+		}
+		return err
+	}
+	if alert {
+		return retryMail(ctx, send)
+	}
+	return send()
+}
+func sendOnce(ctx context.Context, a *app.App, s *store.Row, to []string, m message, alert bool) error {
 	instance := s.T.Name == "instance_settings"
 	from := s.Str("smtp_from_address")
 	name := s.Str("smtp_from_name")
@@ -134,7 +176,7 @@ func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 		ips, why := resolve(ctx, a, host, true)
 		if why != "" {
 			if why == "could not be resolved." {
-				return errors.New("SMTP host could not be resolved")
+				return smtpTemporary
 			}
 			return blockedSMTP
 		}
@@ -151,7 +193,7 @@ func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 	address, cfg := smtpAddress(host, target, port)
 	conn, e := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", address)
 	if e != nil {
-		return errors.New("SMTP connection failed")
+		return smtpTemporary
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(timeout))
@@ -218,7 +260,9 @@ func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 	if e = w.Close(); e != nil {
 		return e
 	}
-	return client.Quit()
+	// The server accepted DATA. A lost QUIT reply must not duplicate the message.
+	client.Quit()
+	return nil
 }
 
 func smtpModes(mode, port string) (implicit, startTLS bool) {

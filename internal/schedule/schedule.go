@@ -6,7 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"jangada/internal/access"
 	"jangada/internal/app"
+
 	"jangada/internal/notify"
 	"jangada/internal/store"
 )
@@ -138,7 +140,7 @@ func entries(a *app.App, now time.Time) []entry {
 		slot := team % 120
 		add("image_scan_digest", fmt.Sprintf("image-scan-digest:%d", team), fmt.Sprintf("%d %d * * *", slot%60, 6+slot/60), s.Str("instance_timezone"), team)
 	}
-	for _, row := range db.Rows(`SELECT h.id,s.docker_cleanup_frequency,s.server_timezone FROM servers h JOIN server_settings s ON s.server_id=h.id WHERE h.deleted_at IS NULL AND h.ip NOT IN ('','1.2.3.4')`) {
+	for _, row := range db.Rows("SELECT s.id,st.docker_cleanup_frequency,st.server_timezone FROM servers s JOIN server_settings st ON st.server_id=s.id WHERE s.deleted_at IS NULL AND s.ip NOT IN ('','1.2.3.4')") {
 		id := store.ToInt(row[0])
 		freq := store.String(row[1])
 		if freq == "" {
@@ -146,40 +148,85 @@ func entries(a *app.App, now time.Time) []entry {
 		}
 		add("docker_cleanup", fmt.Sprintf("docker-cleanup:%d", id), freq, store.String(row[2]), id)
 	}
-	// Only the due occurrence needs the task command and resource configuration.
-	for _, row := range db.Rows(`SELECT t.id,t.frequency,s.server_timezone FROM scheduled_tasks t
- LEFT JOIN applications a ON a.id=t.application_id AND a.deleted_at IS NULL
- LEFT JOIN services v ON v.id=t.service_id AND v.deleted_at IS NULL
- LEFT JOIN standalone_dockers d ON d.id=coalesce(a.destination_id,v.destination_id) AND coalesce(a.destination_type,v.destination_type)=?
- LEFT JOIN swarm_dockers w ON w.id=coalesce(a.destination_id,v.destination_id) AND coalesce(a.destination_type,v.destination_type)=?
- JOIN server_settings s ON s.server_id=coalesce(v.server_id,d.server_id,w.server_id)
- WHERE t.enabled=1`, app.Class("standalone_dockers"), app.Class("swarm_dockers")) {
-		id := store.ToInt(row[0])
-		add("scheduled_task", fmt.Sprintf("scheduled-task:%d", id), store.String(row[1]), store.String(row[2]), id)
+	schedules(db, s.Str("instance_timezone"), add)
+	return list
+}
+
+// Read only schedule metadata. Commands, compose files and credentials are
+// loaded by run after an occurrence is claimed, never when rebuilding timers.
+func schedules(d *store.DB, instance string, add func(string, string, string, string, int64)) {
+	type plan struct {
+		kind, key, freq string
+		id              int64
 	}
-	for _, kind := range []string{"database_backup", "volume_backup"} {
-		for _, r := range db.All(table(kind), "enabled = 1") {
-			if kind == "database_backup" && r.Str("database_type") == "instance" && r.Int("team_id") == 0 {
-				add(kind, fmt.Sprintf("scheduled-backup:%d", r.ID()), r.Str("frequency"), s.Str("instance_timezone"), r.ID())
-				continue
-			}
-			parent := resource(db, r)
-			if parent == nil {
-				continue
-			}
-			server := app.ServerOf(db, parent)
-			if server == nil {
-				continue
-			}
-			settings := app.SettingsOf(db, server)
-			if settings == nil {
-				continue
-			}
-			key := map[string]string{"database_backup": "scheduled-backup", "volume_backup": "scheduled-volume-backup"}[kind]
-			add(kind, fmt.Sprintf("%s:%d", key, r.ID()), r.Str("frequency"), settings.Str("server_timezone"), r.ID())
+	type ref struct {
+		table string
+		id    int64
+	}
+	pending := map[ref][]plan{}
+	put := func(p plan, table string, id any) {
+		k := ref{table, store.ToInt(id)}
+		pending[k] = append(pending[k], p)
+	}
+	for _, r := range d.Rows("SELECT id,frequency,application_id,service_id FROM scheduled_tasks WHERE enabled=1") {
+		p := plan{"scheduled_task", "scheduled-task", store.String(r[1]), store.ToInt(r[0])}
+		if r[2] != nil {
+			put(p, "applications", r[2])
+		} else if r[3] != nil {
+			put(p, "services", r[3])
 		}
 	}
-	return list
+	for _, r := range d.Rows("SELECT id,frequency,database_type,database_id,team_id FROM scheduled_database_backups WHERE enabled=1") {
+		p := plan{"database_backup", "scheduled-backup", store.String(r[1]), store.ToInt(r[0])}
+		if r[2] == "instance" && store.ToInt(r[4]) == 0 {
+			add(p.kind, fmt.Sprintf("%s:%d", p.key, p.id), p.freq, instance, p.id)
+			continue
+		}
+		put(p, app.TableOf(store.String(r[2])), r[3])
+	}
+	for _, r := range d.Rows("SELECT id,frequency,backupable_type,backupable_id FROM scheduled_volume_backups WHERE enabled=1") {
+		put(plan{"volume_backup", "scheduled-volume-backup", store.String(r[1]), store.ToInt(r[0])}, app.TableOf(store.String(r[2])), r[3])
+	}
+	// Follow each kind of relation once, from volumes to resources to servers.
+	for _, table := range append([]string{"local_file_volumes", "local_persistent_volumes", "service_applications", "service_databases"}, access.ResourceTables...) {
+		var ids []int64
+		for k := range pending {
+			if k.table == table {
+				ids = append(ids, k.id)
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		switch table {
+		case "local_file_volumes", "local_persistent_volumes":
+			for _, r := range d.Rows("SELECT id,resource_type,resource_id FROM "+table+" WHERE id IN (?)", ids) {
+				for _, p := range pending[ref{table, store.ToInt(r[0])}] {
+					put(p, app.TableOf(store.String(r[1])), r[2])
+				}
+			}
+		case "service_applications", "service_databases":
+			for _, r := range d.Rows("SELECT id,service_id FROM "+table+" WHERE deleted_at IS NULL AND id IN (?)", ids) {
+				for _, p := range pending[ref{table, store.ToInt(r[0])}] {
+					put(p, "services", r[1])
+				}
+			}
+		default:
+			server := "coalesce(sd.server_id,sw.server_id)"
+			if table == "services" {
+				server = "coalesce(r.server_id,sd.server_id,sw.server_id)"
+			}
+			for _, r := range d.Rows("SELECT r.id,st.server_timezone FROM "+table+" r "+
+				"LEFT JOIN standalone_dockers sd ON sd.id=r.destination_id AND r.destination_type IN (?,?) "+
+				"LEFT JOIN swarm_dockers sw ON sw.id=r.destination_id AND r.destination_type IN (?,?) "+
+				"JOIN servers s ON s.id="+server+" JOIN server_settings st ON st.server_id=s.id "+
+				"WHERE r.deleted_at IS NULL AND s.deleted_at IS NULL AND r.id IN (?)", app.Class("standalone_dockers"), "StandaloneDocker", app.Class("swarm_dockers"), "SwarmDocker", ids) {
+				for _, p := range pending[ref{table, store.ToInt(r[0])}] {
+					add(p.kind, fmt.Sprintf("%s:%d", p.key, p.id), p.freq, store.String(r[1]), p.id)
+				}
+			}
+		}
+	}
 }
 
 func table(kind string) string {

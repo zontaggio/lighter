@@ -117,7 +117,7 @@ func (a *App) hooks() {
 	})
 	for _, t := range strings.Fields(`teams applications standalone_postgresqls services standalone_mysqls standalone_sqlites github_apps servers projects standalone_redis
 		standalone_dragonflies tags s3_storages standalone_clickhouses standalone_mongodbs environment_variables gitea_apps gitlab_apps standalone_mariadbs
-		standalone_keydbs environments shared_environment_variables private_keys`) {
+		standalone_keydbs environments shared_environment_variables private_keys local_file_volumes local_persistent_volumes service_applications service_databases application_settings standalone_dockers swarm_dockers`) {
 		db.On(t, a.auditRow)
 	}
 	// Open pages load the state again when a row of their team changes.

@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"jangada/internal/app"
+	"jangada/internal/compose"
 	"jangada/internal/doc"
 	"jangada/internal/dockeropts"
 	"jangada/internal/env"
@@ -270,7 +271,7 @@ func (d *deployment) proxyLabels(db *store.DB) []string {
 	domains := valid.DomainList(d.domains)
 	st := app.SettingsOf(db, d.server)
 	exact := st.Bool("generate_exact_labels")
-	version := caddyVersion(d.server.Map("proxy"))
+	version := compose.CaddyVersion(d.server.Map("proxy"))
 	permanent := d.s.Bool("is_permanent_redirect_enabled")
 	httpsRedirect := "redirect-to-https"
 	caddyAuth := "basicauth"
@@ -390,10 +391,7 @@ func (d *deployment) proxyLabels(db *store.DB) []string {
 			c = append(c, key+"."+caddyAuth+"."+user+"=\""+caddyHash+"\"")
 		}
 		if st.Bool("is_traffic_analytics_enabled") {
-			c = append(c, key+".log.output=file /traffic/access.log", key+".log.output.roll_size=20MiB", key+".log.output.roll_keep=5", key+".log.output.roll_keep_for=168h", key+".log.format=json")
-			if version >= 209 {
-				c = append(c, key+".log_append=coolify_app_id "+d.name)
-			}
+			c = append(c, compose.CaddyTraffic(key, d.name, version)...)
 		}
 		if d.s.Bool("is_gzip_enabled") {
 			c = append(c, key+".encode=zstd gzip")
@@ -491,27 +489,6 @@ func (d *deployment) swarmService(svc *doc.Map) {
 		cfg.Set("replicas", 1)
 	}
 	svc.Set("deploy", cfg)
-}
-
-var caddyTag = regexp.MustCompile(`(?:^|/)caddy-docker-proxy:([0-9]+)\.([0-9]+)`)
-
-func caddyVersion(proxy map[string]any) int {
-	if proxy["type"] != "CADDY" {
-		return 0
-	}
-	saved, applied := store.String(proxy["last_saved_settings"]), store.String(proxy["last_applied_settings"])
-	if proxy["status"] == "running" && (store.ToBool(proxy["certificates_restart_required"]) || saved != "" && applied != "" && saved != applied) {
-		return 0
-	}
-	config, err := doc.ParseMap(store.String(proxy["last_saved_proxy_configuration"]))
-	if err != nil {
-		return 0
-	}
-	tags := caddyTag.FindStringSubmatch(config.Map("services").Map("caddy").Str("image"))
-	if tags == nil {
-		return 0
-	}
-	return int(100*store.ToInt(tags[1]) + store.ToInt(tags[2]))
 }
 
 func argonPassword(r *store.Row) string {

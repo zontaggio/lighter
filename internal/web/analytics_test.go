@@ -178,3 +178,25 @@ func TestTrafficLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyTraffic(t *testing.T) {
+	x := start(t)
+	page := x.resources()["application"] + "/analytics"
+	d := x.app.DB
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_traffic_analytics_enabled=1")
+	key := d.One("applications", "name='web'").UUID()
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "/resource/"+key+"/"):
+			return remote.Result{Stdout: "404 page not found"}
+		case strings.Contains(cmd, "/traffic/apps"):
+			return remote.Result{Stdout: `["` + key + `","` + key + `-api","` + key + `x","` + key + `-bad key"]`}
+		case strings.Contains(cmd, "/app/"+key+"/"), strings.Contains(cmd, "/app/"+key+"-api/"):
+			return remote.Result{Stdout: `{"overview":{"requests":13,"bytes_out":24,"status":{"s2xx":10,"s4xx":3},"latency":{"p50":2,"p95":9,"p99":12}},"breakdowns":{"device":[{"value":"pc","requests":5}],"referer":[{"value":"https://www.example.com/path?q=hidden","requests":3}],"useragent":[{"value":"docker/29.5","requests":1}],"city":[{"value":"DE|BE|Berlin","requests":2}]}}`}
+		}
+		t.Error("unrelated resource", cmd)
+		return remote.Result{}
+	}}
+	b := x.root()
+	b.sees(page+"?server=unrelated&chart=other", "48 B", "23.08%", "Berlin", "multiple traffic sources")
+}

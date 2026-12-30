@@ -171,3 +171,41 @@ auto_security_updates_time logdrain_axiom_domain is_image_scan_enabled image_can
 image_candidate_scans_date ssh_host_key ssh_host_key_source ssh_host_key_trusted_at ssh_host_key_pending
 is_ssh_host_key_check_disabled is_ssh_host_key_check_enforced image_scan_memory_mb image_scan_syft_timeout
 image_scan_grype_timeout image_scan_cpus public_ipv4 public_ipv6`
+
+// Tool projections preserve explicit nulls for optional attributes.
+func projectFields(r card, fields string) mcpObject {
+	out := mcpObject{}
+	for _, k := range strings.Fields(fields) {
+		out = append(out, k, r[k])
+	}
+	return out
+}
+
+func projectRows(rows []any, fields string) []mcpObject {
+	out := make([]mcpObject, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, projectFields(object(row), fields))
+	}
+	return out
+}
+
+func resourceActions(kind, uuid, status string) []suggestion {
+	id := mcpObject{"uuid", uuid}
+	ref := mcpObject{"resource", kind, "uuid", uuid}
+	actions := []suggestion{{"get_" + kind, id, "Full details"}}
+	if kind == "service" {
+		actions = append(actions, suggestion{"list_service_applications", id, "Service applications"}, suggestion{"list_service_databases", id, "Service databases"})
+	}
+	actions = append(actions, suggestion{"list_env_keys", ref, "Env key names (no values)"})
+	if kind == "database" {
+		actions = append(actions, suggestion{"list_database_backups", id, "Backup schedules"})
+	}
+	actions = append(actions, suggestion{"list_storages", ref, "Volumes / file mounts"})
+	if kind == "service" {
+		actions = append(actions, suggestion{"list_scheduled_tasks", ref, "Scheduled tasks"})
+	}
+	if strings.Contains(strings.ToLower(status), "running") {
+		return append(actions, suggestion{"get_logs", ref, "Live logs if running"}, suggestion{"control", mcpObject{"resource", kind, "action", "restart", "uuid", uuid}, "Restart (needs deploy ability)"})
+	}
+	return append(actions, suggestion{"control", mcpObject{"resource", kind, "action", "start", "uuid", uuid}, "Start (needs deploy ability)"})
+}

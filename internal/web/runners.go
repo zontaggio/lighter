@@ -116,14 +116,19 @@ func saveRunner(c *api.Ctx) (int, any) {
 		}
 	}
 	cfg := c.DB.One("github_runner_configs", "server_id=?", host.ID())
+	event := "updated"
 	if cfg == nil {
+		event = "created"
 		cfg = c.DB.New("github_runner_configs", body{"server_id": host.ID()})
 	}
 	data := c.Only(fields...)
 	data["labels"] = labels
 	data["is_enabled"] = true
-	c.DB.Save(cfg.Fill(data))
-	c.Audit("ui.server.github_runners.saved", body{"team_id": c.Team, "server_uuid": host.UUID(), "github_app_id": source.ID()})
+	cfg.Fill(data)
+	if cfg.Dirty() {
+		c.DB.Save(cfg)
+		c.Audit("ui.server.github_runners."+event, body{"team_id": c.Team, "server_uuid": host.UUID(), "github_app_id": source.ID()})
+	}
 	return 200, body{"toast": toast}
 }
 

@@ -270,7 +270,11 @@ func deployResource(c *Ctx, r *store.Row, o deploy.Options) (text, id string) {
 		if q.Status == "skipped" {
 			return q.Message, q.DeploymentUUID
 		}
-		c.Audit("api.deployment.triggered", map[string]any{"resource_type": "application", "application_uuid": r.UUID(), "application_name": r.Str("name"), "deployment_uuid": q.DeploymentUUID, "force_rebuild": o.ForceRebuild, "pull_request_id": o.PullRequestID})
+		team, ok := c.App.TeamOf(c.DB, r)
+		if !ok {
+			team = c.Team
+		}
+		c.Audit("api.deployment.triggered", map[string]any{"team_id": team, "resource_type": "application", "application_uuid": r.UUID(), "application_name": r.Str("name"), "deployment_uuid": q.DeploymentUUID, "force_rebuild": o.ForceRebuild, "pull_request_id": o.PullRequestID})
 		return "Application " + r.Str("name") + " deployment queued.", q.DeploymentUUID
 	case "services":
 		if !allowed {

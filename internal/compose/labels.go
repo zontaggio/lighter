@@ -166,7 +166,7 @@ func (p *parser) labels(name string, s *doc.Map, cn, domain string, opt *store.R
 			}
 		}
 		id := fmt.Sprintf("%d-%s", i, p.network)
-		router := fmt.Sprintf("%s-%s-%.2x", id, segment.ReplaceAllString(name, "-"), md5.Sum([]byte(name)))
+		router := id + "-" + serviceKey(name)
 		noindex := p.pr != 0 || opt.Has("noindex_domains") && slices.Contains(opt.List("noindex_domains"), any(d))
 		ghost := strings.Contains(s.Str("image"), "ghost")
 		www := redirect == "www" && !strings.HasPrefix(host, "www.")
@@ -268,9 +268,7 @@ func (p *parser) labels(name string, s *doc.Map, cn, domain string, opt *store.R
 				caddy = append(caddy, prefix+".redir="+scheme+"://"+strings.TrimPrefix(host, "www.")+"{uri}")
 			}
 			if p.settings.Bool("is_traffic_analytics_enabled") {
-				for _, line := range []string{"format=json", "output.roll_keep=5", "output.roll_keep_for=168h", "output.roll_size=20MiB", "output=file /traffic/access.log"} {
-					caddy = append(caddy, prefix+".log."+line)
-				}
+				caddy = append(caddy, CaddyTraffic(prefix, p.network+"-"+serviceKey(name), CaddyVersion(p.server.Map("proxy")))...)
 			}
 		}
 	}
@@ -280,4 +278,45 @@ func (p *parser) labels(name string, s *doc.Map, cn, domain string, opt *store.R
 	slices.Sort(traefik)
 	slices.Sort(caddy)
 	return append(append(labels, traefik...), caddy...)
+}
+
+var caddyTag = regexp.MustCompile(`(?:^|/)caddy-docker-proxy:([0-9]+)\.([0-9]+)`)
+
+// CaddyVersion returns zero until a compatible image is applied.
+func CaddyVersion(proxy map[string]any) int {
+	if proxy["type"] != "CADDY" {
+		return 0
+	}
+	saved, applied := store.String(proxy["last_saved_settings"]), store.String(proxy["last_applied_settings"])
+	if proxy["status"] == "running" && (store.ToBool(proxy["certificates_restart_required"]) || saved != "" && applied != "" && saved != applied) {
+		return 0
+	}
+	config, err := doc.ParseMap(store.String(proxy["last_saved_proxy_configuration"]))
+	if err != nil {
+		return 0
+	}
+	tags := caddyTag.FindStringSubmatch(config.Map("services").Map("caddy").Str("image"))
+	if tags == nil {
+		return 0
+	}
+	return int(100*store.ToInt(tags[1]) + store.ToInt(tags[2]))
+}
+
+func serviceKey(name string) string {
+	part := strings.Trim(segment.ReplaceAllString(name, "-"), "-")
+	if part == "" {
+		part = "service"
+	}
+	return fmt.Sprintf("%s-%.2x", part, md5.Sum([]byte(name)))
+}
+
+var unsafeTrafficKey = regexp.MustCompile(`[^A-Za-z0-9-]+`)
+
+// CaddyTraffic keeps access log keys consistent with Traefik routers.
+func CaddyTraffic(prefix, key string, version int) []string {
+	labels := []string{prefix + ".log.output=file /traffic/access.log", prefix + ".log.output.roll_size=20MiB", prefix + ".log.output.roll_keep=5", prefix + ".log.output.roll_keep_for=168h", prefix + ".log.format=json"}
+	if version >= 209 {
+		labels = append(labels, prefix+".log_append=coolify_app_id "+unsafeTrafficKey.ReplaceAllString(key, "-"))
+	}
+	return labels
 }

@@ -125,18 +125,20 @@ func notificationSettings(channel string) Handler {
 					}
 				}
 			}
-			c.DB.Update(r, values)
+			r.Fill(values)
+			changed := auditFields(r)
+			c.DB.Save(r)
 			event := "api.notifications." + channel + ".updated"
 			if instance {
 				event = "api.settings.email.updated"
 			}
-			var changed []string
-			for _, k := range fields {
-				if _, sent := values[k]; sent {
-					changed = append(changed, k)
+			if len(changed) > 0 {
+				meta := map[string]any{"team_id": c.Team, "changed_fields": changed}
+				if instance {
+					meta["team_id"] = nil
 				}
+				c.Audit(event, meta)
 			}
-			c.Audit(event, map[string]any{"team_id": c.Team, "changed_fields": changed})
 		}
 		out := c.Show(r)
 		if instance {

@@ -400,12 +400,18 @@ func (c *Ctx) mcpREST(method, path string, args, data card, management bool) (an
 		}
 		return store.String(object(decoded)["logs"]), ""
 	}
-	// Only application details may retain these configuration fields, and
-	// only when the resource API has authorized their disclosure.
+	// Restore only configuration fields expressly exposed by each detail
+	// tool, after the underlying handler has applied resource-level access.
 	var config card
-	if status == 200 && method == "GET" && !management && sub.Sensitive && strings.HasPrefix(path, "applications/") && strings.Count(path, "/") == 1 {
+	if status == 200 && method == "GET" && !management && sub.Sensitive && strings.Count(path, "/") == 1 {
 		config = card{}
-		for _, key := range strings.Fields("install_command build_command start_command pre_deployment_command post_deployment_command health_check_command health_check_response_text custom_docker_run_options docker_compose_custom_start_command docker_compose_custom_build_command custom_nginx_configuration") {
+		group, _, _ := strings.Cut(path, "/")
+		fields := map[string]string{
+			"applications": "install_command build_command start_command pre_deployment_command post_deployment_command health_check_command health_check_response_text custom_docker_run_options docker_compose_custom_start_command docker_compose_custom_build_command custom_nginx_configuration",
+			"services":     "docker_compose_raw docker_compose",
+			"databases":    "mysql_conf postgres_conf redis_conf mongo_conf mariadb_conf keydb_conf custom_docker_run_options",
+		}
+		for _, key := range strings.Fields(fields[group]) {
 			if v, ok := object(decoded)[key]; ok {
 				config[key] = v
 			}

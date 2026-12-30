@@ -253,6 +253,69 @@ func TestPeriodicUnique(t *testing.T) {
 	}
 }
 
+func TestTaskServer(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	if resource(d, d.New("scheduled_tasks")) != nil {
+		t.Fatal("parentless task")
+	}
+	p := d.Create("projects", args{"name": "project", "team_id": 0})
+	e := d.One("environments", "project_id=?", p.ID())
+	application := d.Create("applications", args{"name": "demo", "environment_id": e.ID(), "build_pack": "static", "git_repository": "demo", "git_branch": "main", "destination_id": 0, "destination_type": app.Class("standalone_dockers")})
+	service := d.Create("services", args{"name": "example", "environment_id": e.ID(), "server_id": 0, "docker_compose_raw": "services: {}"})
+	for _, in := range []args{{"application_id": application.ID()}, {"service_id": service.ID()}} {
+		parent := resource(d, d.New("scheduled_tasks", in))
+		if host := app.ServerOf(d, parent); host == nil || host.ID() != 0 {
+			t.Fatal(in)
+		}
+	}
+}
+
+func TestScheduleMetadata(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	Register(a)
+	for _, kind := range []string{"database_backup", "volume_backup"} {
+		a.Jobs.Register(kind, app.Kind{})
+	}
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1,server_timezone='Asia/Tokyo'")
+	p := d.Create("projects", args{"team_id": 0, "name": "example"})
+	env := d.One("environments", "project_id=?", p.ID())
+	application := d.Create("applications", args{"name": "test", "environment_id": env.ID(), "build_pack": "static", "git_repository": "demo", "git_branch": "main", "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "status": "running:healthy"})
+	svc := d.Create("services", args{"server_id": 0, "name": "test", "environment_id": env.ID(), "docker_compose_raw": "services: {}"})
+	part := d.Create("service_databases", args{"service_id": svc.ID(), "name": "db", "image": "postgres", "status": "running:healthy"})
+	for _, owner := range []args{{"application_id": application.ID()}, {"service_id": svc.ID()}} {
+		owner["name"] = "job"
+		owner["team_id"] = 0
+		owner["command"] = "echo example"
+		owner["enabled"] = true
+		owner["frequency"] = "every_minute"
+		d.Create("scheduled_tasks", owner)
+	}
+	d.Create("scheduled_database_backups", args{"database_type": app.Class("service_databases"), "database_id": part.ID(), "team_id": 0, "frequency": "every_minute", "enabled": true})
+	for _, owner := range []args{{"resource_type": app.Class("applications"), "resource_id": application.ID()}, {"resource_type": app.Class("service_databases"), "resource_id": part.ID()}} {
+		owner["name"] = "data"
+		owner["mount_path"] = "/data"
+		volume := d.Create("local_persistent_volumes", owner)
+		d.Create("scheduled_volume_backups", args{"backupable_type": app.Class(volume.T.Name), "backupable_id": volume.ID(), "team_id": 0, "frequency": "every_minute", "enabled": true})
+	}
+	now := time.Now()
+	for _, e := range entries(a, now) {
+		if e.id <= 0 {
+			continue
+		}
+		if e.loc.String() != "Asia/Tokyo" {
+			t.Error(e)
+		}
+		e.run(a, now)
+	}
+	for kind, n := range map[string]int64{"scheduled_task": 2, "database_backup": 1, "volume_backup": 2} {
+		if got := d.Value("SELECT count(*) FROM jobs WHERE kind=?", kind); got != n {
+			t.Error(kind, got)
+		}
+	}
+}
+
 func TestServingContainer(t *testing.T) {
 	a := apptest.New(t)
 	r := a.DB.New("applications", args{"build_pack": "dockerfile"})

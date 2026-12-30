@@ -347,3 +347,44 @@ func downsample(data [][2]float64, n int) [][2]float64 {
 	}
 	return append(result, data[len(data)-1])
 }
+
+func (c SentinelClient) TrafficDashboards(ctx context.Context, key, span string) ([]map[string]any, error) {
+	raw, err := c.Traffic(ctx, "resource", key, "dashboard", span, 50)
+	bundle, _ := raw.(map[string]any)
+	if bundle["overview"] != nil {
+		return []map[string]any{bundle}, nil
+	}
+	if key == "" || ctx.Err() != nil {
+		return nil, err
+	}
+	raw, _ = c.Traffic(ctx, "", "", "apps", span, 50)
+	keys, _ := raw.([]any)
+	seen := map[string]bool{}
+	for _, v := range keys {
+		name, ok := v.(string)
+		if ok && (name == key || strings.HasPrefix(name, key+"-")) && trafficKey.MatchString(name) && !strings.Contains(name, "..") {
+			seen[name] = true
+		}
+	}
+	if len(seen) == 0 {
+		seen[key] = true
+	}
+	var result []map[string]any
+	for _, name := range slices.Sorted(maps.Keys(seen)) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		value, e := c.Traffic(ctx, "app", name, "dashboard", span, 50)
+		if e != nil {
+			err = e
+			continue
+		}
+		if v, ok := value.(map[string]any); ok && v["overview"] != nil {
+			result = append(result, v)
+		}
+	}
+	if len(result) > 0 {
+		return result, nil
+	}
+	return nil, err
+}

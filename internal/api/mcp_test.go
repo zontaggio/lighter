@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -612,6 +614,88 @@ func TestMCPAccessLimits(t *testing.T) {
 		if w.Code != want {
 			t.Fatal(w.Code, w.Body)
 		}
+	}
+}
+
+func TestMCPProjections(t *testing.T) {
+	s, call := mcpClient(t)
+	d := s.DB
+	p := d.Create("projects", card{"team_id": 0, "name": "Test"})
+	e := d.One("environments", "project_id=?", p.ID())
+	svc := d.Create("services", card{"name": "Stack", "server_id": 0, "environment_id": e.ID(), "docker_compose_raw": "services: {}"})
+	appPart := d.Create("service_applications", card{"service_id": svc.ID(), "name": "api", "image": "api:1"})
+	dbPart := d.Create("service_databases", card{"service_id": svc.ID(), "name": "data", "image": "postgres:16"})
+	d.Create("local_persistent_volumes", card{"resource_id": dbPart.ID(), "resource_type": app.Class("service_databases"), "name": "data", "mount_path": "/db"})
+	r := d.Create("standalone_postgresqls", card{"name": "db", "postgres_password": "hidden-fixture", "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0})
+	b := d.Create("scheduled_database_backups", card{"database_type": app.Class(r.T.Name), "database_id": r.ID(), "team_id": 0, "frequency": "daily"})
+	for range 2 {
+		d.Create("scheduled_database_backup_executions", card{"scheduled_database_backup_id": b.ID(), "status": "success", "message": "password=hidden-fixture"})
+	}
+	request := func(name string, args card) card {
+		t.Helper()
+		text := call(name, args, 200)
+		var out card
+		if strings.Contains(text, "hidden-fixture") || json.Unmarshal([]byte(text), &out) != nil || object(out["data"]) == nil {
+			t.Fatalf("%s %.160s", name, text)
+		}
+		return out
+	}
+	fields := func(row card, keys string) {
+		t.Helper()
+		if len(row) != len(strings.Fields(keys)) {
+			t.Errorf("expected %s, got %v", keys, slices.Sorted(maps.Keys(row)))
+		}
+		for _, key := range strings.Fields(keys) {
+			if _, ok := row[key]; !ok {
+				t.Error("missing", key)
+			}
+		}
+	}
+	first := func(row card, key string) card {
+		t.Helper()
+		items, _ := row[key].([]any)
+		if len(items) == 0 {
+			t.Fatal("empty", key)
+		}
+		return object(items[0])
+	}
+	for _, tc := range []struct{ kind, id, summary, extra string }{
+		{"application", appPart.UUID(), "fqdn image", "required_fqdn is_log_drain_enabled is_include_timestamps is_gzip_enabled is_stripprefix_enabled"},
+		{"database", dbPart.UUID(), "image", "public_port is_public is_log_drain_enabled is_include_timestamps is_gzip_enabled is_stripprefix_enabled custom_type"},
+	} {
+		list := object(request("list_service_"+tc.kind+"s", card{"uuid": svc.UUID()})["data"])
+		fields(list, "service_uuid "+tc.kind+"s")
+		fields(first(list, tc.kind+"s"), "uuid name human_name status "+tc.summary)
+		detail := request("get_service_"+tc.kind, card{"service_uuid": svc.UUID(), "uuid": tc.id})
+		fields(object(detail["data"]), "uuid service_uuid name human_name description status fqdn ports exposes image exclude_from_status "+tc.extra+" last_online_at created_at updated_at")
+		if first(detail, "_actions")["tool"] != "get_logs" {
+			t.Error(tc.kind)
+		}
+	}
+	for kind, id := range map[string]string{"service": svc.UUID(), "database": r.UUID()} {
+		out := request("get_"+kind, card{"uuid": id})
+		if first(out, "_actions")["tool"] != "get_"+kind {
+			t.Error(kind)
+		}
+		for _, key := range strings.Fields("server destination applications databases environment_variables internal_db_url postgres_password") {
+			if _, ok := object(out["data"])[key]; ok {
+				t.Error(kind, key)
+			}
+		}
+	}
+	mounts := object(request("list_storages", card{"resource": "service", "uuid": svc.UUID()})["data"])
+	volume := first(mounts, "persistent_storages")
+	fields(volume, "uuid name mount_path host_path owner")
+	if volume["owner"] != "service_database:"+dbPart.UUID() {
+		t.Error(volume)
+	}
+	backups := object(request("list_database_backups", card{"uuid": r.UUID()})["data"])
+	fields(first(backups, "backups"), "uuid enabled frequency database_backup_retention_amount_locally save_s3 s3_storage_uuid s3_storage_uuids created_at updated_at")
+	runs := request("list_backup_executions", card{"database_uuid": r.UUID(), "scheduled_backup_uuid": b.UUID(), "per_page": 1})
+	fields(first(object(runs["data"]), "executions"), "uuid status message_included size filename created_at updated_at message")
+	next := object(object(object(runs["_pagination"])["next"])["args"])
+	if next["scheduled_backup_uuid"] != b.UUID() || next["page"] != float64(2) {
+		t.Error(next)
 	}
 }
 

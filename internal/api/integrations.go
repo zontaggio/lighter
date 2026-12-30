@@ -186,6 +186,7 @@ func integrationTokens(c *Ctx) (int, any) {
 			c.Fail(400, err.Error())
 		}
 	}
+	names := auditFields(t)
 	var zones map[string]dns.RemoteZone
 	if cloud && changed {
 		var err error
@@ -204,7 +205,13 @@ func integrationTokens(c *Ctx) (int, any) {
 	if create {
 		action = "created"
 	}
-	c.Audit("api.integration_token."+action, map[string]any{"team_id": c.Team, "integration_token_uuid": t.UUID(), "provider": provider})
+	if create || len(names) > 0 {
+		meta := map[string]any{"team_id": t.Int("team_id"), "integration_token_uuid": t.UUID(), "provider": provider}
+		if !create {
+			meta["changed_fields"] = names
+		}
+		c.Audit("api.integration_token."+action, meta)
+	}
 	if create {
 		return 201, map[string]any{"uuid": t.UUID()}
 	}

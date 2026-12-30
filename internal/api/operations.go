@@ -67,13 +67,12 @@ func cloudInit(c *Ctx) (int, any) {
 		if method == "POST" {
 			r = c.DB.Create(table, map[string]any{"name": c.Str("name"), "script": c.Str("script"), "team_id": c.Team})
 		} else {
-			c.DB.Update(r, c.Only(fields...))
-			var changed []string
-			for _, k := range fields {
-				if c.Has(k) {
-					changed = append(changed, k)
-				}
+			r.Fill(c.Only(fields...))
+			changed := auditFields(r)
+			if len(changed) == 0 {
+				return 200, c.Show(r, "id", "team_id")
 			}
+			c.DB.Save(r)
 			meta["changed_fields"] = changed
 		}
 	}
@@ -170,6 +169,18 @@ func auditEvents(c *Ctx) (int, any) {
 		to = offset + int64(len(items))
 	}
 	return 200, map[string]any{"current_page": page, "data": items, "first_page_url": link(1), "from": from, "last_page": last, "last_page_url": link(last), "links": links, "next_page_url": link(page + 1), "path": path, "per_page": size, "prev_page_url": link(page - 1), "to": to, "total": total}
+}
+
+// auditFields captures field names before Save resets the dirty flags. The
+// values may include credentials and must stay out of the event metadata.
+func auditFields(row *store.Row) []string {
+	var names []string
+	for _, col := range row.T.Cols {
+		if row.Dirty(col.Name) {
+			names = append(names, col.Name)
+		}
+	}
+	return names
 }
 
 func validCloudInit(v any) []string {

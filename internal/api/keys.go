@@ -59,6 +59,9 @@ func saveKey(c *Ctx) (int, any) {
 		k = keyFor(c, "update")
 	}
 	values := c.Only(fields...)
+	if c.Has("description") && !c.Filled("description") {
+		values["description"] = nil
+	}
 	if c.Has("private_key") {
 		key := c.Str("private_key")
 		if decoded, e := base64.StdEncoding.DecodeString(key); create && e == nil {

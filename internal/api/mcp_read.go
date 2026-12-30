@@ -15,7 +15,7 @@ import (
 	"jangada/internal/store"
 )
 
-func mcpPage[T any](name string, args card, items []T) mcpResponse {
+func mcpRange(name string, args card) (int64, int64) {
 	page := min(int64(1<<31), max(1, store.ToInt(args["page"])))
 	per := int64(50)
 	if name == "list_unhealthy_resources" {
@@ -24,9 +24,18 @@ func mcpPage[T any](name string, args card, items []T) mcpResponse {
 	if args["per_page"] != nil {
 		per = min(100, max(1, store.ToInt(args["per_page"])))
 	}
+	return page, per
+}
+func mcpPage[T any](name string, args card, items []T) mcpResponse {
+	page, per := mcpRange(name, args)
 	total := int64(len(items))
-	pages := (total + per - 1) / per
 	start := min(total, (page-1)*per)
+	return mcpResponse{Data: items[start:min(total, start+per)], Pagination: mcpPagination(name, args, total)}
+}
+func mcpPagination(name string, args card, total int64) any {
+	page, per := mcpRange(name, args)
+	pages := (total + per - 1) / per
+
 	type pagination struct {
 		Page    int64 `json:"page"`
 		PerPage int64 `json:"per_page"`
@@ -38,7 +47,7 @@ func mcpPage[T any](name string, args card, items []T) mcpResponse {
 	if page < pages {
 		next := card{}
 		for k, v := range args {
-			if slices.Contains([]string{"project_uuid", "environment_uuid", "server_uuid", "application_uuid", "status", "name", "tag", "type", "search", "reachable"}, k) {
+			if slices.Contains([]string{"project_uuid", "environment_uuid", "server_uuid", "application_uuid", "status", "name", "tag", "type", "search", "reachable", "resource", "uuid", "storage_uuid", "task_uuid", "database_uuid", "scheduled_backup_uuid"}, k) {
 				next[k] = v
 			}
 		}
@@ -46,7 +55,7 @@ func mcpPage[T any](name string, args card, items []T) mcpResponse {
 		next["per_page"] = per
 		meta.Next = card{"tool": name, "args": next}
 	}
-	return mcpResponse{Data: items[start:min(total, start+per)], Pagination: meta}
+	return meta
 }
 func mcpFields(r *store.Row, fields string) card {
 	m := card{}
@@ -355,6 +364,7 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 	case "list_backup_executions":
 		if kind != "" {
 			path = kind + "s/{uuid}/storages/{storage_uuid}/backups/executions"
+			data["page"], data["per_page"] = mcpRange(name, args)
 		}
 	case "list_github_repositories", "list_github_branches":
 		return c.mcpGithub(str("github_app_uuid"), str("owner"), str("repo"), name == "list_github_branches")
@@ -364,6 +374,19 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 	}
 	v, err := c.mcpREST(method, path, args, data, false)
 	if err != "" {
+		if name == "list_backup_executions" && kind == "" {
+			if err == "Database not found." {
+				return fail("Database [" + str("database_uuid") + "] not found. For a volume backup of an application, database, or service, pass resource, uuid, and storage_uuid instead.")
+			}
+			if err == "Backup configuration not found." {
+				return fail("Backup schedule [" + str("scheduled_backup_uuid") + "] not found.")
+			}
+		}
+		for _, noun := range []string{"Service", "Database", "Service application", "Service database"} {
+			if err == noun+" not found." && uuid != "" && (strings.HasPrefix(name, "get_") || strings.HasPrefix(name, "list_")) {
+				return fail(noun + " [" + uuid + "] not found.")
+			}
+		}
 		if name == "get_server" && err == "Server not found." {
 			return fail("Server [" + uuid + "] not found.")
 		}
@@ -374,6 +397,50 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 	}
 	rows, _ := v.([]any)
 	switch name {
+	case "get_database", "get_service":
+		r := object(v)
+		for _, k := range strings.Fields("destination server source environment applications databases serviceApplications serviceDatabases environment_variables environment_variables_preview server_status laravel_through_key") {
+			delete(r, k)
+		}
+		return mcpResponse{Data: r, Actions: resourceActions(strings.TrimPrefix(name, "get_"), uuid, store.String(r["status"]))}, ""
+	case "list_service_applications", "list_service_databases":
+		key := strings.TrimPrefix(name, "list_service_")
+		fields := "uuid name human_name status image"
+		if key == "applications" {
+			fields = "uuid name human_name status fqdn image"
+		}
+		return ok(mcpObject{"service_uuid", uuid, key, projectRows(rows, fields)})
+	case "get_service_application", "get_service_database":
+		r := object(v)
+		r["service_uuid"] = str("service_uuid")
+		fields := "uuid service_uuid name human_name description status fqdn ports exposes image exclude_from_status "
+		if name == "get_service_application" {
+			fields += "required_fqdn is_log_drain_enabled is_include_timestamps is_gzip_enabled is_stripprefix_enabled"
+		} else {
+			fields += "public_port is_public is_log_drain_enabled is_include_timestamps is_gzip_enabled is_stripprefix_enabled custom_type"
+		}
+		fields += " last_online_at created_at updated_at"
+		ref := mcpObject{"resource", strings.TrimPrefix(name, "get_"), "uuid", uuid, "parent_uuid", str("service_uuid")}
+		return mcpResponse{Data: projectFields(r, fields), Actions: []suggestion{{"get_logs", ref, "Container logs"}}}, ""
+	case "list_database_backups":
+		return ok(mcpObject{"database_uuid", uuid, "backups", projectRows(rows, "uuid enabled frequency database_backup_retention_amount_locally save_s3 s3_storage_uuid s3_storage_uuids created_at updated_at")})
+	case "list_backup_executions":
+		body := object(v)
+		if kind != "" {
+			return mcpResponse{Data: mcpObject{"resource", kind, "uuid", uuid, "storage_uuid", str("storage_uuid"), "scheduled_backup_uuid", body["uuid"], "message_included", body["message_included"], "executions", body["executions"]}, Pagination: mcpPagination(name, args, store.ToInt(body["total"]))}, ""
+		}
+		include := c.mcpCan("read:sensitive")
+		fields := "uuid status message_included size filename created_at updated_at"
+		if include {
+			fields += " message"
+		}
+		runs, _ := body["executions"].([]any)
+		for _, run := range runs {
+			object(run)["message_included"] = include
+		}
+		page := mcpPage(name, args, projectRows(runs, fields))
+		page.Data = mcpObject{"database_uuid", str("database_uuid"), "scheduled_backup_uuid", str("scheduled_backup_uuid"), "message_included", include, "executions", page.Data}
+		return page, ""
 	case "get_server":
 		r := object(v)
 		settings := object(r["settings"])
@@ -395,12 +462,27 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 		}
 		return mcpResponse{Data: ordered(r, applicationDetails), Actions: applicationActions(uuid, store.String(r["status"]))}, ""
 	case "list_application_previews":
-		page := mcpPage(name, args, rows)
+		for _, row := range rows {
+			r := object(row)
+			r["fqdn"] = r["domains"]
+		}
+		page := mcpPage(name, args, projectRows(rows, "uuid pull_request_id pull_request_html_url fqdn status git_type docker_registry_image_tag last_online_at created_at updated_at"))
 		page.Data = mcpObject{"application_uuid", uuid, "previews", page.Data}
 		page.Actions = []suggestion{{"get_application", card{"uuid": uuid}, "Parent application"}, {"list_deployments", card{"application_uuid": uuid}, "Deployments (includes PR deploys)"}}
 		return page, ""
 	case "list_storages":
-		return ok(mcpObject{"resource", kind, "uuid", uuid, "persistent_storages", object(v)["persistent_storages"], "file_storages", object(v)["file_storages"]})
+		volumes, _ := object(v)["persistent_storages"].([]any)
+		files, _ := object(v)["file_storages"].([]any)
+		fields := "uuid name mount_path host_path is_directory"
+		if kind == "service" {
+			fields = "uuid name mount_path host_path owner"
+			for _, item := range volumes {
+				r := object(item)
+				r["owner"] = "service_" + store.String(r["resource_type"]) + ":" + store.String(r["resource_uuid"])
+			}
+			files = nil
+		}
+		return ok(mcpObject{"resource", kind, "uuid", uuid, "persistent_storages", projectRows(volumes, fields), "file_storages", projectRows(files, "uuid name mount_path is_directory")})
 	case "list_scheduled_task_executions":
 		include := c.mcpCan("read:sensitive")
 		executions := []mcpObject{}
@@ -440,8 +522,15 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 		for _, r := range c.mcpRows(card{"server_uuid": uuid, "type": "application"}) {
 			var hosts []string
 			for _, domain := range strings.Split(store.String(r["fqdn"]), ",") {
+				if !strings.Contains(domain, "://") {
+					domain = "//" + domain
+				}
 				if u, err := url.Parse(domain); err == nil && u.Hostname() != "" {
-					hosts = append(hosts, u.Hostname())
+					host := u.Hostname()
+					if strings.Contains(host, ":") {
+						host = "[" + host + "]"
+					}
+					hosts = append(hosts, host)
 				}
 			}
 			if len(hosts) > 0 {
@@ -849,7 +938,10 @@ func (c *Ctx) mcpLogs(kind, uuid string, args card) (mcpResponse, string) {
 		if choices != nil {
 			out["choices"] = choices
 		}
-		return mcpResponse{Data: out}, ""
+		if server != nil {
+			out["server"] = ordered(server, "uuid name is_reachable")
+		}
+		return mcpResponse{Data: ordered(out, "ok reason message resource uuid status server next_tools choices")}, ""
 	}
 	host := app.ServerOf(c.DB, r)
 	if host == nil {
@@ -918,7 +1010,7 @@ func (c *Ctx) mcpLogs(kind, uuid string, args card) (mcpResponse, string) {
 	if args["service_name"] != nil {
 		out["service_name"] = args["service_name"]
 	}
-	return mcpResponse{Data: out}, ""
+	return mcpResponse{Data: ordered(out, "ok resource uuid service_name lines since until returned_lines truncated first_timestamp last_timestamp logs redacted")}, ""
 }
 
 func composeLogChoices(r *store.Row, items []appContainer, service string) card {

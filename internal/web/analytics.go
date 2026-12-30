@@ -142,65 +142,69 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 	loaded := 0
 	for _, r := range servers {
 		client := server.SentinelClient{App: c.App, Server: r}
-		raw, err := client.Traffic(c.R.Context(), "resource", key, "dashboard", span, 50)
-		bundle, _ := raw.(body)
-		overview, _ := bundle["overview"].(body)
-		if err != nil || overview == nil {
+		bundles, err := client.TrafficDashboards(c.R.Context(), key, span)
+		if err != nil || len(bundles) == 0 {
 			parts = append(parts, Alert{"warn", "Traffic unavailable for " + r.Str("name") + "."})
 			continue
 		}
-		loaded++
-		total.add(overview)
-		points, _ := bundle["series"].([]any)
-		for _, pt := range points {
-			m, _ := pt.(body)
-			at := store.ToInt(m["bucket"])
-			if series[at] == nil {
-				series[at] = &trafficTotals{}
-			}
-			series[at].add(m)
-		}
-		if compact {
-			continue
-		}
-		breakdown, _ := bundle["breakdowns"].(body)
-		settings := app.SettingsOf(c.DB, r)
-		for _, dim := range strings.Fields("paths status country city referer browser os device protocol cache agent ip useragent") {
-			if dim == "ip" && settings.Str("traffic_ip_mode") != "full" {
+		for _, bundle := range bundles {
+			overview, ok := bundle["overview"].(body)
+			if !ok {
 				continue
 			}
-			rows, _ := breakdown[dim].([]any)
-			if dim == "paths" {
-				rows, _ = bundle["paths"].([]any)
+			loaded++
+			total.add(overview)
+			points, _ := bundle["series"].([]any)
+			for _, pt := range points {
+				m, _ := pt.(body)
+				at := store.ToInt(m["bucket"])
+				if series[at] == nil {
+					series[at] = &trafficTotals{}
+				}
+				series[at].add(m)
 			}
-			for _, row := range rows {
-				m, _ := row.(body)
-				label := store.String(m["value"])
-				if dim == "paths" {
-					label = store.String(m["path"])
-				}
-				if dim == "city" {
-					if store.ToInt(m["requests"]) <= 0 {
-						continue
-					}
-					if !cityKey.MatchString(label) {
-						label = "__other__"
-					}
-				} else {
-					label = trafficLabel(dim, label)
-				}
-				if label == "" {
+			if compact {
+				continue
+			}
+			breakdown, _ := bundle["breakdowns"].(body)
+			settings := app.SettingsOf(c.DB, r)
+			for _, dim := range strings.Fields("paths status country city referer browser os device protocol cache agent ip useragent") {
+				if dim == "ip" && settings.Str("traffic_ip_mode") != "full" {
 					continue
 				}
-				group := dim
+				rows, _ := breakdown[dim].([]any)
+				if dim == "paths" {
+					rows, _ = bundle["paths"].([]any)
+				}
+				for _, row := range rows {
+					m, _ := row.(body)
+					label := store.String(m["value"])
+					if dim == "paths" {
+						label = store.String(m["path"])
+					}
+					if dim == "city" {
+						if store.ToInt(m["requests"]) <= 0 {
+							continue
+						}
+						if !cityKey.MatchString(label) {
+							label = "__other__"
+						}
+					} else {
+						label = trafficLabel(dim, label)
+					}
+					if label == "" {
+						continue
+					}
+					group := dim
 
-				if groups[group] == nil {
-					groups[group] = map[string]*trafficTotals{}
+					if groups[group] == nil {
+						groups[group] = map[string]*trafficTotals{}
+					}
+					if groups[group][label] == nil {
+						groups[group][label] = &trafficTotals{}
+					}
+					groups[group][label].add(m)
 				}
-				if groups[group][label] == nil {
-					groups[group][label] = &trafficTotals{}
-				}
-				groups[group][label].add(m)
 			}
 		}
 	}
@@ -212,7 +216,7 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 	}
 	parts = append(parts, total.facts())
 	if loaded > 1 {
-		parts = append(parts, Text("Visitor totals can count a visitor on multiple servers. Latency shows the highest server percentile."))
+		parts = append(parts, Text("Visitor totals can count a visitor across multiple traffic sources. Latency shows the highest server percentile."))
 	}
 	if compact {
 		return append(parts, Link{Label: "View analytics", URL: "/analytics?range=" + span})

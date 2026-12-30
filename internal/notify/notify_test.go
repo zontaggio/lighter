@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/textproto"
 	"reflect"
 	"strings"
 	"testing"
@@ -372,13 +373,12 @@ func TestRecipientScope(t *testing.T) {
 		return 200, "{}"
 	})
 	j := app.Job{Context: t.Context(), Args: data{"event": "task_failed", "task": task.ID(), "team": 0, "output": "private-output"}}
-	if send(a, j) == nil || d.Value("SELECT kind FROM jobs WHERE kind='notify_limited'") == nil {
-		t.Fatal("missing retry", full, limited)
-	}
-	j.Args["limited_only"] = true
-	if err := send(a, j); err != nil || full != 1 || limited != 2 {
-		t.Fatal(err, full, limited)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		j.Context = t.Context()
+		if err := send(a, j); err != nil || full != 1 || limited != 2 {
+			t.Fatal(err, full, limited)
+		}
+	})
 }
 
 func TestServerClaims(t *testing.T) {
@@ -704,5 +704,24 @@ func TestSMTPAddress(t *testing.T) {
 		if address != tc.address || cfg.ServerName != tc.want || cfg.InsecureSkipVerify {
 			t.Error(tc)
 		}
+	}
+}
+
+func TestMailRetries(t *testing.T) {
+	for _, tc := range []struct {
+		failure  error
+		attempts int
+		want     error
+	}{
+		{smtpTemporary, 5, smtpTemporary}, {status(429), 5, status(429)}, {status(422), 1, status(422)}, {blockedSMTP, 1, blockedSMTP}, {&textproto.Error{Code: 535}, 1, smtpAuth}, {&textproto.Error{Code: 530}, 1, smtpAuth},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			attempts := 0
+			err := retryMail(t.Context(), func() error { attempts++; return tc.failure })
+			if attempts != tc.attempts || err != tc.want || time.Since(start) != time.Duration(attempts*(attempts-1)*5)*time.Second {
+				t.Fatal(tc, err, attempts)
+			}
+		})
 	}
 }

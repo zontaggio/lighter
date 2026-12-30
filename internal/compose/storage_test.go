@@ -604,3 +604,48 @@ func TestServiceDomainOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestCaddyTraffic(t *testing.T) {
+	db := apptest.New(t).DB
+	server := db.Find("servers", 0)
+	settings := app.SettingsOf(db, server)
+	for _, tc := range []struct {
+		tag                         string
+		pending, enabled, appendLog bool
+	}{
+		{"2.8", false, true, false}, {"2.9", false, true, true}, {"2.10", false, true, true}, {"2.11.4-alpine", false, true, true}, {"3.0", false, true, true}, {"latest", false, true, false}, {"3.0", true, true, false}, {"2.9", false, false, false},
+	} {
+		proxy := map[string]any{"type": "CADDY", "status": "running", "last_saved_proxy_configuration": "services:\n  caddy:\n    image: docker.io/lucaslorentz/caddy-docker-proxy:" + tc.tag}
+		if tc.pending {
+			proxy["last_saved_settings"] = "new"
+			proxy["last_applied_settings"] = "old"
+		}
+		db.Update(server, map[string]any{"proxy": proxy})
+		db.Update(settings, map[string]any{"is_traffic_analytics_enabled": tc.enabled, "generate_exact_labels": false})
+		for _, kind := range []string{"services", "applications"} {
+			r := db.New(kind, map[string]any{"uuid": "sample", "name": "test"})
+			opt := db.New("service_applications", nil)
+			p := parser{db: db, server: server, r: r, options: r, settings: settings, service: kind == "services", domains: doc.New(), network: "sample"}
+			if !p.service {
+				p.pr = 42
+				p.network += "-42"
+			}
+			for _, legacy := range []bool{true, false} {
+				p.legacy = legacy
+				labels := strings.Join(p.labels("web.app", doc.New("image", "web"), "web", "https://example.org:80", opt), "\n")
+				key := p.network + "-" + serviceKey("web.app")
+				if strings.Contains(labels, ".log_append=coolify_app_id "+key) != tc.appendLog || !strings.Contains(labels, "-"+key+".") {
+					t.Fatal(tc, labels)
+				}
+				for _, line := range []string{"format=json", "output=file /traffic/access.log", "output.roll_size=20MiB", "output.roll_keep=5", "output.roll_keep_for=168h"} {
+					if strings.Contains(labels, ".log."+line) != tc.enabled {
+						t.Error(tc, line)
+					}
+				}
+			}
+		}
+	}
+	if !strings.Contains(strings.Join(CaddyTraffic("caddy_0", "app uuid\n{x}", 209), "\n"), "coolify_app_id app-uuid-x-") {
+		t.Fatal("unsafe key")
+	}
+}

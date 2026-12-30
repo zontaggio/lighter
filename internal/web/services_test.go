@@ -199,6 +199,9 @@ func TestServiceChanges(t *testing.T) {
 	}
 	b.must("PATCH", path, body{"urls": []body{{"name": "web", "url": "https://example.org/Route"}, {"name": "api", "url": "https://example.org/route"}}})
 	api := d.One("service_applications", "service_id=? AND name='api'", s.ID())
+	if !d.Exists("audit_events", "event='ui.service_application.updated' AND resource_uuid=? AND team_id=0 AND metadata LIKE '%fqdn%'", api.UUID()) {
+		t.Error("missing service domain audit")
+	}
 	if api.Str("fqdn") != "https://example.org/route" {
 		t.Error("url lost")
 	}

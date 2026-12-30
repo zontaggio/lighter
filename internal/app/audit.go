@@ -232,6 +232,9 @@ func (a *App) auditRow(db *store.DB, e store.Event, r *store.Row) {
 			}
 			fields = append(fields, c.Name)
 		}
+		if slices.Contains([]string{"local_file_volumes", "local_persistent_volumes", "service_applications", "service_databases", "application_settings"}, r.T.Name) {
+			continue
+		}
 		if c.Hidden || c.Kind == store.Encrypted || c.Kind == store.EncryptedJSON || strings.HasSuffix(c.Name, "_id") || strings.HasSuffix(c.Name, "_at") ||
 			slices.Contains([]string{"id", "uuid", "order", "status"}, c.Name) || slices.Contains(sensitiveFields, c.Name) || sensitiveName.MatchString(c.Name) {
 			continue
