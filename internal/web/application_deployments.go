@@ -102,7 +102,13 @@ func deploymentDetail(x *place) []any {
 		}
 		facts = append(facts, Fact{"Scan gate", label})
 	}
-	out := []any{facts, cancelButton(x, q)}
+	out := []any{facts}
+	if q.Str("status") == "queued" && x.can("deploy") {
+		out = append(out, Button{Label: "Force start", Action: "POST /ui" + x.API + "/deployment/" + q.Str("deployment_uuid") + "/start"})
+	}
+	if b := cancelButton(x, q); b != nil {
+		out = append(out, b)
+	}
 	if store.ToBool(gate["blocked"]) && x.can("deploy") && x.can("update") {
 		out = append(out, Button{Label: "Deploy anyway", Kind: "danger", Action: "POST /ui" + x.API + "/deployment/" + q.Str("deployment_uuid") + "/retry", Then: x.URL + "/deployment/{deployment_uuid}", Confirm: &Confirm{Title: "Deploy anyway?", Text: "This deployment will skip the image scan gate.", Button: "Deploy anyway"}})
 	}
@@ -204,4 +210,14 @@ func retryBlocked(c *api.Ctx) (int, any) {
 	}
 	c.Audit("ui.application.scan_gate_bypassed", body{"deployment_uuid": result.DeploymentUUID, "application_uuid": r.UUID()})
 	return 200, body{"deployment_uuid": result.DeploymentUUID}
+}
+
+// startNow does not wait for the other deployments of the server.
+func startNow(c *api.Ctx) (int, any) {
+	r := c.Application(c.Param("uuid"))
+	c.Authorize("deploy", r)
+	if !deploy.StartQueued(c.App, queueRow(c, r).ID(), true) {
+		return 200, body{"toast": "This deployment is no longer queued, so it was not started again."}
+	}
+	return 200, body{"toast": "Deployment started."}
 }

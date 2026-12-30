@@ -54,9 +54,7 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 	if stars := s.starred(c); len(stars.Items) > 0 {
 		p.Body = append([]any{Section{Title: "Starred", Body: []any{stars}}}, p.Body...)
 	}
-	if running := s.runningDeployments(c); running != nil {
-		p.Body = append([]any{running}, p.Body...)
-	}
+	p.Body = append(s.recentDeployments(c), p.Body...)
 	if u := c.Actor.User; !account.NeedsLink(u) {
 		for _, inv := range s.DB.All("team_invitations", "email=? ORDER BY id", u.Str("email")) {
 			if team := s.DB.Find("teams", inv.Int("team_id")); team != nil && !c.Actor.Member(team.ID()) && !account.Expired(inv) {
@@ -81,11 +79,16 @@ func serverBadge(db *store.DB, r *store.Row) Badge {
 	return Badge{"Not reachable", "bad"}
 }
 
-func (s *Server) pendingDeployments(c *api.Ctx) [][]any {
+// deployments finds those of the applications that the user sees.
+func (s *Server) deployments(c *api.Ctx, which string) [][]any {
 	where, args := c.Actor.Visible("applications", c.Team)
-	return s.DB.Rows(`SELECT q.deployment_uuid, COALESCE(q.application_name,a.name), q.server_name, q.status, a.uuid, e.uuid, p.uuid FROM application_deployment_queues q
+	return s.DB.Rows(`SELECT q.deployment_uuid, COALESCE(q.application_name,a.name), q.server_name, q.status, a.uuid, e.uuid, p.uuid, p.name || ' / ' || e.name, q.created_at FROM application_deployment_queues q
 		JOIN applications a ON a.id = q.application_id JOIN environments e ON e.id = a.environment_id JOIN projects p ON p.id = e.project_id
-		WHERE a.deleted_at IS NULL AND q.status IN ('in_progress','queued') AND p.team_id = ? AND a.id IN (SELECT id FROM applications WHERE `+where+`) ORDER BY q.id`, append([]any{c.Team}, args...)...)
+		WHERE a.deleted_at IS NULL AND p.team_id = ? AND a.id IN (SELECT id FROM applications WHERE `+where+`) AND `+which, append([]any{c.Team}, args...)...)
+}
+
+func (s *Server) pendingDeployments(c *api.Ctx) [][]any {
+	return s.deployments(c, "q.status IN ('in_progress','queued') ORDER BY q.id")
 }
 
 func deploymentLink(r []any) string {
@@ -108,16 +111,20 @@ func (s *Server) deploymentMenu(c *api.Ctx) any {
 	}
 	return menu
 }
-func (s *Server) runningDeployments(c *api.Ctx) any {
-	t := Table{}
-	for _, r := range s.pendingDeployments(c) {
-		url := deploymentLink(r)
-		t.Rows = append(t.Rows, Row{Cells: []any{Link{Label: store.String(r[1]), URL: url}, r[2], statusBadge(store.String(r[3]))}})
+func (s *Server) recentDeployments(c *api.Ctx) (parts []any) {
+	for _, list := range []struct {
+		title string
+		rows  [][]any
+	}{{"Deployments in progress", s.pendingDeployments(c)}, {"Recent deployments", s.deployments(c, "q.status NOT IN ('in_progress','queued') ORDER BY q.id DESC LIMIT 5")}} {
+		t := Table{Head: []string{"Application", "Environment", "Server", "Status", "Started"}}
+		for _, r := range list.rows {
+			t.Rows = append(t.Rows, Row{Cells: []any{Link{Label: store.String(r[1]), URL: deploymentLink(r)}, r[7], r[2], statusBadge(store.String(r[3])), moment(store.ParseTime(store.String(r[8])))}})
+		}
+		if len(t.Rows) > 0 {
+			parts = append(parts, Section{Title: list.title, Body: []any{t}})
+		}
 	}
-	if len(t.Rows) == 0 {
-		return nil
-	}
-	return Section{Title: "Deployments in progress", Body: []any{t}}
+	return parts
 }
 
 // ---- projects

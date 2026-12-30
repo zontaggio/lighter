@@ -28,6 +28,7 @@ func (s *Server) applicationPages() {
 	s.tab(a, "", "", "deployment/{deployment}", nil, deploymentDetail)
 	s.page("/deployment-log/{uuid}/{deployment}", deploymentLog)
 	s.api.UI("POST /applications/{uuid}/deployment/{deployment}/retry", api.Ready, retryBlocked)
+	s.api.UI("POST /applications/{uuid}/deployment/{deployment}/start", api.Ready, startNow)
 	s.tab(a, config, "General", "", nil, generalApp)
 	s.tab(a, config, "Domains", "domains", nil, appDomains)
 	s.tab(a, config, "Maintenance", "maintenance", nil, maintenanceApp)

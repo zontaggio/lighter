@@ -235,28 +235,28 @@ func TestSMTPServers(t *testing.T) {
 		smtp := "/ui" + path + "/smtp/"
 		b.sees(path, "Default", "Add server", "Rename server")
 		b.refused(422, "only SMTP server", "POST", smtp+"delete", nil)
-		b.refused(422, "SMTP password", "PATCH", path, body{"smtp_host": "192.0.2.4", "smtp_username": "me"})
+		b.refused(422, "SMTP password", "PATCH", path, body{"smtp_host": "1.1.1.1", "smtp_username": "me"})
 		b.refused(422, "SMTP username", "PATCH", path, body{"smtp_host": "smtp.gmail.com"})
-		b.must("PATCH", path, body{"smtp_enabled": true, "smtp_host": "192.0.2.4", "smtp_username": "me", "smtp_password": "first"})
+		b.must("PATCH", path, body{"smtp_enabled": true, "smtp_host": "1.1.1.1", "smtp_username": "me", "smtp_password": "first"})
 		b.must("PATCH", path, body{"smtp_username": "you"}) // the password is saved already
 		b.must("POST", smtp+"rename", body{"name": "Main"})
 		b.refused(422, "name", "POST", smtp+"new", body{"name": ""})
 		page := b.must("POST", smtp+"new", body{"name": "Spare one", "template": "Resend"})["redirect"].(string)
 		b.sees(page, "New SMTP server: Spare one", "Main stays", "smtp.resend.com", "465")
-		if _, html := b.open(page); strings.Contains(html, "192.0.2.4") {
+		if _, html := b.open(page); strings.Contains(html, "1.1.1.1") {
 			t.Fatal("the new server starts with the values of the old one")
 		}
-		in("Main", "192.0.2.4", "first", 0)
+		in("Main", "1.1.1.1", "first", 0)
 		b.refused(422, "SMTP password", "PATCH", path, body{"new_smtp_server": "Spare one", "smtp_host": "smtp.resend.com", "smtp_username": "resend", "smtp_password": ""})
-		in("Main", "192.0.2.4", "first", 0)
-		b.must("PATCH", path, body{"new_smtp_server": "Spare one", "smtp_host": "192.0.2.5", "smtp_username": "resend", "smtp_password": "pass-two"})
-		in("Spare one", "192.0.2.5", "pass-two", 1)
+		in("Main", "1.1.1.1", "first", 0)
+		b.must("PATCH", path, body{"new_smtp_server": "Spare one", "smtp_host": "1.0.0.1", "smtp_username": "resend", "smtp_password": "pass-two"})
+		in("Spare one", "1.0.0.1", "pass-two", 1)
 		id := row().List("smtp_servers")[0].(map[string]any)["id"]
 		b.must("POST", smtp+"switch", body{"id": id})
-		in("Main", "192.0.2.4", "first", 1)
+		in("Main", "1.1.1.1", "first", 1)
 		b.refused(422, "does not exist", "POST", smtp+"switch", body{"id": id})
 		b.must("POST", smtp+"delete", nil)
-		in("Spare one", "192.0.2.5", "pass-two", 0)
+		in("Spare one", "1.0.0.1", "pass-two", 0)
 		if _, html := b.open(path); !strings.Contains(html, "Spare one") || strings.Contains(html, "pass-two") {
 			t.Fatal("the page shows a password")
 		}

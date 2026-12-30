@@ -3,6 +3,9 @@ package web
 import (
 	"strings"
 	"testing"
+
+	"jangada/internal/apptest"
+	"jangada/internal/remote"
 )
 
 func TestCanvasPages(t *testing.T) {
@@ -42,10 +45,29 @@ func TestDeploymentIndicator(t *testing.T) {
 	if strings.Contains(page, "build-example") {
 		t.Fatal("wrong team")
 	}
+	b.sees("/", "Deployments in progress", "build-example", " / production")
+	if _, page = other.open("/"); strings.Contains(page, "build-example") {
+		t.Fatal("the dashboard shows a deployment of another team")
+	}
+	force := "/ui/applications/" + r.UUID() + "/deployment/build-example/start"
+	b.sees(path+"/deployment/build-example", "Force start", "Cancel")
+	other.refused(404, "", "POST", force, nil)
+	x.app.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Code: 1} }}
+	if out := b.must("POST", force, nil); out["toast"] != "Deployment started." {
+		t.Fatal(out)
+	}
+	if out := b.must("POST", force, nil); !strings.Contains(text(out["toast"]), "no longer queued") {
+		t.Fatal(out)
+	}
+	x.app.Jobs.Drain()
 	d.Update(q, body{"status": "finished"})
 	_, page = b.open("/projects")
 	if strings.Contains(page, "build-example") {
 		t.Fatal("finished deployment")
+	}
+	b.sees("/", "Recent deployments", "build-example")
+	if _, page = b.open(path + "/deployment/build-example"); strings.Contains(page, "Force start") {
+		t.Fatal("a finished deployment can start")
 	}
 }
 
