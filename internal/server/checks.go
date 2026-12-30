@@ -119,7 +119,13 @@ func registerChecks(a *app.App) {
 			storageCheck(a, s, percent)
 			return nil
 		},
+		"update_packages": func(j app.Job, s *store.Row) error { return updatePackages(a, j, s) },
 		"server_patch_check": func(j app.Job, s *store.Row) error {
+			if _, busy := a.ServerProgress.LoadOrStore("patch-check:"+s.UUID(), true); busy {
+				return nil
+			}
+			defer a.ServerProgress.Delete("patch-check:" + s.UUID())
+			defer a.Events.Send(app.Message{Team: s.Int("team_id"), Type: "server_patch_check_finished", UUID: s.UUID()})
 			st := app.SettingsOf(a.DB, s)
 			if !app.Functional(a.DB, s) {
 				if j.Bool("manual") {
@@ -141,6 +147,7 @@ func registerChecks(a *app.App) {
 			}
 			out, e := remote.Run(j.Context, a.Remote, s, `sh -c 'if command -v systemd-run >/dev/null 2>&1; then systemd-run --on-active=5 --timer-property=AccuracySec=1s systemctl reboot >/dev/null 2>&1; else nohup sh -c "sleep 5; reboot" >/dev/null 2>&1 </dev/null & fi; echo REBOOT_SCHEDULED'`)
 			if e != nil || !strings.Contains(out, "REBOOT_SCHEDULED") {
+				a.Audit(a.DB, "ui.server.reboot_requested", payload{"team_id": s.Int("team_id"), "server_uuid": s.UUID(), "server_name": s.Str("name"), "result": "failed"}, "error")
 				return errors.New("The reboot could not be started.")
 			}
 			a.Jobs.PushAt(store.Now().Add(5*time.Minute), "", "server_patch_check", map[string]any{"server": s.ID(), "manual": true})

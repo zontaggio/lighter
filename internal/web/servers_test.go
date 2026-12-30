@@ -10,6 +10,8 @@ import (
 	"jangada/internal/remote"
 	"jangada/internal/server"
 	"jangada/internal/sshkey"
+	"jangada/internal/store"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -607,19 +609,121 @@ func TestHostFindings(t *testing.T) {
 
 func TestPackageUpdates(t *testing.T) {
 	x := start(t)
-	b := x.root()
+	b, db := x.root(), x.app.DB
 	fake := &apptest.Remote{}
 	id, _ := x.shells("running false")
 	x.app.Remote = fake
-	st := app.SettingsOf(x.app.DB, x.app.DB.Find("servers", 0))
-	x.app.DB.Update(st, body{"is_metrics_enabled": true, "patch_check_result": body{"package_manager": "apt", "updates": []any{body{"package": "curl"}}}})
-	b.sees("/server/"+id+"/patches", "Install update", "curl")
-	path := "/ui/server/" + id + "/jobs/update_packages"
-	b.refused(422, "No packages selected", "POST", path, body{"package": "not-in-list"})
-	b.must("POST", path, body{"package": "curl"})
-	if !strings.Contains(strings.Join(fake.Calls(), " "), "install --only-upgrade 'curl'") {
-		t.Error("wrong package command")
+	h := db.Find("servers", 0)
+	st := app.SettingsOf(db, h)
+	openssl := body{"package": "openssl", "current_version": "3.0.13-1", "new_version": "3.0.13-4", "security": true, "risk": nil}
+	curl := body{"package": "curl", "current_version": "8.5.0-1", "new_version": "8.5.0-6", "security": false, "risk": nil}
+	docker := body{"package": "docker-ce", "current_version": "27", "new_version": "28", "security": false, "risk": "docker"}
+	held := []any{body{"package": "cloud-init", "current_version": "25.1", "new_version": "26.2", "held_reason": "phased"}, body{"package": "tzdata", "current_version": "2025a", "new_version": "2025b", "held_reason": "held"}}
+	result := func(manager string, more body) body {
+		out := body{"package_manager": manager, "updates": []any{curl, docker, openssl}, "security_updates": 1, "reboot_required": true, "held_updates": held}
+		maps.Copy(out, more)
+		return out
 	}
+	db.Update(st, body{"is_reachable": true, "is_usable": true, "patch_check_result": result("apt", nil), "patch_checked_at": store.Now()})
+	page, jobs := "/server/"+id+"/patches", "/ui/server/"+id+"/jobs/"
+	b.sees(page, "Update selected packages", "Update All Packages", "1 update can restart Docker", "Restarts Docker and the running containers", "Phased rollout", "Held", "26.2", "Remove unused packages", "Turn on automatic security updates")
+	_, html := b.open(page)
+	if !(strings.Index(html, "openssl") < strings.Index(html, "docker-ce") && strings.Index(html, "docker-ce") < strings.Index(html, ">curl")) {
+		t.Error("security updates come first, then risky ones")
+	}
+
+	path := jobs + "update_packages"
+	for _, name := range []string{"tzdata", "curl; reboot"} {
+		b.refused(422, "This package has no update in the last check.", "POST", path, body{"packages": []string{name}})
+	}
+	b.refused(422, "Select the packages to update.", "POST", path, body{})
+	b.must("POST", path, body{"packages": []string{"curl", "openssl", "tzdata"}})
+	b.sees(page, "Last package update", `data-poll="2"`)
+	b.refused(422, "already runs", "POST", path, body{"all": true})
+	e := db.One("audit_events", "event='ui.server.packages_update_requested'")
+	if m := e.Map("metadata"); len(m["packages"].([]any)) != 2 || e.Str("actor_email") == "" || e.Str("resource_uuid") != id || m["activity_id"] == nil {
+		t.Error(m)
+	}
+	db.Exec("DELETE FROM jobs")
+	b.must("POST", path, body{"all": true})
+	db.Exec("DELETE FROM jobs")
+
+	b.must("POST", jobs+"server_patch_check", nil)
+	b.sees(page, "This can take several minutes.")
+	db.Exec("DELETE FROM jobs")
+
+	settings := "/ui/server/" + id + "/settings"
+	for frequency, ok := range map[string]bool{"daily": true, "hourly": true, "0 3 * * *": true, "30 3 * * 1": true, "every_minute": false, "*/30 * * * *": false, "0,1 0 * * *": false, "not a cron": false} {
+		if ok {
+			b.must("PATCH", settings, body{"patch_check_frequency": frequency})
+			if got := app.SettingsOf(db, h).Str("patch_check_frequency"); got != frequency {
+				t.Error(got)
+			}
+		} else {
+			b.refused(422, "at most once per hour", "PATCH", settings, body{"patch_check_frequency": frequency})
+		}
+	}
+	b.must("PATCH", settings, body{"patch_check_frequency": ""})
+
+	configured := func() int { return strings.Count(strings.Join(fake.Calls(), "\n"), "unattended-upgrades") }
+	b.must("PATCH", settings, body{"auto_security_updates_time": "04:00"})
+	b.refused(422, "", "PATCH", settings, body{"auto_security_updates_time": "25:00"})
+	if configured() != 0 {
+		t.Error("a new time while the updates are off must not touch the server")
+	}
+	b.must("PATCH", settings, body{"is_auto_security_updates_enabled": true})
+	first := configured()
+	b.must("PATCH", settings, body{"auto_security_updates_time": "05:00"})
+	second := configured()
+	b.must("PATCH", settings, body{"auto_security_updates_time": "05:00", "is_auto_security_updates_enabled": true})
+	if first == 0 || second == 0 || configured() != 0 {
+		t.Error("configured", first, second, configured())
+	}
+	b.sees(page, "Turn off automatic security updates")
+	if m := db.One("audit_events", "event='ui.server.auto_security_updates_updated'").Map("metadata"); m["enabled"] != true || m["time"] != "04:00" || m["package_manager"] != "apt" || m["result"] != "success" {
+		t.Error(m)
+	}
+	fake.Reply = func(string) remote.Result { return remote.Result{Code: 1, Stderr: "apt-get failed"} }
+	b.refused(422, "", "PATCH", settings, body{"is_auto_security_updates_enabled": false})
+	if st = app.SettingsOf(db, h); !st.Bool("is_auto_security_updates_enabled") || db.One("audit_events", "event='ui.server.auto_security_updates_updated' ORDER BY id DESC").Map("metadata")["result"] != "failed" {
+		t.Error("a failed change must not be saved")
+	}
+	db.Update(st, body{"is_auto_security_updates_enabled": false, "patch_check_result": result("pacman", body{"newer_release": "2023.6"})})
+	b.refused(422, "supported only on Debian", "PATCH", settings, body{"is_auto_security_updates_enabled": true})
+	b.sees(page, "does not support partial upgrades", "Amazon Linux 2023.6 is available.")
+	_, html = b.open(page)
+	for _, text := range []string{"Update selected packages", "Turn on automatic security updates", "Remove unused packages"} {
+		if strings.Contains(html, text) {
+			t.Error(text)
+		}
+	}
+	b.refused(422, "only a full system upgrade", "POST", path, body{"packages": []string{"curl"}})
+
+	member := x.member("patches@example.org", nil)
+	member.refused(403, "", "POST", path, body{"all": true})
+	member.refused(403, "", "POST", jobs+"server_patch_check", nil)
+	member.refused(403, "", "PATCH", settings, body{"patch_check_frequency": "daily"})
+	if status, _ := member.open(page); status != 404 {
+		t.Error("a member sees the report", status)
+	}
+}
+
+func TestReboot(t *testing.T) {
+	x := start(t)
+	b, db := x.root(), x.app.DB
+	h := db.Create("servers", body{"name": "edge", "ip": "192.0.2.106", "team_id": 0, "private_key_id": 0})
+	path := "/ui/server/" + h.UUID() + "/jobs/reboot_server"
+	b.refused(422, "Server is not reachable or not ready.", "POST", path, nil)
+	db.Update(app.SettingsOf(db, h), body{"is_reachable": true, "is_usable": true, "patch_check_result": body{"package_manager": "apt", "reboot_required": true}})
+	b.sees("/server/"+h.UUID()+"/patches", "Reboot required", "Reboot server")
+	b.must("POST", path, nil)
+	if e := db.One("audit_events", "event='ui.server.reboot_requested'"); e == nil || e.Map("metadata")["result"] != "started" {
+		t.Error(e)
+	}
+	b.refused(422, "Cannot reboot the local server.", "POST", "/ui/server/"+db.Find("servers", 0).UUID()+"/jobs/reboot_server", nil)
+	x.member("reboot@example.org", nil).refused(403, "", "POST", path, nil)
+	db.Update(h, body{"server_metadata": body{"transfer": body{"status": "transferred"}}})
+	b.refused(422, "transferred", "POST", path, nil)
 }
 
 func TestDynamicNames(t *testing.T) {

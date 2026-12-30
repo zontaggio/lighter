@@ -65,7 +65,7 @@ func TestValidate(t *testing.T) {
 	missingDocker = false
 	updates := parseUpdates("apk", `docker-cli-compose-2.31.0-r5 x86_64 {docker-cli-compose} (Apache-2.0) [upgradable from: docker-cli-compose-2.31.0-r4]
 libcrypto3-3.3.4-r0 aarch64 {openssl} (Apache-2.0) [upgradable from: libcrypto3-3.3.3-r0]`)
-	if len(updates) != 2 || updates[0].(map[string]any)["current_version"] != "2.31.0-r4" || updates[1].(map[string]any)["package"] != "libcrypto3" {
+	if len(updates) != 2 || updates[0]["current_version"] != "2.31.0-r4" || updates[1]["package"] != "libcrypto3" {
 		t.Error(updates)
 	}
 

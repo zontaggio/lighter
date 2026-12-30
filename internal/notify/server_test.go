@@ -265,6 +265,52 @@ func TestPatchLinks(t *testing.T) {
 	}
 }
 
+func TestPatchReport(t *testing.T) {
+	a := apptest.New(t)
+	a.UpdateSettings(data{"fqdn": "https://instance.example"})
+	h := a.DB.Find("servers", 0)
+	a.DB.Update(app.SettingsOf(a.DB, h), data{"is_auto_security_updates_enabled": true, "auto_security_updates_time": "04:30"})
+	updates := []any{data{"package": "linux-image-6.8.0-45-generic", "current_version": "1", "new_version": "2", "architecture": "amd64", "repository": "noble-security", "security": true, "risk": "kernel"}}
+	for _, name := range []string{"curl", "nano", "jq", "git", "vim"} {
+		updates = append(updates, data{"package": name, "current_version": "1", "new_version": "2", "security": false, "risk": nil})
+	}
+	report := data{"osId": "ubuntu", "package_manager": "apt", "total_updates": 6, "security_updates": 1, "reboot_required": true, "updates": updates}
+	show := func(report data) notice {
+		t.Helper()
+		n, err := render(a, app.Job{Args: data{"team": 0, "event": "server_patch_check", "server": 0, "patch_data": report}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	n := show(report)
+	kernel := "linux-image-6.8.0-45-generic"
+	for channel, tc := range map[string][]string{
+		n.discord:   {"**Sample Updates:**\n• " + kernel + ": 1 → 2\n• curl", "• git: 1 → 2\n• ... and 1 more packages\n\n **Critical packages detected** (1 packages may require restarts)", "every day at 04:30 (server time)"},
+		n.slack:     {"• `curl`: 1 → 2", "1 packages may require restarts\n• `" + kernel + "`: 1 → 2\n\n:link:"},
+		n.telegram:  {"📦 Sample Updates:", "⚠️ Critical packages detected: 1 packages may require restarts\n• " + kernel},
+		n.push:      {"• ... and 3 more packages", "Critical packages detected: 1 may require restarts"},
+		n.mail.html: {"Package: " + kernel + " [security] (amd64), from version 1 to 2 at repository noble-security", "Package: curl (unknown)", "<li>" + kernel + ": 1 → 2</li>", "A reboot is required to apply installed updates."},
+	} {
+		for _, want := range tc {
+			if !strings.Contains(channel, want) {
+				t.Errorf("no %q in %s", want, channel)
+			}
+		}
+	}
+	if w := n.webhook; w["critical_packages_count"] != 1 || store.ToInt(w["security_updates"]) != 1 || w["reboot_required"] != true || w["automatic_security_updates"] != true || len(w["updates"].([]any)) != 6 || !strings.HasSuffix(n.mail.subject, "(1 security)") {
+		t.Error(w, n.mail.subject)
+	}
+	n = show(data{"osId": "arch", "package_manager": "pacman", "total_updates": 1, "security_updates": nil, "updates": updates[1:2]})
+	if n.webhook["security_updates"] != nil || n.webhook["automatic_security_updates"] != false || strings.Contains(n.discord+n.mail.html, "Security Updates") || strings.Contains(n.mail.subject, "security") {
+		t.Error("claims a number of security updates", n.webhook)
+	}
+	n = show(data{"osId": "ubuntu", "package_manager": "apt", "error": "apt is locked"})
+	if n.webhook["os_id"] != "ubuntu" || n.webhook["message"] != "Failed to check patches" || !strings.Contains(n.discord, "• Package Manager: apt\n• Error: apt is locked") {
+		t.Error(n.webhook, n.discord)
+	}
+}
+
 func TestTraefikLinks(t *testing.T) {
 	a := apptest.New(t)
 	a.URL = "http://localhost"

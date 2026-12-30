@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"jangada/internal/app"
-	"jangada/internal/apptest"
 	"jangada/internal/imagescan"
 	"jangada/internal/store"
 )
@@ -234,13 +233,23 @@ func TestScanExport(t *testing.T) {
 		t.Error("access ended", status)
 	}
 
-	fake := &apptest.Remote{}
-	x.app.Remote = fake
 	jobs := "/ui" + pages["server"] + "/jobs/update_packages"
-	b.refused(422, "No packages selected", "POST", jobs, body{"package": "curl"})
-	b.must("POST", jobs, body{"package": "libbrotli-dev"})
-	if calls := strings.Join(fake.Calls(), "\n"); !strings.Contains(calls, "install --only-upgrade 'libbrotli-dev'") {
-		t.Error(calls)
+	b.refused(422, "This package has no update in the last check.", "POST", jobs, body{"vulnerable": "curl"})
+	kernel := func(n string) body {
+		return body{"package": "linux-image-6.8.0-" + n + "-generic", "version": "6.8.0-" + n + "." + n, "release": "6.8.0-" + n + "-generic"}
+	}
+	db.Update(db.One("server_settings", "server_id = 0"), body{"patch_check_result": body{"package_manager": "apt",
+		"updates": []any{body{"package": "libbrotli-dev", "new_version": "1.1.0-2+deb13u1"}, body{"package": "linux-image-generic", "new_version": "6.8.0-150.150", "risk": "kernel"}},
+		"kernels": body{"running": "6.8.0-130-generic", "boot": "6.8.0-139-generic", "installed": []any{kernel("130"), kernel("139"), kernel("100")}}}})
+	var findings []any
+	for _, n := range []string{"130", "139", "100"} {
+		findings = append(findings, body{"id": "CVE-2026-3" + n, "severity": "high", "package": "linux-modules-6.8.0-" + n + "-generic", "version": "6.8.0-" + n + "." + n, "fixedIn": "6.8.0-135.1"})
+	}
+	db.Update(db.One("server_host_scans", "server_id = 0"), body{"findings": findings, "summary": body{"running_kernel": "6.8.0-130-generic"}})
+	b.sees(host+"?other=1", "The fixed kernel 6.8.0-139-generic is installed and starts at the next reboot.", "Fix installed, reboot needed", "Runs after the reboot", "Kernel not running", "Kernel update available", "Jangada updates linux-image-generic to 6.8.0-150.150.", "Needs a reboot to apply.")
+	b.must("POST", jobs, body{"vulnerable": "linux-modules-6.8.0-130-generic"})
+	if p := db.One("activity_log", "event = 'packages'").Map("properties"); store.String(p["packages"].([]any)[0]) != "linux-image-generic" {
+		t.Error(p)
 	}
 }
 

@@ -3,9 +3,13 @@ package server
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"jangada/internal/app"
 	"jangada/internal/remote"
@@ -14,18 +18,32 @@ import (
 
 var packageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+:-]*$`)
 
-func UpdatePackage(ctx context.Context, a *app.App, s *store.Row, manager string, packages []string, all bool) error {
-	if !app.Functional(a.DB, s) || Transferred(s) {
-		return errors.New("Server is not functional.")
+const unusedPackages = "unused"
+
+// PackageUpdate is what a user wants from the package manager: these packages, everything, or the removal of the
+// packages that nothing needs.
+type PackageUpdate struct {
+	Packages    []string
+	All, Unused bool
+}
+
+func (u PackageUpdate) commands(manager string) ([]string, error) {
+	if u.Unused {
+		// apt removes old kernels with the rest. dnf fails when there is no old kernel.
+		commands := map[string][]string{"apt": {"env DEBIAN_FRONTEND=noninteractive apt-get -y autoremove"}, "dnf": {"dnf autoremove -y", "sh -c 'dnf remove -y --oldinstallonly || true'"}, "zypper": {"zypper --non-interactive purge-kernels"}}[manager]
+		if commands == nil {
+			return nil, errors.New("Jangada cannot remove unused packages on this operating system.")
+		}
+		return commands, nil
 	}
-	if len(packages) == 0 && !all {
-		return errors.New("No packages selected.")
+	if len(u.Packages) == 0 && !u.All {
+		return nil, errors.New("Select the packages to update.")
 	}
 	var args []string
-	if !all {
-		for _, p := range packages {
+	if !u.All {
+		for _, p := range u.Packages {
 			if !packageName.MatchString(p) {
-				return errors.New("Invalid package name. Package names can only contain alphanumeric characters, hyphens, underscores, periods, plus signs, and colons.")
+				return nil, errors.New("Invalid package name. Package names can only contain alphanumeric characters, hyphens, underscores, periods, plus signs, and colons.")
 			}
 			if !slices.Contains(args, remote.Quote(p)) {
 				args = append(args, remote.Quote(p))
@@ -35,9 +53,10 @@ func UpdatePackage(ctx context.Context, a *app.App, s *store.Row, manager string
 	var commands []string
 	switch manager {
 	case "apt":
+		// apt never asks and keeps changed configuration files.
 		const apt = "env DEBIAN_FRONTEND=noninteractive apt-get "
 		cmd := apt + "-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "
-		if all {
+		if u.All {
 			cmd += "--with-new-pkgs upgrade"
 		} else {
 			cmd += "install --only-upgrade"
@@ -48,149 +67,262 @@ func UpdatePackage(ctx context.Context, a *app.App, s *store.Row, manager string
 	case "zypper":
 		commands = []string{"zypper --non-interactive update"}
 	case "pacman":
-		if !all {
-			return errors.New("This operating system supports only a full system upgrade.")
+		if !u.All {
+			return nil, errors.New("This operating system supports only a full system upgrade. Use \"Update all packages\".")
 		}
 		commands = []string{"pacman -Syu --noconfirm"}
 	case "apk":
 		commands = []string{"apk update", "apk upgrade"}
 	default:
-		return errors.New("Unsupported package manager")
+		return nil, errors.New("Unsupported package manager")
 	}
-	if !all {
+	if !u.All {
 		commands[len(commands)-1] += " " + strings.Join(args, " ")
 	}
-	if _, err := remote.Run(ctx, a.Remote, s, commands...); err != nil {
+	return commands, nil
+}
+
+// QueuePackageUpdate starts the update in the background. Its output is in the activity of the server.
+func QueuePackageUpdate(a *app.App, db *store.DB, s *store.Row, u PackageUpdate) error {
+	if !app.Functional(db, s) || Transferred(s) {
+		return errors.New("Server is not reachable or not ready.")
+	}
+	manager := store.String(app.SettingsOf(db, s).Map("patch_check_result")["package_manager"])
+	if manager == "" {
+		return errors.New("Run \"Check for updates\" first.")
+	}
+	if _, err := u.commands(manager); err != nil {
 		return err
 	}
-	if a.Jobs.Has("scan_host_packages") && app.SettingsOf(a.DB, s).Bool("is_image_scan_enabled") {
-		queueCheck(a, s, "scan_host_packages")
+	var packages any = u.Packages
+	if u.All {
+		packages = "all"
+	} else if u.Unused {
+		packages = unusedPackages
 	}
-	return nil
+	key := "packages:" + s.UUID()
+	return db.Tx(func(tx *store.DB) error {
+		if tx.Value("SELECT 1 FROM jobs WHERE key=?", key) != nil {
+			return errors.New("An update of the packages already runs on this server.")
+		}
+		x := tx.Create("activity_log", payload{"description": "", "subject_type": app.Class("servers"), "subject_id": s.ID(), "event": "packages", "properties": payload{"server_uuid": s.UUID(), "type_uuid": s.UUID(), "status": "queued", "team_id": s.Int("team_id"), "packages": packages, "package_manager": manager}})
+		args := payload{"server": s.ID(), "activity": x.ID()}
+		if by, _ := db.By.(*app.By); by != nil && by.Actor != nil && by.Actor.User != nil {
+			user := by.Actor.User
+			args["actor"] = payload{"actor_id": user.ID(), "actor_name": user.Str("name"), "actor_email": user.Str("email")}
+		}
+		a.Audit(tx, "ui.server.packages_update_requested", payload{"team_id": s.Int("team_id"), "server_uuid": s.UUID(), "server_name": s.Str("name"), "packages": packages, "package_manager": manager, "activity_id": x.ID()})
+		a.Jobs.Enqueue(tx, store.Now(), key, "update_packages", args)
+		return nil
+	})
 }
 
-// PackageUpdate returns the version that the last check found for one package. Pacman only updates everything.
-func PackageUpdate(check map[string]any, name string) (version string, found bool) {
-	updates, _ := check["updates"].([]any)
-	for _, v := range updates {
-		if m, _ := v.(map[string]any); m["package"] == name && check["package_manager"] != "pacman" {
-			return store.String(m["new_version"]), true
-		}
+// PackageActivity is the last update that a user started on this server.
+func PackageActivity(db *store.DB, s *store.Row) *store.Row {
+	x := db.One("activity_log", "subject_type=? AND subject_id=? AND event='packages' ORDER BY id DESC", app.Class("servers"), s.ID())
+	if x == nil || store.ToInt(x.Map("properties")["team_id"]) != s.Int("team_id") {
+		return nil
 	}
-	return "", false
+	return x
 }
 
-var aptUpdate = regexp.MustCompile(`^(.+?)/(\S+)\s+(\S+)\s+(\S+)\s+\[upgradable from: (.+?)\]`)
-var apkUpdate = regexp.MustCompile(`^(.+)-([0-9]\S*) (\S+) \{\S+\} \([^)]+\) \[upgradable from: .+?-([0-9][^\]]+)\]$`)
-
-func parseUpdates(manager, out string) []any {
-	updates := []any{}
-	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Fields(line)
-		var name, old, next, arch, repo string
-		switch manager {
-		case "apt":
-			m := aptUpdate.FindStringSubmatch(line)
-			if m == nil {
-				continue
-			}
-			name, repo, next, arch, old = m[1], m[2], m[3], m[4], m[5]
-		case "apk":
-			m := apkUpdate.FindStringSubmatch(line)
-			if m == nil {
-				continue
-			}
-			name, next, arch, old = m[1], m[2], m[3], m[4]
-		case "dnf":
-			if len(fields) != 4 {
-				continue
-			}
-			name, arch, next, repo, old = fields[0], fields[1], strings.TrimPrefix(fields[2], "0:"), fields[3], "unknown"
-		case "pacman":
-			if len(fields) != 4 || fields[2] != "->" {
-				continue
-			}
-			name, old, next = fields[0], fields[1], fields[3]
-		case "zypper":
-			parts := strings.Split(line, "|")
-			if len(parts) != 6 || strings.TrimSpace(parts[0]) != "v" {
-				continue
-			}
-			repo, name, old, next, arch = strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2]), strings.TrimSpace(parts[3]), strings.TrimSpace(parts[4]), strings.TrimSpace(parts[5])
-		default:
-			continue
-		}
-		if !packageName.MatchString(name) {
-			continue
-		}
-		v := map[string]any{"package": name, "current_version": old, "new_version": next, "security": slices.ContainsFunc(strings.Split(repo, ","), func(r string) bool { return strings.HasSuffix(r, "-security") }), "risk": nil}
-		if arch != "" {
-			v["architecture"] = arch
-		}
-		if repo != "" {
-			v["repository"] = repo
-		}
-		updates = append(updates, v)
+func updatePackages(a *app.App, j app.Job, s *store.Row) (err error) {
+	x := a.DB.Find("activity_log", j.Int("activity"))
+	if x == nil || x.Int("subject_id") != s.ID() || x.Str("event") != "packages" {
+		return errors.New("Package update not found.")
 	}
-	return updates
+	p := maps.Clone(x.Map("properties"))
+	log := &activityLog{Runner: a.Remote, db: a.DB, row: x}
+	p["status"] = "in_progress"
+	a.DB.Update(x, payload{"properties": p})
+	defer func() {
+		p["status"], p["exitCode"] = "finished", 0
+		result, level := "success", "info"
+		if err != nil {
+			p["status"], p["exitCode"] = "error", 1
+			result, level = "failed", "error"
+			if exit := (*remote.Error)(nil); errors.As(err, &exit) {
+				p["exitCode"] = exit.Code
+			}
+			log.write(true, "\n"+err.Error())
+		}
+		log.save()
+		a.DB.Update(x, payload{"properties": p})
+		details := payload{"team_id": s.Int("team_id"), "server_uuid": s.UUID(), "server_name": s.Str("name"), "packages": p["packages"], "package_manager": p["package_manager"], "activity_id": x.ID(), "result": result, "exit_code": p["exitCode"]}
+		actor, _ := j.Args["actor"].(payload)
+		maps.Copy(details, actor)
+		a.Audit(a.DB, "ui.server.packages_update_finished", details, level)
+		QueuePatchCheck(a, s)
+		if a.Jobs.Has("scan_host_packages") && app.SettingsOf(a.DB, s).Bool("is_image_scan_enabled") {
+			queueCheck(a, s, "scan_host_packages")
+		}
+	}()
+	names, _ := p["packages"].([]any)
+	u := PackageUpdate{All: p["packages"] == "all", Unused: p["packages"] == unusedPackages}
+	for _, name := range names {
+		u.Packages = append(u.Packages, store.String(name))
+	}
+	commands, err := u.commands(store.String(p["package_manager"]))
+	if err != nil {
+		return err
+	}
+	_, err = remote.Run(j.Context, log, s, commands...)
+	return err
 }
+
+// activityLog keeps the end of the output of a long command in its activity.
+type activityLog struct {
+	remote.Runner
+	db    *store.DB
+	row   *store.Row
+	mu    sync.Mutex
+	text  string
+	saved time.Time
+}
+
+func (l *activityLog) Do(ctx context.Context, c remote.Call) (remote.Result, error) {
+	c.Output, c.Stream = l.write, true
+	return l.Runner.Do(ctx, c)
+}
+
+func (l *activityLog) write(_ bool, text string) {
+	l.mu.Lock()
+	l.text += text
+	if over := len(l.text) - 256<<10; over > 0 {
+		l.text = strings.ToValidUTF8(l.text[over:], "")
+	}
+	due := time.Since(l.saved) > time.Second
+	l.mu.Unlock()
+	if due {
+		l.save()
+	}
+}
+
+func (l *activityLog) save() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.saved = time.Now()
+	l.db.Update(l.row, payload{"description": l.text})
+}
+
+// QueuePatchCheck starts a check that a user waits for: it reports also a server that is down, and sends no notice.
+func QueuePatchCheck(a *app.App, s *store.Row) {
+	a.Jobs.PushOnce("server_patch_check:"+s.UUID(), "server_patch_check", payload{"server": s.ID(), "manual": true})
+}
+
+func PatchCheckRuns(db *store.DB, s *store.Row) bool {
+	return db.Value("SELECT 1 FROM jobs WHERE kind='server_patch_check' AND json_extract(args,'$.server')=? AND run_at<=?", s.ID(), store.Now().UnixMilli()) != nil
+}
+
+// CheckUpdates saves the updates that the package manager offers.
 func CheckUpdates(ctx context.Context, a *app.App, s *store.Row) (err error) {
 	if !app.Functional(a.DB, s) || Transferred(s) {
 		return nil
 	}
-	st := app.SettingsOf(a.DB, s)
-	data := map[string]any{}
+	data := payload{}
 	defer func() {
-		var failure any
+		result, failure := data, any(nil)
 		if err != nil {
 			failure = err.Error()
+			result = payload{}
+			for _, key := range []string{"osId", "package_manager"} {
+				if data[key] != nil {
+					result[key] = data[key]
+				}
+			}
 		}
-		a.DB.Update(st, map[string]any{"patch_check_error": failure, "patch_check_result": data, "patch_checked_at": store.Now()})
+		a.DB.Update(app.SettingsOf(a.DB, s), payload{"patch_check_error": failure, "patch_check_result": result, "patch_checked_at": store.Now()})
 	}()
-	release, e := remote.Run(ctx, a.Remote, s, "cat /etc/os-release")
-	if e != nil {
-		return e
+	run := func(commands ...string) string {
+		if err != nil {
+			return ""
+		}
+		var out string
+		out, err = remote.Run(ctx, a.Remote, s, commands...)
+		return out
 	}
-	for _, line := range strings.Split(release, "\n") {
+	try := func(command string) string { return remote.Try(ctx, a.Remote, s, command) }
+	release := run("cat /etc/os-release")
+	if err != nil {
+		return err
+	}
+	for line := range strings.SplitSeq(release, "\n") {
 		if id, ok := strings.CutPrefix(line, "ID="); ok {
 			data["osId"] = strings.Trim(id, "\"'")
 		}
 	}
 	manager := map[string]string{"debian": "apt", "rhel": "dnf", "sles": "zypper", "arch": "pacman", "alpine": "apk"}[supportedOS(release)]
-	data["package_manager"] = manager
-	if st.Bool("is_auto_security_updates_enabled") && (manager == "apt" || manager == "dnf") {
-		if err := ConfigureAutomaticSecurityUpdates(ctx, a, s, manager, true, st.Str("auto_security_updates_time")); err != nil {
-			return err
-		}
-	}
-	commands := map[string][]string{"apt": {"apt-get update -qq", "LANG=C apt list --upgradable 2>/dev/null"}, "apk": {"apk update -q", "LANG=C apk list --upgradable 2>/dev/null"}, "dnf": {`LANG=C dnf -q repoquery --upgrades --latest-limit 1 --qf '%{name} %{arch} %{epoch}:%{version}-%{release} %{repoid}'`}, "zypper": {"LANG=C zypper list-updates"}, "pacman": {"checkupdates || test $? -eq 2"}}
 	if manager == "" {
 		return errors.New("Unsupported package manager")
 	}
-	out, e := remote.Run(ctx, a.Remote, s, commands[manager]...)
-	if e != nil {
-		return e
-	}
-	updates := parseUpdates(manager, out)
-	data["updates"] = updates
-	data["total_updates"] = len(updates)
-	data["security_updates"] = nil
-	if manager == "apt" {
-		n := 0
-		for _, v := range updates {
-			if v.(map[string]any)["security"] == true {
-				n++
-			}
+	data["package_manager"] = manager
+	var updates []payload
+	held := map[string]string{}
+	security, known := map[string]bool{}, manager == "apt"
+	switch manager {
+	case "apt":
+		updates = parseUpdates("apt", run("apt-get update -qq", "LANG=C apt list --upgradable 2>/dev/null"))
+		held = aptHeld(try(aptHeldCommand), try(aptUpgradeCommand), try(aptPhasedCommand))
+	case "dnf":
+		updates = parseUpdates("dnf", run(dnfUpgradesCommand))
+		setInstalled(updates, run(rpmInstalledCommand))
+		security, known = dnfSecurity(try(dnfSecurityCommand)), true
+	case "zypper":
+		if updates, err = zypperUpdates(run("LANG=C zypper -tx list-updates")); err != nil {
+			return err
 		}
-		data["security_updates"] = n
+		security, known = zypperSecurity(try(zypperSecurityCommand)), true
+	case "pacman":
+		updates = parseUpdates("pacman", run(pacmanCheckCommand))
+	case "apk":
+		updates = parseUpdates("apk", run("apk update -q", "LANG=C apk list --upgradable 2>/dev/null"))
+		held = apkHeld(updates, try(apkUpgradeCommand))
 	}
-	switch remote.Try(ctx, a.Remote, s, rebootCheck) {
-	case "REBOOT=yes":
-		data["reboot_required"] = true
-	case "REBOOT=no":
-		data["reboot_required"] = false
-	default:
-		data["reboot_required"] = nil
+	if err != nil {
+		return err
+	}
+	offered, waiting, important := []payload{}, []payload{}, 0
+	for _, u := range updates {
+		name := store.String(u["package"])
+		if why := held[name]; why != "" {
+			u["held_reason"] = why
+			waiting = append(waiting, u)
+			continue
+		}
+		if manager != "apt" {
+			u["security"] = security[name]
+		}
+		u["risk"] = nil
+		if risk := PackageRisk(manager, name); risk != "" {
+			u["risk"] = risk
+		}
+		if u["security"] == true {
+			important++
+		}
+		offered = append(offered, u)
+	}
+	data["updates"], data["total_updates"], data["security_updates"] = offered, len(offered), nil
+	if manager == "apt" || manager == "apk" {
+		data["held_updates"] = waiting
+	}
+	if known {
+		data["security_updates"] = important
+	}
+	data["reboot_required"] = map[string]any{"REBOOT=yes": true, "REBOOT=no": false}[try(rebootCheck)]
+	data["kernels"] = nil
+	if k := parseKernels(try(kernelsCommand)); k != nil {
+		data["kernels"] = k
+	}
+	if data["osId"] == "amzn" {
+		data["newer_release"] = newerAmazonRelease(try(amazonReleaseCommand))
+	}
+	// Another program may have removed the settings of the automatic updates.
+	if st := app.SettingsOf(a.DB, s); st.Bool("is_auto_security_updates_enabled") && AutomaticUpdates(manager) {
+		if err := ConfigureAutomaticSecurityUpdates(ctx, a, s, manager, true, st.Str("auto_security_updates_time")); err != nil {
+			slog.Warn("could not configure automatic security updates again", "server", s.ID(), "error", err)
+		}
 	}
 	return nil
 }
+
+func AutomaticUpdates(manager string) bool { return manager == "apt" || manager == "dnf" }

@@ -211,7 +211,7 @@ func (s *Server) hostJob(c *api.Ctx) (int, any) {
 		args["force"] = kind == "start_proxy"
 		args["team"] = h.Int("team_id")
 		c.Authorize("manageProxy", h)
-	case "server_connection_check", "start_sentinel", "server_patch_check", "server_cloud_provider_status_check", "install_sysbox", "get_containers_status":
+	case "server_connection_check", "start_sentinel", "server_cloud_provider_status_check", "install_sysbox", "get_containers_status":
 	case "restore_sentinel":
 		endpoint := server.SentinelEndpoint(c.App)
 		if h.ID() == 0 {
@@ -225,6 +225,10 @@ func (s *Server) hostJob(c *api.Ctx) (int, any) {
 		if h.ID() == 0 {
 			c.Fail(422, "Cannot reboot the local server.")
 		}
+		if !app.Functional(c.DB, h) {
+			c.Fail(422, "Server is not reachable or not ready.")
+		}
+		c.Audit("ui.server.reboot_requested", body{"team_id": h.Int("team_id"), "server_uuid": h.UUID(), "server_name": h.Str("name"), "result": "started"})
 	case "rotate_private_key":
 		old := c.DB.One("private_keys", "team_id=? AND id=?", c.Team, h.Int("private_key_id"))
 		next := c.DB.One("private_keys", "team_id=? AND uuid=?", c.Team, c.Str("private_key_uuid"))
@@ -237,15 +241,34 @@ func (s *Server) hostJob(c *api.Ctx) (int, any) {
 		args["old_private_key_id"] = old.ID()
 		args["new_private_key_id"] = next.ID()
 	case "update_packages":
-		data := st.Map("patch_check_result")
-		var packages []string
-		if _, ok := server.PackageUpdate(data, c.Str("package")); ok {
-			packages = []string{c.Str("package")}
+		u := server.PackageUpdate{All: c.Bool("all", false), Unused: c.Bool("unused", false)}
+		check := st.Map("patch_check_result")
+		var wanted []string
+		selected, _ := c.In["packages"].([]any)
+		for _, name := range selected {
+			wanted = append(wanted, store.String(name))
 		}
-		if err := server.UpdatePackage(c.R.Context(), c.App, h, store.String(data["package_manager"]), packages, !c.Has("package")); err != nil {
+		if name := c.Str("vulnerable"); name != "" {
+			for _, fix := range server.FixingUpdates(name, check) {
+				wanted = append(wanted, store.String(fix["package"]))
+			}
+		}
+		updates, _ := check["updates"].([]any)
+		for _, raw := range updates { // only what the last check found
+			if m, _ := raw.(map[string]any); slices.Contains(wanted, store.String(m["package"])) {
+				u.Packages = append(u.Packages, store.String(m["package"]))
+			}
+		}
+		if (len(wanted) > 0 || c.Str("vulnerable") != "") && len(u.Packages) == 0 {
+			c.Fail(422, "This package has no update in the last check.")
+		}
+		if err := server.QueuePackageUpdate(c.App, c.DB, h, u); err != nil {
 			c.Fail(422, err.Error())
 		}
-		kind = "server_patch_check"
+		return 200, map[string]string{"toast": "The update runs. Its output is on the page of the security patches."}
+	case "server_patch_check":
+		server.QueuePatchCheck(c.App, h)
+		return 200, map[string]string{"toast": "Queued."}
 	default:
 		c.Fail(404, "Unknown action.")
 	}
@@ -267,7 +290,7 @@ func (s *Server) changeHostSettings(c *api.Ctx) (int, any) {
 	if (c.Has("is_swarm_manager") || c.Has("is_swarm_worker")) && !usesSwarm(c) {
 		c.Fail(422, "Docker Swarm is deprecated and cannot be enabled for new teams.")
 	}
-	fields := strings.Fields("is_swarm_manager is_swarm_worker is_terminal_enabled force_disabled concurrent_builds deployment_queue_limit connection_timeout dynamic_timeout server_disk_usage_notification_threshold server_disk_usage_check_frequency server_disk_usage_notification_interval_hours backup_compression_cpu_percentage wildcard_domain server_timezone is_auto_security_updates_enabled auto_security_updates_time")
+	fields := strings.Fields("is_swarm_manager is_swarm_worker is_terminal_enabled force_disabled concurrent_builds deployment_queue_limit connection_timeout dynamic_timeout server_disk_usage_notification_threshold server_disk_usage_check_frequency server_disk_usage_notification_interval_hours backup_compression_cpu_percentage wildcard_domain server_timezone is_auto_security_updates_enabled auto_security_updates_time patch_check_frequency")
 	rules := valid.Rules{}
 	for _, name := range fields {
 		rules[name] = []any{"integer", "min:1", "max:86400"}
@@ -279,6 +302,7 @@ func (s *Server) changeHostSettings(c *api.Ctx) (int, any) {
 	rules["backup_compression_cpu_percentage"] = []any{"integer", "in:25,50,75,100"}
 	rules["server_disk_usage_notification_interval_hours"] = []any{"integer", "between:1,720"}
 	rules["server_disk_usage_check_frequency"] = []any{"string", "max:128"}
+	rules["patch_check_frequency"] = []any{"nullable", "string", "max:128"}
 	rules["server_timezone"] = []any{"string", "max:128", regexp.MustCompile("^[A-Za-z0-9_+/-]+$")}
 	rules["wildcard_domain"] = []any{"nullable", "string", "url"}
 	rules["auto_security_updates_time"] = []any{"string", regexp.MustCompile("^([01][0-9]|2[0-3]):[0-5][0-9]$")}
@@ -293,10 +317,23 @@ func (s *Server) changeHostSettings(c *api.Ctx) (int, any) {
 			panic(app.Invalid("server_timezone", "Invalid timezone."))
 		}
 	}
+	if c.Filled("patch_check_frequency") && !hourly(c.Str("patch_check_frequency")) {
+		panic(app.Invalid("patch_check_frequency", "Invalid check frequency. Use a cron expression or a preset (daily, weekly, monthly) that runs at most once per hour."))
+	}
 	st := app.SettingsOf(c.DB, h)
 	st.Fill(c.Only(fields...))
-	if c.Has("is_auto_security_updates_enabled") || c.Has("auto_security_updates_time") {
-		if err := server.ConfigureAutomaticSecurityUpdates(c.R.Context(), c.App, h, store.String(st.Map("patch_check_result")["package_manager"]), st.Bool("is_auto_security_updates_enabled"), st.Str("auto_security_updates_time")); err != nil {
+	if on := st.Bool("is_auto_security_updates_enabled"); st.Dirty("is_auto_security_updates_enabled") || on && st.Dirty("auto_security_updates_time") {
+		manager := store.String(st.Map("patch_check_result")["package_manager"])
+		if !server.AutomaticUpdates(manager) {
+			c.Fail(422, "Automatic security updates are supported only on Debian, Ubuntu, and RHEL-family servers. Run \"Check for updates\" first, so Jangada knows the package manager.")
+		}
+		err := server.ConfigureAutomaticSecurityUpdates(c.R.Context(), c.App, h, manager, on, st.Str("auto_security_updates_time"))
+		details, level := body{"team_id": c.Team, "server_uuid": h.UUID(), "server_name": h.Str("name"), "enabled": on, "time": st.Str("auto_security_updates_time"), "package_manager": manager, "result": "success"}, "info"
+		if err != nil {
+			details["result"], level = "failed", "error"
+		}
+		c.Audit("ui.server.auto_security_updates_updated", details, level)
+		if err != nil {
 			c.Fail(422, err.Error())
 		}
 	}
@@ -397,31 +434,152 @@ func (s *Server) serverResources(x *place) []any {
 	return append(out, inventory(q, managed, strings.Fields("name type status project environment"), values)...)
 }
 
+// hourly tells whether the schedule runs at most once per hour: every check runs the package manager.
+func hourly(expr string) bool {
+	cron, err := schedule.Parse(expr)
+	if err != nil {
+		return false
+	}
+	last := cron.Next(store.Now())
+	for range 4 {
+		next := cron.Next(last)
+		if !next.IsZero() && next.Sub(last) < time.Hour {
+			return false
+		}
+		last = next
+	}
+	return !last.IsZero()
+}
+
 func (s *Server) hostPatches(x *place) []any {
+	if !app.Functional(x.DB, x.Row) {
+		return []any{Alert{"warn", "Jangada cannot reach this server. Validate it first."}}
+	}
 	st := app.SettingsOf(x.DB, x.Row)
 	data := st.Map("patch_check_result")
-	out := []any{hostButton(x, "Check updates", "server_patch_check")}
-	if st.Str("patch_check_error") != "" {
-		out = append(out, Alert{"warn", st.Str("patch_check_error")})
-	}
-	if len(data) == 0 {
-		return out
-	}
-	table := Table{Head: []string{"Package", "Installed", "Available", "Security", "Action"}, Empty: "No updates."}
+	manager := store.String(data["package_manager"])
 	updates, _ := data["updates"].([]any)
-	for _, v := range updates {
-		m, _ := v.(map[string]any)
-		install := hostButton(x, "Install update", "update_packages")
-		install.Body = body{"package": m["package"]}
-		table.Rows = append(table.Rows, Row{Cells: []any{m["package"], m["current_version"], m["new_version"], m["security"], install}})
+	sortUpdates(updates)
+	checking := server.PatchCheckRuns(x.DB, x.Row)
+	var out []any
+	if checking {
+		out = append(out, HTML(`<span data-poll="5" hidden></span>`), Alert{"info", "Jangada checks the installed packages. This can take several minutes."})
+	} else {
+		out = append(out, Button{Label: "Check for updates", Action: "POST /ui" + x.URL + "/jobs/server_patch_check"})
 	}
-	out = append(out, Facts{{"Last checked", st.Str("patch_checked_at")}, {"Reboot required", data["reboot_required"]}}, table, hostSettings(x, "?is_auto_security_updates_enabled auto_security_updates_time"))
+	if st.Str("patch_check_error") != "" {
+		out = append(out, Alert{"bad", "Could not check for updates. " + st.Str("patch_check_error")})
+	}
+	facts := Facts{{"Last checked", moment(st.Time("patch_checked_at"))}, {"Updates", len(updates)}}
+	if data["security_updates"] != nil {
+		facts = append(facts, Fact{"Security updates", data["security_updates"]})
+	}
+	reboot := data["reboot_required"] == true
+	if data["reboot_required"] != nil {
+		facts = append(facts, Fact{"Reboot required", map[bool]string{true: "Yes", false: "No"}[reboot]})
+	}
+	out = append(out, facts)
+	if release := store.String(data["newer_release"]); release != "" {
+		out = append(out, Alert{"info", "Amazon Linux " + release + " is available. The server stays on its installed release, so the updates here come from that release only. Read the release notes, then run dnf upgrade --releasever=" + release + " on the server."})
+	}
+	out = append(out, Form{Action: "PATCH /ui" + x.URL + "/settings", Fields: []any{
+		Field{Name: "patch_check_frequency", Label: "Check frequency", Placeholder: "weekly", Value: st.Str("patch_check_frequency"), Help: "A cron expression, or daily, weekly, monthly. Without a value the check runs every Sunday."},
+		Field{Name: "auto_security_updates_time", Label: "Time of automatic security updates", Value: st.Str("auto_security_updates_time"), Placeholder: "03:00", Help: "In the time zone of the server. The server never reboots by itself."},
+	}, Submit: "Save"})
+	if server.AutomaticUpdates(manager) {
+		toggle := Button{Label: "Turn on automatic security updates", Action: "PATCH /ui" + x.URL + "/settings", Body: body{"is_auto_security_updates_enabled": true}, Confirm: &Confirm{Title: "Turn on automatic security updates?", Points: []string{"The server installs security updates every day without asking.", "An update of Docker or a core library can restart services and containers.", "A new kernel starts only after a reboot, which stays your choice."}, Button: "Turn on"}}
+		if st.Bool("is_auto_security_updates_enabled") {
+			toggle = Button{Label: "Turn off automatic security updates", Action: toggle.Action, Body: body{"is_auto_security_updates_enabled": false}, Confirm: &Confirm{Title: "Turn off automatic security updates?", Points: []string{"Jangada removes its settings from the server.", "The server uses the default of its operating system again."}, Button: "Turn off"}}
+		}
+		out = append(out, toggle)
+	}
+	if activity := server.PackageActivity(x.DB, x.Row); activity != nil {
+		p := activity.Map("properties")
+		status := store.String(p["status"])
+		if status == "queued" || status == "in_progress" {
+			out = append(out, HTML(`<span data-poll="2" hidden></span>`))
+		}
+		out = append(out, Section{Title: "Last package update", Body: []any{statusBadge(status), Log{Label: "Package update", Text: activity.Str("description"), Tools: true}}})
+	}
 	if len(updates) > 0 {
-		out = append(out, hostButton(x, "Install all updates", "update_packages"))
+		out = append(out, s.patchTable(x, updates, manager))
+	} else if manager != "" && st.Blank("patch_check_error") {
+		out = append(out, Text("The server is up to date."))
+	}
+	if held, _ := data["held_updates"].([]any); len(held) > 0 {
+		table := Table{Head: []string{"Package", "Installed", "Available", "Reason"}}
+		for _, raw := range held {
+			m, _ := raw.(map[string]any)
+			table.Rows = append(table.Rows, Row{Cells: []any{m["package"], m["current_version"], m["new_version"], map[string]string{"phased": "Phased rollout", "held": "Held"}[store.String(m["held_reason"])]}})
+		}
+		out = append(out, Section{Title: "Held back updates", Note: "The package manager does not install these. Ubuntu gives a phased update to a part of all servers at a time. A held package has a hold or a version pin on the server.", Body: []any{table}})
+	}
+	jobs := "POST /ui" + x.URL + "/jobs/"
+	if manager == "apt" || manager == "dnf" || manager == "zypper" {
+		out = append(out, Button{Label: "Remove unused packages", Action: jobs + "update_packages", Body: body{"unused": true}, Confirm: &Confirm{Title: "Remove unused packages?", Points: []string{"Jangada removes packages that nothing needs any more, and old kernels."}, Button: "Remove"}})
 	}
 	if x.Row.ID() != 0 {
-		out = append(out, hostButton(x, "Reboot server", "reboot_server"))
+		out = append(out, Button{Label: "Reboot server", Kind: "danger", Action: jobs + "reboot_server", Confirm: &Confirm{Title: "Reboot the server?", Points: []string{"All containers stop. Containers with a restart policy start again after the reboot.", "The server is away for a few minutes."}, Label: "Server name", Value: x.Row.Str("name"), Button: "Reboot"}})
 	}
+	return out
+}
+
+// sortUpdates puts security updates first, then the ones with a risk.
+func sortUpdates(updates []any) {
+	rank := func(v any) string {
+		m, _ := v.(map[string]any)
+		key := "2"
+		if m["security"] == true {
+			key = "0"
+		} else if m["risk"] != nil {
+			key = "1"
+		}
+		return key + store.String(m["package"])
+	}
+	slices.SortStableFunc(updates, func(a, b any) int { return strings.Compare(rank(a), rank(b)) })
+}
+
+func (s *Server) patchTable(x *place, updates []any, manager string) Section {
+	action := "POST /ui" + x.URL + "/jobs/update_packages"
+	single := manager != "pacman"
+	table := Table{Head: []string{"Package", "Installed", "Available", "Notes"}, Search: "Search packages"}
+	choices := Field{Name: "packages", Label: "Packages", Type: "many"}
+	risky := 0
+	const services = "Some services on the server can restart."
+	for _, raw := range updates {
+		m, _ := raw.(map[string]any)
+		name, risk := store.String(m["package"]), server.RiskLabels[store.String(m["risk"])]
+		var notes []any
+		if m["security"] == true {
+			notes = append(notes, Badge{"Security", "bad"})
+		}
+		if risk != "" {
+			risky++
+			notes = append(notes, Badge{risk, "warn"})
+		}
+		cells := []any{name, m["current_version"], m["new_version"], notes}
+		if single {
+			points := []string{services}
+			if risk != "" {
+				points = []string{risk + "."}
+			}
+			cells = append(cells, Button{Label: "Update", Name: "Update " + name, Action: action, Body: body{"packages": []string{name}}, Confirm: &Confirm{Title: "Update " + name + "?", Text: "Jangada cannot roll back a package update.", Points: points, Button: "Update"}})
+			choices.Options = append(choices.Options, Option{Value: name, Label: name, Note: risk})
+		}
+		table.Rows = append(table.Rows, Row{Cells: cells})
+	}
+	points := []string{"All packages get their latest available version.", services}
+	if risky > 0 {
+		points[1] = plural(int64(risky), "update") + " can restart Docker, the containers, or core services, or need a reboot."
+	}
+	out := Section{Title: "Package updates", Body: []any{Button{Label: "Update all packages", Kind: "primary", Action: action, Body: body{"all": true}, Confirm: &Confirm{Title: "Update all packages?", Text: "Jangada cannot roll back a package update.", Points: points, Label: "Type this to confirm", Value: "Update All Packages", Button: "Update all packages"}}}}
+	if single {
+		table.Head = append(table.Head, "Action")
+		out.Body = append(out.Body, Button{Label: "Update selected packages", Opens: "patch-selection"}, Dialog{ID: "patch-selection", Title: "Update selected packages", Body: []any{Text("Jangada cannot roll back a package update."), Form{Action: action, Fields: []any{choices}, Submit: "Update"}}})
+	} else {
+		out.Note = "Arch Linux does not support partial upgrades, so packages cannot be updated one by one."
+	}
+	out.Body = append(out.Body, table)
 	return out
 }
 func (s *Server) hostTransfer(x *place) []any {

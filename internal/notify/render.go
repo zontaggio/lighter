@@ -446,7 +446,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 	case "ssl_expiration_notification":
 		return n.certificates(a, j, base)
 	case "server_patch_check":
-		return n.patches(j, name)
+		return n.patches(a, j, name)
 
 	}
 	if text == "" {

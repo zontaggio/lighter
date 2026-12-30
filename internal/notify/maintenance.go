@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"html"
@@ -110,75 +111,138 @@ func (n notice) proxy(targets []data, base string) (notice, error) {
 	return n, nil
 }
 
-func (n notice) patches(j app.Job, name string) (notice, error) {
-	p, _ := j.Args["patch_data"].(data)
-	if n.resource != nil {
-		reason := store.String(p["error"])
-		if reason == "" {
-			reason = j.Str("message")
-		}
-		if reason != "" {
-			link := store.String(n.webhook["url"]) + "/security/patches"
-			n.webhook["url"], n.webhook["event"], n.webhook["error"] = link, "server_patch_check_error", reason
-			n.title = "Server patch check failed on " + name
-			n.webhook["message"] = n.title
-			n.discordTitle, n.pushTitle = n.title, n.title
-			n.discord = reason + "\n\n" + link
-			n.slack, n.telegram, n.push = n.discord, n.title+"\n"+reason, mailText(reason)
-			n.button("Manage Server Patches", link)
-			n.mail = email("Jangada: "+n.title, n.discord)
-			return n, nil
+// patchSummary describes the updates in one channel: the lines of the summary, the first updates, and those with a risk.
+type patchSummary struct {
+	head, sample, critical string
+	show                   int
+	code                   string // around a package name
+	list                   bool   // names the critical packages
+}
+
+func (f patchSummary) text(summary string, updates, critical []any, end string) string {
+	var out strings.Builder
+	out.WriteString(f.head + summary + "\n")
+	lines := func(rows []any, limit int, more string) {
+		for i, raw := range rows {
+			if i == limit {
+				fmt.Fprintf(&out, "• ... and %d more %s\n", len(rows)-limit, more)
+				break
+			}
+			u, _ := raw.(data)
+			fmt.Fprintf(&out, "• %s: %s → %s\n", f.code+store.String(u["package"])+f.code, store.String(u["current_version"]), store.String(u["new_version"]))
 		}
 	}
+	if len(updates) > 0 {
+		out.WriteString(f.sample + "\n")
+		lines(updates, f.show, "packages")
+		if len(critical) > 0 {
+			fmt.Fprintf(&out, "\n"+f.critical, len(critical))
+			if f.list {
+				out.WriteString("\n")
+				lines(critical, 3, "critical packages")
+			}
+		}
+	}
+	return out.String() + end
+}
+
+func (n notice) patches(a *app.App, j app.Job, name string) (notice, error) {
+	p, _ := j.Args["patch_data"].(data)
 	if n.resource == nil || p == nil {
 		return n, errors.New("missing server patch data")
 	}
 	link := store.String(n.webhook["url"]) + "/security/patches"
-	total, security := store.ToInt(p["total_updates"]), store.ToInt(p["security_updates"])
-	os, manager := app.Headline(store.String(p["osId"])), store.String(p["package_manager"])
+	osID, manager := cmp.Or(store.String(p["osId"]), "unknown"), cmp.Or(store.String(p["package_manager"]), "unknown")
+	w, system := n.webhook, app.Headline(osID)
+	w["url"], w["os_id"], w["package_manager"] = link, osID, manager
+	reason := store.String(p["error"])
+	if reason == "" {
+		reason = j.Str("message")
+	}
+	if reason != "" {
+		w["event"], w["error"], w["message"] = "server_patch_check_error", reason, "Failed to check patches"
+		details := fmt.Sprintf("• OS: %s\n• Package Manager: %s\n• Error: ", system, manager)
+		title := "[ERROR] Failed to check patches on " + name
+		n.title = "Jangada: [ERROR] Server patch check failed"
+		n.discordTitle, n.pushTitle = ":x: Jangada: "+title, "Server patch check failed"
+		n.discord = fmt.Sprintf("**Failed to check for updates** on server %s\n\n**Error Details:**\n%s%s\n\n[Manage Server](%s)", name, details, reason, link)
+		n.slack = fmt.Sprintf("Failed to check patches on '%s'!\n\n*Error Details:*\n%s`%s`\n\n\n:link: <%s|Manage Server>", name, details, reason, link)
+		n.telegram = "❌ Jangada: " + title + "!\n\n📊 Error Details:\n" + details + reason + "\n\n"
+		n.push = mailText(title + "!\n\nError Details:\n" + details + reason + "\n\n")
+		n.button("Manage Server", link)
+		n.mail = email("Jangada: "+title, "Failed to check for updates on server "+name+".\n\n"+details+reason+"\n\n"+link)
+		return n, nil
+	}
+	total := store.ToInt(p["total_updates"])
 	updates, _ := p["updates"].([]any)
-	critical, _ := p["critical_packages"].([]any)
-	w := n.webhook
-	w["url"], w["total_updates"], w["security_updates"] = link, total, security
-	w["updates"], w["critical_packages_count"], w["os_id"], w["package_manager"] = append([]any{}, updates...), len(critical), p["osId"], manager
-	w["automatic_security_updates"], w["reboot_required"] = store.ToBool(p["automatic_security_updates"]), p["reboot_required"]
-	summary := fmt.Sprintf("• OS: %s\n• Package Manager: %s\n• Total Updates: %d\n• Security Updates: %d\n• Other Updates: %d\n\n", os, manager, total, security, total-security)
+	critical := []any{}
+	for _, raw := range updates {
+		if u, _ := raw.(data); store.String(u["risk"]) != "" {
+			critical = append(critical, u)
+		}
+	}
+	st := app.SettingsOf(a.DB, n.resource)
+	automatic := st.Bool("is_auto_security_updates_enabled") && (manager == "apt" || manager == "dnf")
+	w["total_updates"], w["security_updates"], w["updates"], w["critical_packages_count"] = total, p["security_updates"], append([]any{}, updates...), len(critical)
+	w["automatic_security_updates"], w["reboot_required"] = automatic, p["reboot_required"]
+	lines := []string{"OS: " + system, "Package Manager: " + manager, fmt.Sprintf("Total Updates: %d", total)}
+	suffix := ""
+	if p["security_updates"] != nil { // some package managers cannot tell
+		security := store.ToInt(p["security_updates"])
+		lines = append(lines, fmt.Sprintf("Security Updates: %d", security), fmt.Sprintf("Other Updates: %d", max(0, total-security)))
+		if automatic {
+			lines = append(lines, "Automatic security updates are configured to install security updates every day at "+st.Str("auto_security_updates_time")+" (server time). Other updates are not installed automatically.")
+		}
+		suffix = fmt.Sprintf(" (%d security)", security)
+	}
+	summary := "• " + strings.Join(lines, "\n• ") + "\n"
 	heading := fmt.Sprintf("[ACTION REQUIRED] %d server patches available on %s", total, name)
 	n.title = "Jangada: [ACTION REQUIRED] Server patches available"
 	n.discordTitle = ":warning: " + n.title + " on " + name
-	n.discord = fmt.Sprintf("**%d package updates** available for server %s\n\n**Summary:**\n", total, name) + summary
-	n.slack = fmt.Sprintf("%d server patches available on '%s'!\n\n*Summary:*\n", total, name) + summary + "\n:link: <" + link + "|Manage Server Patches>"
-	n.telegram = "🔧 Jangada: " + heading + "!\n\n📊 Summary:\n" + summary
+	end := ""
+	if len(updates) > 0 {
+		end = "\n [Manage Server Patches](" + link + ")"
+	}
+	n.discord = patchSummary{head: fmt.Sprintf("**%d package updates** available for server %s\n\n**Summary:**\n", total, name), sample: "**Sample Updates:**", show: 5, critical: " **Critical packages detected** (%d packages may require restarts)"}.text(summary, updates, critical, end)
+	n.slack = patchSummary{head: fmt.Sprintf("%d server patches available on '%s'!\n\n*Summary:*\n", total, name), sample: "*Sample Updates:*", show: 5, code: "`", list: true, critical: ":warning: *Critical packages detected:* %d packages may require restarts"}.text(summary, updates, critical, "\n:link: <"+link+"|Manage Server Patches>")
+	n.telegram = patchSummary{head: "🔧 Jangada: " + heading + "!\n\n📊 Summary:\n", sample: "📦 Sample Updates:", show: 5, list: true, critical: "⚠️ Critical packages detected: %d packages may require restarts"}.text(summary, updates, critical, "")
 	n.pushTitle = "Server patches available"
-	n.push = mailText(heading + "!\n\nSummary:\n" + summary)
+	n.push = mailText(patchSummary{head: heading + "!\n\nSummary:\n", sample: "Sample Updates:", show: 3, critical: "Critical packages detected: %d may require restarts"}.text(summary, updates, critical, ""))
 	n.button("Manage Server Patches", link)
-	subject := "Jangada: " + heading
-	if security > 0 {
-		subject += fmt.Sprintf(" (%d security)", security)
+	n.mail = email("Jangada: "+heading+suffix, summary+link)
+	if p["reboot_required"] == true {
+		lines = append(lines, "A reboot is required to apply installed updates.")
 	}
-	n.mail = email(subject, summary+link)
-	var items strings.Builder
-	for _, row := range updates {
-		fmt.Fprintf(&items, "<p>%s</p>\n", mailText(store.String(row)))
+	lines[0] = "Operating System: " + system
+	var facts, items, risks strings.Builder
+	for _, line := range lines {
+		facts.WriteString("<li>" + mailText(line) + "</li>\n")
 	}
-	note := "No critical packages requiring container restarts detected."
+	for _, raw := range updates {
+		u, _ := raw.(data)
+		mark := ""
+		if u["security"] == true {
+			mark = " [security]"
+		}
+		items.WriteString("<p>" + mailText(fmt.Sprintf("Package: %s%s (%s), from version %s to %s at repository %s", store.String(u["package"]), mark, cmp.Or(store.String(u["architecture"]), "unknown"), store.String(u["current_version"]), store.String(u["new_version"]), cmp.Or(store.String(u["repository"]), "Unknown"))) + "</p>\n")
+	}
+	for _, raw := range critical {
+		u := raw.(data)
+		risks.WriteString("<li>" + mailText(store.String(u["package"])+": "+store.String(u["current_version"])+" → "+store.String(u["new_version"])) + "</li>\n")
+	}
+	note := "<p>No critical packages requiring container restarts detected.</p>"
 	if len(critical) > 0 {
-		note = fmt.Sprintf("%d critical packages.", len(critical))
+		note = "<ul>\n" + risks.String() + "</ul>"
 	}
 	n.mail.html = mailHTML(fmt.Sprintf(`<p>%d package updates are available for your server %s.</p>
 <h2>Summary</h2>
 <ul>
-<li>Operating System: %s</li>
-<li>Package Manager: %s</li>
-<li>Total Updates: %d</li>
-<li>Security Updates: %d</li>
-<li>Other Updates: %d</li>
-</ul>
+%s</ul>
 <h2>Available Updates</h2>
 %s<h2>Security Considerations</h2>
 <p>Some of these updates may include important security patches. We recommend reviewing and applying these updates promptly.</p>
 <h3>Critical packages that may require container/server/service restarts:</h3>
-<p>%s</p>
+%s
 <h2>Next Steps</h2>
 <ol>
 <li>Review the available updates</li>
@@ -187,6 +251,6 @@ func (n notice) patches(j app.Job, name string) (notice, error) {
 <li>Monitor services after updates are applied</li>
 </ol>
 <hr />
-<p>You can manage server patches in your <a href="%s">Jangada Dashboard</a>.</p>`, total, mailText(name), mailText(os), mailText(manager), total, security, total-security, items.String(), note, html.EscapeString(link)))
+<p>You can manage server patches in your <a href="%s">Jangada Dashboard</a>.</p>`, total, mailText(name), facts.String(), items.String(), note, html.EscapeString(link)))
 	return n, nil
 }

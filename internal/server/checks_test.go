@@ -73,19 +73,6 @@ func TestChecks(t *testing.T) {
 	if store.ToInt(data["security_updates"]) != 1 || !store.ToBool(data["reboot_required"]) {
 		t.Fatal(data)
 	}
-	for _, bad := range []string{"--help", "bad name", "a;b", ""} {
-		if UpdatePackage(ctx, a, s, "apt", []string{bad}, false) == nil {
-			t.Error(bad)
-		}
-	}
-	a.Jobs.Register("scan_host_packages", app.Kind{Run: func(app.Job) error { return nil }})
-	a.DB.Update(app.SettingsOf(a.DB, s), map[string]any{"is_image_scan_enabled": true})
-	if e := UpdatePackage(ctx, a, s, "apt", []string{"curl", "curl"}, false); e != nil {
-		t.Fatal(e)
-	}
-	if a.DB.Value("SELECT 1 FROM jobs WHERE kind = 'scan_host_packages'") == nil {
-		t.Error("no scan of the new packages")
-	}
 }
 
 func TestServerJobs(t *testing.T) {

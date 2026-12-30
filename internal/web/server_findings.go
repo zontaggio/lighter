@@ -35,14 +35,46 @@ func hostFindings(x *place) []any {
 	}
 	table := Table{Head: []string{"ID", "Severity", "Package", "Installed", "Fixed in", "Title", ""}, Empty: "No matching findings."}
 	data := app.SettingsOf(x.DB, x.Row).Map("patch_check_result")
+	rebootFixes := 0
 	for _, r := range rows {
-		var update any
-		if next, ok := server.PackageUpdate(data, store.String(r["package"])); ok {
-			b := hostButton(x, "Update available: "+next, "update_packages")
-			b.Body = body{"package": r["package"]}
-			update = b
+		name, version := store.String(r["package"]), store.String(r["version"])
+		fixed := []any{r["fixed_in"]}
+		state := server.KernelStatus(name, version, store.String(r["fixed_in"]), data)
+		other := imagescan.OtherKernel(name, version, kernel)
+		switch {
+		case state == server.FixedAfterReboot:
+			rebootFixes++
+			fixed = append(fixed, Badge{"Fix installed, reboot needed", "warn"})
+		case state == server.RunsAfterReboot:
+			fixed = append(fixed, Badge{"Runs after the reboot", ""})
+		case other:
+			fixed = append(fixed, Badge{"Kernel not running", ""})
 		}
-		table.Rows = append(table.Rows, Row{Cells: []any{r["display_id"], r["severity"], r["package"], r["version"], r["fixed_in"], r["title"], update}})
+		var update any
+		if fixes := server.FixingUpdates(name, data); len(fixes) > 0 && !other {
+			label, title := "Update available: "+store.String(fixes[0]["new_version"]), "Update "+name+"?"
+			if len(fixes) > 1 || fixes[0]["package"] != name {
+				label, title = "Kernel update available", "Update the kernel?"
+			}
+			points := []string{}
+			for _, fix := range fixes {
+				points = append(points, "Jangada updates "+store.String(fix["package"])+" to "+store.String(fix["new_version"])+".")
+				if risk := server.RiskLabels[store.String(fix["risk"])]; risk != "" && !slices.Contains(points, risk+".") {
+					points = append(points, risk+".")
+				}
+			}
+			if x.can("update") {
+				update = Button{Label: label, Action: "POST /ui" + x.URL + "/jobs/update_packages", Body: body{"vulnerable": name}, Confirm: &Confirm{Title: title, Text: "Jangada cannot roll back a package update.", Points: points, Button: "Update"}}
+			} else {
+				update = Badge{label, "ok"}
+			}
+		}
+		table.Rows = append(table.Rows, Row{Cells: []any{r["display_id"], r["severity"], name, version, fixed, r["title"], update}})
+	}
+	if boot := server.BootKernel(data); rebootFixes > 0 {
+		out = append(out, Alert{"warn", "The server runs kernel " + kernel + ", which has " + plural(int64(rebootFixes), "finding") + " of this list. The fixed kernel " + boot + " is installed and starts at the next reboot."})
+	} else if boot != "" && kernel != "" && boot != kernel {
+		out = append(out, Alert{"info", "Kernel " + boot + " is installed and starts after a reboot. The server now runs " + kernel + "."})
 	}
 	if len(rows) > 0 {
 		out = append(out, exportMenu(x.Ctx, x.URL+"/security/host-vulnerabilities", len(rows), "finding"))
