@@ -92,13 +92,6 @@ func TestContract(t *testing.T) {
 				}
 				return
 			}
-			if strings.HasPrefix(name, "common-") {
-				for _, st := range steps {
-					if st.Do == "POST /applications/dockerimage" || st.Do == "POST /services" {
-						t.Skip("waiting for " + st.Do)
-					}
-				}
-			}
 			raw, err = os.ReadFile(recorded)
 			if err != nil {
 				t.Fatal("no recording: ", err)

@@ -3,6 +3,7 @@ package apptest
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -38,6 +39,15 @@ func New(t *testing.T) *app.App {
 		t.Fatal(err)
 	}
 	t.Cleanup(a.Close)
+	if list := os.Getenv("PARITY_LOG"); list != "" { // tools/parity reads which routes the tests reach
+		a.Answered = func(method, path string, status int) {
+			f, err := os.OpenFile(list, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			if err == nil {
+				fmt.Fprintln(f, status, method, path)
+				f.Close()
+			}
+		}
+	}
 	return a
 }
 

@@ -78,4 +78,15 @@ to `internal/api/routes.go`.
 
 Slots 1 to 9 let several people run the official image at once. End with `SLOT=n bench/baseline/run.sh down`.
 
-`go run ./tools/parity upstream/openapi.yaml > PARITY.md` counts the API operations that a recorded answer covers.
+## Parity
+
+`go run ./tools/parity upstream > PARITY.md` runs all tests and lists what they cover. Every file of Coolify below
+`app/Livewire`, `app/Jobs`, `app/Notifications`, `app/Console/Commands`, and `app/Mcp/Tools` needs a line in
+`docs/parity/<slice>.txt` with the tests that prove its behavior, or the reason why it is not here:
+
+    Livewire/Project/Database/Import.php = TestImportPage TestRestore
+    Livewire/Subscription/Index.php = not here: sells Coolify Cloud
+
+A test proves a page when it opens it and uses its actions. A line without such a test is a lie: leave the file out of the
+list, and it counts as missing. "Not here" is only for Coolify Cloud, for development tools, and for what the design makes
+needless (Horizon, Redis), never for work that is not done.

@@ -270,6 +270,9 @@ const maxBody = 32 << 20
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := s.Open(w, r)
 	status, body := s.answer(c, app.ClientIP(r))
+	if s.Answered != nil {
+		s.Answered(r.Method, r.URL.Path, status)
+	}
 	if _, ok := body.(Sent); ok {
 		return
 	}

@@ -72,6 +72,8 @@ type App struct {
 	DropConnection func(server int64)
 	// EndSessions signs the user out in every browser.
 	EndSessions func(db *store.DB, user int64)
+	// Answered sees each answer of the API. Tests count the routes that they reach with it.
+	Answered func(method, path string, status int)
 	// TokenFailing tells the team that requests with an API token fail all the time.
 	TokenFailing func(token *store.Row, lastRequest string)
 }
