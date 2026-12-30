@@ -62,6 +62,11 @@ to `internal/api/routes.go`.
   Tabs with the group `config` are in the menu beside the page, tabs without a group are above it, tabs without a label are
   only linked. `TestTabs` opens all of them. `s.containers(x)` asks the servers for the containers of a resource, `logOf`
   shows a log that `/logs` or `s.followCommand` streams, and `terminalOf` shows a terminal.
+- Space and one line keep things apart, not boxes: `Cards` and `Table` are rows, a `Section` has no border, and `Tiles` offer
+  choices. A setting is a row with its name and help on the left and its value on the right; `app.css` does that alone.
+- Menus, tabs, and buttons get the icon of their label from `icons.txt`, so one word looks the same everywhere. An icon only
+  decorates: words or a name say the same. `assets/icons.svg` holds the symbols, from [Lucide](https://lucide.dev); `TestIcons`
+  fails for a name that is not there.
 - Use the labels, titles, and messages of upstream: `upstream/e2e/ui` finds elements by role and name.
 - Show only what the user may see: `c.Actor.Allow(...)`, `c.Actor.Visible(...)`, `wholeTeam(c)`. Never put a secret in a
   page for a user without `viewSensitive`.

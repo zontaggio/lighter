@@ -12,8 +12,16 @@ A *jangada* is the light sailing raft of Brazil's northeast.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.webp">
-  <img alt="The dashboard, with recent deployments and projects" src="docs/dashboard-light.webp">
+  <img alt="The dashboard: what needs attention, the projects with their resources, and recent deployments" src="docs/dashboard-light.webp">
 </picture>
+
+<details>
+<summary>Everything that you can add, behind one search field</summary>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/catalog-dark.webp">
+  <img alt="The catalog of repositories, images, databases, and one-click services" src="docs/catalog-light.webp">
+</picture>
+</details>
 
 <details>
 <summary>Live logs of a database</summary>
@@ -29,16 +37,16 @@ Both versions on the same machine, one after the other, with 20 projects and 100
 
 | | Coolify 4.7.13 | Jangada |
 |---|---:|---:|
-| Memory, idle | 422 MiB | 15 MiB |
-| Memory, after the load below | 596 MiB | 105 MiB |
-| CPU while nobody uses it | 2.5% of a core | 0.06% |
+| Memory, idle | 422 MiB | 16 MiB |
+| Memory, after the load below | 596 MiB | 136 MiB |
+| CPU while nobody uses it | 2.5% of a core | 0.07% |
 | Docker images, unpacked | 1,325 MB | 40 MB |
 | Write through the API | 26 ms | 1.5 ms |
-| `GET /projects`, median | 8.0 ms | 0.12 ms |
+| `GET /projects`, median | 8.0 ms | 0.11 ms |
 | `GET /applications` with 100 of them, median | 74 ms | 4.8 ms |
-| Dashboard page, median | 45 ms | 1.3 ms |
-| `GET /projects` with 20 clients | 640 per second | 24,500 per second |
-| Deployment of a small image | 9.5 s | 7.9 s |
+| Dashboard page, median | 45 ms | 2.6 ms |
+| `GET /projects` with 20 clients | 640 per second | 25,200 per second |
+| Deployment of a small image | 9.5 s | 7.8 s |
 
 A deployment is mostly Docker's work and varies by seconds between runs, so expect no gain there. The pages are not the same HTML. All
 results are in [bench/results](bench/results), and `bench/bench.py` measures them.
@@ -98,6 +106,8 @@ A few things differ from Coolify on purpose:
 - The nightly cleanup of images waits while a deployment or a start may be downloading one.
 - An address that is not a valid IP is refused in more places, and so is a compose service with a space in its name.
 - An account that still owns resources cannot be deleted in the browser. `jangada admin:delete-user --delete-resources` does it.
+- The main menu stays in place on every page: a resource or a server has its own menu beside its settings.
+- The dashboard starts with what needs attention, and a new resource is found with one search field.
 - A resource is added with a form below the canvas, not with a chain of cards.
 - The analytics page loads no flags or site icons from other servers.
 - WebDAV and S3 go through rclone.

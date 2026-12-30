@@ -6,7 +6,7 @@ Each one has the facts that led to it. The measurements are in `bench/results`, 
 
 Official Coolify runs PHP-FPM, Horizon, a scheduler, Reverb, a Node terminal server, and nginx in one container of 841 MB. Idle, that
 container uses 385 MiB; with Postgres and Redis, 422 MiB. Every request starts the framework again: `GET /api/v1/version`, which does
-almost nothing, takes 8 ms. The Go program uses 15 MiB and takes 0.1 ms.
+almost nothing, takes 8 ms. The Go program uses 16 MiB and takes 0.1 ms.
 
 Go or Rust would both remove that. Go won because the work is SSH, HTTP, YAML, and text, where the standard library and `x/crypto/ssh`
 cover nearly everything, builds take seconds, and more people who run servers can read it. Rust would save a few more megabytes,
