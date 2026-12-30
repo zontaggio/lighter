@@ -160,7 +160,7 @@ func (r *Row) Time(column string) time.Time     { return ParseTime(r.Str(column)
 
 // ParseTime reads the stored format and the formats that API clients send. Times without a zone are UTC.
 func ParseTime(s string) time.Time {
-	for _, layout := range []string{isoFormat, time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02 15:04", "2006-01-02"} {
+	for _, layout := range []string{isoFormat, time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02 15:04:05Z07", "2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02 15:04", "2006-01-02"} {
 		if t, err := time.Parse(layout, s); err == nil {
 			return t.UTC()
 		}

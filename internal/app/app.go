@@ -74,8 +74,10 @@ type App struct {
 	TokenFailing func(token *store.Row, lastRequest string)
 }
 
+func (c Config) Database() string { return filepath.Join(c.DataDir, "jangada.db") }
+
 func New(c Config) (*App, error) {
-	db, err := store.Open(filepath.Join(c.DataDir, "jangada.db"), c.AppKey)
+	db, err := store.Open(c.Database(), c.AppKey)
 	if err != nil {
 		return nil, err
 	}

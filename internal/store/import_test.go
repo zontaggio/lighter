@@ -1,0 +1,49 @@
+package store
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestImport(t *testing.T) {
+	crypt, _ := NewCrypt(testKey)
+	// The tables come in the order of their names, so rows name others that come later.
+	dump := strings.Join([]string{"-- PostgreSQL database dump", "SET row_security = off;",
+		"COPY public.migrations (id, migration, batch) FROM stdin;", "1\t2014_create_users\t1", `\.`,
+		"COPY public.private_keys (id, uuid, name, private_key, is_git_related, team_id, created_at) FROM stdin;", "0\tkey1\tthe key\t" + crypt.Encrypt("secret\nkey") + "\tf\t0\t2026-12-30 01:02:03.5", `\.`,
+		`COPY public.projects (id, uuid, name, description, team_id) FROM stdin;`, `7	abc	a\\b	two\nlines\tand ñ	0`, `8	def	plain	\N	0`, `\.`,
+		"COPY public.servers (id, uuid, name, ip, port, \"user\", team_id, private_key_id, proxy, swarm_cluster, sentinel_updated_at) FROM stdin;", "0\ts1\tlocalhost\thost\t22\troot\t0\t0\t{\"type\": \"TRAEFIK\", \"n\": 1.5}\t\\N\t2026-12-30 00:00:00", `\.`,
+		"COPY public.tags (id, uuid, name, team_id) FROM stdin;", "1\tt1\tblue\t0", `\.`,
+		"COPY public.teams (id, name, personal_team, show_boarding) FROM stdin;", "0\tRoot Team\tt\tf", `\.`,
+		"COPY public.users (id, name, email) FROM stdin;", "0\tRoot\troot@example.com", `\.`, "-- done", ""}, "\n")
+	d := open(t)
+	counts, err := d.Import(strings.NewReader(dump))
+	if err != nil || counts["projects"] != 2 || counts["migrations"] != 0 {
+		t.Fatal(counts, err)
+	}
+	p, k, s := d.Find("projects", 7), d.Find("private_keys", 0), d.Find("servers", 0)
+	if p.Str("name") != `a\b` || p.Str("description") != "two\nlines\tand ñ" || !d.Find("projects", 8).Null("description") {
+		t.Error("the project came as", p.Str("name"), p.Str("description"))
+	}
+	if k.Str("private_key") != "secret\nkey" || k.Str("created_at") != "2026-12-30T01:02:03.500000Z" || k.Bool("is_git_related") {
+		t.Error("the key came as", k.Str("private_key"), k.Str("created_at"))
+	}
+	if s.Map("proxy")["type"] != "TRAEFIK" || s.Int("port") != 22 || !d.Find("teams", 0).Bool("personal_team") {
+		t.Error("the server came as", s.Get("proxy"))
+	}
+	if id := d.Create("projects", map[string]any{"name": "next", "team_id": 0}).ID(); id != 9 {
+		t.Error("the next project got the id", id)
+	}
+	refuse := func(d *DB, dump, want string) {
+		if _, err := d.Import(strings.NewReader(dump)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the error is %v, want %q", err, want)
+		}
+	}
+	refuse(d, dump, "has data already")
+	refuse(open(t), strings.Replace(dump, "the key\tey", "the key\tex", 1), "Use the APP_KEY of the Coolify")
+	refuse(open(t), "hello", "no dump of a Coolify")
+	refuse(open(t), "INSERT INTO public.teams VALUES (1);", "without --inserts")
+	refuse(open(t), dump[:strings.Index(dump, "8\tdef")], "ends inside the table")
+	refuse(open(t), "COPY public.pets (id) FROM stdin;\n", "must come from Coolify")
+	refuse(open(t), strings.Replace(dump, "0\tRoot Team", "5\tRoot Team", 1), "is not in the dump")
+}

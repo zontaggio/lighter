@@ -6,33 +6,61 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/store"
 	"jangada/internal/web"
 )
 
 func main() {
+	run := serve
 	if len(os.Args) > 1 {
-		if os.Args[1] == "health" { // for the health check of the container, which has no other program
-			res, err := http.Get("http://127.0.0.1" + app.ConfigFromEnv().Listen + "/api/health")
-			if err != nil || res.StatusCode != 200 {
-				os.Exit(1)
-			}
-			return
-		}
-		fmt.Fprintln(os.Stderr, "usage: jangada [health]")
+		run = commands[os.Args[1]]
+	}
+	if run == nil {
+		fmt.Fprintln(os.Stderr, "usage: jangada           runs the server\n       jangada health    asks the server whether it works\n       jangada import    reads a dump of a Coolify database from the standard input")
 		os.Exit(2)
 	}
-	if err := serve(); err != nil {
+	if err := run(); err != nil {
 		slog.Error("stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+var commands = map[string]func() error{"health": health, "import": importCoolify}
+
+// health is for the health check of the container, which has no other program.
+func health() error {
+	res, err := http.Get("http://127.0.0.1" + app.ConfigFromEnv().Listen + "/api/health")
+	if err == nil && res.StatusCode != 200 {
+		err = errors.New(res.Status)
+	}
+	return err
+}
+
+// importCoolify takes over the data of a Coolify: "pg_dump --data-only -U coolify coolify | jangada import".
+func importCoolify() error {
+	c := app.ConfigFromEnv()
+	db, err := store.Open(c.Database(), c.AppKey)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	counts, err := db.Import(os.Stdin)
+	for _, name := range slices.Sorted(maps.Keys(counts)) {
+		if err == nil {
+			fmt.Println(counts[name], name)
+		}
+	}
+	return err
 }
 
 func serve() error {
