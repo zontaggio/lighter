@@ -189,3 +189,5 @@ tests/v4/Browser/TransferFinishChecklistTest.php = TestServerActions
 tests/Feature/SshMultiplexingLockTest.php = TestSSH TestPooledSessions
 tests/Feature/ServerFunctionalRecheckTest.php = TestFunctionalNow
 tests/Feature/DockerCleanupJobTest.php = TestCleanup TestCleanupStates TestCleanupImages TestImageRetention TestRecoveredJobs
+tests/Unit/TraefikAcmeServiceTest.php = TestProxyCertificates TestUnusedCertificates
+tests/Feature/TraefikCertificateRemoteFileTest.php = TestProxyCertificates TestUnusedCertificates

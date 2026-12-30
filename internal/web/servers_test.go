@@ -3,6 +3,7 @@ package web
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
@@ -388,7 +389,78 @@ func TestProxyCertificates(t *testing.T) {
 	}
 	b.must("POST", action, body{"operation": "forget", "id": backup})
 	b.sees(path+"/proxy/certificates", "Restart the proxy")
+}
 
+func TestUnusedCertificates(t *testing.T) {
+	x := start(t)
+	id, _ := x.shells("running false")
+	x.resources()
+	b, d := x.root(), x.app.DB
+	h := d.ByUUID("servers", id)
+	r := d.One("applications", "1")
+	d.Update(r, body{"fqdn": "https://stopped.example.com", "custom_labels": base64.StdEncoding.EncodeToString([]byte("traefik.http.routers.a.rule=Host(`custom.example.com`)")), "destination_id": d.One("standalone_dockers", "server_id=?", h.ID()).ID()})
+	ca, err := app.CreateCA(d, h.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := func(name string, sans ...string) string {
+		raw, _ := json.Marshal(body{"certificate": base64.StdEncoding.EncodeToString([]byte(ca.Str("ssl_certificate"))), "domain": body{"main": name, "sans": sans}, "key": "never-render"})
+		return string(raw)
+	}
+	file := body{
+		"letsencrypt": json.RawMessage(`{"Account":{"Email":"admin@example.org"},"Certificates":[` + strings.Join([]string{entry("Routed.example.com"), entry("old.example.com"), entry("other.example.com", "stopped.example.com"), entry("custom.example.com"), entry("*.wild.example.org")}, ",") + `]}`),
+		"zerossl":     json.RawMessage(`{"Account":{"Email":"admin@example.org"},"Certificates":[` + entry("second.example.com") + `,` + entry("*.apps.example.net") + `]}`),
+	}
+	raw, _ := json.Marshal(file)
+	readable, written := true, ""
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if _, content, ok := strings.Cut(cmd, "\n<<< "); ok {
+			written = content
+			return remote.Result{}
+		}
+		switch {
+		case strings.Contains(cmd, "docker ps -aq"):
+			if !readable {
+				return remote.Result{Code: 255, Stderr: "Connection refused"}
+			}
+			return remote.Result{Stdout: "{\"traefik.http.routers.a.rule\":\"Host(`routed.example.com`) || Host(`a.shop.apps.example.net`)\"}\nrule: Host(`shop.wild.example.org`)"}
+		case strings.Contains(cmd, "ls -1r acme"):
+			return remote.Result{}
+		}
+		return remote.Result{Stdout: base64.StdEncoding.EncodeToString(raw)}
+	}}
+	x.app.Remote = fake
+	path := "/server/" + id
+	action := "/ui" + path + "/certificates"
+	b.sees(path+"/proxy/certificates", "Delete unused (3)", "Not used", "old.example.com, second.example.com", "*.apps.example.net", ca.Time("valid_until").Format("2006-01-02"))
+	member := x.member("reader@example.com", nil)
+	if _, page := member.open(path + "/proxy/certificates"); !strings.Contains(page, "old.example.com") || !strings.Contains(page, "Not used") || strings.Contains(page, "Delete ") || strings.Contains(page, "ACME backup") {
+		t.Error("certificates of a member", page)
+	}
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	member.refused(403, "", "POST", action, body{"operation": "delete-unused"})
+	readable = false
+	if _, page := b.open(path + "/proxy/certificates"); !strings.Contains(page, "old.example.com") || strings.Contains(page, "Not used") {
+		t.Error("certificates are unused without a view of the routes")
+	}
+	b.refused(422, "Could not read the routes", "POST", action, body{"operation": "delete-unused"})
+	if written != "" {
+		t.Fatal(written)
+	}
+	readable = true
+	b.must("POST", action, body{"operation": "delete-unused"})
+	for name, stays := range map[string]bool{"Routed.example.com": true, "other.example.com": true, "custom.example.com": true, "*.wild.example.org": true, "admin@example.org": true, "old.example.com": false, "second.example.com": false, "*.apps.example.net": false} {
+		if strings.Contains(written, `"`+name+`"`) != stays {
+			t.Error(name, stays, written)
+		}
+	}
+	if d.Count("audit_events", "event='ui.proxy.certificate_deleted'") != 3 || d.Find("servers", h.ID()).Map("proxy")["certificates_restart_required"] != true {
+		t.Error("no record of the deleted certificates")
+	}
+	raw, written = []byte(written), ""
+	if status, reply := b.send("POST", action, body{"operation": "delete-unused"}); status != 200 || !strings.Contains(text(reply["toast"]), "No unused TLS certificates found.") || written != "" {
+		t.Error(status, reply)
+	}
 }
 
 func TestHostControls(t *testing.T) {

@@ -4,7 +4,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"maps"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"jangada/internal/api"
@@ -17,24 +19,43 @@ import (
 
 func (s *Server) serverFiles() {
 	s.api.UI("POST /server/{uuid}/tunnel", api.Ready, s.changeTunnel)
-	s.tab("server", "Proxy", "Proxy certificates", "proxy/certificates", func(x *place) bool { return serverAdmin(x) && server.ProxyType(x.Row) == "TRAEFIK" }, s.proxyCertificates)
+	s.tab("server", "Proxy", "Proxy certificates", "proxy/certificates", func(x *place) bool { return server.ProxyType(x.Row) == "TRAEFIK" }, s.proxyCertificates)
 	s.api.UI("POST /server/{uuid}/certificates", api.Ready, func(c *api.Ctx) (int, any) {
 		h := s.placeOf(c, "server").Row
 		c.Authorize("manageProxy", h)
 		c.Authorize("update", h)
 		c.NeedPassword()
-		if err := server.UpdateACME(c.R.Context(), c.App, h, c.Str("operation"), c.Str("id")); err != nil {
+		removed, err := server.UpdateACME(c.R.Context(), c.App, h, c.Str("operation"), c.Str("id"))
+		if err != nil {
 			c.Fail(422, err.Error())
 		}
-		if c.Str("operation") == "restore" {
-			c.Audit("ui.proxy.acme_backup_restored", body{"team_id": c.Team, "server_uuid": h.UUID(), "backup": c.Str("id")})
+		audit := func(event string, details body) {
+			maps.Copy(details, body{"team_id": c.Team, "server_uuid": h.UUID(), "server_name": h.Str("name")})
+			c.Audit("ui.proxy."+event, details)
+		}
+		for _, cert := range removed {
+			audit("certificate_deleted", body{"domain": cert.Domain, "resolver": cert.Resolver})
+		}
+		toast := "TLS certificate deleted. Restart Traefik to remove it from the running proxy."
+		switch c.Str("operation") {
+		case "restore":
+			audit("acme_backup_restored", body{"backup": c.Str("id")})
+			toast = "acme.json restored. Restart the proxy to load the restored certificates."
 			if c.Bool("restart", true) {
 				c.Jobs.Push("restart_proxy", body{"server": h.ID()})
-				c.Audit("ui.proxy.restarted", body{"team_id": c.Team, "server_uuid": h.UUID()})
+				audit("restarted", body{})
+				toast = "acme.json restored. The proxy is restarting to load the restored certificates."
+			}
+		case "forget":
+			audit("acme_backup_deleted", body{"backup": c.Str("id")})
+			toast = "acme.json backup deleted."
+		case "delete-unused":
+			toast = strconv.Itoa(len(removed)) + " unused TLS certificates deleted. Restart Traefik to remove them from the running proxy."
+			if len(removed) == 0 {
+				toast = "No unused TLS certificates found."
 			}
 		}
-		c.Audit("ui.server.proxy_certificates.updated", map[string]any{"team_id": c.Team, "server_uuid": h.UUID(), "action": c.Str("operation")})
-		return 200, map[string]string{"toast": "Certificate store updated."}
+		return 200, map[string]string{"toast": toast}
 	})
 	s.tab("server", "Proxy", "Dynamic configurations", "proxy/dynamic", serverAdmin, s.dynamicProxy)
 	s.tab("server", "Security", "CA certificate", "ca-certificate", serverAdmin, s.serverCA)
@@ -199,15 +220,40 @@ func (s *Server) proxyCertificates(x *place) []any {
 	if err != nil {
 		out = append(out, Alert{"warn", err.Error()})
 	}
+	admin := serverAdmin(x)
 	if store.ToBool(x.Row.Map("proxy")["certificates_restart_required"]) {
-		out = append(out, Alert{"warn", "Restart the proxy to apply certificate changes."}, Button{Label: "Restart proxy", Action: "POST " + x.API + "/proxy/restart"})
+		out = append(out, Alert{"warn", "Restart the proxy to apply certificate changes."})
+		if admin {
+			out = append(out, Button{Label: "Restart proxy", Action: "POST " + x.API + "/proxy/restart"})
+		}
 	}
+	out = append(out, Text("Traefik renews every certificate of its acme.json file, also when no route uses its domain any more. Deleting a certificate does not revoke it."))
 	button := func(label, operation, id string) Button {
 		return Button{Label: label, Action: "POST /ui" + x.URL + "/certificates", Body: map[string]any{"operation": operation, "id": id}, Confirm: &Confirm{Title: label + "?", Password: true}}
 	}
 	table := Table{Head: []string{"Domain", "Other names", "Resolver", "Expires", "Actions"}, Empty: "No certificates."}
+	var unused []string
 	for _, cert := range certs {
-		table.Rows = append(table.Rows, Row{Cells: []any{cert.Domain, strings.Join(cert.SANs, ", "), cert.Resolver, cert.Expires, button("Delete certificate", "delete", cert.ID)}})
+		domain := []any{cert.Domain}
+		if cert.Unused {
+			unused = append(unused, cert.Domain)
+			domain = append(domain, Badge{"Not used", "warn"})
+		}
+		cells := []any{domain, strings.Join(cert.SANs, ", "), cert.Resolver, cert.Expires}
+		if admin {
+			cells = append(cells, button("Delete certificate", "delete", cert.ID))
+		}
+		table.Rows = append(table.Rows, Row{Cells: cells})
+	}
+	if !admin {
+		table.Head = table.Head[:4]
+		return append(out, table)
+	}
+	if len(unused) > 0 {
+		all := button("Delete unused ("+strconv.Itoa(len(unused))+")", "delete-unused", "")
+		all.Confirm.Title = "Delete unused certificates?"
+		all.Confirm.Text = "No route and no resource of this server uses " + strings.Join(unused, ", ") + ". The current acme.json stays as a backup, and the proxy uses the certificates until it restarts."
+		out = append(out, all)
 	}
 	saved := Table{Head: []string{"ACME backup", "Created", "Bytes", "Actions"}, Empty: "No backups."}
 	for _, b := range backups {

@@ -99,7 +99,7 @@ func (x *ships) run(name, status string, more body) *store.Row {
 }
 
 // member signs in somebody who may only see this project, or everything of the team when it is nil.
-func (x *ships) member(email string, only *store.Row) *browser {
+func (x *site) member(email string, only *store.Row) *browser {
 	var access any
 	if only != nil {
 		access = `[{"scope":"project","uuid":"` + only.UUID() + `","levels":["read"]}]`
