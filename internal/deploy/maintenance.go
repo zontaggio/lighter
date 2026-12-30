@@ -284,3 +284,5 @@ func SetMaintenance(ctx context.Context, a *app.App, r *store.Row, enabled bool,
 	}
 	return errors.Join(failures...)
 }
+
+func (d *deployment) functional() bool { return server.FunctionalNow(d.ctx, d.a, d.server) }

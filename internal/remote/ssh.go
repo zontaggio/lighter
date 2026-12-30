@@ -256,6 +256,10 @@ func (s *SSH) dial(ctx context.Context, server, settings *store.Row) (*ssh.Clien
 		if errors.Is(err, ErrHostKey) || strings.Contains(err.Error(), ErrHostKey.Error()) {
 			return nil, ErrHostKey
 		}
+		// The server refused the key and then the login without a prompt. The library has no better words for that.
+		if strings.Contains(err.Error(), "unexpected message type 51") {
+			err = errors.New("ssh: unable to authenticate with the key of this server")
+		}
 		return nil, fmt.Errorf("SSH connection failed: %w", err)
 	}
 	c.SetDeadline(time.Time{})

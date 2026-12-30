@@ -263,6 +263,18 @@ func storageCheck(a *app.App, s *store.Row, percent int64) {
 		a.DB.Exec("DELETE FROM notification_throttles WHERE notifiable_type=? AND notifiable_id=? AND notification=?", app.Class("servers"), s.ID(), `App\Notifications\Server\HighDiskUsage`)
 	}
 }
+
+// FunctionalNow checks an unreachable server again, so a deployment needs not wait for the next scheduled check.
+func FunctionalNow(ctx context.Context, a *app.App, s *store.Row) bool {
+	if app.Functional(a.DB, s) {
+		return true
+	}
+	if app.SettingsOf(a.DB, s).Bool("is_reachable") || probe(ctx, a, s) != nil {
+		return false
+	}
+	return app.Functional(a.DB, s)
+}
+
 func probe(ctx context.Context, a *app.App, s *store.Row) error {
 	st := app.SettingsOf(a.DB, s)
 	if Transferred(s) || st.Bool("force_disabled") || pendingAddress(s.Str("ip")) {

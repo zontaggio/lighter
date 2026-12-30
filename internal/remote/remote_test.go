@@ -409,3 +409,39 @@ func TestHostKeyRace(t *testing.T) {
 		t.Fatal("pin replaced")
 	}
 }
+
+func TestRefusedKey(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "key.db"), "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	_, private, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(private)
+	config := &ssh.ServerConfig{
+		PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, errors.New("no") },
+		KeyboardInteractiveCallback: func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			return nil, errors.New("no")
+		},
+	}
+	config.AddHostKey(signer)
+	go func() {
+		if c, err := l.Accept(); err == nil {
+			ssh.NewServerConn(c, config)
+		}
+	}()
+	key, _, _ := sshkey.Generate(0)
+	team := db.Create("teams", map[string]any{"name": "Team"})
+	k := db.Create("private_keys", map[string]any{"name": "key", "team_id": team.ID(), "private_key": key})
+	h := db.Create("servers", map[string]any{"name": "test", "ip": "127.0.0.1", "port": l.Addr().(*net.TCPAddr).Port, "user": "root", "team_id": team.ID(), "private_key_id": k.ID()})
+	st := db.Create("server_settings", map[string]any{"server_id": h.ID()})
+	r := &SSH{DB: db, HostKeys: "off"}
+	if _, err := r.dial(t.Context(), h, st); err == nil || !strings.Contains(err.Error(), "unable to authenticate") {
+		t.Fatal(err)
+	}
+}

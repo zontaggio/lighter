@@ -224,6 +224,9 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	}
 	d.additional = db.Exists("additional_destinations", "application_id=? AND server_id=? AND standalone_docker_id=?", r.ID(), server.ID(), dest.ID())
 	d.network = dest.Str("network")
+	if !d.functional() {
+		fail("Server is not functional.")
+	}
 	d.skipCleanup = false
 	initial = Snapshot(a, db, r)
 	candidates := buildServers(db, r, server, true)
