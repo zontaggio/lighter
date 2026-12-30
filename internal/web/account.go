@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"jangada/internal/account"
@@ -200,7 +201,7 @@ func providerName(p string) string {
 const wrongLogin = "These credentials do not match our records."
 
 // dummyHash makes the answer for an unknown address take as long as for a wrong password.
-var dummyHash = app.HashPassword("no user has this password")
+var dummyHash = sync.OnceValue(func() string { return app.HashPassword("no user has this password") })
 
 func (s *Server) login(c *api.Ctx) (int, any) {
 	c.Check(nil, valid.Rules{"email": {"required", "string"}, "password": {"required", "string"}})
@@ -209,7 +210,7 @@ func (s *Server) login(c *api.Ctx) (int, any) {
 	s.tooMany("login:"+email+"|"+app.ClientIP(c.R), 5, time.Minute, throttled)
 	s.tooMany("login:"+account.Identity(email), 5, time.Minute, throttled)
 	user := s.DB.One("users", "email = ?", email)
-	hash := dummyHash
+	hash := dummyHash()
 	if user != nil && !user.Blank("password") {
 		hash = user.Str("password")
 	}
