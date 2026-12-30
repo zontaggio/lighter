@@ -20,7 +20,7 @@ $execution=(new App\Models\ScheduledVolumeBackupExecution)->forceFill(['uuid'=>'
 $app->restart_count=3;
 $app->max_restart_count=3;
 $server->outdatedInfo=['type'=>'patch_update','current'=>'3.1.1','latest'=>'3.1.2','upgrade_target'=>'3.1.2'];
-foreach (['Test','Reachable','Unreachable','ForceEnabled','ForceDisabled','HostKeyChanged','DockerCleanupSuccess','DockerCleanupFailed','HighDiskUsage','TaskSuccess','TaskFailed','ApiTokenExpiringNotification','ApiTokenFailingNotification','DeploymentSuccess','DeploymentFailed','ContainerRestarted','HetznerDeletionFailed','BackupSuccess','BackupFailed','BackupSuccessWithS3Warning','BackupMissing','VolumeBackupSuccess','VolumeBackupFailed','VolumeBackupMissing','RecoveryFailed','ScheduledJobRecovered','GeneralNotification','StatusChanged','RestartLimitReached','ServerPatchCheck','TraefikVersionOutdated','SslExpirationNotification','VulnerabilityDigest','ExploitedProblemFound'] as $name) {
+foreach (['Test','Reachable','Unreachable','HostKeyChanged','DockerCleanupSuccess','DockerCleanupFailed','HighDiskUsage','TaskSuccess','TaskFailed','ApiTokenExpiringNotification','ApiTokenFailingNotification','DeploymentSuccess','DeploymentFailed','ContainerRestarted','HetznerDeletionFailed','BackupSuccess','BackupFailed','BackupSuccessWithS3Warning','BackupMissing','VolumeBackupSuccess','VolumeBackupFailed','VolumeBackupMissing','RecoveryFailed','ScheduledJobRecovered','GeneralNotification','StatusChanged','RestartLimitReached','ServerPatchCheck','TraefikVersionOutdated','SslExpirationNotification','VulnerabilityDigest','ExploitedProblemFound'] as $name) {
     $class='App\\Notifications\\Server\\'.$name;
     $n=match ($name) {
         'Test'=>new App\Notifications\Test(),

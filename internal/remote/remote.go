@@ -52,7 +52,7 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-var ErrHostKey = errors.New("The SSH host key of this server changed, so Coolify did not connect. An admin must check the new key on the Security page of the server.")
+var ErrHostKey = errors.New("The SSH host key of this server changed, so Jangada did not connect. An admin must check the new key on the Security page of the server.")
 
 const DefaultTimeout = time.Hour
 

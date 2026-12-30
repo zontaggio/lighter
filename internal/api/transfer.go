@@ -70,7 +70,7 @@ func completeTransfer(c *Ctx) (int, any) {
 		}
 	}
 	if h.ID() == 0 {
-		c.Fail(422, "Cannot transfer the Coolify host itself.")
+		c.Fail(422, "Cannot transfer the Jangada host itself.")
 	}
 	server.MarkTransferred(c.App, h, address, c.Str("export_id"), false)
 	c.Audit("api.server.transfer_completed", map[string]any{"server_uuid": h.UUID(), "team_id": c.Team})
@@ -124,7 +124,7 @@ func checkImport(c *Ctx) (int, any) {
 		}
 		checks = append(checks, map[string]any{"label": label, "message": message, "ok": ok})
 	}
-	add("the transfer bundle version is supported", version == "" || version == "1", "This instance reads transfer bundle version 1, but the source sends version "+version+". Upgrade both instances to the same Coolify version.")
+	add("the transfer bundle version is supported", version == "" || version == "1", "This instance reads transfer bundle version 1, but the source sends version "+version+". Upgrade both instances to the same Jangada version.")
 	add("the team can have one more server", true, "")
 	except := int64(-1)
 	if archive := server.Archive(c.DB, c.Team, uuid); archive != nil {

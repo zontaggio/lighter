@@ -24,7 +24,6 @@ type notice struct {
 var events = map[string][2]string{
 	"reachable": {"server_reachable", "Server revived"}, "unreachable": {"server_unreachable", "Server unreachable"},
 	"high_disk_usage": {"server_disk_usage", "High disk usage detected"}, "host_key_changed": {"server_unreachable", "SSH host key changed"},
-	"force_enabled": {"server_force_enabled", "Server enabled again"}, "force_disabled": {"server_force_disabled", "Server disabled"},
 	"server_patch_check": {"server_patch", "Server patches available"}, "traefik_version_outdated": {"traefik_outdated", "Traefik proxy outdated"},
 	"docker_cleanup_failed": {"docker_cleanup_failure", "Docker cleanup job failed"}, "docker_cleanup_success": {"docker_cleanup_success", "Docker cleanup job succeeded"},
 	"deployment_success": {"deployment_success", "New version successfully deployed"}, "deployment_failed": {"deployment_failure", "Deployment failed"},
@@ -33,7 +32,7 @@ var events = map[string][2]string{
 	"volume_backup_success": {"backup_success", "Storage backup successful"}, "volume_backup_failed": {"backup_failure", "Storage backup failed"}, "volume_backup_missing": {"backup_failure", "Scheduled storage backup missing"}, "recovery_failed": {"backup_failure", "Storage backup recovery failed"},
 	"task_success": {"scheduled_task_success", "Scheduled task succeeded"}, "task_failed": {"scheduled_task_failure", "Scheduled task failed"},
 	"api_token_expiring_notification": {"api_token_expiring", "API token expiring soon"}, "api_token_failing_notification": {"api_token_failing", "API token sends many failed requests"},
-	"general_notification": {"general", "Coolify Notification"}, "test": {"test", "Test Success"},
+	"general_notification": {"general", "Jangada Notification"}, "test": {"test", "Test Success"},
 	"vulnerability_digest": {"image_vulnerabilities", "Image vulnerabilities"}, "exploited_problem_found": {"image_vulnerabilities", "Exploited vulnerability found"},
 	"hetzner_deletion_failed": {"hetzner_deletion_failure", "Failed to delete Hetzner server"}, "ssl_expiration_notification": {"ssl_certificate_renewal", "SSL Certificates Renewed - Manual Redeployment Needed"},
 	"scheduled_job_recovered": {"scheduled_task_failure", "Scheduled job recovered"},
@@ -53,7 +52,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 	if fqdn := a.Settings().Str("fqdn"); fqdn != "" {
 		base = strings.TrimRight(fqdn, "/")
 	}
-	success := strings.HasSuffix(event, "_success") || event == "reachable" || event == "test" || event == "force_enabled" || event == "scheduled_job_recovered"
+	success := strings.HasSuffix(event, "_success") || event == "reachable" || event == "test" || event == "scheduled_job_recovered"
 	if success {
 		n.level = "success"
 	}
@@ -145,15 +144,15 @@ func render(a *app.App, j app.Job) (notice, error) {
 	}
 	switch event {
 	case "test":
-		w["message"], w["url"] = "This is a test webhook notification from Coolify.", base
+		w["message"], w["url"] = "This is a test webhook notification from Jangada.", base
 		n.title = "Test Slack Notification"
-		n.slack = "This is a test Slack notification from Coolify."
+		n.slack = "This is a test Slack notification from Jangada."
 		n.discordTitle = ":white_check_mark: Test Success"
-		n.discord = "This is a test Discord notification from Coolify. :cross_mark: :warning: :information_source:"
+		n.discord = "This is a test Discord notification from Jangada. :cross_mark: :warning: :information_source:"
 		n.fields = []data{{"name": "Dashboard", "value": "[Link](" + base + ")", "inline": true}}
 		n.pushTitle = "Test Pushover Notification"
-		n.push = "This is a test Pushover notification from Coolify."
-		n.telegram = "Coolify: This is a test Telegram notification from Coolify."
+		n.push = "This is a test Pushover notification from Jangada."
+		n.telegram = "Jangada: This is a test Telegram notification from Jangada."
 		n.buttons = []data{{"text": "Go to your dashboard", "url": base}}
 		subject = "Test Email"
 		text = "If you are seeing this, it means that your Email settings are correct."
@@ -164,7 +163,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 		n.discord = "All automations & integrations are turned on again!"
 		n.slack = "Server '" + name + "' revived.\n" + n.discord
 		n.push = "Server '" + html.EscapeString(name) + "' revived. " + n.discord
-		n.telegram = "Coolify: Server '" + name + "' revived. " + n.discord
+		n.telegram = "Jangada: Server '" + name + "' revived. " + n.discord
 		text = "Your server (" + name + ") was offline for a while, but it is back online now. All automations & integrations are turned on again."
 	case "unreachable":
 		w["event"] = n.event
@@ -172,10 +171,10 @@ func render(a *app.App, j app.Job) (notice, error) {
 		const important = "We automatically try to revive your server and turn on all automations & integrations."
 		n.discord = "Your server '" + name + "' is unreachable."
 		n.fields = []data{{"name": "IMPORTANT", "value": important, "inline": false}}
-		n.telegram = "Coolify: " + n.discord + " All automations & integrations are turned off! Please check your server! IMPORTANT: " + important
+		n.telegram = "Jangada: " + n.discord + " All automations & integrations are turned off! Please check your server! IMPORTANT: " + important
 		n.slack = n.discord + "\nAll automations & integrations are turned off!\n\n*IMPORTANT:* " + important
 		n.push = "Your server '" + html.EscapeString(name) + "' is unreachable.<br/>All automations & integrations are turned off!<br/><br/><b>IMPORTANT:</b> " + important
-		text = "Coolify cannot connect to your server (" + name + "). Please check your server and make sure it is running.\n\nAll automations & integrations are turned off!\n\nIMPORTANT: " + important + "\n\nIf you have any questions, please contact us."
+		text = "Jangada cannot connect to your server (" + name + "). Please check your server and make sure it is running.\n\nAll automations & integrations are turned off!\n\nIMPORTANT: " + important + "\n\nIf you have any questions, please contact us."
 	case "restart_limit_reached":
 		return n.restart(a, j, base)
 	case "traefik_version_outdated":
@@ -211,7 +210,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 
 		subject = "Server (" + name + ") high disk usage detected!"
 		text = fmt.Sprintf("Server '%s' high disk usage detected!\nDisk usage: %s%%. Threshold: %s%%.\nPlease cleanup your disk to prevent data-loss.\nHere are some tips: https://coolify.io/docs/knowledge-base/server/automated-cleanup.", name, j.Str("disk_usage"), store.String(threshold))
-		n.telegram = "Coolify: " + text
+		n.telegram = "Jangada: " + text
 		bodyHTML = "<p>Your server (" + mailText(name) + ") has high disk usage (" + disk + " used). Threshold is " + limit + ".</p>\n<p>Please cleanup your disk to prevent data-loss. Here are some <a href=\"" + docs + "\">tips</a>.</p>\n<p>(You can change the threshold in the Server Settings menu.)</p>"
 	case "docker_cleanup_failed", "docker_cleanup_success":
 		n.discord = text
@@ -223,15 +222,15 @@ func render(a *app.App, j app.Job) (notice, error) {
 		if !success {
 			subject = "[ACTION REQUIRED] " + subject
 			n.title = "[ACTION REQUIRED] " + n.title
-			n.discordTitle = ":cross_mark: Coolify: " + subject
+			n.discordTitle = ":cross_mark: Jangada: " + subject
 			w["error_message"] = text
 			intro = "FAILED with the following error:"
 			suffix = "<p>While it keeps failing, you get at most one notification each day.</p>"
 		} else {
-			n.discordTitle = ":white_check_mark: Coolify: " + subject
+			n.discordTitle = ":white_check_mark: Jangada: " + subject
 			w["cleanup_message"] = text
 		}
-		n.title = "Coolify: " + n.title
+		n.title = "Jangada: " + n.title
 		bodyHTML = "<p>Docker Cleanup on " + mailText(name) + " " + intro + "</p>\n<pre>\n" + mailText(text) + "\n</pre>"
 		if suffix != "" {
 			bodyHTML += "\n" + suffix
@@ -270,11 +269,11 @@ func render(a *app.App, j app.Job) (notice, error) {
 			w["fqdn"], _, _ = strings.Cut(n.resource.Str("fqdn"), ",")
 		}
 		n.critical = true
-		n.discord = subject + ".\n\n[Open Resource in Coolify](" + url + ")"
+		n.discord = subject + ".\n\n[Open Resource in Jangada](" + url + ")"
 		n.slack = subject + "\n\n*Project:* " + store.String(w["project"]) + "\n*Environment:* " + store.String(w["environment"]) + "\n*Resource URL:* " + url
-		n.telegram = "Coolify: " + subject + "."
+		n.telegram = "Jangada: " + subject + "."
 		n.push = mailText(subject) + "."
-		n.button("Open Resource in Coolify", url)
+		n.button("Open Resource in Jangada", url)
 		const note = "If it was your intention to stop this resource, you can ignore this email."
 		text = subject + ".\n\n" + note + "\n\nIf not, check what is going on: " + url
 		bodyHTML = "<p>" + mailText(subject) + ".</p>\n<p>" + note + "</p>\n<p>If not, <a href=\"" + html.EscapeString(url) + "\">check what is going on</a>.</p>"
@@ -297,26 +296,26 @@ func render(a *app.App, j app.Job) (notice, error) {
 		text = subject + ", because it was stopped unexpectedly."
 		n.title, n.level = "Resource restarted", "warning"
 		n.discordTitle, n.discord = ":warning: Resource restarted", container+" has been restarted automatically on "+name+"."
-		n.slack, n.push, n.telegram = subject, mailText(subject), "Coolify: "+subject
+		n.slack, n.push, n.telegram = subject, mailText(subject), "Jangada: "+subject
 		w["success"], w["container_name"] = true, container
 		delete(w, "url")
 		if url := j.Str("url"); url != "" {
 			w["url"] = url
-			n.button("Open in Coolify", url)
+			n.button("Open in Jangada", url)
 		}
 	case "hetzner_deletion_failed":
 		id, reason := j.Str("hetzner_server_id"), j.Str("error")
 		first := "Failed to delete Hetzner server #" + id
-		const explanation = "The server has been removed from Coolify, but may still exist in your Hetzner Cloud account."
+		const explanation = "The server has been removed from Jangada, but may still exist in your Hetzner Cloud account."
 		const advice = "Please check your Hetzner Cloud console and manually delete the server if needed."
 		subject = "[ACTION REQUIRED] " + first
-		n.title = "Coolify: [ACTION REQUIRED] Hetzner Server Deletion Failed"
-		n.discordTitle = ":cross_mark: Coolify: [ACTION REQUIRED] Failed to delete Hetzner server"
+		n.title = "Jangada: [ACTION REQUIRED] Hetzner Server Deletion Failed"
+		n.discordTitle = ":cross_mark: Jangada: [ACTION REQUIRED] Failed to delete Hetzner server"
 		n.slack = first + " from Hetzner Cloud.\n\nError: " + reason + "\n\n" + explanation + " " + advice
 		n.discord = strings.Replace(n.slack, "Error:", "**Error:**", 1)
 		n.pushTitle = "Hetzner Server Deletion Failed"
 		n.push = mailText(subject + ".\n\nError: " + reason + "\n\n" + explanation + " Please check and manually delete if needed.")
-		n.telegram = "Coolify: [ACTION REQUIRED] " + n.slack
+		n.telegram = "Jangada: [ACTION REQUIRED] " + n.slack
 		w["message"], w["hetzner_server_id"], w["error"], w["url"] = subject+" from Hetzner Cloud. "+explanation, j.Args["hetzner_server_id"], reason, base+"/servers"
 		text = strings.TrimSuffix(n.slack, ".") + " to avoid ongoing charges."
 		bodyHTML = "<p>" + mailText(first) + " from Hetzner Cloud.</p>\n<p>Error:</p>\n<pre>\n" + mailText(reason) + "\n</pre>\n<p>" + explanation + "</p>\n<p>" + strings.TrimSuffix(advice, ".") + " to avoid ongoing charges.</p>"
@@ -341,10 +340,10 @@ func render(a *app.App, j app.Job) (notice, error) {
 			n.discord = "API token **" + name + "** expires on " + date + "."
 			n.slack = "API token *" + name + "* expires on " + date + "."
 			n.push = "API token <b>" + html.EscapeString(name) + "</b> expires on " + html.EscapeString(date) + "."
-			text = "Your Coolify API token (" + name + ") expires on " + date + ".\n\nRotate this token before it expires. API calls using this token will start failing once the expiration time is reached."
+			text = "Your Jangada API token (" + name + ") expires on " + date + ".\n\nRotate this token before it expires. API calls using this token will start failing once the expiration time is reached."
 		} else {
 			subject = token + " sends many failed requests"
-			n.discord = token + " sent " + j.Str("failed_requests") + " failed requests in one minute. Coolify now answers its requests with 429 (Too Many Requests) until the failures stop."
+			n.discord = token + " sent " + j.Str("failed_requests") + " failed requests in one minute. Jangada now answers its requests with 429 (Too Many Requests) until the failures stop."
 			w["message"], w["failed_requests"], w["last_request"] = n.discord, j.Args["failed_requests"], j.Str("last_request")
 			plain = n.discord + "\n\nLast failed request: " + j.Str("last_request")
 			action = "Find the client that uses this token and fix its requests, give the token the permissions it needs, or revoke the token."
@@ -355,7 +354,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 		n.discord += "\n\n**Action Required:** " + action
 		n.slack += "\n\n*Action Required:* " + action + "\n\nManage tokens: " + link
 		n.push += "<br/><br/><b>Action Required:</b> " + action
-		n.telegram = "Coolify: " + plain + "\n\nAction Required: " + action
+		n.telegram = "Jangada: " + plain + "\n\nAction Required: " + action
 		n.pushTitle = n.title
 		n.title = "🔑 " + n.title
 		n.discordTitle = n.title
@@ -365,7 +364,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 		return n.security(a, j, base)
 	case "general_notification":
 		n.level = "info"
-		n.title, n.discordTitle, n.pushTitle = "Coolify: General Notification", "Coolify: General Notification", "General Notification"
+		n.title, n.discordTitle, n.pushTitle = "Jangada: General Notification", "Jangada: General Notification", "General Notification"
 		n.discord, n.slack, n.push, n.telegram = text, text, mailText(text), text
 		w["event"], w["message"], w["url"], w["success"] = n.event, text, base, j.Args["success"] == nil || j.Bool("success")
 		return n, nil
@@ -376,7 +375,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 		}
 		n.pushTitle, n.discordTitle = n.title, ":white_check_mark: "+n.title
 		const recovery = "The last run succeeded after failed runs."
-		n.discord, n.slack, n.push, n.telegram = recovery, recovery, recovery, "Coolify: "+n.title+"\n\n"+recovery
+		n.discord, n.slack, n.push, n.telegram = recovery, recovery, recovery, "Jangada: "+n.title+"\n\n"+recovery
 		w["event"], w["message"] = j.Str("webhook_event"), n.title
 		if w["event"] == "" {
 			w["event"] = "task_recovered"
@@ -385,8 +384,8 @@ func render(a *app.App, j app.Job) (notice, error) {
 		delete(w, "application_uuid")
 		delete(w, "service_uuid")
 		if link := store.String(w["url"]); link != "" {
-			n.button("Open in Coolify", link)
-			n.slack += "\n\n<" + link + "|Open in Coolify>"
+			n.button("Open in Jangada", link)
+			n.slack += "\n\n<" + link + "|Open in Jangada>"
 		}
 		subject, text = n.title, n.title+"\n\n"+recovery
 	case "host_key_changed":
@@ -394,38 +393,14 @@ func render(a *app.App, j app.Job) (notice, error) {
 		link := store.String(w["url"]) + "/security#server-host-key-section"
 		w["url"] = link
 		subject = "The SSH host key of your server (" + name + ") changed."
-		text = "The SSH host key of your server '" + name + "' does not match the key that Coolify trusts. This occurs when the server was reinstalled, or when another machine answers at its address. Compare the new key with the key on the server, then trust it or reset it."
+		text = "The SSH host key of your server '" + name + "' does not match the key that Jangada trusts. This occurs when the server was reinstalled, or when another machine answers at its address. Compare the new key with the key on the server, then trust it or reset it."
 		n.discordTitle = ":warning: SSH host key changed"
-		n.discord, n.push, n.telegram = text, mailText(text), "Coolify: "+text
+		n.discord, n.push, n.telegram = text, mailText(text), "Jangada: "+text
 		n.slack = text + "\n\nCheck the new key: " + link
 		n.field("Check the new key", "[Link]("+link+")", false)
 		n.button("Check the new key", link)
 		bodyHTML = "<p>" + mailText(text) + "</p>\n<p><a href=\"" + html.EscapeString(link) + "\">Check the new key</a></p>"
 		text = n.slack
-	case "force_enabled":
-		w["event"] = n.event
-		n.title = "Server enabled"
-		subject = "Server (" + name + ") enabled again!"
-		n.discord = "Server '" + name + "' enabled again!"
-		n.slack, n.push, n.telegram = n.discord, mailText(subject), "Coolify: "+subject
-		w["message"] = subject
-		text = "Your server (" + name + ") is enabled again!"
-	case "force_disabled":
-		n.field("Please update your subscription to enable the server again!", "[Link](https://app.coolify.io/subscription)", false)
-		w["event"] = n.event
-		subject = "Server (" + name + ") disabled because it is not paid!"
-		const stopped = "All automations and integrations are stopped."
-		const renew = "Please update your subscription to enable the server again"
-		const link = "https://app.coolify.io/subscription"
-		const note = renew + " [here](" + link + ")."
-		n.discord = subject
-		n.slack = subject + "\n" + stopped + "\n\n" + renew + ": " + link
-		n.telegram = "Coolify: " + subject + "\n " + stopped + "\n" + note
-		n.push = mailText(subject) + "\n " + stopped + "<br/>" + note
-		w["message"] = subject + " " + stopped
-		text = "Your server (" + name + ") disabled because it is not paid! " + stopped
-		bodyHTML = "<p>" + mailText(text) + "</p>\n<pre><code>" + note + "\n</code></pre>"
-		text += "\n\n" + note
 	case "ssl_expiration_notification":
 		return n.certificates(a, j, base)
 	case "server_patch_check":
@@ -457,9 +432,9 @@ func render(a *app.App, j app.Job) (notice, error) {
 		n.push = html.EscapeString(text)
 	}
 	if n.telegram == "" {
-		n.telegram = "Coolify: " + text
+		n.telegram = "Jangada: " + text
 	}
-	n.mail = email("Coolify: "+subject, text)
+	n.mail = email("Jangada: "+subject, text)
 	if bodyHTML != "" {
 		n.mail.html = mailHTML(bodyHTML)
 	}

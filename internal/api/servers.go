@@ -334,7 +334,7 @@ func managedServer(c *Ctx) *store.Row {
 	r := c.Server(c.Param("uuid"))
 	c.Authorize("update", r)
 	if server.Transferred(r) {
-		c.Fail(422, "This server was transferred to another Coolify instance.")
+		c.Fail(422, "This server was transferred to another Jangada instance.")
 	}
 	return r
 }
@@ -384,7 +384,7 @@ func deleteServer(c *Ctx) (int, any) {
 	cloud, remove, force := c.Bool("delete_from_provider", false), c.Bool("remove_ssh_key", false), c.Bool("force", false)
 	archive := server.Transferred(r)
 	if archive && (cloud || remove) {
-		c.Fail(422, "This server is managed by another Coolify instance. Delete its cloud server or SSH key from that instance.")
+		c.Fail(422, "This server is managed by another Jangada instance. Delete its cloud server or SSH key from that instance.")
 	}
 	hasResources := false
 	for _, table := range access.ResourceTables {

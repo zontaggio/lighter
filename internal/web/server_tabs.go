@@ -128,7 +128,7 @@ func (s *Server) serverTabs() {
 			for _, table := range access.ResourceTables {
 				if len(server.Resources(x.DB, x.Row, table)) > 0 {
 					action += "?force=true"
-					confirm.Text = "All resources on this server will be deleted from Coolify."
+					confirm.Text = "All resources on this server will be deleted from Jangada."
 					confirm.Checks = []Field{{Name: "remove_resources_from_server", Label: "Also remove the resources from the server.", Value: true}}
 					break
 				}

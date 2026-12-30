@@ -136,7 +136,7 @@ func (g github) sync() error {
 		if state == "error" || state == "failure" && q.Blank("horizon_job_worker") {
 			return nil
 		}
-		name, description := g.r.Str("name"), "Coolify deployment"
+		name, description := g.r.Str("name"), "Jangada deployment"
 		commit := q.Str("commit")
 		if commit == "HEAD" {
 			commit = ""
@@ -145,7 +145,7 @@ func (g github) sync() error {
 		preview := q.Int("pull_request_id") != 0
 		if preview {
 			name += " (preview)"
-			description = "Coolify preview for PR #" + q.Str("pull_request_id")
+			description = "Jangada preview for PR #" + q.Str("pull_request_id")
 			pr, err := g.call("GET", "/pulls/"+q.Str("pull_request_id"), nil)
 			if err != nil {
 				return err
@@ -163,7 +163,7 @@ func (g github) sync() error {
 		}
 		g.a.DB.Update(q, map[string]any{"github_deployment_id": id})
 	}
-	description := map[string]string{"in_progress": "Deploying with Coolify.", "success": "Deployed with Coolify.", "failure": "The Coolify deployment failed.", "error": "The Coolify deployment was cancelled.", "inactive": "The pull request was closed."}
+	description := map[string]string{"in_progress": "Deploying with Jangada.", "success": "Deployed with Jangada.", "failure": "The Jangada deployment failed.", "error": "The Jangada deployment was cancelled.", "inactive": "The pull request was closed."}
 	data := map[string]any{"state": state, "description": description[state], "log_url": strings.TrimRight(g.a.URL, "/") + q.Str("deployment_url")}
 	if state == "success" {
 		target := g.r
@@ -246,9 +246,9 @@ func (g github) comment() error {
 	application, _, _ := strings.Cut(logs, "/deployment/")
 	gate := q.Map("scan_gate_result")
 	if store.ToBool(gate["blocked"]) {
-		body += "Image scan: blocked. [Open in Coolify](" + logs + ")\n\n"
+		body += "Image scan: blocked. [Open in Jangada](" + logs + ")\n\n"
 	} else if gate["scan_ran"] == true {
-		body += "Image scan: passed. [Open in Coolify](" + logs + ")\n\n"
+		body += "Image scan: passed. [Open in Jangada](" + logs + ")\n\n"
 	}
 	body += "[Open Build Logs](" + logs + ") | [Open Application Logs](" + application + "/logs)\n\n\nLast updated at: " + store.Now().Format("2006-01-02 15:04:05") + " CET"
 	payload := map[string]any{"body": body}

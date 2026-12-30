@@ -21,7 +21,7 @@ import (
 
 func migrationCheck(db *store.DB, h *store.Row) error {
 	if h.ID() == 0 {
-		return errors.New("The Coolify host (localhost) cannot be transferred between instances.")
+		return errors.New("The Jangada host (localhost) cannot be transferred between instances.")
 	}
 	if Transferred(h) {
 		return errors.New("This server was already transferred to another instance.")

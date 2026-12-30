@@ -138,7 +138,7 @@ func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn
 					count = s.Map("deploy").Get("replicas")
 				}
 				if store.ToInt(count) > 1 {
-					return fmt.Errorf("Service %q sets %s to %v. Coolify sets a container_name for each service, and Docker Compose cannot run more than one container with the same container_name. Remove %s, or define each instance as a separate service.", name, field, count, field)
+					return fmt.Errorf("Service %q sets %s to %v. Jangada sets a container_name for each service, and Docker Compose cannot run more than one container with the same container_name. Remove %s, or define each instance as a separate service.", name, field, count, field)
 				}
 			}
 			if p.service {

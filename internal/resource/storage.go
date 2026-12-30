@@ -116,7 +116,7 @@ func CheckPath(ctx context.Context, a *app.App, s *store.Row, base, p string, di
 			return errors.New("Invalid storage path: resolved path must stay inside the resource configuration directory.")
 		}
 	} else if !dir && remote.Try(ctx, a.Remote, s, "test -L "+remote.Quote(p)+" && echo LINK || echo OK") != "OK" {
-		return fmt.Errorf("%s is a symbolic link on the server. Coolify does not write a file through a symbolic link. Remove the link or use another path.", p)
+		return fmt.Errorf("%s is a symbolic link on the server. Jangada does not write a file through a symbolic link. Remove the link or use another path.", p)
 	}
 	return nil
 }
@@ -255,7 +255,7 @@ func FileOperation(ctx context.Context, a *app.App, v, s *store.Row, operation s
 			}
 		}
 	default:
-		return fmt.Errorf("Coolify cannot check the file %s on the server.", p)
+		return fmt.Errorf("Jangada cannot check the file %s on the server.", p)
 	}
 	if v.Str("content") == Binary || v.Str("content") == Large {
 		return nil
@@ -306,7 +306,7 @@ func EnsureContentFilesOnServer(ctx context.Context, a *app.App, s *store.Row, f
 	written := 0
 	for i, v := range candidates {
 		if i >= len(states) {
-			log("Warning: Coolify cannot check the configuration file.", "stderr")
+			log("Warning: Jangada cannot check the configuration file.", "stderr")
 			continue
 		}
 		index, state, _ := strings.Cut(states[i], ":")
@@ -314,7 +314,7 @@ func EnsureContentFilesOnServer(ctx context.Context, a *app.App, s *store.Row, f
 			continue
 		}
 		if state != "missing" && state != "empty-directory" {
-			log("Warning: Coolify did not write the configuration file for "+v.Str("mount_path")+".", "stderr")
+			log("Warning: Jangada did not write the configuration file for "+v.Str("mount_path")+".", "stderr")
 			continue
 		}
 		if err := FileOperation(ctx, a, v, s, "ensure"); err != nil {

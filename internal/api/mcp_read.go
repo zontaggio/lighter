@@ -951,7 +951,7 @@ func (c *Ctx) mcpLogs(kind, uuid string, args card) (mcpResponse, string) {
 	if settings := app.SettingsOf(c.DB, host); settings != nil {
 		server["is_reachable"] = settings.Bool("is_reachable")
 		if !settings.Bool("is_reachable") {
-			return unavailable("server_unreachable", "Destination server is not reachable from Coolify; cannot fetch live logs.", nil)
+			return unavailable("server_unreachable", "Destination server is not reachable from Jangada; cannot fetch live logs.", nil)
 		}
 	}
 	if kind == "service" {

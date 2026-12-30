@@ -85,7 +85,7 @@ func BundleErrors(b map[string]any) []string {
 		errs = append(errs, "Missing coolify_version. Export the server again with Coolify "+app.Version+" or newer.")
 	}
 	if newerVersion(v, app.Version) {
-		errs = append(errs, fmt.Sprintf("This bundle was exported from Coolify %s. Upgrade this instance (Coolify %s) to %s or newer before you import it.", v, app.Version, v))
+		errs = append(errs, fmt.Sprintf("This bundle was exported from Coolify %s. Upgrade this instance (Jangada %s) to %s or newer before you import it.", v, app.Version, v))
 	}
 	if id, _ := b["export_id"].(string); id == "" {
 		errs = append(errs, "Missing export_id.")
@@ -315,7 +315,7 @@ func ImportHost(ctx context.Context, a *app.App, team int64, b map[string]any, p
 
 func Claim(ctx context.Context, a *app.App, h *store.Row) (map[string]any, error) {
 	if h.ID() == 0 {
-		return nil, errors.New("Cannot claim the Coolify host itself.")
+		return nil, errors.New("Cannot claim the Jangada host itself.")
 	}
 	address := a.Settings().Str("fqdn")
 	if address == "" {
@@ -372,5 +372,5 @@ func Claim(ctx context.Context, a *app.App, h *store.Row) (map[string]any, error
 			}
 		}
 	}
-	return map[string]any{"server_uuid": h.UUID(), "claim": claim, "message": "This Coolify instance now manages the server.", "unclaimed_dns_records": pending}, nil
+	return map[string]any{"server_uuid": h.UUID(), "claim": claim, "message": "This Jangada instance now manages the server.", "unclaimed_dns_records": pending}, nil
 }

@@ -59,7 +59,7 @@ func recommendation(owner, scan *store.Row, f Fields, survived []any) Fields {
 				action["type"], action["sentence"] = "pull_latest", "Pull the newer build of "+ref+" and restart."
 			}
 			if owner.ID() == 0 || owner.Has("service_id") && owner.Int("service_id") == 0 {
-				action["button"], action["sentence"] = false, "Update Coolify to get a newer version."
+				action["button"], action["sentence"] = false, "Update Jangada to get a newer version."
 			} else if owner.Str("build_pack") == "dockercompose" {
 				action["button"] = false
 				if entry["kind"] == "line" {
@@ -235,13 +235,13 @@ func headline(status string, action Fields, total, fixed, exploits, critical, hi
 		start := "This image has " + problems + " that attackers " + verb
 		if status == "no_fix" {
 			if action["builder"] == true {
-				return start + ". A fix exists, but it reaches this app only with a builder update in a Coolify release. To choose the base image yourself, use the Dockerfile build pack."
+				return start + ". A fix exists, but it reaches this app only with a builder update in a Jangada release. To choose the base image yourself, use the Dockerfile build pack."
 			}
 			ignore := "ignore the problem if the affected part is not used"
 			if total > 1 {
 				ignore = "ignore the problems if the affected parts are not used"
 			}
-			return start + ", and no fixed version exists yet. Coolify checks every day and tells you when a fix is out. Until then, limit who can reach this app, or " + ignore + "."
+			return start + ", and no fixed version exists yet. Jangada checks every day and tells you when a fix is out. Until then, limit who can reach this app, or " + ignore + "."
 		}
 		if fixed > 0 && fixed < total {
 			pronoun = fmt.Sprintf("%d of them", fixed)
@@ -270,7 +270,7 @@ func headline(status string, action Fields, total, fixed, exploits, critical, hi
 	if medium == 0 {
 		noun = "serious " + noun
 	}
-	if action["type"] == "pull_latest" && !strings.HasPrefix(text, "Update Coolify") {
+	if action["type"] == "pull_latest" && !strings.HasPrefix(text, "Update Jangada") {
 		text = "A newer build of this image is available. " + pull
 	}
 	const note = " This is a major version change. Check for breaking changes."

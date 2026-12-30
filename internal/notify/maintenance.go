@@ -46,10 +46,10 @@ func (n notice) certificates(a *app.App, j app.Job, base string) (notice, error)
 	n.discordTitle = n.title
 	n.discord = first + ".\n\n**Action Required:** These resources need to be redeployed manually."
 	n.slack = first + "\n\n**Action Required:** " + action + "\n\n**Resource URLs:**\n" + chat.String()
-	n.telegram = "Coolify: " + first + ".\n\nAction Required: " + action
+	n.telegram = "Jangada: " + first + ".\n\nAction Required: " + action
 	n.pushTitle = "SSL Certificates Renewed"
 	n.push = mailText(first) + "<br/><br/><b>Action Required:</b> " + action
-	n.mail = email("Coolify: [Action Required] SSL Certificates Renewed - Manual Redeployment Needed", first+".\n\n"+action+"\n\n"+chat.String())
+	n.mail = email("Jangada: [Action Required] SSL Certificates Renewed - Manual Redeployment Needed", first+".\n\n"+action+"\n\n"+chat.String())
 	n.mail.html = mailHTML(`<h2>SSL Certificates Renewed</h2>
 <p>SSL certificates have been renewed for the following resources:</p>
 <ul>
@@ -73,15 +73,15 @@ func (n notice) proxy(target data, base string) (notice, error) {
 	const reason = "Update recommended for security and features."
 	const tip = "It is recommended to test before switching the production version."
 	row := "• " + name + ": " + version + "\n\n"
-	n.title = "Coolify: Traefik proxy outdated"
+	n.title = "Jangada: Traefik proxy outdated"
 	n.discordTitle = ":warning: " + n.title
 	n.discord = "**1 server(s)** running outdated Traefik proxy. " + reason + "\n\n**Affected servers:**\n" + row + "⚠️ " + tip
 	n.slack = heading + "!\n*Affected servers:*\n• `" + name + "`: " + version + "\n\n:warning: " + tip
-	n.telegram = "⚠️ Coolify: " + heading + "!\n\n" + reason + "\n📊 Affected servers:\n" + row + "⚠️ " + tip
+	n.telegram = "⚠️ Jangada: " + heading + "!\n\n" + reason + "\n📊 Affected servers:\n" + row + "⚠️ " + tip
 	n.pushTitle = "Traefik proxy outdated"
 	n.push = mailText(heading + "!\nAffected servers:\n" + row + tip)
 	link := base + "/server/" + store.String(target["uuid"]) + "/proxy"
-	n.mail = email("Coolify: "+heading, heading+"\n\n"+row+tip+"\n\n"+link)
+	n.mail = email("Jangada: "+heading, heading+"\n\n"+row+tip+"\n\n"+link)
 	n.mail.html = mailHTML(`<p>1 server(s) are running outdated Traefik proxy. ` + reason + `</p>
 <h2>Affected Servers</h2>
 <ul>
@@ -117,15 +117,15 @@ func (n notice) patches(j app.Job, name string) (notice, error) {
 	w["automatic_security_updates"], w["reboot_required"] = store.ToBool(p["automatic_security_updates"]), p["reboot_required"]
 	summary := fmt.Sprintf("• OS: %s\n• Package Manager: %s\n• Total Updates: %d\n• Security Updates: %d\n• Other Updates: %d\n\n", os, manager, total, security, total-security)
 	heading := fmt.Sprintf("[ACTION REQUIRED] %d server patches available on %s", total, name)
-	n.title = "Coolify: [ACTION REQUIRED] Server patches available"
+	n.title = "Jangada: [ACTION REQUIRED] Server patches available"
 	n.discordTitle = ":warning: " + n.title + " on " + name
 	n.discord = fmt.Sprintf("**%d package updates** available for server %s\n\n**Summary:**\n", total, name) + summary
 	n.slack = fmt.Sprintf("%d server patches available on '%s'!\n\n*Summary:*\n", total, name) + summary + "\n:link: <" + link + "|Manage Server Patches>"
-	n.telegram = "🔧 Coolify: " + heading + "!\n\n📊 Summary:\n" + summary
+	n.telegram = "🔧 Jangada: " + heading + "!\n\n📊 Summary:\n" + summary
 	n.pushTitle = "Server patches available"
 	n.push = mailText(heading + "!\n\nSummary:\n" + summary)
 	n.button("Manage Server Patches", link)
-	subject := "Coolify: " + heading
+	subject := "Jangada: " + heading
 	if security > 0 {
 		subject += fmt.Sprintf(" (%d security)", security)
 	}
@@ -156,10 +156,10 @@ func (n notice) patches(j app.Job, name string) (notice, error) {
 <ol>
 <li>Review the available updates</li>
 <li>Plan maintenance window if critical packages are involved</li>
-<li>Apply updates through the Coolify dashboard</li>
+<li>Apply updates through the Jangada dashboard</li>
 <li>Monitor services after updates are applied</li>
 </ol>
 <hr />
-<p>You can manage server patches in your <a href="%s">Coolify Dashboard</a>.</p>`, total, mailText(name), mailText(os), mailText(manager), total, security, total-security, items.String(), note, html.EscapeString(link)))
+<p>You can manage server patches in your <a href="%s">Jangada Dashboard</a>.</p>`, total, mailText(name), mailText(os), mailText(manager), total, security, total-security, items.String(), note, html.EscapeString(link)))
 	return n, nil
 }

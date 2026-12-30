@@ -65,7 +65,7 @@ func (a *App) seedLocalhost(d *store.DB) {
 			return
 		}
 		user = strings.TrimSuffix(strings.TrimPrefix(filepath.Base(found[0]), "id."), "@host.docker.internal")
-		row := d.New("private_keys", map[string]any{"id": 0, "team_id": 0, "name": "localhost's key", "description": "The private key for the Coolify host machine (localhost).", "private_key": string(key)})
+		row := d.New("private_keys", map[string]any{"id": 0, "team_id": 0, "name": "localhost's key", "description": "The private key for the Jangada host machine (localhost).", "private_key": string(key)})
 		d.Save(row.With("legacy", true))
 	}
 	if d.Find("servers", 0) == nil {

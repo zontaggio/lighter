@@ -143,7 +143,7 @@ func checkContainerNames(db *store.DB, r, server *store.Row, settings map[string
 	name := store.String(settings["custom_internal_name"])
 	prefix := store.String(settings["custom_container_name_prefix"])
 	if name != "" && settings["is_consistent_container_name_enabled"] != nil && !store.ToBool(settings["is_consistent_container_name_enabled"]) {
-		panic(app.Invalid("custom_internal_name", "Set is_consistent_container_name_enabled to true to use custom_internal_name. Coolify ignores the custom internal name while consistent container naming is turned off."))
+		panic(app.Invalid("custom_internal_name", "Set is_consistent_container_name_enabled to true to use custom_internal_name. Jangada ignores the custom internal name while consistent container naming is turned off."))
 	}
 	if name == "" && prefix == "" {
 		return

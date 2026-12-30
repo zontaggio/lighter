@@ -102,10 +102,10 @@ func TestContract(t *testing.T) {
 			}
 			for i, got := range run(t, steps, ours(t)) {
 				var want answer
-				json.Unmarshal(lines[i], &want)
+				json.Unmarshal(product.ReplaceAll(lines[i], []byte("${1}Jangada")), &want)
 				raw, _ := json.Marshal(got.Body)
 				got.Body = nil
-				json.Unmarshal(raw, &got.Body)
+				json.Unmarshal(product.ReplaceAll(raw, []byte("${1}Jangada")), &got.Body)
 				at := fmt.Sprintf("step %d, %s", i+1, steps[i].Do)
 				if got.Status != want.Status {
 					t.Errorf("%s: status %d, want %d: %.300s", at, got.Status, want.Status, raw)
@@ -118,6 +118,9 @@ func TestContract(t *testing.T) {
 		})
 	}
 }
+
+// product finds the name of the official product in its messages. The fork uses its own name there.
+var product = regexp.MustCompile(`(^|[^-\w])Coolify\b`)
 
 type testWriter struct{ t *testing.T }
 

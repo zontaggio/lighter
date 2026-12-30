@@ -72,7 +72,7 @@ func enabled(r *store.Row, ch, event string) bool {
 		return false
 	}
 	switch event {
-	case "server_force_enabled", "server_force_disabled", "general", "test", "ssl_certificate_renewal", "hetzner_deletion_failure", "api_token_expiring", "api_token_failing":
+	case "general", "test", "ssl_certificate_renewal", "hetzner_deletion_failure", "api_token_expiring", "api_token_failing":
 		return true
 	}
 	k := event + "_" + ch + "_notifications"
@@ -283,7 +283,7 @@ func (n notice) post(a *app.App, j app.Job, r *store.Row, ch string) error {
 	case "discord":
 		endpoint = r.Str("discord_webhook_url")
 		fields := append(n.fields, data{"name": "Time", "value": fmt.Sprintf("<t:%d:R>", store.Now().Unix()), "inline": true})
-		body = data{"embeds": []data{{"title": n.discordTitle, "description": n.discord, "fields": fields, "footer": data{"text": "Coolify v" + app.Version}, "color": discordColors[n.severity(ch)]}}}
+		body = data{"embeds": []data{{"title": n.discordTitle, "description": n.discord, "fields": fields, "footer": data{"text": "Jangada v" + app.Version}, "color": discordColors[n.severity(ch)]}}}
 		if r.Bool("discord_ping_enabled") && (j.Bool("ping") || n.critical) {
 			body["content"] = "@here"
 		}
@@ -310,9 +310,9 @@ func (n notice) post(a *app.App, j app.Job, r *store.Row, ch string) error {
 			return data{"type": kind, "text": data{"type": format, "text": text}}
 		}
 		if strings.HasPrefix(endpoint, "https://hooks.slack.com/") {
-			body = data{"text": n.title, "blocks": []data{block("section", "plain_text", "Coolify Notification")}, "attachments": []data{{"color": color, "blocks": []data{block("header", "plain_text", n.title), block("section", "mrkdwn", n.slack)}}}}
+			body = data{"text": n.title, "blocks": []data{block("section", "plain_text", "Jangada Notification")}, "attachments": []data{{"color": color, "blocks": []data{block("header", "plain_text", n.title), block("section", "mrkdwn", n.slack)}}}}
 		} else {
-			body = data{"username": "Coolify", "attachments": []data{{"title": n.title, "color": color, "text": n.slack, "footer": "Coolify"}}}
+			body = data{"username": "Jangada", "attachments": []data{{"title": n.title, "color": color, "text": n.slack, "footer": "Jangada"}}}
 		}
 	}
 	return n.request(a, j, ch, endpoint, body)

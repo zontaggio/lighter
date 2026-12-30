@@ -94,7 +94,7 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 		db.Update(s, values)
 	}()
 	if Transferred(s) {
-		return errors.New("This server was transferred to another Coolify instance and cannot be revalidated here.")
+		return errors.New("This server was transferred to another Jangada instance and cannot be revalidated here.")
 	}
 	if !install && !s.Null("cloud_provider_token_id") {
 		_ = cloudStatus(ctx, a, s)
@@ -160,10 +160,10 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 	usable := store.ToInt(major) >= 24
 	db.Update(st, map[string]any{"docker_version": docker, "docker_version_checked_at": store.Now(), "compose_version": compose, "compose_version_checked_at": store.Now(), "is_usable": usable})
 	if docker == "" {
-		return errors.New(`Coolify could not read the Docker Engine version. Run "docker version --format json" on the server as the ` + html.EscapeString(s.Str("user")) + ` user. It must exit without an error and print only JSON. Text from shell startup files (for example ~/.bashrc) breaks the output.`)
+		return errors.New(`Jangada could not read the Docker Engine version. Run "docker version --format json" on the server as the ` + html.EscapeString(s.Str("user")) + ` user. It must exit without an error and print only JSON. Text from shell startup files (for example ~/.bashrc) breaks the output.`)
 	}
 	if !usable {
-		return errors.New("Docker Engine " + html.EscapeString(docker) + ` is installed, but Coolify needs version 24 or newer. Please upgrade Docker: <a target="_blank" class="underline" href="https://docs.docker.com/engine/install/#server">documentation</a>.`)
+		return errors.New("Docker Engine " + html.EscapeString(docker) + ` is installed, but Jangada needs version 24 or newer. Please upgrade Docker: <a target="_blank" class="underline" href="https://docs.docker.com/engine/install/#server">documentation</a>.`)
 	}
 	if install {
 		db.Update(s, map[string]any{"is_validating": false})

@@ -17,7 +17,7 @@ import (
 	"jangada/internal/store"
 )
 
-const teamAccess = "You need write access on the whole team to change a DNS record that Coolify did not create or that other resources use."
+const teamAccess = "You need write access on the whole team to change a DNS record that Jangada did not create or that other resources use."
 
 var unavailable = app.Fail(400, "Cloudflare DNS records could not be checked.")
 

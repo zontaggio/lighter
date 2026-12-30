@@ -209,7 +209,7 @@ func Validate(a *app.App, t *store.Row) error {
 			res, status, e := request(a, t, path, nil, "")
 			if e != nil {
 				if status == 0 {
-					panic(app.Fail(502, "Could not connect to the Cloudflare API. Check the network connection of Coolify and try again."))
+					panic(app.Fail(502, "Could not connect to the Cloudflare API. Check the network connection of Jangada and try again."))
 				}
 				err = e
 			}

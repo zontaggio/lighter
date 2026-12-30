@@ -45,7 +45,7 @@ func (s *Server) resourceJobs() {
 				}
 				slog.Warn("remote cleanup failed", "table", r.T.Name, "id", r.ID(), "error", err)
 				if team, ok := s.TeamOf(s.DB, r); ok && s.Jobs.Has("notify") && app.ServerOf(s.DB, r) != nil {
-					s.Jobs.Push("notify", map[string]any{"team": team, "event": "general_notification", "resource_id": r.ID(), "table": r.T.Name, "message": "The resource was removed from Coolify, but Docker resources may still exist on the server."})
+					s.Jobs.Push("notify", map[string]any{"team": team, "event": "general_notification", "resource_id": r.ID(), "table": r.T.Name, "message": "The resource was removed from Jangada, but Docker resources may still exist on the server."})
 				}
 			}
 			if j.Bool("delete_backups") {

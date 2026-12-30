@@ -2,6 +2,7 @@ package notify
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -13,6 +14,12 @@ import (
 	"jangada/internal/apptest"
 	"jangada/internal/store"
 )
+
+// ours puts the name of the fork in a recording of the official messages. The fork has no support address.
+func ours(line []byte) []byte {
+	line = bytes.ReplaceAll(line, []byte(`<p><a href=\"https://coolify.io/docs/contact\">Contact Support</a></p>\n\n`), nil)
+	return bytes.ReplaceAll(line, []byte("Coolify"), []byte("Jangada"))
+}
 
 func TestServerNotifications(t *testing.T) {
 	a := apptest.New(t)
@@ -67,7 +74,7 @@ func TestServerNotifications(t *testing.T) {
 			Webhook data
 			Mail    struct{ Subject, HTML string }
 		}
-		if err := json.Unmarshal(lines.Bytes(), &row); err != nil {
+		if err := json.Unmarshal(ours(lines.Bytes()), &row); err != nil {
 			t.Fatal(err)
 		}
 		t.Run(row.Name, func(t *testing.T) {
@@ -153,7 +160,7 @@ func TestServerNotifications(t *testing.T) {
 			check("html", n.mail.html, row.Mail.HTML)
 		})
 	}
-	if lines.Err() != nil || count != 34 {
+	if lines.Err() != nil || count != 32 {
 		t.Fatal(count, lines.Err())
 	}
 }
@@ -182,7 +189,7 @@ func TestTransactionalTemplates(t *testing.T) {
 	count := 0
 	for rows.Scan() {
 		var row struct{ Name, HTML string }
-		if err := json.Unmarshal(rows.Bytes(), &row); err != nil {
+		if err := json.Unmarshal(ours(rows.Bytes()), &row); err != nil {
 			t.Fatal(err)
 		}
 		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {

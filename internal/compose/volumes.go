@@ -320,10 +320,10 @@ func (p *parser) externalWarning(decl *doc.Map, source, legacy string) {
 		}
 		if p.legacy && !p.service {
 			if legacy != source {
-				p.warn(fmt.Sprintf("Volume '%s' is declared as %s, but this application uses an old Compose parser, so Coolify uses '%s'. To use the external volume, copy your data into it, then clone this application or create it again.", source, details, legacy))
+				p.warn(fmt.Sprintf("Volume '%s' is declared as %s, but this application uses an old Compose parser, so Jangada uses '%s'. To use the external volume, copy your data into it, then clone this application or create it again.", source, details, legacy))
 			}
 		} else {
-			p.warn(fmt.Sprintf("Volume '%s' is declared as %s, but Coolify still uses '%s' because this resource used it before. To use the external volume, copy your data into it and delete the storage entry '%s', then redeploy.", source, details, legacy, legacy))
+			p.warn(fmt.Sprintf("Volume '%s' is declared as %s, but Jangada still uses '%s' because this resource used it before. To use the external volume, copy your data into it and delete the storage entry '%s', then redeploy.", source, details, legacy, legacy))
 		}
 	}
 

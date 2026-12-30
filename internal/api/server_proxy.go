@@ -23,7 +23,7 @@ func proxySettings(c *Ctx) (int, any) {
 		c.NeedJSON()
 		c.Check([]string{"redirect_enabled", "redirect_url", "proxy_error_page", "generate_exact_labels", "traefik_certificate_resolver", "proxy_type"}, valid.Rules{"redirect_enabled": {"boolean"}, "redirect_url": {"nullable", "string", "url"}, "proxy_error_page": {"nullable", "string"}, "generate_exact_labels": {"boolean"}, "traefik_certificate_resolver": {"nullable", "string", "max:255", regexp.MustCompile("^[A-Za-z0-9_-]+$")}, "proxy_type": {"nullable", "string"}})
 	case "PUT":
-		requireServerDeploy(c, "Coolify applies the proxy configuration on the server, so it needs a token with the deploy permission.")
+		requireServerDeploy(c, "Jangada applies the proxy configuration on the server, so it needs a token with the deploy permission.")
 		c.NeedJSON()
 		c.Check([]string{"configuration"}, valid.Rules{"configuration": {"required", "string"}}, valid.Messages{"configuration.required": "This field is required."})
 	}
@@ -69,7 +69,7 @@ func proxySettings(c *Ctx) (int, any) {
 			proxy["last_saved_proxy_configuration"] = nil
 		}
 		if c.Has("redirect_enabled") || c.Has("redirect_url") || c.Has("proxy_error_page") || c.Has("traefik_certificate_resolver") {
-			requireServerDeploy(c, "Coolify applies the redirect, the error page, and the certificate resolver on the server at once, so they need a token with the deploy permission.")
+			requireServerDeploy(c, "Jangada applies the redirect, the error page, and the certificate resolver on the server at once, so they need a token with the deploy permission.")
 		}
 		if c.Has("proxy_error_page") {
 			if len(c.Str("proxy_error_page")) > 1<<20 {

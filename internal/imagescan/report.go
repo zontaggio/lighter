@@ -383,7 +383,7 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 		if !oldest.IsZero() {
 			ago = strconv.Itoa(int(store.Now().Sub(oldest).Hours()/24)) + " days ago"
 		}
-		action = "Coolify needs to check this image again: " + map[string]string{"truncated": "the scan result was too large to read completely", "stale": "the last check was " + ago, "db_outdated": "the vulnerability database is out of date", "versions_unchecked": "Coolify has not checked for newer versions yet"}[checkReason] + "."
+		action = "Jangada needs to check this image again: " + map[string]string{"truncated": "the scan result was too large to read completely", "stale": "the last check was " + ago, "db_outdated": "the vulnerability database is out of date", "versions_unchecked": "Jangada has not checked for newer versions yet"}[checkReason] + "."
 	}
 	label := map[string]string{"ok": "No action needed", "not_checked": "Not checked", "update_now": "Update now", "update_available": "Security update", "no_fix": "No fix yet", "check_needed": "Check needed"}[status]
 	result.Security = Fields{"status": status, "label": label, "action": action, "check_reason": reason, "problem_count": problems, "exploited_count": fixedSignals + unfixedSignals, "any_exploited": exploits > 0, "critical_count": critical, "high_count": high, "medium_count": medium, "eol": eol, "checked_at": checked, "actions": actions}

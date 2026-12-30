@@ -77,7 +77,7 @@ func EnsureGroup(ctx context.Context, a *app.App, source *store.Row) (int64, boo
 			return 0, false, err
 		}
 	}
-	res, err := git.API(ctx, a, source, "POST", path+"runner-groups", fields{"name": "Coolify " + source.UUID(), "visibility": "all", "allows_public_repositories": true})
+	res, err := git.API(ctx, a, source, "POST", path+"runner-groups", fields{"name": "Jangada " + source.UUID(), "visibility": "all", "allows_public_repositories": true})
 	id := store.ToInt(res.Get("id"))
 	if err != nil || id == 0 {
 		return 0, false, errors.New("could not create runner group")
@@ -115,7 +115,7 @@ func matches(config, e *store.Row) bool {
 func stillProvisioning(a *app.App, e, s *store.Row) bool {
 	current := a.DB.Find("servers", s.ID())
 	if current == nil || server.Transferred(current) {
-		finish(a, e, "cancelled", "The server was transferred to another Coolify instance.")
+		finish(a, e, "cancelled", "The server was transferred to another Jangada instance.")
 		return false
 	}
 	return a.DB.Exists(executions, "id=? AND server_id=? AND status='provisioning'", e.ID(), s.ID())
@@ -176,7 +176,7 @@ func provision(a *app.App, j app.Job) error {
 const hook = `#!/bin/bash
 case "${GITHUB_EVENT_NAME:-}" in
   pull_request|pull_request_target|pull_request_review|pull_request_review_comment|"")
-    echo "::error::This Coolify runner does not run pull request jobs. Allow pull request jobs in the GitHub runner settings of the server to run them."
+    echo "::error::This Jangada runner does not run pull request jobs. Allow pull request jobs in the GitHub runner settings of the server to run them."
     exit 1
     ;;
 esac

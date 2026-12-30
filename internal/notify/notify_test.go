@@ -198,7 +198,7 @@ func TestTransactional(t *testing.T) {
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
 		from = body["from"].(string)
-		if !strings.HasPrefix(body["subject"].(string), "Coolify: ") || strings.Contains(body["html"].(string), "<script>") || body["text"] == nil {
+		if !strings.HasPrefix(body["subject"].(string), "Jangada: ") || strings.Contains(body["html"].(string), "<script>") || body["text"] == nil {
 			t.Error(body)
 		}
 		return 200, "{}"
@@ -212,7 +212,7 @@ func TestTransactional(t *testing.T) {
 		values data
 		want   string
 	}{
-		{data{"smtp_from_name": "   "}, `"Coolify" <sender@example.com>`},
+		{data{"smtp_from_name": "   "}, `"Jangada" <sender@example.com>`},
 		{data{"smtp_from_name": "Demo"}, `"Demo" <sender@example.com>`},
 		{data{"resend_from_name": "Test", "resend_from_address": "other@example.org"}, `"Test" <other@example.org>`},
 		{data{"smtp_from_address": "", "resend_from_address": ""}, ""},
@@ -438,8 +438,6 @@ func TestWebhookEvents(t *testing.T) {
 	}{
 		{data{"event": "ssl_expiration_notification", "resources": []any{data{"table": db.T.Name, "id": db.ID()}}}, "ssl_certificate_renewal", "resources", []any{"demo"}},
 		{data{"event": "api_token_expiring_notification", "token_name": "ci-token"}, "api_token_expiring", "token_name", "ci-token"},
-		{data{"event": "force_enabled", "server": 0}, "server_force_enabled", "success", true},
-		{data{"event": "force_disabled", "server": 0}, "server_force_disabled", "success", false},
 		{data{"event": "general_notification", "message": "Something happened"}, "general", "message", "Something happened"},
 	} {
 		got = nil
@@ -630,7 +628,7 @@ func TestInvitationMarkdown(t *testing.T) {
 		var payload data
 		json.NewDecoder(r.Body).Decode(&payload)
 		body := payload["html"].(string)
-		if strings.Count(body, "<a href=") != 2 || !strings.Contains(body, "[test](https://example.test)") || strings.Contains(body, "<img") {
+		if strings.Count(body, "<a href=") != 1 || !strings.Contains(body, "[test](https://example.test)") || strings.Contains(body, "<img") {
 			t.Fatal(body)
 		}
 		return 200, "{}"
@@ -650,7 +648,7 @@ func TestInvitationText(t *testing.T) {
 				t.Fatal(err)
 			}
 			html := m["html"].(string)
-			if !strings.Contains(m["from"].(string), "Example Sender") || !strings.Contains(html, "&quot;"+strings.ReplaceAll(strings.Join(strings.Fields(name), " "), "'", "&#39;")+"&quot;") || strings.Count(html, "<a href=") != 2 {
+			if !strings.Contains(m["from"].(string), "Example Sender") || !strings.Contains(html, "&quot;"+strings.ReplaceAll(strings.Join(strings.Fields(name), " "), "'", "&#39;")+"&quot;") || strings.Count(html, "<a href=") != 1 {
 				t.Error(name, html)
 			}
 			return 200, "{}"

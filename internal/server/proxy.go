@@ -122,7 +122,7 @@ func SaveProxy(ctx context.Context, a *app.App, s *store.Row, config string) err
 		m, _ := doc.ParseMap(config)
 		for _, n := range []string{"traefik", "caddy"} {
 			if svc := m.Map("services").Map(n); svc != nil && svc.Str("container_name") != "coolify-proxy" {
-				return app.Invalid("configuration", "The "+n+" container_name must be coolify-proxy. Coolify uses this name to manage the proxy.")
+				return app.Invalid("configuration", "The "+n+" container_name must be coolify-proxy. Jangada uses this name to manage the proxy.")
 			}
 		}
 	}

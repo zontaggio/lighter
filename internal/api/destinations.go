@@ -122,7 +122,7 @@ func destination(c *Ctx) (int, any) {
 			if table == "standalone_dockers" {
 				host := c.DB.Find("servers", d.Int("server_id"))
 				if server.Transferred(host) {
-					c.Fail(422, "This server was transferred to another Coolify instance.")
+					c.Fail(422, "This server was transferred to another Jangada instance.")
 				}
 				network := remote.Quote(d.Str("network"))
 				remote.Try(c.R.Context(), c.Remote, host, "docker network disconnect "+network+" coolify-proxy")

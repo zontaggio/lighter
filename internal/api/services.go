@@ -223,7 +223,7 @@ func saveService(c *Ctx) (int, any) {
 			panic(app.Invalid("docker_compose_raw", `Docker Compose file must contain a "services" section`))
 		}
 		if !create && !can(c.Actor.Token, "deploy") && !can(c.Actor.Token, "root") && newServiceFileContent(c, r, m.Map("services")) {
-			c.Fail(403, "Missing required permissions: deploy. Coolify writes the file content on the server immediately, so it needs a token with the deploy permission.")
+			c.Fail(403, "Missing required permissions: deploy. Jangada writes the file content on the server immediately, so it needs a token with the deploy permission.")
 		}
 		values["docker_compose_raw"] = string(b)
 	}
@@ -341,7 +341,7 @@ func deleteService(c *Ctx) (int, any) {
 	c.Authorize("delete", r)
 	c.NeedPassword()
 	if c.Bool("delete_from_coolify_only", false) {
-		c.Fail(422, "The delete_from_coolify_only parameter is no longer supported. Nothing was deleted. Send the request without it: Coolify removes the service also when the server is not reachable.")
+		c.Fail(422, "The delete_from_coolify_only parameter is no longer supported. Nothing was deleted. Send the request without it: Jangada removes the service also when the server is not reachable.")
 	}
 	c.DB.Delete(r)
 	args := map[string]any{"table": "services", "id": r.ID()}

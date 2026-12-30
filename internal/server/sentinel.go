@@ -116,7 +116,7 @@ func checkSentinel(ctx context.Context, a *app.App, s *store.Row) error {
 		return err
 	}
 	if strings.Contains(status, "unhealthy") {
-		SetSentinelProblem(a, s, "The Sentinel container was unhealthy. Coolify restarted it.")
+		SetSentinelProblem(a, s, "The Sentinel container was unhealthy. Jangada restarted it.")
 	} else if strings.HasPrefix(status, "running") {
 		output := remote.Try(ctx, a.Remote, s, `docker exec coolify-sentinel sh -c 'curl -s --max-time 5 http://127.0.0.1:8888/api/version; echo; printf "Authorization: Bearer %s\n" "$TOKEN" | curl -sf --max-time 5 -H @- http://127.0.0.1:8888/api/push-status || true'`)
 		current, diagnostic, _ := strings.Cut(strings.TrimSpace(output), "\n")
@@ -125,7 +125,7 @@ func checkSentinel(ctx context.Context, a *app.App, s *store.Row) error {
 			Error    string `json:"last_error"`
 		}
 		if json.Unmarshal([]byte(diagnostic), &push) == nil && push.Failures > 0 && strings.TrimSpace(push.Error) != "" {
-			SetSentinelProblem(a, s, "Sentinel cannot push to Coolify: "+push.Error)
+			SetSentinelProblem(a, s, "Sentinel cannot push to Jangada: "+push.Error)
 		}
 		last := s.Time("sentinel_waiting_since")
 		if last.IsZero() {
@@ -172,7 +172,7 @@ func StartSentinel(ctx context.Context, a *app.App, s *store.Row, version string
 		endpoint = store.String(app.SentinelURL(a.Settings()))
 	}
 	if endpoint == "" {
-		return errors.New("Set an instance FQDN, public IP, or reachable Coolify URL before enabling Sentinel.")
+		return errors.New("Set an instance FQDN, public IP, or reachable Jangada URL before enabling Sentinel.")
 	}
 	env := []string{"TOKEN=" + st.Str("sentinel_token"), fmt.Sprint("DEBUG=", st.Bool("is_sentinel_debug_enabled")), "PUSH_ENDPOINT=" + endpoint, "PUSH_INTERVAL_SECONDS=" + st.Str("sentinel_push_interval_seconds"), fmt.Sprint("COLLECTOR_ENABLED=", st.Bool("is_metrics_enabled")), "COLLECTOR_REFRESH_RATE_SECONDS=" + st.Str("sentinel_metrics_refresh_rate_seconds"), "COLLECTOR_RETENTION_PERIOD_DAYS=" + st.Str("sentinel_metrics_history_days")}
 	dir := a.BasePath + "/sentinel"

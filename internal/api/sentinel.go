@@ -56,7 +56,7 @@ func (s *Server) sentinelRoutes() {
 		switch c.In["containers"].(type) {
 		case []any, map[string]any:
 		default:
-			server.SetSentinelProblem(c.App, host, "Coolify rejected the push: the payload is not valid.")
+			server.SetSentinelProblem(c.App, host, "Jangada rejected the push: the payload is not valid.")
 		}
 		c.Check(nil, valid.Rules{"containers": {"present", "array"}})
 		server.SetSentinelProblem(c.App, host, "")

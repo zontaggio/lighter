@@ -12,7 +12,7 @@ import (
 	"jangada/internal/valid"
 )
 
-const writeFileReason = "Coolify writes the file content on the server immediately, so it needs a token with the deploy permission."
+const writeFileReason = "Jangada writes the file content on the server immediately, so it needs a token with the deploy permission."
 
 func storages(c *Ctx, r *store.Row) (int, any) {
 	method := c.R.Method

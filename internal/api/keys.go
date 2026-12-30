@@ -81,7 +81,7 @@ func saveKey(c *Ctx) (int, any) {
 			values["name"] = "key-" + store.NewID()
 		}
 		if c.Session == nil && !c.Filled("description") {
-			values["description"] = "Created by Coolify via API"
+			values["description"] = "Created by Jangada via API"
 		}
 		k = c.DB.Create("private_keys", values)
 	} else {
