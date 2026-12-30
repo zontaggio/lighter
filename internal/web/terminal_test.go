@@ -179,8 +179,10 @@ func TestTerminalRevoked(t *testing.T) {
 		return b.must("POST", "/ui/terminal", body{"server": server, "columns": 80, "rows": 24})["id"].(string)
 	}
 	for name, lose := range map[string]func(b *browser, id int64){
-		"logout":        func(b *browser, _ int64) { b.must("POST", "/ui/logout", nil) },
-		"role":          func(_ *browser, id int64) { x.app.DB.Exec("UPDATE team_user SET role = 'member' WHERE user_id = ?", id) },
+		"logout": func(b *browser, _ int64) { b.must("POST", "/ui/logout", nil) },
+		"role": func(_ *browser, id int64) {
+			x.app.DB.Exec("UPDATE team_user SET role = 'member' WHERE user_id = ?", id)
+		},
 		"server switch": func(*browser, int64) { x.app.DB.Exec("UPDATE server_settings SET is_terminal_enabled = 0") },
 		"disabled":      func(*browser, int64) { x.app.DB.Exec("UPDATE server_settings SET force_disabled = 1") },
 		"second factor": func(*browser, int64) { x.app.DB.Exec("UPDATE teams SET is_two_factor_required = 1 WHERE id = 0") },

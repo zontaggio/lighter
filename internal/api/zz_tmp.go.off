@@ -1,0 +1,9 @@
+package api
+
+// TEMPORARY, not committed: empty lists until the slices are merged.
+func (s *Server) tmpRoutes() {
+	empty := func(c *Ctx) (int, any) { return 200, []any{} }
+	for _, p := range []string{"applications", "servers", "security/keys", "services", "databases"} {
+		s.on("GET /"+p, "read", empty)
+	}
+}

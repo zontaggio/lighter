@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -161,7 +160,7 @@ func (s *SSH) dial(ctx context.Context, server *store.Row) (*ssh.Client, error) 
 	defer cancel()
 	var c net.Conn
 	if settings.Bool("is_cloudflare_tunnel") {
-		c, err = tunnel(host)
+		c, err = tunnel(ctx, "https://"+host)
 	} else {
 		c, err = (&net.Dialer{KeepAlive: keepAlive}).DialContext(ctx, "tcp", address)
 	}
@@ -231,26 +230,6 @@ func (s *SSH) checkHostKey(config *ssh.ClientConfig, settings *store.Row) {
 		}
 		return nil
 	}
-}
-
-// tunnel connects through a Cloudflare tunnel with the cloudflared program.
-func tunnel(host string) (net.Conn, error) {
-	cmd := exec.Command("cloudflared", "access", "ssh", "--hostname", host)
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	ours, theirs := net.Pipe()
-	go func() { io.Copy(theirs, out); theirs.Close(); cmd.Wait() }()
-	go func() { io.Copy(in, theirs); in.Close(); cmd.Process.Kill() }()
-	return ours, nil
 }
 
 type writer struct {
