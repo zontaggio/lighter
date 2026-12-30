@@ -274,3 +274,4 @@ tests/v4/Browser/ApplicationGitSourceTest.php = TestCreateFromNewResource TestSo
 tests/v4/Browser/ApplicationHttpBasicAuthHashingTest.php = TestApplicationFormValues
 tests/v4/Browser/AuthorizationTest.php = TestPagePermissions TestPages TestIsolation TestMemberViews TestTeamMenu TestTeamLifecycle
 tests/v4/Browser/ProjectAndServerTest.php = TestProjectPicker TestProjectActions TestPages TestPagePermissions TestEnvironmentOrder TestStarAndSearch TestIsolation
+tests/Unit/WebdavFilesystemAdapterTest.php = TestBackupReplicas TestRcloneTransfer

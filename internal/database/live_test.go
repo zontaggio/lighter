@@ -39,6 +39,9 @@ func (h baselineHost) Do(ctx context.Context, c remote.Call) (remote.Result, err
 	if e, ok := err.(*exec.ExitError); ok {
 		return remote.Result{Code: e.ExitCode(), Stderr: string(e.Stderr), Stdout: string(out)}, nil
 	}
+	if c.Output != nil {
+		c.Output(false, string(out))
+	}
 	return remote.Result{Stdout: string(out)}, err
 }
 

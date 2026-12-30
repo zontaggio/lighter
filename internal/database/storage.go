@@ -206,7 +206,8 @@ func rcloneConfig(d *store.DB, s *store.Row) (string, string, error) {
 		if port == "" {
 			port = "21"
 		}
-		pairs = [][2]string{{"type", "ftp"}, {"host", u.Hostname()}, {"port", port}, {"explicit_tls", "true"}}
+		// vsftpd, the usual FTP server of Linux, breaks off uploads of more than a few MB over TLS 1.3.
+		pairs = [][2]string{{"type", "ftp"}, {"host", u.Hostname()}, {"port", port}, {"explicit_tls", "true"}, {"disable_tls13", "true"}}
 	case "webdav":
 		prefix = ""
 		pairs = [][2]string{{"type", "webdav"}, {"url", s.Str("endpoint")}, {"vendor", "other"}}
