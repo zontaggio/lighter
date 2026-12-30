@@ -185,7 +185,34 @@ async function submit(form) {
   $$('[aria-invalid]', form).forEach(e => e.removeAttribute('aria-invalid'))
   let body = values(form)
   const files = $$('input[type=file]', form)
-  if (files.length) {
+  if (form.dataset.upload) {
+    const file = files[0].files[0]
+    if (!file) return toast('Choose a file.', true)
+    const size = 4 * 1024 * 1024, count = Math.ceil(file.size / size)
+    if (!count) return toast('Choose a non-empty file.', true)
+    const id = crypto.randomUUID()
+    const progress = document.createElement('progress')
+    progress.max = count
+    form.append(progress)
+    form.setAttribute('aria-busy', 'true')
+    try {
+      for (let i = 0; i < count; i++) {
+        const data = new FormData()
+        data.append('file', file.slice(i * size, (i + 1) * size), file.name)
+        data.set('upload_id', id)
+        data.set('dztotalfilesize', file.size)
+        data.set('dztotalchunkcount', count)
+        data.set('dzchunkindex', i)
+        const reply = await send('POST', form.dataset.upload, data)
+        if (!reply.ok) return toast(explain(reply.data, form), true)
+        progress.value = i + 1
+      }
+    } finally {
+      progress.remove()
+      form.removeAttribute('aria-busy')
+    }
+    body = { ...body, ...JSON.parse(form.dataset.body || '{}'), upload_id: id }
+  } else if (files.length) {
     const data = new FormData()
     for (const [k, v] of Object.entries(body)) data.set(k, v ?? '')
     for (const f of files) for (const file of f.files) {
@@ -226,6 +253,7 @@ async function submit(form) {
   form.setAttribute('aria-busy', 'true')
   const res = await send(form.dataset.method, form.dataset.action, body)
   form.removeAttribute('aria-busy')
+  if (res.status === 423) return confirm(form, { Title: 'Confirm changes', Password: true, Text: res.data.message }, () => submit(form))
   if (!res.ok) return toast(explain(res.data, form), true)
   dirty = false
   await after(form, res.data)
@@ -412,7 +440,7 @@ document.addEventListener('keydown', e => {
 // ---- confirmation of actions that cannot be undone
 
 let confirmed = 0 // until when the password counts; the server decides, this only skips the question
-async function confirm(button, c) {
+async function confirm(button, c, resume) {
   const field = (label, type, value = '') => {
     const id = 'c' + Math.random().toString(36).slice(2)
     const input = el('input', { id, type, value })
@@ -443,7 +471,10 @@ async function confirm(button, c) {
   }
   step.append(el('div', { className: 'end' }, el('button', { type: 'button', textContent: 'Cancel', onclick: () => dialog.close() }), ok))
   dialog.append(el('header', {}, el('h2', { id: 'confirm-title', textContent: c.Title }), close), step)
-  const run = async () => { if (await act(button, Object.fromEntries(checks.map(([n, i]) => [n, i.checked])))) dialog.close() }
+  const run = async () => {
+    if (resume) { dialog.close(); return resume() }
+    if (await act(button, Object.fromEntries(checks.map(([n, i]) => [n, i.checked])))) dialog.close()
+  }
   step.onsubmit = async e => {
     e.preventDefault()
     e.stopPropagation()

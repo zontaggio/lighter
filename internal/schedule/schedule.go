@@ -3,11 +3,12 @@ package schedule
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
+
 	"jangada/internal/app"
 	"jangada/internal/notify"
 	"jangada/internal/store"
-	"strings"
-	"time"
 )
 
 type args = map[string]any
@@ -146,6 +147,10 @@ func entries(a *app.App, now time.Time) []entry {
 	}
 	for _, kind := range []string{"database_backup", "scheduled_task", "volume_backup"} {
 		for _, r := range db.All(table(kind), "enabled = 1") {
+			if kind == "database_backup" && r.Str("database_type") == "instance" && r.Int("team_id") == 0 {
+				add(kind, fmt.Sprintf("scheduled-backup:%d", r.ID()), r.Str("frequency"), s.Str("instance_timezone"), r.ID())
+				continue
+			}
 			parent := resource(db, r)
 			if parent == nil {
 				continue
@@ -207,6 +212,10 @@ func (e entry) run(a *app.App, now time.Time) {
 		} else if e.id >= 0 {
 			r := d.Find(table(e.kind), e.id)
 			if r == nil || r.Has("enabled") && !r.Bool("enabled") {
+				return nil
+			}
+			if e.kind == "database_backup" && r.Str("database_type") == "instance" && r.Int("team_id") == 0 {
+				a.Jobs.Enqueue(d, now, e.key, e.kind, args{"id": r.ID()})
 				return nil
 			}
 			p := resource(d, r)

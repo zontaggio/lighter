@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"jangada/internal/app"
@@ -19,6 +19,7 @@ import (
 	"jangada/internal/valid"
 )
 
+const mongoTLS = "--ssl --sslCAFile=/etc/mongo/certs/ca.pem --sslPEMKeyFile=/etc/mongo/certs/server.pem"
 const postgresUser = `"${POSTGRES_USER:-${PGUSER:-${POSTGRESQL_USERNAME:-postgres}}}"`
 const schedules = "scheduled_database_backups"
 const volumes = "scheduled_volume_backups"
@@ -34,18 +35,24 @@ func registerBackups(a *app.App) {
 		}})
 		a.Jobs.Register("check_missing_"+kind+"s", app.Kind{Run: func(j app.Job) error { checkMissing(a, table); return nil }})
 	}
-	var cursor atomic.Int64
+
 	a.Jobs.Register("revalidate_unusable_s3_storages", app.Kind{Timeout: 30 * time.Minute, Run: func(j app.Job) error {
-		return revalidate(j.Context, a, &cursor, time.Now().Add(20*time.Minute))
+		return revalidate(j.Context, a, time.Now().Add(20*time.Minute))
 	}})
 	a.Jobs.Register("volume_backup_recovery", app.Kind{Run: func(j app.Job) error { return recoverVolumes(j.Context, a, j.Int("id")) }})
 	a.Jobs.Register("volume_clone", app.Kind{Run: func(j app.Job) error { return cloneVolume(a, j) }})
 }
 
 // Resume with the next storage when slow endpoints exhaust the run budget.
-func revalidate(ctx context.Context, a *app.App, cursor *atomic.Int64, deadline time.Time) error {
+func revalidate(ctx context.Context, a *app.App, deadline time.Time) error {
+	file := filepath.Join(a.DataDir, "storage-validation.cursor")
+	raw, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	cursor := store.ToInt(string(raw))
 	for {
-		rows := a.DB.All("s3_storages", "is_usable=0 AND id>? ORDER BY id LIMIT 100", cursor.Load())
+		rows := a.DB.All("s3_storages", "is_usable=0 AND id>? ORDER BY id LIMIT 100", cursor)
 		for _, s := range rows {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -54,10 +61,15 @@ func revalidate(ctx context.Context, a *app.App, cursor *atomic.Int64, deadline 
 				return nil
 			}
 			_ = validateStorage(ctx, a, s, false)
-			cursor.Store(s.ID())
+			cursor = s.ID()
+			if err := os.WriteFile(file, []byte(s.Str("id")), 0600); err != nil {
+				return err
+			}
 		}
 		if len(rows) < 100 {
-			cursor.Store(0)
+			if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 			return nil
 		}
 	}
@@ -118,6 +130,9 @@ type backup struct {
 }
 
 func Backup(ctx context.Context, a *app.App, b *store.Row, execution string) error {
+	if b.T.Name == schedules && b.Str("database_type") == "instance" && b.Int("team_id") == 0 {
+		return instanceBackup(ctx, a, b)
+	}
 	team := a.DB.Find("teams", b.Int("team_id"))
 	if team == nil {
 		return errors.New("Backup team no longer exists.")
@@ -242,6 +257,7 @@ func (w *backup) run(name, id string) (failure error) {
 		known, locked := env.New(w.DB, r).LogSecrets(w.DB.All("environment_variables", "resourceable_type = ? AND resourceable_id = ?", app.Class(r.T.Name), r.ID()), false)
 		message = env.RedactText(message, known, locked)
 		w.DB.Update(x, map[string]any{"status": status, "finished_at": store.Now(), "message": message})
+		w.Events.Send(app.Message{Team: b.Int("team_id"), Type: x.T.Name, UUID: x.UUID()})
 		if w.Jobs.Has("notify") {
 			w.Jobs.Push("notify", map[string]any{"team": b.Int("team_id"), "event": event, "backup_id": b.ID(), "execution_id": x.ID(), "database_name": name, "database_uuid": r.UUID(), "database_type": w.kind, "frequency": b.Str("frequency"), "output": message})
 		}
@@ -414,6 +430,9 @@ if [ -n "$MONGO_INITDB_ROOT_USERNAME" ]; then
   set -- --username="$MONGO_INITDB_ROOT_USERNAME" --password="$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase=admin
 fi
 exec mongodump "$@" --gzip --archive`
+		if w.resource.Has("enable_ssl") && w.resource.Bool("enable_ssl") {
+			args += " " + mongoTLS
+		}
 		if db != "all" && db != "*" {
 			args += " --db " + q(db)
 		}
@@ -438,7 +457,15 @@ exec mongodump "$@" --gzip --archive`
 		return "", errors.New("Scheduled backups are not supported for this database type.")
 	}
 	if all && w.kind != "mongodb" || w.kind == "sqlite" {
-		cmd += " | gzip -c"
+		cmd += " | " + compressor(w.DB, w.server)
 	}
 	return cmd + " > " + q(file), nil
+}
+
+func compressor(d *store.DB, server *store.Row) string {
+	percent := app.SettingsOf(d, server).Int("backup_compression_cpu_percentage")
+	if percent != 50 && percent != 75 && percent != 100 {
+		percent = 25
+	}
+	return fmt.Sprintf(`(if command -v pigz >/dev/null 2>&1; then pigz -3 -p "$(( ($(nproc) * %d + 99) / 100 ))"; else gzip -3; fi)`, percent)
 }

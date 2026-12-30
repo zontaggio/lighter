@@ -7,15 +7,16 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/dockeropts"
 )
 
 func TestDockerOptions(t *testing.T) {
-	opts := dockerOptions(`--cap-add SYS_ADMIN --cap-add=NET_RAW --cap-add=NET_RAW --security-opt seccomp="path with space.json" --privileged=false --read-only --init --ulimit nofile=128:256 --ulimit core=-1 --pids-limit -1 --entrypoint "python -c \"print('hi')\" -it" --gpus '"device=0,1"' --ip 10.0.0.2`)
+	opts := dockeropts.Parse(`--cap-add SYS_ADMIN --cap-add=NET_RAW --cap-add=NET_RAW --security-opt seccomp="path with space.json" --privileged=false --read-only --init --ulimit nofile=128:256 --ulimit core=-1 --pids-limit -1 --entrypoint "python -c \"print('hi')\" -it" --gpus '"device=0,1"' --ip 10.0.0.2`)
 	if !slices.Equal(opts.List("cap_add"), []any{"SYS_ADMIN", "NET_RAW"}) || opts.List("security_opt")[0] != "seccomp=path with space.json" || opts.Get("privileged") != false || opts.Get("read_only") != true || opts.Get("init") != true || opts.Str("pids_limit") != "-1" || opts.Has("tty") || opts.Str("entrypoint") != `python -c "print('hi')" -it` || opts.Map("ulimits").Map("nofile").Str("soft") != "128" || opts.Map("ulimits").Str("core") != "-1" || opts.Str("ip") != "10.0.0.2" {
 		t.Fatal(opts)
 	}
 	for _, flag := range []string{"-ti", "-it", "-dit", "--interactive --tty"} {
-		v := dockerOptions(flag)
+		v := dockeropts.Parse(flag)
 		if !v.Has("stdin_open") || !v.Has("tty") {
 			t.Fatal(flag)
 		}

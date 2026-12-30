@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"jangada/internal/app"
-	"jangada/internal/store"
 	"mime"
 	"mime/multipart"
 	"net"
@@ -21,6 +19,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"jangada/internal/app"
+	"jangada/internal/store"
 )
 
 type message struct{ subject, text, html string }
@@ -50,6 +51,8 @@ func Mail(a *app.App, to, event string, data map[string]string) error {
 		m = email("Coolify: Invitation for "+data["team"], "You have been invited to \""+data["team"]+"\" on \"Coolify\".\n\nPlease [click here]("+link+") to accept the invitation.\n\nIf you have any questions, please contact the team owner.\n\nIf it was not you who requested this invitation, please ignore this email.")
 	case "email_verification":
 		m = email("Coolify: Verify your email.", "Verify your email [here]("+link+").")
+	case "storage_failure":
+		m = email("Coolify: Backup Storage Connection Error", "Could not connect to backup storage "+data["name"]+". Check the endpoint and credentials [here]("+link+").")
 	case "test":
 		m = email("Coolify: Test Email", "If you are seeing this, it means that your Email settings are correct.")
 	default:

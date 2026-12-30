@@ -1,15 +1,17 @@
 package database
 
 import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 	"jangada/internal/store"
-	"net/http"
-	"strings"
-	"sync/atomic"
-	"testing"
-	"time"
 )
 
 func schedule(a *app.App, r *store.Row) *store.Row {
@@ -263,20 +265,57 @@ func TestPartialVolumeUpload(t *testing.T) {
 }
 
 func TestRevalidationCursor(t *testing.T) {
+	exists := func(file string) bool { _, err := os.Stat(file); return err == nil }
 	a := apptest.New(t)
-	var cursor atomic.Int64
+	file := filepath.Join(a.DataDir, "storage-validation.cursor")
 	for _, name := range []string{"first", "second"} {
 		s := a.DB.Create("s3_storages", map[string]any{"name": name, "key": "example", "secret": "sample", "endpoint": "https://s3.amazonaws.com", "bucket": name, "team_id": 0, "is_usable": false})
 		if name == "first" {
-			cursor.Store(s.ID())
+			if err := os.WriteFile(file, []byte(s.Str("id")), 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	var calls int
 	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { calls++; return 200, "<ListBucketResult/>" })
-	if err := revalidate(t.Context(), a, &cursor, time.Now()); err != nil || calls != 0 || cursor.Load() == 0 {
+	if err := revalidate(t.Context(), a, time.Now()); err != nil || calls != 0 || !exists(file) {
 		t.Fatal("lost cursor on timeout")
 	}
-	if err := revalidate(t.Context(), a, &cursor, time.Now().Add(time.Minute)); err != nil || calls != 1 || cursor.Load() != 0 || !a.DB.One("s3_storages", "name='second'").Bool("is_usable") {
+	if err := revalidate(t.Context(), a, time.Now().Add(time.Minute)); err != nil || calls != 1 || exists(file) || !a.DB.One("s3_storages", "name='second'").Bool("is_usable") {
 		t.Fatal("did not resume")
+	}
+}
+
+func TestStorageFailureMail(t *testing.T) {
+	a := apptest.New(t)
+	a.UpdateSettings(map[string]any{"resend_enabled": true, "smtp_from_address": "sender@example.com"})
+	s := a.DB.Create("s3_storages", map[string]any{"name": "Backup", "team_id": 0, "endpoint": "https://s3.amazonaws.com", "key": "test", "secret": "sample", "bucket": "backup", "is_usable": true})
+	code, mails := 403, 0
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.Method == "POST" {
+			mails++
+			return 200, "{}"
+		}
+		return code, ""
+	})
+	for _, n := range []int{403, 403, 200, 403} {
+		code = n
+		_ = ValidateStorage(t.Context(), a, a.DB.Find("s3_storages", s.ID()))
+	}
+	if mails != 2 {
+		t.Fatal(mails)
+	}
+}
+func TestBackupCompression(t *testing.T) {
+	a := apptest.New(t)
+	s := a.DB.Find("servers", 0)
+	for _, v := range []int{0, 25, 50, 75, 100, 150} {
+		a.DB.Update(app.SettingsOf(a.DB, s), map[string]any{"backup_compression_cpu_percentage": v})
+		if v == 0 || v > 100 {
+			v = 25
+		}
+		if cmd := compressor(a.DB, s); !strings.Contains(cmd, "* "+store.String(v)+" + 99") || !strings.Contains(cmd, "gzip -3") {
+			t.Fatal(cmd)
+		}
 	}
 }

@@ -1,0 +1,310 @@
+package web
+
+import (
+	"context"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"jangada/internal/api"
+	"jangada/internal/app"
+	"jangada/internal/database"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+)
+
+func fileAllowed(x *place) bool {
+	return x.Actor.Admin(x.Team) && x.Actor.WholeTeam(x.Team) && x.P.Int("team_id") == x.Team
+}
+
+func (s *Server) filePages() {
+	const kinds = "database application service"
+	s.tab(kinds, "", "Files", "files", fileAllowed, s.filesTab)
+	for _, kind := range strings.Fields(kinds) {
+		s.api.UI("POST /files/"+kind+"/{uuid}/{op}", api.Ready, func(c *api.Ctx) (int, any) { return s.fileChange(s.placeOf(c, kind)) })
+		s.page("/files/"+kind+"/{uuid}/download", func(c *api.Ctx) *Page {
+			x := s.placeOf(c, kind)
+			q := c.R.URL.Query()
+			target := s.fileTarget(x, q.Get("server"), q.Get("container"))
+			name := cleanFile(c, q.Get("path"))
+			return sendArchive(c, target.Server, target.Name, name, q.Get("dir") == "1")
+		})
+	}
+}
+func cleanFile(c *api.Ctx, name string) string {
+	if name == "/" || !strings.HasPrefix(name, "/") || path.Clean(name) != name || strings.ContainsAny(name, "\r\n\x00") {
+		c.Fail(422, "Invalid path.")
+	}
+	return name
+}
+func (s *Server) fileTarget(x *place, server, name string) container {
+	if !fileAllowed(x) {
+		x.Fail(403, "Terminal access required.")
+	}
+	list, _ := s.containers(x)
+	for _, v := range list {
+		if v.Name == name && v.Server.UUID() == server {
+			return v
+		}
+	}
+	x.Fail(404, "Container is not running.")
+	return container{}
+}
+func fileExec(target container) string {
+	p := "docker exec -i " + remote.Quote(target.Name) + " "
+	if target.Server.Str("user") != "" && target.Server.Str("user") != "root" {
+		p = "sudo " + p
+	}
+	return p
+}
+func (s *Server) filesTab(x *place) []any {
+	list, parts := s.containers(x)
+	if len(list) == 0 {
+		return append(parts, Text("No container is running."))
+	}
+	q := x.R.URL.Query()
+	target := list[0]
+	var opts []Option
+	for _, t := range list {
+		key := t.Server.UUID() + ":" + t.Name
+		opts = append(opts, Option{Value: key, Label: t.Name})
+		if key == q.Get("target") {
+			target = t
+		}
+	}
+	key := target.Server.UUID() + ":" + target.Name
+	dir := q.Get("path")
+	if dir == "" {
+		dir = "/"
+	}
+	if dir != "/" {
+		cleanFile(x.Ctx, dir)
+	}
+	base := x.URL + "/files?target=" + url.QueryEscape(key) + "&path="
+	link := base + url.QueryEscape(dir)
+	parts = append(parts, Query{Fields: []any{Field{Name: "target", Label: "Container", Type: "select", Value: key, Options: opts}, Field{Name: "path", Label: "Path", Value: dir}}})
+	if dir != "/" {
+		parts = append(parts, Button{Label: "Parent directory", URL: base + url.QueryEscape(path.Dir(dir))})
+	}
+	prefix := "/files/" + x.Kind + "/" + x.Row.UUID() + "/"
+	form := func(op, label, name string, fields ...any) Form {
+		return Form{Action: "POST /ui" + prefix + op, Title: label, Submit: label, All: true, Then: link, Fields: append([]any{Field{Name: "server", Type: "hidden", Value: target.Server.UUID()}, Field{Name: "container", Type: "hidden", Value: target.Name}, Field{Name: "path", Type: "hidden", Value: name}}, fields...)}
+	}
+	run := func(cmd string) (string, error) {
+		res, err := s.Remote.Do(x.R.Context(), remote.Call{Server: target.Server, Command: fileExec(target) + "sh -c " + remote.Quote(cmd)})
+		if err == nil && res.Code != 0 {
+			err = remote.Failure(res)
+		}
+		return res.Stdout, err
+	}
+	if id := q.Get("download"); id != "" {
+		d := database.FileDownload(s.App, x.Actor.User.ID(), id)
+		if d == nil {
+			parts = append(parts, Button{Label: "Check download", URL: x.R.URL.RequestURI()})
+		} else if d.URL != "" {
+			parts = append(parts, Button{Label: "Download", URL: d.URL})
+		} else {
+			parts = append(parts, Alert{"bad", d.Message})
+		}
+	}
+	if name := q.Get("edit"); name != "" {
+		cleanFile(x.Ctx, name)
+		data, err := run("head -c 5242881 -- " + remote.Quote(name))
+		if err != nil || len(data) > 5<<20 || strings.IndexByte(data, 0) >= 0 || !utf8.ValidString(data) {
+			return append(parts, Alert{"warn", "Choose a readable text file up to 5 MiB."})
+		}
+		return append(parts, Button{Label: "Close", URL: link}, form("save", "Save", name, Field{Name: "content", Type: "code", Label: name, Value: data}))
+	}
+	raw, err := run("cd " + remote.Quote(dir) + ` && for f in .[!.]* ..?* *; do [ -e "$f" ] || [ -L "$f" ] || continue; stat -c '%a %s %F' -- "$f" && printf '%s\0' "$f"; done`)
+	if err != nil {
+		return append(parts, Alert{"bad", "Cannot list the directory."})
+	}
+	rows := Table{Head: []string{"Name", "Permissions", "Bytes", "Actions"}, Search: "Filter files", Empty: "Empty directory."}
+	for i, entry := range strings.Split(raw, "\x00") {
+		meta, n, ok := strings.Cut(entry, "\n")
+		if !ok || n == "" || strings.ContainsAny(n, "/\r\n") {
+			continue
+		}
+		mode, rest, _ := strings.Cut(meta, " ")
+		size, typ, _ := strings.Cut(rest, " ")
+		name := path.Join(dir, n)
+		isdir := typ == "directory"
+		href := link + "&edit=" + url.QueryEscape(name)
+		if isdir {
+			href = base + url.QueryEscape(name)
+		}
+		id := "file-" + store.String(i)
+		actions := []any{Button{Label: "Manage", Opens: id}}
+		params := url.Values{"path": {name}, "server": {target.Server.UUID()}, "container": {target.Name}}
+		if isdir {
+			params.Set("dir", "1")
+		}
+		if x.Settings().Int("file_download_s3_storage_id") > 0 {
+			actions = append(actions, Button{Label: "Download", Action: "POST /ui" + prefix + "prepare", Body: body{"server": target.Server.UUID(), "container": target.Name, "path": name, "dir": isdir}})
+		} else {
+			actions = append(actions, Button{Label: "Download", URL: prefix + "download?" + params.Encode()})
+		}
+		rows.Rows = append(rows.Rows, Row{Cells: []any{Button{Label: n, Kind: "link", URL: href}, mode, size, actions}})
+		parts = append(parts, Dialog{ID: id, Title: n, Body: []any{form("rename", "Rename", name, Field{Name: "name", Label: "Name", Value: n, Required: true}), form("chmod", "Change permissions", name, Field{Name: "mode", Label: "Permissions", Value: mode}), Button{Label: "Delete", Kind: "danger", Action: "POST /ui" + prefix + "delete", Body: body{"path": name, "container": target.Name, "server": target.Server.UUID()}, Confirm: &Confirm{Title: "Delete " + n + "?", Password: true}}}})
+	}
+	parts = append(parts, rows)
+	for _, op := range []string{"file", "directory", "upload"} {
+		label := "New " + op
+		field := Field{Name: "name", Label: "Name", Required: true}
+		if op == "upload" {
+			label = "Upload"
+			field = Field{Name: "file", Type: "file", Label: "File", Required: true}
+		}
+		parts = append(parts, Button{Label: label, Opens: op}, Dialog{ID: op, Title: label, Body: []any{form(op, label, dir, field)}})
+	}
+	return parts
+}
+
+var fileMode = regexp.MustCompile("^[0-7]{3,4}$")
+
+func (s *Server) fileChange(x *place) (int, any) {
+	if !fileAllowed(x) {
+		x.Fail(403, "Terminal access required.")
+	}
+	op := x.Param("op")
+	var data, name string
+	if op == "upload" {
+		x.R.Body = http.MaxBytesReader(x.W, x.R.Body, (50<<20)+65536)
+		if err := x.R.ParseMultipartForm(2 << 20); err != nil {
+			x.Fail(413, "Upload too large.")
+		}
+		defer x.R.MultipartForm.RemoveAll()
+		for k, v := range x.R.MultipartForm.Value {
+			x.In[k] = v[0]
+		}
+		f, h, err := x.R.FormFile("file")
+		if err != nil {
+			x.Fail(422, "Choose a file.")
+		}
+		defer f.Close()
+		raw, err := io.ReadAll(f)
+		if err != nil {
+			x.Fail(422, "Cannot read file.")
+		}
+		data, name = string(raw), h.Filename
+	} else {
+		name = x.Str("name")
+		data = x.Str("content")
+	}
+	t := s.fileTarget(x, x.Str("server"), x.Str("container"))
+	p := x.Str("path")
+	if op == "upload" || op == "directory" || op == "file" || op == "rename" {
+		if name == "" || name == "." || name == ".." || path.Base(name) != name || strings.ContainsAny(name, "\x00\r\n") {
+			x.Fail(422, "Invalid filename.")
+		}
+		if op != "rename" {
+			if p != "/" {
+				cleanFile(x.Ctx, p)
+			}
+			p = path.Join(p, name)
+		}
+	}
+	cleanFile(x.Ctx, p)
+	q := remote.Quote(p)
+	var cmd string
+	switch op {
+	case "directory":
+		cmd = "mkdir -- " + q
+	case "file", "upload":
+		cmd = "set -C; cat > " + q
+	case "save":
+		if len(data) > 5<<20 {
+			x.Fail(413, "File too large.")
+		}
+		cmd = "test -f " + q + " && cat > " + q
+	case "rename":
+		cmd = "mv -n -- " + q + " " + remote.Quote(path.Join(path.Dir(p), name))
+	case "chmod":
+		if !fileMode.MatchString(x.Str("mode")) {
+			x.Fail(422, "Invalid permissions.")
+		}
+		cmd = "chmod " + x.Str("mode") + " -- " + q
+	case "delete":
+		x.NeedPassword()
+		cmd = "rm -rf -- " + q
+	case "prepare":
+		id := store.NewID()
+		uid := x.Actor.User.ID()
+		s.tooMany("s3-download:"+x.Actor.User.Str("id"), 10, time.Hour, "Too many download requests. Try again later.")
+		storage := x.Settings().Int("file_download_s3_storage_id")
+		if storage == 0 {
+			x.Fail(422, "Download storage unavailable.")
+		}
+		err := x.DB.Tx(func(d *store.DB) error {
+			if store.ToInt(d.Value("SELECT COUNT(*) FROM jobs WHERE kind='prepare_file_download' AND json_extract(args,'$.user_id')=?", uid)) >= 3 {
+				return app.Fail(429, "Too many downloads in progress.")
+			}
+			x.Jobs.Enqueue(d, store.Now(), "", "prepare_file_download", body{"team": x.Team, "user_id": uid, "server_id": t.Server.ID(), "container": t.Name, "path": p, "download_name": path.Base(p), "is_dir": x.Bool("dir", false), "s3_storage_id": storage, "download_id": id})
+			return nil
+		})
+		if err != nil {
+			panic(err)
+		}
+		return 200, body{"redirect": x.URL + "/files?download=" + id + "&target=" + url.QueryEscape(t.Server.UUID()+":"+t.Name) + "&path=" + url.QueryEscape(path.Dir(p))}
+	default:
+		x.Fail(404, "Unknown file operation.")
+	}
+	if err := remote.Input(x.R.Context(), s.Remote, t.Server, fileExec(t)+"sh -c "+remote.Quote(cmd), data); err != nil {
+		x.Fail(422, "The container could not complete the file operation.")
+	}
+	x.Audit("ui.files."+op, body{"resource_uuid": x.Row.UUID(), "container": t.Name})
+	return 200, body{}
+}
+
+func sendArchive(c *api.Ctx, server *store.Row, id, p string, dir bool) *Page {
+	key := "download:" + c.Actor.User.Str("id")
+	if n, _ := c.Limits.Hit(key, time.Minute); n > 30 {
+		c.Fail(429, "Too many downloads.")
+	}
+	ctx, cancel := context.WithCancel(c.R.Context())
+	defer cancel()
+	name := path.Base(p)
+	cmd := "cat -- " + remote.Quote(p)
+	if dir {
+		cmd = "tar -czf - -C " + remote.Quote(p) + " ."
+		name += ".tar.gz"
+	}
+	if id != "" {
+		cmd = "docker exec " + remote.Quote(id) + " " + cmd
+	}
+	if server.Str("user") != "" && server.Str("user") != "root" {
+		cmd = "sudo " + cmd
+	}
+	h := c.W.Header()
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Cache-Control", "private, no-store")
+	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	sent := 0
+	res, err := c.Remote.Do(ctx, remote.Call{Server: server, Command: cmd, Stream: true, Output: func(stderr bool, b string) {
+		if stderr {
+			return
+		}
+		sent += len(b)
+		if sent > 1<<30 && id != "" {
+			cancel()
+			return
+		}
+		if _, e := io.WriteString(c.W, b); e != nil {
+			cancel()
+		}
+	}})
+	if err != nil || res.Code != 0 {
+		if sent == 0 {
+			h.Del("Content-Disposition")
+			c.Fail(404, "Cannot download file.")
+		}
+		panic(http.ErrAbortHandler)
+	}
+	return nil
+}

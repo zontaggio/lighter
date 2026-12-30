@@ -3,6 +3,9 @@ package api
 import "jangada/internal/store"
 
 func serviceImport(c *Ctx) (int, any) {
+	return DatabaseImport(c, c.serviceDatabase())
+}
+func (c *Ctx) serviceDatabase() *store.Row {
 	r := c.find(c.Param("uuid"), "services")
 	var part *store.Row
 	if r != nil {
@@ -11,5 +14,5 @@ func serviceImport(c *Ctx) (int, any) {
 	if part == nil {
 		c.Fail(404, "Service database not found.")
 	}
-	return DatabaseImport(c, part)
+	return part
 }

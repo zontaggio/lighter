@@ -92,6 +92,9 @@ func registerImports(a *app.App) {
 		if act == nil {
 			return nil
 		}
+		if err := checkReservation(a.DB, act); err != nil {
+			return err
+		}
 		p := maps.Clone(act.Map("properties"))
 		p["status"] = "in_progress"
 		a.DB.Update(act, map[string]any{"properties": p})
@@ -108,6 +111,7 @@ func registerImports(a *app.App) {
 		}
 		p["output"] = out
 		a.DB.Update(act, map[string]any{"properties": p})
+		a.Events.Send(app.Message{Team: j.Int("team"), Type: "database_import"})
 		if err != nil {
 			return errors.New(out)
 		}

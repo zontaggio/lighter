@@ -148,7 +148,35 @@ func (x *site) user(email string) *store.Row {
 func TestPages(t *testing.T) {
 	x := start(t)
 	root, guest := x.root(), x.browser()
-	paths := []string{"/", "/projects", "/profile", "/profile/appearance", "/user/confirm-password", "/team", "/team/members", "/team/admin", "/team/audit", "/security/api-tokens", "/security/private-key", "/security/cloud-tokens", "/security/cloud-init-scripts", "/security/integration-tokens", "/sources", "/settings", "/settings/advanced", "/settings/oauth", "/settings/oauth/oidc", "/shared-variables", "/shared-variables/team", "/shared-variables/projects", "/shared-variables/environments", "/shared-variables/servers", "/tags"}
+	paths := strings.Fields(`
+		/
+		/profile
+		/profile/appearance
+		/projects
+		/security/api-tokens
+		/security/cloud-init-scripts
+		/security/cloud-tokens
+		/security/integration-tokens
+		/security/private-key
+		/settings
+		/settings/advanced
+		/settings/backup
+		/settings/oauth
+		/settings/oauth/oidc
+		/shared-variables
+		/shared-variables/environments
+		/shared-variables/projects
+		/shared-variables/servers
+		/shared-variables/team
+		/sources
+		/storages
+		/tags
+		/team
+		/team/admin
+		/team/audit
+		/team/members
+		/user/confirm-password
+	`)
 	paths = append(paths, strings.Split(x.resources()["application"], "/application/")[0]+"/new")
 	for _, p := range paths {
 		root.sees(p, "<h1>")

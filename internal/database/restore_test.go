@@ -1,11 +1,17 @@
 package database
 
 import (
-	"jangada/internal/app"
+	"archive/zip"
+	"bytes"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"jangada/internal/app"
+	"jangada/internal/store"
 )
 
 func TestRestoreScripts(t *testing.T) {
@@ -66,5 +72,76 @@ func TestBackupFileValidation(t *testing.T) {
 		if _, ok := InspectUpload(file, BackupExtension(tc.name), int64(len(tc.content))); ok != tc.ok {
 			t.Error(tc.name)
 		}
+	}
+}
+
+func TestUploadExpiry(t *testing.T) {
+	a, r, _ := fixture(t, "standalone_redis", map[string]any{})
+	for _, id := range []string{"old", "current"} {
+		dir := filepath.Dir(UploadPath(a, 0, r, id))
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if id == "old" {
+			past := time.Now().Add(-25 * time.Hour)
+			if err := os.Chtimes(dir, past, past); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	a.Jobs.Push("cleanup_database_import_uploads", nil)
+	a.Jobs.Drain()
+	for _, id := range []string{"old", "current"} {
+		_, err := os.Stat(filepath.Dir(UploadPath(a, 0, r, id)))
+		if os.IsNotExist(err) != (id == "old") {
+			t.Fatal(id, err)
+		}
+	}
+}
+
+func TestArchiveDecoder(t *testing.T) {
+	for _, tc := range []struct{ magic, command string }{{"425a68", "bzip2"}, {"fd377a585a00", "xz"}, {"504b0304", "zip"}} {
+		if _, err := exec.LookPath(tc.command); err != nil {
+			t.Skip(tc.command)
+		}
+		dir := t.TempDir()
+		var data []byte
+		if tc.command == "zip" {
+			var buf bytes.Buffer
+			w := zip.NewWriter(&buf)
+			f, _ := w.Create("my backup.sql")
+			f.Write([]byte("SELECT 1;"))
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			data = buf.Bytes()
+		} else {
+			cmd := exec.Command(tc.command, "-c")
+			cmd.Stdin = strings.NewReader("SELECT 1;")
+			var err error
+			data, err = cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("sh", "-ec", archiveDecoder(tc.magic))
+		cmd.Env = append(os.Environ(), "TMPDIR="+dir)
+		cmd.Stdin = bytes.NewReader(data)
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != "SELECT 1;" {
+			t.Fatalf("%s %v %s", tc.magic, err, out)
+		}
+	}
+}
+
+func TestImportProgress(t *testing.T) {
+	a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "private-password"})
+	x := a.DB.Create("activity_log", map[string]any{"description": "Database import", "properties": map[string]any{"type_uuid": r.UUID(), "status": "in_progress"}})
+	messages, stop := a.Events.Subscribe(0)
+	defer stop()
+	a.Remote = chunkOutput{f}
+	_, err := Restore(t.Context(), a, r, "/backup", app.Job{Args: map[string]any{"activity_id": x.ID(), "team": 0}})
+	out := store.String(a.DB.Find("activity_log", x.ID()).Map("properties")["output"])
+	if err == nil || strings.Contains(out, "private-password") || !strings.Contains(out, "warning") || len(messages) == 0 {
+		t.Fatal("live import progress missing or unredacted")
 	}
 }

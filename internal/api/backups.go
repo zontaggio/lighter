@@ -2,6 +2,11 @@ package api
 
 import (
 	"fmt"
+	"net"
+	"net/url"
+	"slices"
+	"strings"
+
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/database"
@@ -10,13 +15,14 @@ import (
 	"jangada/internal/schedule"
 	"jangada/internal/store"
 	"jangada/internal/valid"
-	"net"
-	"net/url"
-	"slices"
-	"strings"
 )
 
 func (s *Server) backupRoutes() {
+	const servicePath = "/services/{uuid}/databases/{part}/backups"
+	s.UI("POST "+servicePath, Ready, saveBackup)
+	s.UI("PATCH "+servicePath+"/{scheduled_backup_uuid}", Ready, saveBackup)
+	s.UI("DELETE "+servicePath+"/{scheduled_backup_uuid}", Ready, deleteBackup)
+	s.UI("DELETE "+servicePath+"/{scheduled_backup_uuid}/executions/{execution_uuid}", Ready, deleteBackup)
 	s.on("GET /s3-storages", "read", func(c *Ctx) (int, any) {
 		out := []store.Show{}
 		for _, v := range c.DB.All("s3_storages", "team_id = ? ORDER BY name", c.Team) {
@@ -29,6 +35,7 @@ func (s *Server) backupRoutes() {
 	s.on("GET /s3-storages/{uuid}", "read", func(c *Ctx) (int, any) { return 200, c.storageView(c.backupStorage("view")) })
 	s.on("DELETE /s3-storages/{uuid}", "delete", func(c *Ctx) (int, any) {
 		v := c.backupStorage("delete")
+		c.NeedPassword()
 		c.DB.Delete(v)
 		return 200, msg("S3 storage deleted.")
 	})
@@ -242,8 +249,15 @@ func backupExecutions(c *Ctx) (int, any) {
 	}
 	return 200, map[string]any{"executions": out}
 }
+func (c *Ctx) backupOwner() *store.Row {
+	if c.Param("part") != "" {
+		return c.serviceDatabase()
+	}
+	return c.Database(c.Param("uuid"))
+}
 func deleteBackup(c *Ctx) (int, any) {
-	r := c.Database(c.Param("uuid"))
+	c.NeedPassword()
+	r := c.backupOwner()
 	c.Authorize("delete", r)
 	b := c.backupConfig(r)
 	if uuid := c.Param("execution_uuid"); uuid != "" {
@@ -371,7 +385,7 @@ func saveBackup(c *Ctx) (int, any) {
 	c.NeedJSON()
 	create := c.R.Method == "POST"
 	v := c.backupInput(false, create)
-	r := c.Database(c.Param("uuid"))
+	r := c.backupOwner()
 	if create {
 		c.Authorize("manageBackups", r)
 	} else {
@@ -380,7 +394,7 @@ func saveBackup(c *Ctx) (int, any) {
 	if c.Bool("backup_now", false) && !can(c.Actor.Token, "deploy") && !can(c.Actor.Token, "root") {
 		c.Fail(403, "Missing required permissions: deploy. A backup that runs now copies the database on the server, so it needs a token with the deploy permission.")
 	}
-	k := database.Type(r)
+	k, _ := database.Target(c.DB, r)
 	if create && slices.Contains([]string{"redis", "keydb", "dragonfly"}, k) {
 		c.Fail(422, "Scheduled backups are not supported for this database type.")
 	}
@@ -393,7 +407,7 @@ func saveBackup(c *Ctx) (int, any) {
 	if create {
 		b = c.DB.New("scheduled_database_backups", map[string]any{"team_id": c.Team, "database_type": app.Class(r.T.Name), "database_id": r.ID(), "save_s3": false})
 		if !c.Filled("databases_to_backup") {
-			if key := map[string]string{"postgresql": "postgres_db", "mysql": "mysql_database", "mariadb": "mariadb_database", "clickhouse": "clickhouse_db"}[k]; key != "" {
+			if key := map[string]string{"postgresql": "postgres_db", "mysql": "mysql_database", "mariadb": "mariadb_database", "clickhouse": "clickhouse_db"}[k]; key != "" && r.Has(key) {
 				v["databases_to_backup"] = r.Str(key)
 			}
 		}
@@ -536,6 +550,7 @@ func (c *Ctx) volumeBackup(area string) (int, any) {
 		}
 		return status, v
 	case "DELETE":
+		c.NeedPassword()
 		for _, x := range c.DB.All("scheduled_volume_backup_executions", "scheduled_volume_backup_id = ?", b.ID()) {
 			if x.Str("status") == "running" || x.Bool("stop_recovery_pending") {
 				c.Fail(409, "A volume backup is still in progress.")

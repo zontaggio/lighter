@@ -3,12 +3,14 @@ package database
 import (
 	"context"
 	"encoding/base64"
+	"strings"
+	"testing"
+	"time"
+
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 	"jangada/internal/store"
-	"strings"
-	"testing"
 )
 
 func fixture(t *testing.T, table string, fields map[string]any) (*app.App, *store.Row, *apptest.Remote) {
@@ -107,5 +109,22 @@ func TestProxyPortInUse(t *testing.T) {
 	f.Reply = func(s string) remote.Result { return remote.Result{Code: 1, Stderr: "port is already allocated"} }
 	if err := Proxy(t.Context(), a, r); err != nil || r.Bool("is_public") {
 		t.Fatal(err)
+	}
+}
+
+func TestExpiredReservation(t *testing.T) {
+	a, r, f := fixture(t, "standalone_redis", map[string]any{})
+	for _, status := range []string{"queued", "in_progress"} {
+		if err := QueueStart(a, a.DB, r, "restart"); err != nil {
+			t.Fatal(err)
+		}
+		x := a.DB.One("activity_log", "event='inline' ORDER BY id DESC")
+		p := x.Map("properties")
+		p["status"] = status
+		a.DB.Exec("UPDATE activity_log SET created_at=?,properties=? WHERE id=?", store.Now().Add(-time.Hour), string(store.AppendJSON(nil, p)), x.ID())
+		a.Jobs.Drain()
+		if len(f.Calls()) != 0 || a.DB.Find("activity_log", x.ID()).Map("properties")["status"] != "error" {
+			t.Fatal(status)
+		}
 	}
 }

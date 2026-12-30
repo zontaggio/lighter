@@ -14,6 +14,7 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/doc"
+	"jangada/internal/dockeropts"
 	"jangada/internal/env"
 	"jangada/internal/remote"
 	"jangada/internal/store"
@@ -219,8 +220,8 @@ func (s *start) compose() *doc.Map {
 	if len(s.volumes) > 0 {
 		v.Set("volumes", s.volumes)
 	}
-	if DockerRunOptions != nil && r.Has("custom_docker_run_options") && !r.Blank("custom_docker_run_options") {
-		applyRunOptions(v, DockerRunOptions(r.Str("custom_docker_run_options")), n)
+	if r.Has("custom_docker_run_options") && !r.Blank("custom_docker_run_options") {
+		applyRunOptions(v, dockeropts.Parse(r.Str("custom_docker_run_options")), n)
 	}
 	if len(s.command) > 0 {
 		v.Set("command", s.command)
@@ -409,9 +410,6 @@ func (s *start) redis() {
 	s.test = append(s.test, "ping")
 	s.service.Set("command", cmd)
 }
-
-// DockerRunOptions is the deployment package's shared docker run parser.
-var DockerRunOptions func(string) *doc.Map
 
 func applyRunOptions(v, opts *doc.Map, network string) {
 	addresses := doc.New()

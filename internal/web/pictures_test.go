@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/store"
+	"jangada/internal/apptest"
 )
 
 func (b *browser) upload(path, field string, data []byte, want int) {
@@ -115,18 +115,20 @@ func TestPictureStorage(t *testing.T) {
 	jpeg.Encode(&img, image.NewRGBA(image.Rect(0, 0, 10, 10)), nil)
 	b.upload("/profile/avatar", "avatar", img.Bytes(), 400)
 	files := map[string][]byte{}
-	x.web.PictureS3 = func(r *store.Row, method, path string, data []byte) ([]byte, error) {
-		if r.ID() != storage.ID() {
-			t.Error("wrong storage")
+	db.Update(storage, body{"endpoint": "https://s3.amazonaws.com", "bucket": "images"})
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.URL.Query().Get("X-Amz-Signature") == "" || !strings.Contains(r.URL.Path, "avatars/") {
+			t.Error("unsigned or wrong object")
 		}
-		switch method {
+		path := r.URL.Path
+		switch r.Method {
 		case "PUT":
-			files[path] = data
+			files[path], _ = io.ReadAll(r.Body)
 		case "DELETE":
 			delete(files, path)
 		}
-		return files[path], nil
-	}
+		return 200, string(files[path])
+	})
 	b.upload("/profile/avatar", "avatar", img.Bytes(), 200)
 	b.sees("/profile", "/profile/avatar?v=")
 	if status, raw := b.open("/profile/avatar"); status != 200 || raw != img.String() {

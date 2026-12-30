@@ -38,8 +38,6 @@ type Server struct {
 	Mail func(to, event string, data map[string]string) error
 	// RootWindowEnds is when the first visitor can no longer become the root user.
 	RootWindowEnds time.Time
-	// PictureS3 handles GET, PUT and DELETE once the storage client is registered.
-	PictureS3 func(storage *store.Row, method, path string, data []byte) ([]byte, error)
 }
 
 // View makes a page. It can end early like an API handler, with c.Fail and c.Authorize.
@@ -65,6 +63,9 @@ func New(a *app.App, s *api.Server) *Server {
 	w.applicationPages()
 	w.commonPages()
 	w.variablePages()
+	w.databasePages()
+	w.filePages()
+	w.page("/backups/{kind}/{uuid}/{schedule}/{execution}", w.archivePage)
 	w.resourcePages()
 	w.mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		w.show(rw, r, true, func(c *api.Ctx) *Page { c.Fail(404, "This page does not exist."); return nil })

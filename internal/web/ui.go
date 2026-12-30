@@ -50,6 +50,7 @@ type Section struct {
 // Form sends its fields to Action, such as "PATCH /projects/{uuid}": a path of the API, or below /ui one that only the
 // interface has.
 type Form struct {
+	Upload      string // optional endpoint for chunked uploads before submission
 	Title, Note string
 	Action      string
 	Fields      []any

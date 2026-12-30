@@ -1,6 +1,7 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -84,14 +85,28 @@ func validateStorage(ctx context.Context, a *app.App, s *store.Row, firstUse boo
 	if err == nil {
 		s.Set("unusable_email_sent", false)
 	}
+	settings := a.Settings()
+	mail := err != nil && (settings.Bool("smtp_enabled") || settings.Bool("resend_enabled"))
 	saveErr := a.DB.Tx(func(d *store.DB) error {
 		current := d.Find("s3_storages", s.ID())
 		if current == nil || current.Str("endpoint") != s.Str("endpoint") || current.Str("sftp_host_key") != "" && current.Str("sftp_host_key") != s.Str("sftp_host_key") {
 			return errors.New("Storage changed during validation.")
 		}
+		mail = mail && !current.Bool("unusable_email_sent")
+		if mail {
+			s.Set("unusable_email_sent", true)
+		}
 		d.Save(s)
 		return nil
 	})
+	if mail && saveErr == nil {
+		for _, row := range a.DB.Rows("SELECT email FROM users JOIN team_user ON user_id=users.id WHERE team_id=? AND role IN ('admin','owner')", s.Int("team_id")) {
+			if e := notify.Mail(a, store.String(row[0]), "storage_failure", map[string]string{"name": s.Str("name"), "url": strings.TrimRight(a.URL, "/") + "/storages/" + s.UUID()}); e != nil {
+				a.DB.Exec("UPDATE s3_storages SET unusable_email_sent=0 WHERE id=? AND is_usable=0", s.ID())
+				break
+			}
+		}
+	}
 	return errors.Join(err, saveErr)
 }
 
@@ -107,15 +122,7 @@ func listBucket(ctx context.Context, a *app.App, s *store.Row, pathStyle bool) e
 	if err != nil {
 		return err
 	}
-	date := store.Now().UTC().Format("20060102T150405Z")
-	region := s.Str("region")
-	scope := date[:8] + "/" + region + "/s3/aws4_request"
-	const headers = "host;x-amz-content-sha256;x-amz-date"
-	canonical := "GET\n" + u.EscapedPath() + "\n" + u.RawQuery + "\nhost:" + u.Host + "\nx-amz-content-sha256:" + awsHash("") + "\nx-amz-date:" + date + "\n\n" + headers + "\n" + awsHash("")
-	signature := awsSignature(s, date, scope, canonical)
-	req.Header.Set("X-Amz-Date", date)
-	req.Header.Set("X-Amz-Content-Sha256", awsHash(""))
-	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%x", s.Str("key"), scope, headers, signature))
+	signBucket(s, req, "")
 	res, err := notify.Do(a, req)
 	if err != nil {
 		return errors.New("Could not reach the storage endpoint.")
@@ -383,4 +390,40 @@ func scanHostKey(ctx context.Context, a *app.App, server, s *store.Row) (string,
 		}
 	}
 	return "", errors.New("The SFTP host key could not be read.")
+}
+
+func PictureS3(a *app.App, s *store.Row, method, path string, data []byte) ([]byte, error) {
+	link, err := temporaryURL(s, method, strings.TrimLeft(path, "/"), "", 300)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(method, link, bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if method == "PUT" {
+		req.Header.Set("Content-Type", http.DetectContentType(data))
+	}
+	res, err := notify.Do(a, req)
+	if err != nil {
+		return nil, errors.New("Cannot reach image storage.")
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("Image storage returned HTTP %d.", res.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(res.Body, 5120<<10))
+}
+
+func signBucket(s *store.Row, req *http.Request, payload string) {
+	date := store.Now().UTC().Format("20060102T150405Z")
+	region := s.Str("region")
+	scope := date[:8] + "/" + region + "/s3/aws4_request"
+	const headers = "host;x-amz-content-sha256;x-amz-date"
+	u := req.URL
+	canonical := req.Method + "\n" + u.EscapedPath() + "\n" + u.RawQuery + "\nhost:" + u.Host + "\nx-amz-content-sha256:" + awsHash(payload) + "\nx-amz-date:" + date + "\n\n" + headers + "\n" + awsHash(payload)
+	signature := awsSignature(s, date, scope, canonical)
+	req.Header.Set("X-Amz-Date", date)
+	req.Header.Set("X-Amz-Content-Sha256", awsHash(payload))
+	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%x", s.Str("key"), scope, headers, signature))
 }

@@ -20,6 +20,11 @@ type baselineHost struct {
 }
 
 func (h baselineHost) Do(ctx context.Context, c remote.Call) (remote.Result, error) {
+	// A shared registry rate limit can prevent a second pull of the same images for TLS.
+	if os.Getenv("JANGADA_BASELINE_CACHED") == "1" {
+		c.Script = strings.ReplaceAll(c.Script, " pull", " pull --policy missing")
+		c.Command = strings.ReplaceAll(c.Command, " pull", " pull --policy missing")
+	}
 	args := []string{"exec", "-i", h.name, "bash", "-se"}
 	input := c.Script
 	if c.Command != "" {
@@ -157,6 +162,176 @@ func TestLiveDatabase(t *testing.T) {
 				if got := sql("SELECT value FROM marker"); got != "restored" {
 					t.Fatal(got)
 				}
+			}
+		})
+	}
+}
+
+func TestLiveEngines(t *testing.T) {
+	slot := os.Getenv("JANGADA_BASELINE_SLOT")
+	if len(slot) != 1 || slot[0] < '1' || slot[0] > '9' {
+		t.Skip("requires disposable baseline slot")
+	}
+	for _, tc := range []struct{ table, image string }{
+		{"mysqls", "mysql:8.4"}, {"mariadbs", "mariadb:11"}, {"mongodbs", "mongo:8.0"}, {"keydbs", "eqalpha/keydb:latest"}, {"dragonflies", "docker.dragonflydb.io/dragonflydb/dragonfly"}, {"clickhouses", "clickhouse/clickhouse-server:25.8"}, {"sqlites", "peakimages/sqlite:3.54.1-v0.2.0"},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			ctx := t.Context()
+			if tc.table == "sqlites" && os.Getenv("JANGADA_BASELINE_MIRROR") == "1" {
+				tc.image = "mirror.gcr.io/" + tc.image
+			}
+			if tc.table == "keydbs" && os.Getenv("JANGADA_BASELINE_CACHED") == "1" {
+				tc.image = "eqalpha/keydb:cached"
+			}
+			fields := map[string]any{"image": tc.image}
+			for _, key := range strings.Fields(map[string]string{"mysqls": "mysql_root_password mysql_password", "mariadbs": "mariadb_root_password mariadb_password", "mongodbs": "mongo_initdb_root_password", "keydbs": "keydb_password", "dragonflies": "dragonfly_password", "clickhouses": "clickhouse_admin_password"}[tc.table]) {
+				fields[key] = app.Secret(30)
+			}
+			a, r, _ := fixture(t, "standalone_"+tc.table, fields)
+			k := Type(r)
+			id := r.UUID()
+			tls := os.Getenv("JANGADA_BASELINE_TLS") == "1" && r.Has("enable_ssl")
+			v := map[string]any{}
+			if tls {
+				v["enable_ssl"] = true
+			}
+			if k != "sqlite" {
+				v["public_port"] = 25439
+			}
+			runCLI := ""
+			switch k {
+			case "mysql", "mariadb":
+				v[k+"_root_password"] = app.Secret(30)
+				v[k+"_password"] = app.Secret(30)
+				v[k+"_user"] = "sample"
+				v[k+"_database"] = "example"
+				runCLI = k + " -uroot -p\"$MYSQL_ROOT_PASSWORD\" -N -B example -e "
+				if k == "mariadb" {
+					runCLI = "mariadb -uroot -p\"$MARIADB_ROOT_PASSWORD\" -N -B example -e "
+				}
+			case "mongodb":
+				v["mongo_initdb_root_username"] = "root"
+				v["mongo_initdb_root_password"] = app.Secret(30)
+				v["mongo_initdb_database"] = "example"
+				runCLI = `mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin `
+				if tls {
+					runCLI += "--tls --tlsCAFile /etc/mongo/certs/ca.pem --tlsCertificateKeyFile /etc/mongo/certs/server.pem "
+				}
+				runCLI += "example --eval "
+			case "keydb", "dragonfly":
+				v[k+"_password"] = app.Secret(30)
+				runCLI = `REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli `
+				if k == "keydb" {
+					runCLI = `REDISCLI_AUTH="$REDIS_PASSWORD" keydb-cli `
+				}
+				if tls {
+					p := "/etc/" + k + "/certs/"
+					runCLI += "--tls --cacert " + p + "coolify-ca.crt --cert " + p + "server.crt --key " + p + "server.key "
+					if k == "keydb" {
+						runCLI += "-p 6380 "
+					}
+				}
+			case "clickhouse":
+				v["clickhouse_admin_user"] = "example"
+				v["clickhouse_admin_password"] = app.Secret(30)
+				v["clickhouse_db"] = "example"
+				runCLI = `clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --database example --query `
+			case "sqlite":
+				v["sqlite_databases"] = "main.db"
+				runCLI = "sqlite3 /var/lib/sqlite/main.db "
+			}
+			a.DB.Update(r, v)
+			a.Remote = baselineHost{a.Remote, "coolify-baseline" + slot + "-host-1"}
+			a.BasePath = "/data/jangada-test-" + id
+			server := app.ServerOf(a.DB, r)
+			defer remote.Try(context.Background(), a.Remote, server, "docker rm -fv "+id+" "+id+"-proxy || true; docker volume ls -q | grep "+id+" | xargs -r docker volume rm; rm -rf "+a.BasePath)
+			run := func(cmd string) string {
+				t.Helper()
+				out, err := remote.Run(ctx, a.Remote, server, cmd)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			if tc.image == "eqalpha/keydb:cached" {
+				// Compose pulls :latest even with --policy missing.
+				run("docker tag eqalpha/keydb:latest eqalpha/keydb:cached")
+				defer remote.Try(context.Background(), a.Remote, server, "docker image rm eqalpha/keydb:cached")
+			}
+			start := func() {
+				if err := Start(ctx, a, r); err != nil {
+					t.Fatal(err)
+				}
+				for range 100 {
+					if remote.Try(ctx, a.Remote, server, "docker inspect --format '{{.State.Health.Status}}' "+id) == "healthy" {
+						return
+					}
+					time.Sleep(time.Second)
+				}
+				t.Fatal("unhealthy", remote.Try(ctx, a.Remote, server, "docker logs "+id+" 2>&1|tail -5"))
+			}
+			start()
+			if k != "sqlite" {
+				if err := Proxy(ctx, a, r); err != nil {
+					t.Fatal(err)
+				}
+				run("nc -z -w 5 localhost 25439")
+			}
+			kv := k == "keydb" || k == "dragonfly"
+			cli := func(query string) string {
+				t.Helper()
+				if !kv {
+					query = remote.Quote(query)
+				}
+				return run("docker exec " + id + " sh -c " + remote.Quote(runCLI+query))
+			}
+			insert, drop, read := "CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES ('restored')", "DROP TABLE marker", "SELECT value FROM marker"
+			switch k {
+			case "mongodb":
+				insert, drop, read = "db.marker.insertOne({v:'restored'})", "db.marker.drop()", "db.marker.findOne().v"
+			case "clickhouse":
+				insert = "CREATE TABLE marker(value String) ENGINE=MergeTree ORDER BY value; INSERT INTO marker VALUES ('restored')"
+			case "keydb", "dragonfly":
+				insert, read = "SET marker restored", "GET marker"
+			}
+			cli(insert)
+			if cli(read) != "restored" {
+				t.Fatal("insert failed")
+			}
+			if kv {
+				cli("SAVE")
+			}
+			var b *store.Row
+			if kv {
+				b = volumeSchedule(a, r)
+			} else {
+				b = schedule(a, r)
+			}
+			if err := Backup(ctx, a, b, ""); err != nil {
+				t.Fatal(err)
+			}
+			file := a.DB.One(executionTable(b), "status='success'").Str("filename")
+			if kv {
+				vol := app.Morph(a.DB, b, "backupable").Str("name")
+				if err := Stop(ctx, a, r); err != nil {
+					t.Fatal(err)
+				}
+				run("docker volume rm " + vol)
+				if err := RestoreVolume(ctx, a, server, vol, file); err != nil {
+					t.Fatal(err)
+				}
+				start()
+			} else {
+				cli(drop)
+				if k == "clickhouse" {
+					run("docker cp " + remote.Quote(file) + " " + id + ":/var/lib/clickhouse/backups/test.zip")
+					cli("RESTORE DATABASE example FROM File('test.zip')")
+				} else if _, err := Restore(ctx, a, r, file, app.Job{Args: map[string]any{"path": file, "replace_existing": true, "sqlite_database": "main.db"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := cli(read); got != "restored" {
+				t.Fatal("restore failed", got)
 			}
 		})
 	}

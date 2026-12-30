@@ -2,11 +2,12 @@ package notify
 
 import (
 	"encoding/json"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
 	"net/http"
 	"strings"
 	"testing"
+
+	"jangada/internal/app"
+	"jangada/internal/apptest"
 )
 
 func TestTargets(t *testing.T) {
@@ -147,6 +148,23 @@ func TestResourceMessages(t *testing.T) {
 	n = check(data{"event": "volume_backup_failed", "backup_id": b.ID(), "output": "private-output"})
 	if n.webhook["resource_name"] != "demo" || n.webhook["storage"] != "Volume data" || n.ability != "viewSensitive" || strings.Contains(n.withoutOutput.text, "private-output") {
 		t.Fatal(n)
+	}
+	for _, event := range []string{"backup_failed", "backup_missing", "backup_success_with_s3_warning", "volume_backup_missing", "volume_backup_success", "recovery_failed"} {
+		args := data{"event": event, "database_name": "store", "frequency": "daily", "output": "private-output"}
+		if strings.HasPrefix(event, "volume_") || event == "recovery_failed" {
+			args["backup_id"] = b.ID()
+		}
+		if event == "backup_missing" {
+			db := d.Create("standalone_postgresqls", data{"name": "pg", "environment_id": e.ID(), "postgres_password": "example", "destination_type": app.Class("standalone_dockers"), "destination_id": 0})
+			args["backup_id"] = d.Create("scheduled_database_backups", data{"team_id": 0, "database_type": app.Class(db.T.Name), "database_id": db.ID(), "frequency": "daily"}).ID()
+		}
+		if event == "recovery_failed" {
+			args["execution_id"] = d.Create("scheduled_volume_backup_executions", data{"scheduled_volume_backup_id": b.ID(), "status": "failed", "recovery_error": "test"}).ID()
+		}
+		got := check(args)
+		if got.slack == "" || len(got.webhook) == 0 {
+			t.Error(event)
+		}
 	}
 	n = check(data{"event": "backup_success", "database_name": "store", "database_type": "users", "frequency": "daily"})
 	if n.slack != "Database backup for store (db:users) was successful.\n\n*Frequency:* daily\n\n*Trigger:* Scheduled" || n.webhook["trigger"] != "scheduled" {

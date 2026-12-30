@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/store"
 )
@@ -150,6 +151,38 @@ func TestCommonTools(t *testing.T) {
 	}
 	call("manage_dns", card{"resource": "application", "uuid": r.UUID(), "action": "status"}, "hostnames")
 	call("manage_secret_manager", card{"resource": "application", "uuid": r.UUID(), "action": "get"}, "linked")
+}
+
+func TestDatabaseMCP(t *testing.T) {
+	a, invoke := mcpClient(t)
+	p := a.DB.Create("projects", card{"team_id": 0, "name": "harbor"})
+	check := func(name string, args card, want string) {
+		t.Helper()
+		result := invoke(name, args, 200)
+		if !strings.Contains(result, want) || strings.Contains(result, "private-password") {
+			t.Fatalf("%s: %.300s", name, result)
+		}
+	}
+	check("create_database", card{"action": "postgresql", "data": card{"name": "inventory", "project_uuid": p.UUID(), "server_uuid": a.DB.Find("servers", 0).UUID(), "environment_name": "production", "postgres_password": "private-password"}}, "uuid")
+	r := a.DB.One("standalone_postgresqls", "name='inventory'")
+	check("get_database", card{"uuid": r.UUID()}, "inventory")
+	check("list_databases", card{}, "inventory")
+	check("manage_database", card{"action": "update", "uuid": r.UUID(), "data": card{"description": "updated"}}, "updated")
+	check("manage_backup", card{"action": "create", "uuid": r.UUID(), "data": card{"frequency": "daily"}}, "uuid")
+	b := a.DB.One("scheduled_database_backups", "database_id=?", r.ID())
+	check("list_database_backups", card{"uuid": r.UUID()}, "daily")
+	check("list_backup_executions", card{"database_uuid": r.UUID(), "scheduled_backup_uuid": b.UUID()}, "executions")
+	check("manage_s3_storage", card{"action": "create", "data": card{"name": "remote", "secret": "private-password", "key": "test", "endpoint": "https://s3.amazonaws.com", "region": "us-east-1", "bucket": "example"}}, "uuid")
+	check("manage_s3_storage", card{"action": "list"}, "remote")
+	x := a.DB.Create("activity_log", card{"description": "Database import", "subject_type": app.Class(r.T.Name), "subject_id": r.ID(), "properties": card{"operation": "database_import", "type_uuid": r.UUID(), "team_id": 0, "status": "finished"}})
+	check("get_database_import", card{"action": "get", "resource": "database", "uuid": r.UUID(), "activity_id": x.ID()}, "finished")
+	check("list_storages", card{"resource": "database", "uuid": r.UUID()}, "postgres")
+	vol := a.DB.One("local_persistent_volumes", "resource_type=? AND resource_id=?", app.Class(r.T.Name), r.ID())
+	check("manage_storage", card{"action": "set_backup", "resource": "database", "uuid": r.UUID(), "storage_uuid": vol.UUID(), "data": card{"frequency": "daily"}}, "created")
+	stack := a.DB.Create("services", card{"name": "stack", "environment_id": r.Get("environment_id"), "server_id": 0, "docker_compose_raw": "services: {db: {image: postgres}}"})
+	db := a.DB.Create("service_databases", card{"name": "store", "service_id": stack.ID(), "image": "postgres:16"})
+	check("list_service_databases", card{"uuid": stack.UUID()}, "store")
+	check("get_service_database", card{"service_uuid": stack.UUID(), "uuid": db.UUID()}, "store")
 }
 
 func TestMCPServices(t *testing.T) {

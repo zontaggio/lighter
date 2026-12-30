@@ -1,13 +1,14 @@
 package schedule
 
 import (
+	"strings"
+	"testing"
+	"time"
+
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/notify"
 	"jangada/internal/remote"
-	"strings"
-	"testing"
-	"time"
 )
 
 func TestCron(t *testing.T) {
@@ -151,4 +152,21 @@ func TestVolumeSchedule(t *testing.T) {
 		return
 	}
 	t.Fatal("missing schedule")
+}
+
+func TestInstanceBackupSchedule(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	a.Jobs.Register("database_backup", app.Kind{})
+	a.DB.Create("scheduled_database_backups", args{"database_type": "instance", "database_id": 0, "team_id": 0, "frequency": "every_minute", "enabled": true})
+	now := time.Now()
+	for _, e := range entries(a, now) {
+		if e.kind == "database_backup" {
+			e.run(a, now)
+			e.run(a, now)
+		}
+	}
+	if len(a.DB.Rows("SELECT * FROM jobs WHERE kind='database_backup'")) != 1 {
+		t.Fatal("expected one backup")
+	}
 }

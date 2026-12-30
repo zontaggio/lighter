@@ -16,6 +16,7 @@ import (
 
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/database"
 	"jangada/internal/store"
 )
 
@@ -123,10 +124,10 @@ func (s *Server) picture(c *api.Ctx) *Page {
 func (s *Server) pictureFile(method, path string, id int64, data []byte) ([]byte, error) {
 	if id != 0 {
 		storage := s.DB.One("s3_storages", "id=? AND team_id=0 AND is_usable=1 AND type='s3'", id)
-		if storage == nil || s.PictureS3 == nil {
+		if storage == nil {
 			return nil, errors.New("The configured S3 storage is not available.")
 		}
-		return s.PictureS3(storage, method, path, data)
+		return database.PictureS3(s.App, storage, method, path, data)
 	}
 	file := filepath.Join(s.DataDir, "images", path)
 	switch method {

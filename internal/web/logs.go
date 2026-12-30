@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"jangada/internal/access"
+	"jangada/internal/app"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -139,6 +140,22 @@ var ownerLabels = map[string]string{"coolify.applicationId": "applications", "co
 
 // ownerOf returns the resource that the labels of a container name.
 func (s *Server) ownerOf(ctx context.Context, server *store.Row, name string) *store.Row {
+	// Database proxies carry a config version instead of a resource label.
+	if uuid, ok := strings.CutSuffix(name, "-proxy"); ok && uuid != "" {
+		for _, table := range access.DatabaseTables {
+			if r := s.DB.ByUUID(table, uuid); r != nil {
+				host := app.ServerOf(s.DB, r)
+				if host == nil || host.ID() != server.ID() || !r.Bool("is_public") {
+					return nil
+				}
+				version := remote.Try(ctx, s.Remote, server, `docker inspect --format '{{index .Config.Labels "coolify.databaseProxyConfigVersion"}}' `+remote.Quote(name))
+				if store.ToInt(version) > 0 {
+					return r
+				}
+				return nil
+			}
+		}
+	}
 	for label, table := range ownerLabels {
 		id := remote.Try(ctx, s.Remote, server, `docker inspect --format '{{index .Config.Labels "`+label+`"}}' `+remote.Quote(name))
 		if id == "" || id == "<no value>" {

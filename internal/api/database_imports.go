@@ -90,7 +90,7 @@ func DatabaseImport(c *Ctx, r *store.Row) (int, any) {
 	var x *store.Row
 	err := c.DB.Tx(func(d *store.DB) error {
 		key := "database-operation:" + r.UUID()
-		if d.Value("SELECT 1 FROM jobs WHERE key=?", key) != nil {
+		if database.OperationBusy(d, key) {
 			return app.Fail(409, "Another start, restart or import of this database is already in progress.")
 		}
 		x = d.Create("activity_log", map[string]any{"description": "Database import", "subject_type": app.Class(r.T.Name), "subject_id": r.ID(), "properties": map[string]any{"team_id": c.Team, "type_uuid": r.UUID(), "operation": "database_import", "status": "queued"}})
@@ -293,7 +293,7 @@ func reserveUpload(c *Ctx, dir string, total int64) {
 		}
 		return
 	}
-	var own, all int64
+	var own, all, outstanding int64
 	root := filepath.Join(c.DataDir, "upload", "imports")
 	files, err := filepath.Glob(filepath.Join(root, "*", "*", "*", ".size"))
 	if err != nil {
@@ -306,6 +306,19 @@ func reserveUpload(c *Ctx, dir string, total int64) {
 		}
 		size := store.ToInt(string(raw))
 		all += size
+		var stored int64
+		entries, err := os.ReadDir(filepath.Dir(f))
+		if err != nil {
+			panic(err)
+		}
+		for _, entry := range entries {
+			if entry.Name() != ".size" && entry.Type().IsRegular() {
+				if info, err := entry.Info(); err == nil {
+					stored += info.Size()
+				}
+			}
+		}
+		outstanding += max(0, size-stored)
 		if strings.HasPrefix(f, filepath.Join(root, fmt.Sprint(c.Team))+"/") {
 			own += size
 		}
@@ -317,7 +330,7 @@ func reserveUpload(c *Ctx, dir string, total int64) {
 		c.Fail(507, "The backup uploads of all teams use their storage limit. Try again later.")
 	}
 	var fs syscall.Statfs_t
-	if syscall.Statfs(dir, &fs) != nil || int64(fs.Bavail)*int64(fs.Bsize)-total < int64(fs.Blocks)*int64(fs.Bsize)/10 {
+	if syscall.Statfs(dir, &fs) != nil || int64(fs.Bavail)*int64(fs.Bsize)-total-outstanding < int64(fs.Blocks)*int64(fs.Bsize)/10 {
 		c.Fail(507, "Not enough free disk space for this upload.")
 	}
 	if err := os.WriteFile(reservation, []byte(fmt.Sprint(total)), 0600); err != nil {

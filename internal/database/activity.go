@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"strings"
+	"time"
 
 	"jangada/internal/app"
 	"jangada/internal/env"
@@ -16,7 +17,7 @@ import (
 func QueueStart(a *app.App, d *store.DB, r *store.Row, action string) error {
 	return d.Tx(func(tx *store.DB) error {
 		key := "database-operation:" + r.UUID()
-		if tx.Value("SELECT 1 FROM jobs WHERE key=?", key) != nil {
+		if OperationBusy(tx, key) {
 			return app.Fail(409, "Another start, restart or import of this database is already in progress.")
 		}
 		server := app.ServerOf(tx, r)
@@ -36,6 +37,7 @@ type startOutput struct {
 	known, locked []string
 	pending       [2]string
 	entries       []map[string]any
+	progress      func(string)
 }
 
 func (o *startOutput) Do(ctx context.Context, c remote.Call) (remote.Result, error) {
@@ -65,6 +67,10 @@ func (o *startOutput) append(i int, text string) {
 		return
 	}
 	output := env.RedactText(text, o.known, o.locked)
+	if o.progress != nil {
+		o.progress(output)
+		return
+	}
 	o.entries = append(o.entries, map[string]any{"type": []string{"stdout", "stderr"}[i], "output": output, "timestamp": store.Now().UnixNano(), "batch": 1, "order": len(o.entries) + 1})
 	raw, err := json.Marshal(o.entries)
 	if err != nil {
@@ -77,6 +83,9 @@ func runStart(a *app.App, j app.Job, r *store.Row) (err error) {
 	x := a.DB.Find("activity_log", j.Int("activity_id"))
 	if x == nil {
 		return Start(j.Context, a, r)
+	}
+	if err = checkReservation(a.DB, x); err != nil {
+		return err
 	}
 	p := maps.Clone(x.Map("properties"))
 	p["status"] = "in_progress"
@@ -96,4 +105,39 @@ func runStart(a *app.App, j app.Job, r *store.Row) (err error) {
 		a.DB.Update(x, map[string]any{"properties": p})
 	}()
 	return startDatabase(j.Context, a, r, output)
+}
+
+// The transaction which replaces an expired reservation also invalidates the
+// old activity, so a worker which already picked it up cannot restart it.
+func OperationBusy(d *store.DB, key string) bool {
+	rows := d.Rows("SELECT id,json_extract(args,'$.activity_id') FROM jobs WHERE key=?", key)
+	if len(rows) == 0 {
+		return false
+	}
+	x := d.Find("activity_log", rows[0][1])
+	if x != nil {
+		p := x.Map("properties")
+		if p["operation"] == "database_import" || p["status"] != "queued" || !x.Time("created_at").Before(store.Now().Add(-10*time.Minute)) {
+			return true
+		}
+		_ = checkReservation(d, x)
+	}
+	d.Exec("DELETE FROM jobs WHERE id=?", rows[0][0])
+	return false
+}
+func checkReservation(d *store.DB, x *store.Row) error {
+	p := maps.Clone(x.Map("properties"))
+	msg := "The queued start or restart waited too long in the queue and was not run. Start the database again."
+	if p["status"] == "queued" {
+		if p["operation"] == "database_import" || !x.Time("created_at").Before(store.Now().Add(-10*time.Minute)) {
+			return nil
+		}
+	} else if p["status"] == "in_progress" {
+		msg = "Marked as failed: no progress was recorded for too long."
+	} else {
+		return errors.New("Database operation already completed.")
+	}
+	p["status"], p["exitCode"], p["output"] = "error", 1, msg
+	d.Update(x, map[string]any{"properties": p})
+	return errors.New(msg)
 }

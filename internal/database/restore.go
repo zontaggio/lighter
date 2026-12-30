@@ -5,14 +5,17 @@ import (
 	"crypto/rand"
 	"embed"
 	"errors"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+
 	"jangada/internal/app"
+	"jangada/internal/env"
 	"jangada/internal/remote"
 	"jangada/internal/service"
 	"jangada/internal/store"
 	"jangada/internal/valid"
-	"path/filepath"
-	"slices"
-	"strings"
 )
 
 // The shell fragments are adapted from Coolify 4.7.13 DatabaseImportCommandBuilder.
@@ -78,6 +81,9 @@ func restoreScript(r *store.Row, kind, path string, j app.Job) (string, error) {
 		script += body
 	case "mongodb":
 		body := fragment("mongodb")
+		if r.Has("enable_ssl") && r.Bool("enable_ssl") {
+			body = strings.Replace(body, "mongorestore ", "mongorestore "+mongoTLS+" ", 1)
+		}
 		if replace {
 			body = strings.Replace(body, "27017 ", "27017 --drop ", 1)
 		}
@@ -127,16 +133,26 @@ func Restore(ctx context.Context, a *app.App, r *store.Row, file string, j app.J
 	if err != nil {
 		return "", err
 	}
-	switch {
-	case strings.HasPrefix(magic, "425a68"):
-		copy = "bunzip2 -c < " + q(file)
-	case strings.HasPrefix(magic, "fd377a585a00"):
-		copy = "unxz -c < " + q(file)
-	case strings.HasPrefix(magic, "504b0304"):
-		copy = "test \"$(unzip -Z1 " + q(file) + " | wc -l)\" -eq 1 && unzip -p " + q(file)
+	if unpack := archiveDecoder(magic); unpack != "" {
+		// Only the archive enters the disposable helper. No host path or Docker socket is mounted.
+		copy = "docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint sh " + q(a.HelperImage+":"+a.HelperVersion) + " -ec " + q(unpack) + " < " + q(file)
 	}
 	prepare := copy + " | docker exec -i " + q(id) + " sh -ec " + q("umask 077; mkdir "+dir+"; cat > "+path+"; test -s "+path)
-	return remote.Run(ctx, a.Remote, server, "bash -o pipefail -c "+q(prepare)+" && "+exec+"sh -c "+q(script))
+	runner := a.Remote
+	if x := a.DB.Find("activity_log", j.Int("activity_id")); x != nil && x.Map("properties")["type_uuid"] == r.UUID() {
+		known, locked := env.New(a.DB, r).LogSecrets(a.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=?", app.Class(r.T.Name), r.ID()), true)
+		runner = &startOutput{Runner: a.Remote, known: known, locked: locked, progress: func(text string) {
+			p := maps.Clone(x.Map("properties"))
+			log := store.String(p["output"]) + text
+			if len(log) > 65536 {
+				log = log[len(log)-65536:]
+			}
+			p["output"] = log
+			a.DB.Update(x, map[string]any{"properties": p})
+			a.Events.Send(app.Message{Team: j.Int("team"), Type: "database_import", UUID: r.UUID()})
+		}}
+	}
+	return remote.Run(ctx, runner, server, "bash -o pipefail -c "+q(prepare)+" && "+exec+"sh -c "+q(script))
 }
 
 // RestoreVolume refuses to merge an archive into a populated volume.
@@ -146,4 +162,22 @@ func RestoreVolume(ctx context.Context, a *app.App, server *store.Row, name, fil
 	}
 	_, err := remote.Run(ctx, a.Remote, server, "docker run --rm -i --network none --mount "+remote.Quote("type=volume,src="+name+",dst=/target")+" alpine:3.22 sh -ec 'cd /target; test -z \"$(ls -A)\"; tar -xzf -' < "+remote.Quote(file))
 	return err
+}
+
+func archiveDecoder(magic string) string {
+	switch {
+	case strings.HasPrefix(magic, "425a68"):
+		return "bunzip2 -c"
+	case strings.HasPrefix(magic, "fd377a585a00"):
+		return "unxz -c"
+	case strings.HasPrefix(magic, "504b0304"):
+		return `work=$(mktemp -d)
+cd "$work"
+cat > input.zip
+mkdir out
+unzip -q input.zip -d out
+test "$(find out -type f | wc -l)" -eq 1
+find out -type f -exec cat {} \;`
+	}
+	return ""
 }

@@ -2,6 +2,8 @@ package database
 
 import (
 	"crypto/ed25519"
+	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -77,5 +79,61 @@ func TestSFTPPinning(t *testing.T) {
 	}
 	if err := ValidateStorage(t.Context(), a, s); err != nil || s.Str("sftp_host_key") != want || !wrote || !deleted {
 		t.Fatal(err)
+	}
+}
+
+func TestDownloadLifecycle(t *testing.T) {
+	a := apptest.New(t)
+	s := a.DB.Create("s3_storages", map[string]any{"team_id": 0, "name": "Downloads", "endpoint": "https://s3.amazonaws.com", "region": "us-east-1", "bucket": "downloads", "key": "example", "secret": "hidden", "is_usable": true})
+	anon := 200
+	writes := 0
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.URL.Query().Has("list-type") {
+			if r.Header.Get("Authorization") != "" {
+				t.Fatal("expected anonymous listing")
+			}
+			return anon, ""
+		}
+		if !r.URL.Query().Has("lifecycle") || r.Header.Get("Authorization") == "" {
+			t.Fatal("unsigned lifecycle request")
+		}
+		if r.Method == "GET" {
+			return 200, "<LifecycleConfiguration><Rule><ID>archives</ID><Status>Enabled</Status></Rule><Rule><ID>coolify-file-downloads</ID><Status>Disabled</Status></Rule></LifecycleConfiguration>"
+		}
+		data, _ := io.ReadAll(r.Body)
+		raw := string(data)
+		if r.Header.Get("Content-MD5") == "" || !strings.Contains(raw, "<ID>archives</ID>") || strings.Count(raw, "<ID>coolify-file-downloads</ID>") != 1 || !strings.Contains(raw, "<Days>1</Days>") {
+			t.Error(raw)
+		}
+		writes++
+		return 200, ""
+	})
+	if err := ConfigureDownloads(t.Context(), a, s); err == nil || writes != 0 {
+		t.Fatal("accepted anonymous listing")
+	}
+	anon = 403
+	if err := ConfigureDownloads(t.Context(), a, s); err != nil || writes != 1 {
+		t.Fatal(err, writes)
+	}
+}
+
+func TestDeleteDownload(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	s := a.DB.Create("s3_storages", map[string]any{"team_id": 0, "name": "Download", "key": "sample", "secret": "test", "endpoint": "https://s3.amazonaws.com", "bucket": "archive"})
+	deletes := 0
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.Method != "DELETE" || !strings.HasSuffix(r.URL.Path, downloadPrefix+"object") {
+			t.Fatal("invalid deletion")
+		}
+		deletes++
+		return 204, ""
+	})
+	for _, key := range []string{"other", downloadPrefix + "../elsewhere", downloadPrefix + "object"} {
+		a.Jobs.Push("delete_file_download", map[string]any{"s3_storage_id": s.ID(), "key": key})
+	}
+	a.Jobs.Drain()
+	if deletes != 1 {
+		t.Fatal(deletes)
 	}
 }

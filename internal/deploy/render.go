@@ -5,16 +5,17 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
-	"golang.org/x/crypto/argon2"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/bcrypt"
 
 	"jangada/internal/app"
 	"jangada/internal/doc"
+	"jangada/internal/dockeropts"
 	"jangada/internal/env"
 	"jangada/internal/remote"
 	"jangada/internal/store"
@@ -160,7 +161,7 @@ func (d *deployment) generate() string {
 		if ids := d.s.Str("gpu_device_ids"); ids != "" {
 			value = "device=" + ids
 		}
-		reservation := gpu(d.s.Str("gpu_driver"), value)
+		reservation := dockeropts.GPU(d.s.Str("gpu_driver"), value)
 		if d.swarm {
 			svc.Map("deploy").Map("resources").Map("reservations").Set("devices", reservation.Map("resources").Map("reservations").List("devices"))
 		} else {
@@ -172,7 +173,7 @@ func (d *deployment) generate() string {
 		if consistent {
 			name = d.uuid
 		}
-		opts := dockerOptions(r.Str("custom_docker_run_options"))
+		opts := dockeropts.Parse(r.Str("custom_docker_run_options"))
 		if !consistent && (opts.Has("ip") || opts.Has("ip6")) {
 			svc.Map("networks").Map(d.network).Delete("aliases")
 		}

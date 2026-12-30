@@ -17,7 +17,7 @@ import (
 	"jangada/internal/valid"
 )
 
-var databaseFields = map[string]string{
+var DatabaseFields = map[string]string{
 	"postgresql": "postgres_user postgres_password postgres_db postgres_initdb_args postgres_host_auth_method postgres_conf",
 	"mysql":      "mysql_root_password mysql_password mysql_user mysql_database mysql_conf",
 	"mariadb":    "mariadb_root_password mariadb_password mariadb_user mariadb_database mariadb_conf",
@@ -131,7 +131,7 @@ var sqliteNames = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(,[A-Za-z0-9][A
 var digestSuffix = regexp.MustCompile(`(?i)@sha256:[a-f0-9]{64}$`)
 
 func databaseInput(c *Ctx, k string, create bool) map[string]any {
-	allowed := strings.Fields(dbCommon + " " + databaseFields[k])
+	allowed := strings.Fields(dbCommon + " " + DatabaseFields[k])
 	if k != "sqlite" {
 		allowed = append(allowed, strings.Fields(dbPublic)...)
 	}
@@ -160,7 +160,7 @@ func databaseInput(c *Ctx, k string, create bool) map[string]any {
 			rules[key] = []any{"boolean"}
 		}
 	}
-	for _, key := range strings.Fields(databaseFields[k]) {
+	for _, key := range strings.Fields(DatabaseFields[k]) {
 		switch {
 		case strings.HasSuffix(key, "password"):
 			rules[key] = []any{"nullable", "string", "min:1", "max:128", valid.DBPasswordPattern}
@@ -230,7 +230,7 @@ func createDatabase(c *Ctx, k, table string) (int, any) {
 	}
 	c.NeedJSON()
 	all := strings.Fields(dbCommon + " " + dbPublic + " " + dbPlacement)
-	for _, v := range databaseFields {
+	for _, v := range DatabaseFields {
 		all = append(all, strings.Fields(v)...)
 	}
 	var bad []string
@@ -291,7 +291,7 @@ func createDatabase(c *Ctx, k, table string) (int, any) {
 	if k == "postgresql" && v["postgres_user"] == nil && strings.Contains(c.Str("image"), "supabase/postgres:") {
 		v["postgres_user"] = "supabase_admin"
 	}
-	for _, key := range strings.Fields(databaseFields[k]) {
+	for _, key := range strings.Fields(DatabaseFields[k]) {
 		if strings.HasSuffix(key, "password") && key != "redis_password" && v[key] == nil {
 			v[key] = app.Secret(64)
 		}

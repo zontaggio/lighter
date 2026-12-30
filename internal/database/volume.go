@@ -106,8 +106,8 @@ done`)
 			return nil
 		}
 	}
-	cmd := "docker run --rm --name " + q("volume-backup-"+x.UUID()) + " --mount " + q(mount) + " alpine:3.22 tar -C /source -czf - . > " + q(file)
-	_, err = remote.Run(w.ctx, w.Remote, w.server, "sh -ec "+q("umask 077; "+cmd))
+	cmd := "docker run --rm --name " + q("volume-backup-"+x.UUID()) + " --mount " + q(mount) + " alpine:3.22 tar -C /source -cf - . | " + compressor(w.DB, w.server) + " > " + q(file)
+	_, err = remote.Run(w.ctx, w.Remote, w.server, "bash -o pipefail -ec "+q("umask 077; "+cmd))
 	if err != nil {
 		remote.Try(w.ctx, w.Remote, w.server, "rm -f -- "+q(file))
 	}
@@ -139,7 +139,7 @@ func restartContainers(ctx context.Context, a *app.App, server, x *store.Row) er
 
 func recoverVolumes(ctx context.Context, a *app.App, id int64) error {
 	var failures []error
-	for _, x := range a.DB.All("scheduled_volume_backup_executions", "(stop_recovery_pending=1 OR s3_cleanup_pending=1) AND (?=0 OR id=?)", id, id) {
+	for _, x := range a.DB.All("scheduled_volume_backup_executions", "(status='running' OR stop_recovery_pending=1 OR s3_cleanup_pending=1) AND (?=0 OR id=?)", id, id) {
 		b := a.DB.Find(volumes, x.Int("scheduled_volume_backup_id"))
 		if b == nil {
 			continue

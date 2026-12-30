@@ -88,7 +88,11 @@ func registerDownloads(a *app.App) {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(dir, id), raw, 0600)
+		if err := os.WriteFile(filepath.Join(dir, id), raw, 0600); err != nil {
+			return err
+		}
+		a.Events.Send(app.Message{Team: j.Int("team"), Type: "file_download"})
+		return nil
 	}})
 	a.Jobs.Register("expire_file_download", app.Kind{Run: func(j app.Job) error {
 		if safeID.MatchString(j.Str("download_id")) {
