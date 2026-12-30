@@ -390,6 +390,9 @@ func TestInvitationOfNewUser(t *testing.T) {
 	b.refused(403, "Set a new password", "POST", "/v1/projects", body{"name": "early"})
 	b.must("POST", "/ui/force-password", body{"password": "N3w!password", "password_confirmation": "N3w!password"})
 	b.sees("/team", "Root Team")
+	if !x.app.DB.Exists("audit_events", "event='ui.user.password_changed' AND metadata LIKE '%forced_reset%' AND metadata NOT LIKE '%N3w!password%'") {
+		t.Fatal("forced password change audit")
+	}
 	if out := x.browser().must("POST", "/ui/auth/link", token); out["redirect"] != "/login?notice=invitation" {
 		t.Errorf("the link works twice: %v", out)
 	}
@@ -500,6 +503,9 @@ func TestTeamNeedsTwoFactor(t *testing.T) {
 	root.refused(422, "password is incorrect", "POST", "/ui/confirm-password", body{"password": "wrong"})
 	root.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	root.must("POST", "/ui/profile/two-factor", nil)
+	if !x.app.DB.Exists("audit_events", "event='auth.user.two_factor_enabled' AND actor_id=0 AND team_id=0") {
+		t.Fatal("two factor audit")
+	}
 	_, page := root.open("/two-factor-required")
 	if !strings.Contains(page, "otpauth://totp/") || !strings.Contains(page, "&amp;issuer=") || strings.Contains(page, "&amp;amp;issuer=") {
 		t.Error("incorrect escaping in setup URL")

@@ -24,6 +24,7 @@ var TakeImagePins = func(a *app.App, r *store.Row) map[string]string { return im
 
 func Register(a *app.App) {
 	registerStatus(a)
+	registerTemplates(a)
 	for _, kind := range strings.Fields("start_service restart_service stop_service deploy_service_application restart_service_application stop_service_application") {
 		a.Jobs.Register(kind, app.Kind{Run: func(j app.Job) error {
 			table := j.Str("table")
@@ -190,7 +191,11 @@ func start(ctx context.Context, a *app.App, r, part *store.Row, latest, force, r
 	server := app.ServerOf(a.DB, r)
 	dir := Workdir(a, r)
 	q := remote.Quote
-	if _, err := remote.Run(ctx, a.Remote, server, "mkdir -p "+q(dir)); err != nil {
+	setup := []string{"mkdir -p " + q(dir)}
+	if server.Str("user") == "root" {
+		setup = append([]string{"mkdir -p " + q(a.BasePath) + " && chmod 700 " + q(a.BasePath) + " || true"}, setup...)
+	}
+	if _, err := remote.Run(ctx, a.Remote, server, setup...); err != nil {
 		return err
 	}
 	file := dir + "/docker-compose.yml"

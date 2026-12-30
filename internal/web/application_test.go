@@ -361,6 +361,21 @@ func TestCreateFromNewResource(t *testing.T) {
 			b.refused(422, "build server", "POST", tc.endpoint, tc.input)
 			d.Exec("UPDATE server_settings SET server_role='both' WHERE server_id=0")
 		}
+		if tc.kind == "private-deploy-key" {
+			for dir, want := range map[string]string{"apps/api": "/apps/api", " /apps/api/ ": "/apps/api", "": "/"} {
+				tc.input["base_directory"] = dir
+				tc.input["git_repository"] = "ssh://git@example.org:2222/org/demo.git"
+				if dir == "" {
+					tc.input["git_repository"] = "custom-user@example.org:org/demo.git"
+				}
+				result := b.must("POST", tc.endpoint, tc.input)
+				row := d.ByUUID("applications", result["uuid"])
+				if row.Str("git_repository") != tc.input["git_repository"] || row.Str("base_directory") != want {
+					t.Fatal(dir, row.Str("git_repository"), row.Str("base_directory"))
+				}
+			}
+			tc.input["base_directory"] = "/apps/web"
+		}
 		out := b.must("POST", tc.endpoint, tc.input)
 		if strings.Contains(tc.endpoint, "applications") {
 			r := d.ByUUID("applications", out["uuid"].(string))

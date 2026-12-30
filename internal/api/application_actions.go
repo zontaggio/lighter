@@ -246,6 +246,9 @@ func stopApplication(a *app.App, j app.Job) error {
 		ss = nil
 	}
 	grace := app.StopGracePeriod(a.DB.One("application_settings", "application_id=?", r.ID()))
+	if target == nil {
+		a.ExpectStop(r, grace)
+	}
 	var failures []error
 	for _, server := range append(ss, app.ServerOf(a.DB, r)) {
 		if server == nil || !app.Functional(a.DB, server) {

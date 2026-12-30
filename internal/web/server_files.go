@@ -26,6 +26,13 @@ func (s *Server) serverFiles() {
 		if err := server.UpdateACME(c.R.Context(), c.App, h, c.Str("operation"), c.Str("id")); err != nil {
 			c.Fail(422, err.Error())
 		}
+		if c.Str("operation") == "restore" {
+			c.Audit("ui.proxy.acme_backup_restored", body{"team_id": c.Team, "server_uuid": h.UUID(), "backup": c.Str("id")})
+			if c.Bool("restart", true) {
+				c.Jobs.Push("restart_proxy", body{"server": h.ID()})
+				c.Audit("ui.proxy.restarted", body{"team_id": c.Team, "server_uuid": h.UUID()})
+			}
+		}
 		c.Audit("ui.server.proxy_certificates.updated", map[string]any{"team_id": c.Team, "server_uuid": h.UUID(), "action": c.Str("operation")})
 		return 200, map[string]string{"toast": "Certificate store updated."}
 	})
@@ -202,9 +209,11 @@ func (s *Server) proxyCertificates(x *place) []any {
 	for _, cert := range certs {
 		table.Rows = append(table.Rows, Row{Cells: []any{cert.Domain, strings.Join(cert.SANs, ", "), cert.Resolver, cert.Expires, button("Delete certificate", "delete", cert.ID)}})
 	}
-	saved := Table{Head: []string{"ACME backup", "Actions"}, Empty: "No backups."}
-	for _, name := range backups {
-		saved.Rows = append(saved.Rows, Row{Cells: []any{name, []any{button("Restore backup", "restore", name), button("Delete backup", "forget", name)}}})
+	saved := Table{Head: []string{"ACME backup", "Created", "Bytes", "Actions"}, Empty: "No backups."}
+	for _, b := range backups {
+		restore := button("Restore backup", "restore", b.Name)
+		restore.Confirm.Checks = []Field{{Name: "restart", Label: "Restart the proxy after restoring", Type: "check", Value: true}}
+		saved.Rows = append(saved.Rows, Row{Cells: []any{b.Name, b.Created, b.Size, []any{restore, button("Delete backup", "forget", b.Name)}}})
 	}
 	return append(out, table, saved)
 }

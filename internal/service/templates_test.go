@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -174,5 +175,39 @@ func TestLiveKit(t *testing.T) {
 	}
 	if strings.TrimSpace(env.Str("LIVEKIT_CONFIG")) != "port: 7880\nrtc:\n  tcp_port: 7881\n  udp_port: 7882-7889\n  use_external_ip: ${LIVEKIT_USE_EXTERNAL_IP:-true}" {
 		t.Fatal(env.Str("LIVEKIT_CONFIG"))
+	}
+}
+
+func TestTemplateRefresh(t *testing.T) {
+	a := apptest.New(t)
+	defer downloaded.Store(nil)
+	registerTemplates(a)
+	const kind = "pull_templates_from_cdn"
+	if a.Jobs.Has(kind) {
+		t.Fatal("download without a URL")
+	}
+	a.TemplatesURL = "https://templates.example.test/services.json"
+	registerTemplates(a)
+	for _, body := range []string{`{"buzz":{"compose":"YWJj","envs":"WD0x"}}`, "", "{}", "<html>", "[]", `{"bad":{"compose":"***"}}`, "503"} {
+		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+			if r.URL.String() != a.TemplatesURL {
+				t.Fatal(r.URL)
+			}
+			if body == "503" {
+				return 503, ""
+			}
+			return 200, body
+		})
+		if err := a.Jobs.Kind(kind).Run(app.Job{Context: t.Context()}); err != nil {
+			t.Fatal(err)
+		}
+		if _, v, ok := Lookup("buzz"); !ok || v.Compose != "abc" || v.Envs != "X=1" {
+			t.Fatal(v)
+		}
+	}
+	downloaded.Store(nil)
+	registerTemplates(a)
+	if _, _, ok := Lookup("buzz"); !ok {
+		t.Fatal("no local fallback")
 	}
 }

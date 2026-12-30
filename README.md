@@ -51,7 +51,8 @@ All of Coolify's API, pages, notifications, MCP tools, and scheduled work, with 
 - Hetzner, Hostinger, and the other cloud providers, the sign-in providers, and the messaging services are tested against simulated
   answers, not real accounts. The same goes for S3 Object Lock.
 - After a hard kill, a scheduled task does not run twice. The same promise for a deployment or a backup is not proven.
-- The program does not look for its own updates unless `VERSIONS_URL`, `UPDATE_URL`, and `CHANGELOG_URL` are set. Run `install.sh` again instead.
+- The program does not look for its own updates unless `VERSIONS_URL`, `UPDATE_URL`, and `CHANGELOG_URL` are set, and the one-click services
+  are those of its release unless `TEMPLATES_URL` is. Run `install.sh` again instead.
 - The import leaves out the history of old database imports.
 - Validation of IP addresses is stricter, and an account that still owns resources cannot be deleted.
 

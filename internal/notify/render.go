@@ -49,8 +49,8 @@ func render(a *app.App, j app.Job) (notice, error) {
 	}
 	n := notice{event: pair[0], title: pair[1], buttons: []data{}, level: "error"}
 	base := strings.TrimRight(a.URL, "/")
-	if fqdn := a.Settings().Str("fqdn"); fqdn != "" {
-		base = strings.TrimRight(fqdn, "/")
+	if u := app.SentinelURL(a.Settings()); u != nil {
+		base = strings.TrimRight(store.String(u), "/")
 	}
 	success := strings.HasSuffix(event, "_success") || event == "reachable" || event == "test" || event == "scheduled_job_recovered"
 	if success {
@@ -178,18 +178,33 @@ func render(a *app.App, j app.Job) (notice, error) {
 	case "restart_limit_reached":
 		return n.restart(a, j, base)
 	case "traefik_version_outdated":
-		if n.resource != nil {
-			info := n.resource.Map("traefik_outdated_info")
-			target := data{"name": name, "uuid": n.resource.UUID(), "current_version": "unknown", "latest_version": "unknown", "update_type": "patch_update"}
+		servers := []*store.Row{n.resource}
+		if j.Bool("group") {
+			servers = a.DB.All("servers", "team_id=? AND traefik_outdated_info IS NOT NULL ORDER BY id", j.Int("team"))
+		}
+		var targets []data
+		for _, h := range servers {
+			if h == nil {
+				continue
+			}
+			info := h.Map("traefik_outdated_info")
+			if j.Bool("group") && len(info) == 0 {
+				continue
+			}
+			target := data{"name": h.Str("name"), "uuid": h.UUID(), "current_version": "unknown", "latest_version": "unknown", "update_type": "patch_update"}
 			for from, to := range map[string]string{"current": "current_version", "latest": "latest_version", "type": "update_type", "upgrade_target": "upgrade_target", "newer_branch_target": "newer_branch_target", "newer_branch_latest": "newer_branch_latest"} {
 				if info[from] != nil {
 					target[to] = info[from]
 				}
 			}
-			n.webhook = data{"success": false, "message": n.title, "event": event, "affected_servers_count": 1, "servers": []data{target}}
-			n.level = "warning"
-			return n.proxy(target, base)
+			targets = append(targets, target)
 		}
+		if len(targets) == 0 {
+			return n, errors.New("no outdated servers")
+		}
+		n.webhook = data{"success": false, "message": n.title, "event": event, "affected_servers_count": len(targets), "servers": targets}
+		n.level = "warning"
+		return n.proxy(targets, base)
 	case "high_disk_usage":
 		threshold := j.Args["threshold"]
 		if threshold == nil {
@@ -244,6 +259,16 @@ func render(a *app.App, j app.Job) (notice, error) {
 		}
 		return n, nil
 	case "status_changed":
+		if table := j.Str("database_table"); strings.HasPrefix(table, "standalone_") {
+			r := a.DB.Find(table, j.Int("database_id"))
+			if team, ok := a.TeamOf(a.DB, r); !ok || team != j.Int("team") {
+				return n, errors.New("unknown database")
+			}
+			n.resource = r
+			name = r.Str("name")
+			e := a.DB.Find("environments", r.Int("environment_id"))
+			w["project"], w["environment"] = a.DB.Find("projects", e.Int("project_id")).Str("name"), e.Str("name")
+		}
 		for _, key := range []string{"service_application", "service_database"} {
 			if j.Args[key] == nil {
 				continue

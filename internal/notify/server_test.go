@@ -230,3 +230,55 @@ func TestTransactionalTemplates(t *testing.T) {
 		t.Fatal(count, rows.Err())
 	}
 }
+
+func TestPatchLinks(t *testing.T) {
+	a := apptest.New(t)
+	a.URL = "https://unused.example"
+	a.UpdateSettings(data{"public_ipv4": "192.0.2.1"})
+	h := a.DB.Find("servers", 0)
+	for _, reason := range []string{"", "package manager failed"} {
+		want := "http://192.0.2.1:8000/server/" + h.UUID() + "/security/patches"
+		event := "server_patch_check"
+		if reason != "" {
+			event += "_error"
+		}
+		j := app.Job{Context: t.Context(), Args: data{"team": 0, "event": "server_patch_check", "server": 0, "patch_data": data{"error": reason}}}
+		n, err := render(a, j)
+		if err != nil || n.webhook["url"] != want || n.webhook["event"] != event || !strings.Contains(n.slack, want) || n.buttons[0]["url"] != want {
+			t.Fatal(err, n.webhook)
+		}
+		a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+			var v struct {
+				Embeds []struct{ Description string }
+			}
+			if json.NewDecoder(req.Body).Decode(&v) != nil || !strings.Contains(v.Embeds[0].Description, want) {
+				t.Fatal(v)
+			}
+			return 204, ""
+		})
+		settings := a.DB.One("discord_notification_settings", "team_id=0")
+		settings.Set("discord_webhook_url", "https://example.com")
+		if err := n.post(a, j, settings, "discord"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTraefikLinks(t *testing.T) {
+	a := apptest.New(t)
+	a.URL = "http://localhost"
+	a.UpdateSettings(data{"fqdn": "https://instance.example"})
+	d := a.DB
+	h := d.Find("servers", 0)
+	d.Update(h, data{"traefik_outdated_info": data{"current": "3.5.0", "latest": "3.5.6"}})
+	second := d.Create("servers", data{"name": "second", "ip": "192.0.2.12", "team_id": 0, "private_key_id": 0, "traefik_outdated_info": data{"current": "3.4.0", "type": "minor_upgrade", "upgrade_target": "v3.6"}})
+	n, err := render(a, app.Job{Args: data{"team": 0, "group": true, "event": "traefik_version_outdated"}})
+	if err != nil || n.webhook["affected_servers_count"] != 2 {
+		t.Fatal(err, n.webhook)
+	}
+	for _, id := range []string{h.UUID(), second.UUID()} {
+		if !strings.Contains(n.mail.html, "https://instance.example/server/"+id+"/proxy") {
+			t.Fatal(n.mail.html)
+		}
+	}
+}

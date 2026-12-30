@@ -128,6 +128,9 @@ func TestServerJobs(t *testing.T) {
 		return remote.Result{}
 	}}
 	for attempt := range 4 {
+		if attempt == 2 {
+			db.Exec("UPDATE notification_throttles SET sent_at=? WHERE notification=?", store.Now().AddDate(0, 0, -400), unreachableNotice)
+		}
 		if probe(t.Context(), a, h) == nil {
 			t.Fatal("connection should have failed")
 		}
@@ -668,5 +671,48 @@ func TestCaddyTrafficMounts(t *testing.T) {
 			t.Fatal(next, err)
 		}
 		raw = next
+	}
+}
+
+func TestStoppedResource(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	notify.Register(a)
+	d := a.DB
+	h := d.Find("servers", 0)
+	d.Update(app.SettingsOf(d, h), payload{"is_reachable": true, "is_usable": true})
+	p := d.Create("projects", payload{"team_id": 0, "name": "test"})
+	e := d.One("environments", "project_id=?", p.ID())
+	r := d.Create("standalone_postgresqls", payload{"name": "store", "environment_id": e.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "postgres_password": "fixture"})
+	j := app.Job{Context: t.Context(), Args: payload{"table": r.T.Name, "id": r.ID()}}
+	for _, mode := range []string{"sentinel", "ssh", "already", "expected"} {
+		status := "running:healthy"
+		if mode == "already" {
+			status = "exited"
+		}
+		if mode == "expected" {
+			a.ExpectStop(r, 30)
+		}
+		d.Update(d.Find(r.T.Name, r.ID()), payload{"status": status})
+		var err error
+		if mode == "ssh" {
+			a.Remote = &apptest.Remote{Reply: func(string) remote.Result {
+				return remote.Result{Stdout: `{"Name":"/` + r.UUID() + `","State":{"Status":"exited"},"Config":{"Labels":{"coolify.managed":"true","com.docker.compose.service":"` + r.UUID() + `"}}}`}
+			}}
+			err = GetContainersStatus(t.Context(), a, h)
+		} else {
+			err = pushServerUpdate(a, app.Job{Context: t.Context(), Args: payload{"containers": []any{payload{"name": r.UUID(), "state": "exited", "labels": payload{"coolify.managed": "true", "com.docker.compose.service": r.UUID()}}}}}, h)
+		}
+		if err != nil || (d.Value("SELECT 1 FROM jobs WHERE kind='notify_resource_stopped'") != nil) != (mode == "ssh" || mode == "sentinel") {
+			t.Fatal(mode, err)
+		}
+		d.Exec("DELETE FROM jobs")
+	}
+	a.Limits.Clear("expected-stop:" + r.UUID())
+	for _, status := range []string{"running:healthy", "exited"} {
+		d.Update(d.Find(r.T.Name, r.ID()), payload{"status": status})
+		if err := a.Jobs.Kind("notify_resource_stopped").Run(j); err != nil || (d.Value("SELECT 1 FROM jobs WHERE kind='notify'") != nil) != (status == "exited") {
+			t.Fatal(status, err)
+		}
 	}
 }

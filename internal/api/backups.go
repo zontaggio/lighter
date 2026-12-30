@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 
 	"jangada/internal/access"
 	"jangada/internal/app"
@@ -46,6 +47,7 @@ func (s *Server) backupRoutes() {
 			return saveBackupStorage(c)
 		}
 		err := database.ValidateStorage(c.R.Context(), c.App, v)
+		c.Audit("api.s3_storage.validated", card{"team_id": c.Team, "storage_uuid": v.UUID(), "valid": err == nil})
 		label := map[string]string{"s3": "S3", "sftp": "SFTP", "ftps": "FTPS", "webdav": "WebDAV"}[v.Str("type")]
 		message := label + " storage connection is valid."
 		if err != nil {
@@ -120,6 +122,9 @@ func saveBackupStorage(c *Ctx) (int, any) {
 	}
 	switch kind {
 	case "sftp":
+		if !create && (c.In["secret"] == nil || strings.TrimSpace(c.Str("secret")) == "") {
+			delete(c.In, "secret")
+		}
 		allowed = append(allowed, "private_key_uuid")
 		rules["private_key_uuid"] = []any{"nullable", "string"}
 		if create {
@@ -150,7 +155,7 @@ func saveBackupStorage(c *Ctx) (int, any) {
 			errs.Add("endpoint", "The endpoint must be a valid URL.")
 		case endpoint.User != nil:
 			errs.Add("endpoint", "The endpoint must not contain a username or password. Enter the credentials in their own fields.")
-		case strings.ContainsAny(endpoint.Path, "\r\n\x00"):
+		case strings.IndexFunc(endpoint.Path, unicode.IsControl) >= 0:
 			errs.Add("endpoint", "The endpoint path must not contain control characters.")
 		case kind == "sftp" || kind == "ftps":
 			if endpoint.Scheme != kind {

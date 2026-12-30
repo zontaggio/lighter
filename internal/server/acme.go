@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,14 +29,27 @@ type ProxyCertificate struct {
 
 var backupName = regexp.MustCompile(`^acme\.json\.backup-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$`)
 
+func acmeCommand(h *store.Row, script string) string {
+	cmd := "sh -c " + remote.Quote(script)
+	if h.Str("user") != "" && h.Str("user") != "root" {
+		cmd = "sudo " + cmd
+	}
+	return cmd
+}
+
+var errMissingACME = errors.New("The Traefik certificate store does not exist yet.")
+
 func readACME(ctx context.Context, a *app.App, h *store.Row, name string) ([]byte, error) {
 	if !app.Functional(a.DB, h) || Transferred(h) || ProxyType(h) != "TRAEFIK" || name != "acme.json" && !backupName.MatchString(name) {
 		return nil, errors.New("Invalid ACME file or unavailable proxy.")
 	}
 	path := remote.Quote(strings.TrimRight(ProxyPath(a, h), "/") + "/" + name)
-	raw, err := remote.Run(ctx, a.Remote, h, "test -f "+path+" && test ! -L "+path+" && head -c 10485761 "+path+" | base64")
+	raw, err := remote.RunRaw(ctx, a.Remote, h, acmeCommand(h, "if test ! -e "+path+"; then echo missing; exit; fi; test -f "+path+" && test ! -L "+path+" && head -c 10485761 "+path+" | base64"))
 	if err != nil {
 		return nil, errors.New("Could not read the Traefik certificate store.")
+	}
+	if raw == "missing" {
+		return nil, errMissingACME
 	}
 	data, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil || len(data) > 10<<20 || !json.Valid(data) {
@@ -110,27 +124,49 @@ func editACME(raw []byte, remove string) ([]ProxyCertificate, []byte, error) {
 	return certs, updated, err
 }
 
-func ProxyCertificates(ctx context.Context, a *app.App, h *store.Row) ([]ProxyCertificate, []string, error) {
+type ACMEBackup struct {
+	Name, Created string
+	Size          int64
+}
+
+func acmeBackups(ctx context.Context, a *app.App, h *store.Row) []ACMEBackup {
+	if !app.Functional(a.DB, h) || Transferred(h) || ProxyType(h) != "TRAEFIK" {
+		return nil
+	}
+	script := `cd ` + remote.Quote(ProxyPath(a, h)) + ` && ls -1r acme.json.backup-* 2>/dev/null | while IFS= read -r f; do
+ if test -f "$f" && test ! -L "$f"; then stat -c '%n %s' -- "$f"; fi
+done`
+	output, _ := remote.RunRaw(ctx, a.Remote, h, acmeCommand(h, script))
+	var backups []ACMEBackup
+	for _, line := range strings.Split(output, "\n") {
+		name, size, _ := strings.Cut(line, " ")
+		if backupName.MatchString(name) {
+			at, err := time.Parse("20060102T150405Z", strings.TrimPrefix(name, "acme.json.backup-")[:16])
+			if err == nil {
+				backups = append(backups, ACMEBackup{name, at.Format("2006-01-02 15:04:05 UTC"), store.ToInt(size)})
+			}
+		}
+	}
+	return backups
+}
+
+func ProxyCertificates(ctx context.Context, a *app.App, h *store.Row) ([]ProxyCertificate, []ACMEBackup, error) {
 	raw, err := readACME(ctx, a, h, "acme.json")
 	var certs []ProxyCertificate
 	if err == nil {
 		certs, _, err = editACME(raw, "")
 	}
-	var backups []string
-	if app.Functional(a.DB, h) && !Transferred(h) && ProxyType(h) == "TRAEFIK" {
-		output := remote.Try(ctx, a.Remote, h, "cd "+remote.Quote(ProxyPath(a, h))+" && ls -1r acme.json.backup-* 2>/dev/null | head -100")
-		for _, file := range strings.Fields(output) {
-			if backupName.MatchString(file) {
-				backups = append(backups, file)
-			}
-		}
-	}
-	return certs, backups, err
+	return certs, acmeBackups(ctx, a, h), err
 }
 
 func UpdateACME(ctx context.Context, a *app.App, h *store.Row, operation, id string) error {
+	if operation == "restore" || operation == "forget" {
+		if !backupName.MatchString(id) || !slices.ContainsFunc(acmeBackups(ctx, a, h), func(b ACMEBackup) bool { return b.Name == id }) {
+			return errors.New("Invalid backup name.")
+		}
+	}
 	original, err := readACME(ctx, a, h, "acme.json")
-	if err != nil {
+	if err != nil && operation != "forget" && !(operation == "restore" && errors.Is(err, errMissingACME)) {
 		return err
 	}
 	dir := remote.Quote(ProxyPath(a, h))
@@ -142,18 +178,12 @@ func UpdateACME(ctx context.Context, a *app.App, h *store.Row, operation, id str
 		}
 		_, updated, err = editACME(original, id)
 	case "restore":
-		if !backupName.MatchString(id) {
-			return errors.New("Invalid backup name.")
-		}
 		updated, err = readACME(ctx, a, h, id)
 		if err == nil {
 			_, _, err = editACME(updated, "")
 		}
 	case "forget":
-		if !backupName.MatchString(id) {
-			return errors.New("Invalid backup name.")
-		}
-		_, err = remote.Run(ctx, a.Remote, h, "cd "+dir+" && rm -- "+remote.Quote(id))
+		_, err = remote.RunRaw(ctx, a.Remote, h, acmeCommand(h, "cd "+dir+" && rm -- "+remote.Quote(id)))
 		return err
 	default:
 		return errors.New("Unknown certificate action.")
@@ -173,13 +203,18 @@ tmp=$(mktemp .acme.XXXXXX)
 trap 'rm -f "$tmp"' EXIT
 cat > "$tmp"
 test ! -L acme.json
+if test %t = true; then
+ ln "$tmp" acme.json
+ exit
+fi
 test "$(sha256sum acme.json | cut -d' ' -f1)" = %x
 backup=$(mktemp .backup.XXXXXX)
 trap 'rm -f "$tmp" "$backup"' EXIT
 cat acme.json > "$backup"
 ln "$backup" %s
-mv "$tmp" acme.json`, dir, sha256.Sum256(original), backup)
-	if remote.Input(ctx, a.Remote, h, "sh -c "+remote.Quote(script), string(updated)) != nil {
+mv "$tmp" acme.json
+ls -1r acme.json.backup-* | grep -E '%s' | tail -n +11 | while IFS= read -r old; do rm -f -- "$old"; done`, dir, original == nil, sha256.Sum256(original), backup, backupName.String())
+	if remote.Input(ctx, a.Remote, h, acmeCommand(h, script), string(updated)) != nil {
 		return errors.New("The ACME file changed or could not be saved. Refresh and try again.")
 	}
 	SetProxy(a.DB, h, payload{"certificates_restart_required": true})

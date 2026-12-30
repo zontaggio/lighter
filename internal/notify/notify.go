@@ -283,7 +283,11 @@ func (n notice) post(a *app.App, j app.Job, r *store.Row, ch string) error {
 	case "discord":
 		endpoint = r.Str("discord_webhook_url")
 		fields := append(n.fields, data{"name": "Time", "value": fmt.Sprintf("<t:%d:R>", store.Now().Unix()), "inline": true})
-		body = data{"embeds": []data{{"title": n.discordTitle, "description": n.discord, "fields": fields, "footer": data{"text": "Jangada v" + app.Version}, "color": discordColors[n.severity(ch)]}}}
+		description := n.discord
+		if n.webhook["event"] == "server_patch_check" {
+			description += store.String(n.webhook["url"])
+		}
+		body = data{"embeds": []data{{"title": n.discordTitle, "description": description, "fields": fields, "footer": data{"text": "Jangada v" + app.Version}, "color": discordColors[n.severity(ch)]}}}
 		if r.Bool("discord_ping_enabled") && (j.Bool("ping") || n.critical) {
 			body["content"] = "@here"
 		}

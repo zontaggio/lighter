@@ -6,18 +6,63 @@ set -eu
 cd "$(dirname "$0")"
 stop() { echo "install.sh: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || stop "run this as root"
-docker compose version >/dev/null 2>&1 || stop "install Docker with the compose plugin first: https://docs.docker.com/engine/install/"
+is_arch_based() {
+  awk -F= '/^ID_LIKE=/ {gsub(/"/,"",$2); if ($2 ~ /(^|[[:space:]])arch([[:space:]]|$)/) found=1} END {exit !found}' "$1"
+}
+if ! docker compose version >/dev/null 2>&1; then
+  if [ -r /etc/os-release ] && is_arch_based /etc/os-release; then
+    stop "install Docker first with pacman -S docker docker-compose"
+  fi
+  stop "install Docker with the compose plugin first: https://docs.docker.com/engine/install/"
+fi
 command -v ssh-keygen >/dev/null || stop "install OpenSSH first"
+
+# Compose interpolates dollars inside double quotes. Keep credentials out of argv.
+root_credentials() {
+  awk '
+  function quote(value,    i,c,out) {
+    out = "\""
+    for (i=1; i<=length(value); i++) {
+      c = substr(value,i,1)
+      if (c == "\\" || c == "\"") out = out "\\"
+      if (c == "$") out = out "$"
+      if (c == "\n") c = "\\n"
+      if (c == "\r") c = "\\r"
+      out = out c
+    }
+    return out "\""
+  }
+  BEGIN { split("ROOT_USERNAME ROOT_USER_EMAIL ROOT_USER_PASSWORD", keys, " ") }
+  /^ROOT_(USERNAME|USER_EMAIL|USER_PASSWORD)=/ {
+    key = substr($0,1,index($0,"=")-1)
+    if (ENVIRON[key] != "") next
+    value = substr($0,length(key)+2)
+    sub(/^[[:space:]]+/, "", value)
+    sub(/[[:space:]]+$/, "", value)
+    if (value !~ /^["\047]/ && value ~ /[[:space:]]/ && value !~ /[[:space:]]#/) {
+      print key "=" quote(value) ($0 ~ /\r$/ ? "\r" : "")
+      next
+    }
+  }
+  { print }
+  END {
+    for (i=1;i<=3;i++) if (ENVIRON[keys[i]] != "") print keys[i] "=" quote(ENVIRON[keys[i]])
+  }' .env
+}
 
 umask 077
 if [ ! -f .env ]; then
+  [ -z "${ROOT_USER_EMAIL:-}" ] || : "${ROOT_USER_PASSWORD:?is missing}"
   {
     echo "APP_KEY=base64:$(head -c 32 /dev/urandom | base64)"
     echo "APP_PORT=${APP_PORT:-8000}"
     echo "DATA=${DATA:-/data/jangada}"
-    [ -z "${ROOT_USER_EMAIL:-}" ] || printf "ROOT_USER_EMAIL='%s'\nROOT_USER_PASSWORD='%s'\n" "$ROOT_USER_EMAIL" "${ROOT_USER_PASSWORD:?is missing}"
   } > .env
 fi
+tmp=$(mktemp .env.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+root_credentials > "$tmp"
+mv "$tmp" .env
 data=$(sed -n 's/^DATA=//p' .env)
 
 # The program manages this machine over SSH, like every other server.

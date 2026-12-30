@@ -433,12 +433,24 @@ func canvasPayload(c *Ctx, section, scope string, edit bool, project, environmen
 			z["position"] = r.Get("canvas_position")
 			z["link"] = "/project/" + r.UUID()
 		} else {
+			details := card{"proxy": nil, "usage_endpoint": nil}
+			meta := r.Map("server_metadata")
+			for _, key := range strings.Fields("os arch cpus memory_bytes uptime_since") {
+				details[key] = meta[key]
+			}
+			if proxy := r.Map("proxy"); store.String(proxy["type"]) != "" && proxy["type"] != "NONE" {
+				details["proxy"] = card{"type": proxy["type"], "status": proxy["status"]}
+			}
+			z["details"] = details
 			z["ip"] = nil
 			if c.Sensitive {
 				z["ip"] = r.Get("ip")
 			}
 			z["link"] = "/server/" + r.UUID()
 			if settings := c.DB.One("server_settings", "server_id = ?", r.ID()); settings != nil {
+				if settings.Bool("is_reachable") && settings.Bool("is_metrics_enabled") {
+					details["usage_endpoint"] = "/servers/" + r.UUID() + "/canvas/usage"
+				}
 				for _, k := range []string{"is_reachable", "is_usable"} {
 					z[k] = settings.Bool(k)
 				}
@@ -472,6 +484,7 @@ func canvasPayload(c *Ctx, section, scope string, edit bool, project, environmen
 		case server != nil:
 			addZone(server)
 			out["title"] = server.Str("name")
+			out["title_link"] = "/server/" + server.UUID()
 			out["containers_endpoint"] = "/servers/" + server.UUID() + "/canvas/containers"
 			out["can_move_zones"] = false
 		default:
@@ -504,6 +517,9 @@ func canvasPayload(c *Ctx, section, scope string, edit bool, project, environmen
 			nodes = append(nodes, card{"id": id, "name": k, "type": kind, "zone": "sources", "missing": false, "extra_zones": []string{}, "status": nil})
 		}
 	}
+	populated := map[int64]bool{}
+	firstZone := map[int64]string{}
+	used := map[string]bool{}
 	visible := map[string]bool{}
 	for _, r := range resources {
 		visible[r.UUID()] = true
@@ -594,6 +610,17 @@ func canvasPayload(c *Ctx, section, scope string, edit bool, project, environmen
 		} else if s := app.ServerOf(c.DB, r); s != nil && s.Int("team_id") == c.Team {
 			addZone(s)
 			n["zone"] = s.UUID()
+			if section == "servers" || section == "dashboard" {
+				n["saved"] = e.Map("canvas_positions")[r.UUID()]
+				n["context"] = p.Str("name") + " / " + e.Str("name")
+				n["project"] = card{"uuid": p.UUID(), "name": p.Str("name")}
+				n["environment"] = card{"uuid": e.UUID(), "name": e.Str("name")}
+				populated[e.ID()] = true
+				used[s.UUID()] = true
+				if firstZone[p.ID()] == "" {
+					firstZone[p.ID()] = s.UUID()
+				}
+			}
 		}
 		if environment != nil {
 			if v := environment.Map("canvas_positions")[r.UUID()]; v != nil {
@@ -607,6 +634,28 @@ func canvasPayload(c *Ctx, section, scope string, edit bool, project, environmen
 			a, b := app.Morph(c.DB, l, "source"), app.Morph(c.DB, l, "target")
 			if a != nil && b != nil && visible[a.UUID()] && visible[b.UUID()] {
 				links = append(links, canvasLink(l, a.UUID(), b.UUID()))
+			}
+		}
+	}
+	if server == nil && len(zones) > 0 && (section == "servers" || section == "dashboard") {
+		for _, p := range c.DB.All("projects", "team_id=?", c.Team) {
+			zone := firstZone[p.ID()]
+			if zone == "" {
+				zone = zones[0]["id"].(string)
+			}
+			for _, e := range c.DB.All("environments", "project_id=?", p.ID()) {
+				if populated[e.ID()] {
+					continue
+				}
+				link := "/project/" + p.UUID() + "/environment/" + e.UUID()
+				nodes = append(nodes, card{"type": "empty", "id": "empty:" + e.UUID(), "name": "No resources yet", "zone": zone, "link": link, "context_link": link, "context": p.Str("name") + " / " + e.Str("name"), "project": card{"uuid": p.UUID(), "name": p.Str("name")}, "environment": card{"uuid": e.UUID(), "name": e.Str("name")}})
+				used[zone] = true
+			}
+		}
+		for _, z := range zones {
+			id := z["id"].(string)
+			if !used[id] {
+				nodes = append(nodes, card{"type": "empty", "id": "empty-server:" + id, "name": "No resources yet", "zone": id, "link": z["link"]})
 			}
 		}
 	}

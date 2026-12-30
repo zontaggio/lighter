@@ -1350,6 +1350,7 @@ function sharedVariables(select) {
 }
 
 function start(root = document) {
+  if ($('[data-load-traffic]', root)) refresh(true)
   if ($('[data-load-files]', root)) {
     history.replaceState(history.state, '', '?load=1')
     refresh(true)
@@ -1436,6 +1437,10 @@ async function graph(root) {
   }
   const data = await call('GET')
   if (!data || !root.isConnected) return
+  if (data.containers_endpoint) {
+    const extra = await call('GET', '/containers')
+    if (extra) data.nodes.push(...extra.nodes)
+  }
   const button = (textContent, onclick) => el('button', { type: 'button', textContent, onclick })
   const items = new Map(), lines = []
   const svg = name => document.createElementNS('http://www.w3.org/2000/svg', name)
@@ -1496,6 +1501,18 @@ async function graph(root) {
     if (!group) box.append(el('small', { textContent: [row.context, row.subtitle || row.type, row.status?.split(':')[0]].filter(Boolean).join(' · ') }))
     if (row.security) box.append(el('span', { className: 'badge' + (row.security.status === 'update_now' ? ' bad' : ''), textContent: row.security.text, title: row.security.tooltip || '', ariaLabel: row.security.label }))
     box.title = [name, row.status, ...(row.children || []).map(c => c.name + ' ' + c.status)].filter(Boolean).join('\n')
+    if (row.details) {
+      const d = row.details
+      const facts = [d.os, d.arch, d.cpus && d.cpus + ' CPUs', d.memory_bytes && Math.round(d.memory_bytes / 1073741824) + ' GiB', d.uptime_since, d.proxy?.type, d.proxy?.status].filter(Boolean).join(' · ')
+      box.title += '\n' + facts
+      const info = el('small', { textContent: facts })
+      box.append(info)
+      if (d.usage_endpoint) send('GET', '/canvas/api' + d.usage_endpoint + '?team=' + root.dataset.team).then(reply => {
+        if (!reply.ok) return
+        const samples = Object.entries(reply.data).filter(([, value]) => value != null).map(([key, value]) => key + ' ' + value + '%')
+        if (samples.length) info.textContent = samples.join(' · ')
+      })
+    }
     box.onpointerdown = e => {
       if (e.target.closest('a') && !linking) return
       e.stopPropagation()

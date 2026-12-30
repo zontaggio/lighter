@@ -42,6 +42,8 @@ func (s *Server) analyticsPages() {
 	})
 }
 
+type TrafficLoading struct{}
+
 type trafficTotals struct {
 	requests, in, out, visitors, errors int64
 	latency                             float64
@@ -158,6 +160,9 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 			message = "Collection is disabled. Enable Sentinel traffic analytics for this server to start collecting request analytics."
 		}
 		return []any{Query{Fields: fields}, Alert{"", "Traffic analytics is not enabled"}, Text(message)}
+	}
+	if !compact && scope != nil && scope.T.Name == "services" && c.R.Header.Get("Sec-Fetch-Mode") == "navigate" {
+		return []any{TrafficLoading{}}
 	}
 	parts := []any{Query{Fields: fields}}
 	var total trafficTotals

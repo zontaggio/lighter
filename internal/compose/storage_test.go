@@ -130,6 +130,7 @@ services:
           line one
           line two
         is_directory: false
+        isDirectory: false
         bind:
           create_host_path: true
       - type: volume
@@ -153,7 +154,7 @@ services:
 		return mounts[0].(*doc.Map)
 	}
 	v := parse()
-	if v.Str("target") != "/fixture" || v.Get("read_only") != true || v.Has("content") || v.Has("is_directory") {
+	if v.Str("target") != "/fixture" || v.Get("read_only") != true || v.Has("content") || v.Has("is_directory") || v.Has("isDirectory") {
 		t.Fatal(v)
 	}
 	updated := r.Str("docker_compose_raw")

@@ -323,9 +323,13 @@ func TestProxyCertificates(t *testing.T) {
 	}
 	entry := `{"certificate":"` + base64.StdEncoding.EncodeToString([]byte(file)) + `","domain":{"main":"demo.test","sans":["www.demo.test"]},"key":"never-render"}`
 	raw := `{"resolver":{"Account":{"PrivateKey":"never-render"},"Certificates":[` + entry + `]}}`
+	missing := false
 	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
 		if strings.Contains(cmd, "ls -1r") {
-			return remote.Result{Stdout: backup}
+			return remote.Result{Stdout: backup + " 42"}
+		}
+		if missing && strings.Contains(cmd, "head -c") && !strings.Contains(cmd, backup) {
+			return remote.Result{Stdout: "missing"}
 		}
 		return remote.Result{Stdout: base64.StdEncoding.EncodeToString([]byte(raw))}
 	}}
@@ -343,14 +347,27 @@ func TestProxyCertificates(t *testing.T) {
 	b.refused(423, "Confirm your password", "POST", action, body{"operation": "forget", "id": backup})
 	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	b.refused(422, "Invalid backup", "POST", action, body{"operation": "restore", "id": "../other.json"})
-	b.must("POST", action, body{"operation": "restore", "id": backup})
+	b.sees(path+"/proxy/certificates", "2026-01-01 10:00:00 UTC", "42")
+	b.refused(422, "Invalid backup", "POST", action, body{"operation": "forget", "id": "acme.json.backup-20260101T100000Z-00000000"})
+	for _, restart := range []bool{false, true} {
+		b.must("POST", action, body{"operation": "restore", "id": backup, "restart": restart})
+		if (d.Value("SELECT 1 FROM jobs WHERE kind='restart_proxy'") != nil) != restart || !d.Exists("audit_events", "event='ui.proxy.acme_backup_restored'") {
+			t.Fatal("ACME restore", restart)
+		}
+	}
 	ident := fmt.Sprintf("%x", sha256.Sum256([]byte("resolver\x00"+entry)))
 	b.must("POST", action, body{"operation": "delete", "id": ident})
-	b.must("POST", action, body{"operation": "forget", "id": backup})
-	b.sees(path+"/proxy/certificates", "Restart the proxy")
 	if !strings.Contains(strings.Join(fake.Calls(), "\n"), "sha256sum acme.json") {
 		t.Error("missing ACME concurrent modification check")
 	}
+	missing = true
+	b.must("POST", action, body{"operation": "restore", "id": backup})
+	if !strings.Contains(strings.Join(fake.Calls(), "\n"), "if test true = true; then") {
+		t.Fatal("restore without an existing store")
+	}
+	b.must("POST", action, body{"operation": "forget", "id": backup})
+	b.sees(path+"/proxy/certificates", "Restart the proxy")
+
 }
 
 func TestHostControls(t *testing.T) {
@@ -1052,4 +1069,53 @@ func TestHostingerCatalog(t *testing.T) {
 	for _, id := range []string{"game", "removed"} {
 		b.refused(422, "available Hostinger KVM plan", "POST", "/v1/servers/hostinger", body{"name": "example", "cloud_provider_token_uuid": token.UUID(), "private_key_uuid": d.Find("private_keys", 0).UUID(), "data_center_id": 1, "template_id": 2, "item_id": id})
 	}
+}
+
+func TestNetworkDiscovery(t *testing.T) {
+	x := start(t)
+	id, _ := x.shells("running false")
+	b := x.root()
+	d := x.app.DB
+	st := app.SettingsOf(d, d.ByUUID("servers", id))
+	fake := &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: "bridge\ncustomer-network\ninvalid'network"} }}
+	x.app.Remote = fake
+	path := "/server/" + id + "/destinations?scan=1"
+	d.Update(st, body{"is_usable": false})
+	b.sees(path, "New destination")
+	if len(fake.Calls()) > 0 {
+		t.Fatal("contacted unvalidated server")
+	}
+	d.Update(st, body{"is_usable": true, "is_reachable": true, "is_swarm_manager": true})
+	b.sees(path, "Add customer-network")
+	action := "/ui/server/" + id + "/network"
+	b.refused(422, "no longer", "POST", action, body{"network": "missing"})
+	b.must("POST", action, body{"network": "customer-network"})
+	if !d.Exists("swarm_dockers", "server_id=0 AND network='customer-network'") {
+		t.Fatal("lost discovered network")
+	}
+}
+
+func TestErrorPageSettings(t *testing.T) {
+	x := start(t)
+	id, _ := x.shells("running false")
+	b := x.root()
+	path := "/servers/" + id + "/proxy"
+	fake := &apptest.Remote{}
+	x.app.Remote = fake
+	page := "<h1>Temporary outage</h1>" + strings.Repeat("a", 300<<10)
+	for _, value := range []string{page, ""} {
+		b.must("PATCH", path, body{"redirect_enabled": true, "proxy_error_page": value})
+		calls := strings.Join(fake.Calls(), "\n")
+		if !strings.Contains(calls, "503.html") || strings.Contains(calls, page) != (value != "") {
+			t.Fatal("custom page upload or reset")
+		}
+	}
+	b.refused(422, "1 MB", "PATCH", path, body{"proxy_error_page": strings.Repeat("a", 1<<20+1)})
+	u := x.user("reader-page@example.test")
+
+	reader := x.login(u.Str("email"), rootPassword)
+	reader.refused(404, "", "PATCH", path, body{"proxy_error_page": "other"})
+	x.app.DB.Create("team_user", body{"user_id": u.ID(), "team_id": 0, "role": "member"})
+	reader.must("POST", "/ui/team/switch", body{"team": 0})
+	reader.refused(403, "", "PATCH", path, body{"proxy_error_page": "other"})
 }

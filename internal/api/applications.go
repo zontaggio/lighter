@@ -156,6 +156,11 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 
 func applicationForm(c *Ctx, kind string, scan bool) (int, any) {
 	create := kind != ""
+	if c.Session != nil && kind == "private-deploy-key" {
+		if dir, ok := c.In["base_directory"].(string); ok || c.In["base_directory"] == nil {
+			c.In["base_directory"] = "/" + strings.Trim(strings.TrimSpace(dir), "/")
+		}
+	}
 	var example string
 	if create && c.Session != nil && c.Has("env_example") {
 		example = c.Str("env_example")

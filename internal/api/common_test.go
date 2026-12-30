@@ -1650,3 +1650,57 @@ func TestDeleteWithoutDestination(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduledTaskLimits(t *testing.T) {
+	for _, table := range []string{"applications", "services"} {
+		f := commonFixture(t, table)
+		const path = "/scheduled-tasks"
+		const fields = `"name":"job","command":"true","frequency":"daily"`
+		for _, raw := range []string{`{"command":"true","frequency":"daily"}`, "{" + fields + `,"extra":1}`, "{" + fields + `,"timeout":36001}`} {
+			f.call("POST", path, raw, 422)
+		}
+		for _, extra := range []string{"", `,"timeout":36000`} {
+			task := f.call("POST", path, "{"+fields+extra+"}", 201).(card)
+			want := 300
+			if extra != "" {
+				want = 36000
+			}
+			if task["enabled"] != true || task["timeout"] != float64(want) {
+				t.Fatal(task)
+			}
+			url := path + "/" + task["uuid"].(string)
+			f.call("PATCH", url, `{"timeout":36001}`, 422)
+			updated := f.call("PATCH", url, `{"timeout":36000}`, 200).(card)
+			if updated["timeout"] != float64(36000) {
+				t.Fatal(updated)
+			}
+			for _, row := range []card{task, updated, f.call("GET", path, "", 200).([]any)[0].(card)} {
+				for _, key := range strings.Fields("application service team_id application_id service_id id") {
+					if _, ok := row[key]; ok {
+						t.Fatal(key, row)
+					}
+				}
+			}
+			f.call("DELETE", url, "", 200)
+			f.call("DELETE", url, "", 404)
+			f.call("PATCH", url, `{"name":"other"}`, 404)
+		}
+	}
+}
+
+func TestStorageUpdates(t *testing.T) {
+	f := commonFixture(t, "services")
+	f.path = "/api/v1/s3-storages"
+	s := f.DB.Create("s3_storages", card{"team_id": 0, "name": "storage", "type": "sftp", "key": "backup", "secret": "saved", "endpoint": "sftp://1.1.1.1/archive"})
+	path := "/" + s.UUID()
+	for _, value := range []string{"null", `""`, `"   "`} {
+		f.call("PATCH", path, `{"secret":`+value+"}", 200)
+		if f.DB.Find("s3_storages", s.ID()).Str("secret") != "saved" {
+			t.Fatal("lost password", value)
+		}
+	}
+	for _, part := range []string{"%00", "%0A", "%7F"} {
+		f.call("PATCH", path, `{"endpoint":"sftp://1.1.1.1/a`+part+`b"}`, 422)
+	}
+	f.call("POST", "", `{"type":["sftp"]}`, 422)
+}

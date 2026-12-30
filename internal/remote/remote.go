@@ -68,7 +68,7 @@ func Run(ctx context.Context, r Runner, server *store.Row, lines ...string) (str
 
 // RunRaw is Run without sudo.
 func RunRaw(ctx context.Context, r Runner, server *store.Row, lines ...string) (string, error) {
-	return output(retry(ctx, r, Call{Server: server, Script: strings.Join(lines, "\n")}))
+	return output(Retry(ctx, r, Call{Server: server, Script: strings.Join(lines, "\n")}))
 }
 
 // Try is Run for a command that can fail: it returns "" then.
@@ -79,7 +79,7 @@ func Try(ctx context.Context, r Runner, server *store.Row, lines ...string) stri
 
 // Input runs one command with data on its stdin. Add sudo yourself.
 func Input(ctx context.Context, r Runner, server *store.Row, command, input string) error {
-	_, err := output(retry(ctx, r, Call{Server: server, Command: command, Input: input}))
+	_, err := output(Retry(ctx, r, Call{Server: server, Command: command, Input: input}))
 	return err
 }
 
@@ -118,10 +118,19 @@ func Failure(res Result) error {
 // Tries is how often a call runs when the connection fails. A command that ran is never run again.
 const Tries = 3
 
-func retry(ctx context.Context, r Runner, c Call) (Result, error) {
+// Retry only repeats calls that failed before the command ran.
+func Retry(ctx context.Context, r Runner, c Call) (Result, error) {
 	for try := 1; ; try++ {
 		res, err := r.Do(ctx, c)
-		if err == nil || errors.Is(err, ErrHostKey) || errors.Is(err, errTransferred) || ctx.Err() != nil || try == Tries {
+		if err == nil || errors.Is(err, ErrHostKey) || errors.Is(err, errTransferred) || ctx.Err() != nil || c.Reader != nil {
+			return res, err
+		}
+		message := strings.ToLower(err.Error())
+		limit := Tries
+		if strings.Contains(message, "kex_exchange_identification") || strings.Contains(message, "ssh_exchange_identification") || strings.Contains(message, "handshake failed") && (strings.Contains(message, "reset by peer") || strings.Contains(message, "eof")) {
+			limit = 5
+		}
+		if try >= limit || strings.Contains(message, "unable to authenticate") || strings.Contains(message, "permission denied") {
 			return res, err
 		}
 		var lost *Lost

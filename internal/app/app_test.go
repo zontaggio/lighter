@@ -42,9 +42,14 @@ func start(t *testing.T) *App {
 }
 
 func TestSeed(t *testing.T) {
+	t.Setenv("APP_ENV", "local")
+	t.Setenv("DEV_SENTINEL_URL", "https://dev.example.test")
 	t.Setenv("ROOT_USERNAME", "")
 	a := start(t)
 	d := a.DB
+	if !d.Exists("server_settings", "server_id=0 AND sentinel_custom_url=?", "https://dev.example.test") {
+		t.Fatal("development Sentinel URL")
+	}
 	u := d.Find("users", 0)
 	if u.Str("name") != "Root User" || u.Str("email") != "root@example.com" || !CheckPassword(u.Str("password"), "Str0ng!pass") || CheckPassword(u.Str("password"), "x") {
 		t.Error("root user", u.Str("email"))

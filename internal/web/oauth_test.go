@@ -37,7 +37,7 @@ func TestOAuthSettings(t *testing.T) {
 	const path = "/ui/settings/oauth/oidc"
 	x.app.DB.Create("oauth_settings", body{"provider": "unsupported"})
 	_, list := b.open("/settings/oauth")
-	if strings.Contains(list, "/settings/oauth/unsupported") || strings.Index(list, "/settings/oauth/oidc") > strings.Index(list, "/settings/oauth/azure") {
+	if !strings.Contains(list, "</svg> OpenID Connect") || strings.Contains(list, "/settings/oauth/unsupported") || strings.Index(list, "/settings/oauth/oidc") > strings.Index(list, "/settings/oauth/azure") {
 		t.Fatal("provider list")
 	}
 	b.refused(404, "", "PATCH", "/ui/settings/oauth/unsupported", body{"enabled": true})

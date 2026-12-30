@@ -84,6 +84,8 @@ func rememberCanvas(pattern string, view View) View {
 	base := strings.TrimSuffix(pattern, "/canvas")
 	graph := base != pattern
 	switch pattern {
+	case "/server/{uuid}/canvas":
+		base = "/server/{uuid}/resources"
 	case "/dashboard/canvas":
 		base = "/{$}"
 	case "/canvas/tags":
@@ -91,7 +93,7 @@ func rememberCanvas(pattern string, view View) View {
 		graph = true
 	}
 	switch base {
-	case "/{$}", "/tags", "/projects", "/servers", "/project/{project}", "/project/{project}/environment/{environment}", "/server/{uuid}", "/shared-variables/team", "/shared-variables/server/{uuid}", "/shared-variables/project/{uuid}", "/shared-variables/environments/project/{project}/environment/{uuid}":
+	case "/{$}", "/tags", "/projects", "/servers", "/project/{project}", "/project/{project}/environment/{environment}", "/server/{uuid}/resources", "/shared-variables/team", "/shared-variables/server/{uuid}", "/shared-variables/project/{uuid}", "/shared-variables/environments/project/{project}/environment/{uuid}":
 	default:
 		return view
 	}
@@ -99,6 +101,10 @@ func rememberCanvas(pattern string, view View) View {
 		name := "view_" + c.Actor.User.Str("id") + "_" + slug(base)
 		path := strings.TrimSuffix(c.R.URL.EscapedPath(), "/canvas")
 		target := path + "/canvas"
+		if base == "/server/{uuid}/resources" {
+			server := strings.TrimSuffix(path, "/resources")
+			path, target = server+"/resources", server+"/canvas"
+		}
 		if base == "/{$}" {
 			path, target = "/", "/dashboard/canvas"
 		}

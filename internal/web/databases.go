@@ -340,7 +340,8 @@ func importTab(x *place) []any {
 	kind, _ := database.Target(x.DB, x.Row)
 	var parts []any
 	if x.Kind == "database" {
-		parts = append(parts, Form{Action: "POST /ui/databases/" + x.Row.UUID() + "/check-file", Title: "Check a file on the server", Fields: []any{Field{Name: "path", Label: "Server path", Required: true}}, Submit: "Check file", Done: "Backup file found.", Then: "-"})
+		parts = append(parts, Form{Action: "POST /ui/databases/" + x.Row.UUID() + "/check-file", Title: "Check a file on the server", Fields: []any{Field{Name: "path", Label: "Server path", Required: true}}, Submit: "Check file", Done: "Backup file found.", Then: "-"},
+			Form{Action: "POST /ui/databases/" + x.Row.UUID() + "/check-file", Extra: body{"source": "s3"}, Title: "Check a file in backup storage", Fields: []any{Field{Name: "s3_storage_uuid", Type: "select", Label: "Storage", Options: storageOptions(x.Ctx), Required: true}, Field{Name: "path", Label: "Path", Required: true}}, Submit: "Check S3 file", Then: "-"})
 	}
 	for _, source := range []string{"upload", "server", "s3"} {
 		f := Form{Action: "POST " + x.API + "/imports", Extra: body{"source": source}, Title: map[string]string{"upload": "Upload a backup", "server": "Server file", "s3": "Restore from S3"}[source], Submit: "Import", All: true}

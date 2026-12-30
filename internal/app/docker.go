@@ -6,7 +6,14 @@ import (
 	"jangada/internal/store"
 	"regexp"
 	"strings"
+	"time"
 )
+
+func (a *App) ExpectStop(r *store.Row, grace int64) {
+	key := "expected-stop:" + r.UUID()
+	a.Limits.Clear(key)
+	a.Limits.Hit(key, 5*time.Minute+time.Duration(grace)*time.Second)
+}
 
 const DatabaseProxyVersion = "3"
 

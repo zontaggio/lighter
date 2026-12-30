@@ -78,6 +78,25 @@ func TestCanvas(t *testing.T) {
 	path := "/projects/" + p.UUID() + "/environments/production/canvas"
 	request("PATCH", path+"/positions", `{"positions":{"`+x+`":{"x":1,"y":-5},"gone":{}}}`, 200)
 	request("PATCH", path+"/positions", `{"positions":{"`+x+`":{"x":100001,"y":-5}}}`, 422)
+	d.Update(host, card{"server_metadata": card{"cpus": 4, "private": "hidden-value"}, "proxy": card{"type": "TRAEFIK", "status": "running", "configuration": "hidden-value"}})
+	empty := d.Create("servers", card{"team_id": 0, "name": "zzz", "ip": "192.0.2.42", "user": "root", "port": 22, "private_key_id": 0})
+	d.Create("environments", card{"project_id": p.ID(), "name": "empty"})
+	graph := request("GET", "/servers/canvas", "", 200)
+	cards := map[string]card{}
+	for _, v := range graph["nodes"].([]any) {
+		n := v.(card)
+		cards[n["id"].(string)] = n
+	}
+	if cards[x]["saved"].(card)["y"] != float64(-5) || cards[x]["context"] != "One / production" || cards["empty-server:"+empty.UUID()]["zone"] != empty.UUID() || len(cards) != 4 {
+		t.Fatal(cards)
+	}
+	details := graph["zones"].([]any)[0].(card)["details"].(card)
+	if details["usage_endpoint"] != apiPath+"usage" || details["cpus"] != float64(4) || details["proxy"].(card)["status"] != "running" {
+		t.Fatal(details)
+	}
+	if one := request("GET", strings.TrimSuffix(apiPath, "/"), "", 200); one["title_link"] != "/server/"+host.UUID() || len(one["nodes"].([]any)) != 2 {
+		t.Fatal(one)
+	}
 	input := `{"source":"` + x + `","target":"` + y + `"}`
 	link := request("POST", path+"/links", input, 201)["id"].(string)
 	request("POST", path+"/links", input, 422)

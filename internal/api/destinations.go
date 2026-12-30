@@ -14,6 +14,7 @@ import (
 var destinationTables = []string{"standalone_dockers", "swarm_dockers"}
 
 func (s *Server) destinationRoutes() {
+	s.UI("POST /server/{uuid}/network", Ready, func(c *Ctx) (int, any) { return saveDestination(c, true) })
 	s.on("GET /destinations", "read", listDestinations)
 	s.on("GET /servers/{uuid}/destinations", "read", listDestinations)
 	s.on("POST /servers/{uuid}/destinations", "write", createDestination)
@@ -42,14 +43,15 @@ func listDestinations(c *Ctx) (int, any) {
 	}
 	return 200, out
 }
-func createDestination(c *Ctx) (int, any) {
+func createDestination(c *Ctx) (int, any) { return saveDestination(c, false) }
+func saveDestination(c *Ctx, existing bool) (int, any) {
+	s := managedServer(c)
 	c.NeedJSON()
 	c.Check([]string{"network", "name", "type"}, valid.Rules{"name": {"nullable", "string", "max:255"}, "network": {"required", "string", "max:255", valid.NetworkPattern}, "type": {"nullable", "in:standalone,swarm"}}, valid.Messages{"network.required": "This field is required."})
 	n := c.Str("network")
 	if slices.Contains([]string{"bridge", "host", "none"}, strings.ToLower(n)) {
 		panic(app.Invalid("network", "The network name is reserved by Docker. Use a different name."))
 	}
-	s := managedServer(c)
 	st := app.SettingsOf(c.DB, s)
 	kind := "standalone"
 	if st.Bool("is_swarm_manager") || st.Bool("is_swarm_worker") {
@@ -63,7 +65,7 @@ func createDestination(c *Ctx) (int, any) {
 	if c.DB.Exists(table, "server_id=? AND network=?", s.ID(), n) {
 		c.Fail(409, "A destination with this network already exists on the server.")
 	}
-	if kind == "standalone" {
+	if kind == "standalone" || existing {
 		if !app.Functional(c.DB, s) {
 			c.Fail(400, "Server is not functional.")
 		}
@@ -71,7 +73,11 @@ func createDestination(c *Ctx) (int, any) {
 		if e != nil {
 			c.Fail(400, "Could not read the Docker networks on the server. Check that the server is reachable and try again.")
 		}
-		if slices.Contains(strings.Fields(out), n) {
+		found := slices.Contains(strings.Fields(out), n)
+		if existing && !found {
+			c.Fail(422, "The network is no longer on this server.")
+		}
+		if !existing && found {
 			panic(app.Invalid("network", "A Docker network with this name already exists on the server. Use a new network name."))
 		}
 	}

@@ -154,3 +154,12 @@ func TestServerTransitions(t *testing.T) {
 		t.Error(items)
 	}
 }
+
+func TestTraefikBranches(t *testing.T) {
+	branches := app.TraefikVersions()
+	for k, min := range map[string]string{"v3.8": "3.8.0", "v3.7": "3.7.20", "v3.6": "3.6.23", "v2.11": "2.11.52"} {
+		if branches[k] == "" || newerVersion(min, branches[k]) {
+			t.Error(k, branches[k])
+		}
+	}
+}

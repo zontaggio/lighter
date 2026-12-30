@@ -66,27 +66,36 @@ func (n notice) certificates(a *app.App, j app.Job, base string) (notice, error)
 	return n, nil
 }
 
-func (n notice) proxy(target data, base string) (notice, error) {
-	name := store.String(target["name"])
-	version := "v" + strings.TrimPrefix(store.String(target["current_version"]), "v") + " → v" + strings.TrimPrefix(store.String(target["latest_version"]), "v") + " (patch update available)"
-	const heading = "Traefik proxy outdated on 1 server(s)"
+func (n notice) proxy(targets []data, base string) (notice, error) {
+	count := fmt.Sprint(len(targets))
+	heading := "Traefik proxy outdated on " + count + " server(s)"
 	const reason = "Update recommended for security and features."
 	const tip = "It is recommended to test before switching the production version."
-	row := "• " + name + ": " + version + "\n\n"
+	var rows, slack, links, items strings.Builder
+	for _, target := range targets {
+		name := store.String(target["name"])
+		version := "v" + strings.TrimPrefix(store.String(target["current_version"]), "v") + " → v" + strings.TrimPrefix(store.String(target["latest_version"]), "v") + " (patch update available)"
+		if target["update_type"] == "minor_upgrade" {
+			version = "v" + strings.TrimPrefix(store.String(target["current_version"]), "v") + " → " + store.String(target["upgrade_target"]) + " (minor upgrade available)"
+		}
+		link := base + "/server/" + store.String(target["uuid"]) + "/proxy"
+		fmt.Fprintf(&rows, "• %s: %s\n\n", name, version)
+		fmt.Fprintf(&slack, "• `%s`: %s\n\n", name, version)
+		links.WriteString(link + "\n")
+		fmt.Fprintf(&items, "<li><a href=\"%s\"><strong>%s</strong></a>: %s</li>\n", html.EscapeString(link), mailText(name), mailText(version))
+	}
 	n.title = "Jangada: Traefik proxy outdated"
 	n.discordTitle = ":warning: " + n.title
-	n.discord = "**1 server(s)** running outdated Traefik proxy. " + reason + "\n\n**Affected servers:**\n" + row + "⚠️ " + tip
-	n.slack = heading + "!\n*Affected servers:*\n• `" + name + "`: " + version + "\n\n:warning: " + tip
-	n.telegram = "⚠️ Jangada: " + heading + "!\n\n" + reason + "\n📊 Affected servers:\n" + row + "⚠️ " + tip
+	n.discord = "**" + count + " server(s)** running outdated Traefik proxy. " + reason + "\n\n**Affected servers:**\n" + rows.String() + "⚠️ " + tip
+	n.slack = heading + "!\n*Affected servers:*\n" + slack.String() + ":warning: " + tip
+	n.telegram = "⚠️ Jangada: " + heading + "!\n\n" + reason + "\n📊 Affected servers:\n" + rows.String() + "⚠️ " + tip
 	n.pushTitle = "Traefik proxy outdated"
-	n.push = mailText(heading + "!\nAffected servers:\n" + row + tip)
-	link := base + "/server/" + store.String(target["uuid"]) + "/proxy"
-	n.mail = email("Jangada: "+heading, heading+"\n\n"+row+tip+"\n\n"+link)
-	n.mail.html = mailHTML(`<p>1 server(s) are running outdated Traefik proxy. ` + reason + `</p>
+	n.push = mailText(heading + "!\nAffected servers:\n" + rows.String() + tip)
+	n.mail = email("Jangada: "+heading, heading+"\n\n"+rows.String()+tip+"\n\n"+strings.TrimSpace(links.String()))
+	n.mail.html = mailHTML(`<p>` + count + ` server(s) are running outdated Traefik proxy. ` + reason + `</p>
 <h2>Affected Servers</h2>
 <ul>
-<li><a href="` + html.EscapeString(link) + `"><strong>` + mailText(name) + `</strong></a>: ` + mailText(version) + `</li>
-</ul>
+` + items.String() + `</ul>
 <h2>Recommendation</h2>
 <p>It is recommended to test the new Traefik version before switching it in production environments. You can update your proxy configuration by clicking on any server name above.</p>
 <h2>Next Steps</h2>
@@ -103,6 +112,24 @@ func (n notice) proxy(target data, base string) (notice, error) {
 
 func (n notice) patches(j app.Job, name string) (notice, error) {
 	p, _ := j.Args["patch_data"].(data)
+	if n.resource != nil {
+		reason := store.String(p["error"])
+		if reason == "" {
+			reason = j.Str("message")
+		}
+		if reason != "" {
+			link := store.String(n.webhook["url"]) + "/security/patches"
+			n.webhook["url"], n.webhook["event"], n.webhook["error"] = link, "server_patch_check_error", reason
+			n.title = "Server patch check failed on " + name
+			n.webhook["message"] = n.title
+			n.discordTitle, n.pushTitle = n.title, n.title
+			n.discord = reason + "\n\n" + link
+			n.slack, n.telegram, n.push = n.discord, n.title+"\n"+reason, mailText(reason)
+			n.button("Manage Server Patches", link)
+			n.mail = email("Jangada: "+n.title, n.discord)
+			return n, nil
+		}
+	}
 	if n.resource == nil || p == nil {
 		return n, errors.New("missing server patch data")
 	}

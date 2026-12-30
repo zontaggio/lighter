@@ -727,3 +727,22 @@ func TestMailRetries(t *testing.T) {
 		})
 	}
 }
+
+func TestWebhookDNS(t *testing.T) {
+	for _, custom := range []bool{true, false} {
+		var calls []string
+		ips := webhookIPs(t.Context(), "host.example", "[2001:db8::1], 1.1.1.1", func(ctx context.Context, network, host, ns string) []netip.Addr {
+			calls = append(calls, ns)
+			if ns == "" {
+				return []netip.Addr{netip.MustParseAddr("10.0.0.1")}
+			}
+			if custom {
+				return []netip.Addr{netip.MustParseAddr("8.8.8.8")}
+			}
+			return nil
+		})
+		if calls[0] != "2001:db8::1" || calls[1] != "1.1.1.1" || (len(calls) == 2) != custom || ips[0].IsPrivate() == custom {
+			t.Fatal(calls, ips)
+		}
+	}
+}

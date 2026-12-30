@@ -81,6 +81,12 @@ func TestSSH(t *testing.T) {
 	db.Create("server_settings", map[string]any{"server_id": server.ID()})
 	r := &SSH{DB: db, HostKeys: "enforce"}
 	settings := db.One("server_settings", "1")
+	for seconds, want := range map[int]int{0: 10, 45: 45, -1: 10} {
+		settings.Set("connection_timeout", seconds)
+		if connectionTimeout(settings) != time.Duration(want)*time.Second {
+			t.Error(seconds)
+		}
+	}
 	for _, tc := range []struct {
 		mode               string
 		disabled, enforced bool
@@ -94,6 +100,11 @@ func TestSSH(t *testing.T) {
 	}
 	ctx := context.Background()
 
+	const warning = "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"
+	stderr, err := r.Do(ctx, Call{Server: server, Script: "echo diagnostic >&2; echo '" + warning + "' >&2"})
+	if err != nil || stderr.Stderr != "diagnostic\n"+warning+"\n" {
+		t.Fatal("remote stderr", stderr, err)
+	}
 	var chunks strings.Builder
 	raw, err := r.Do(ctx, Call{Server: server, Script: `printf 'FROM alpine\nARG FIRST\n'; printf 'ARG SECOND\nRUN true\n'`, Output: func(stderr bool, data string) {
 		if !stderr {
@@ -200,21 +211,35 @@ func TestCommandUTF8(t *testing.T) {
 }
 
 type attemptRunner struct {
+	failures int
+	delays   []time.Duration
 	Runner
 	calls  int
 	result Result
 	err    error
 }
 
-func (r *attemptRunner) Sleep(time.Duration) {}
+func (r *attemptRunner) Sleep(d time.Duration) { r.delays = append(r.delays, d) }
 func (r *attemptRunner) Do(context.Context, Call) (Result, error) {
 	r.calls++
-	if r.calls == 1 {
+	if r.calls <= max(1, r.failures) {
 		return r.result, r.err
 	}
 	return Result{}, nil
 }
 func TestCommandRetry(t *testing.T) {
+	for msg, count := range map[string]int{"ssh: handshake failed: EOF": 5, "kex_exchange_identification: read: Connection reset by peer": 5, "Broken pipe": 3, "Permission denied": 1} {
+		r := &attemptRunner{failures: 4, err: errors.New(msg)}
+		_, err := RunRaw(t.Context(), r, nil, "true")
+		if r.calls != count || (err == nil) != (count == 5) || len(r.delays) != count-1 {
+			t.Fatal(msg, r.calls, err)
+		}
+		for i, d := range r.delays {
+			if d != time.Second<<uint(i+1) {
+				t.Error(d)
+			}
+		}
+	}
 	for _, tc := range []struct {
 		result Result
 		err    error

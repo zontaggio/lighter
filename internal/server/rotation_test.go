@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestRotate(t *testing.T) {
@@ -22,7 +23,12 @@ func TestRotate(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := a.DB.Create("private_keys", map[string]any{"team_id": 0, "name": "Next", "private_key": key})
-	f := &apptest.Remote{}
+	f := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "$tmp.lines") {
+			return remote.Result{Stdout: "restrict " + sshkey.Public(next.Str("private_key"))}
+		}
+		return remote.Result{}
+	}}
 	a.Remote = f
 	if rotateKey(t.Context(), a, h, old, next) == nil || a.DB.Find("servers", 0).Int("private_key_id") != old.ID() || len(f.Calls()) != 3 {
 		t.Fatal("rollback")
@@ -68,6 +74,20 @@ func TestAuthorizedKeys(t *testing.T) {
 		c := exec.Command("sh", "-c", lockKeys+cmd)
 		c.Env = append(os.Environ(), "HOME="+home)
 		return c.Run()
+	}
+	lock := dir + "/.coolify-authorized-keys.lock"
+	if err := os.Mkdir(lock, 0700); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-20 * time.Minute)
+	if err := os.Chtimes(lock, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("true"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatal("stale lock", err)
 	}
 	if run(`rm "$tmp"; mv "$tmp" "$f"`) == nil {
 		t.Fatal("lost temporary file")
@@ -119,5 +139,26 @@ mv -f "$tmp" "$f"`); err != nil {
 	info, statErr := os.Stat(file)
 	if err != nil || statErr != nil || info.Mode().Perm() != 0600 || strings.TrimSpace(string(contents)) != "recovery\nnew" {
 		t.Fatal(err, statErr, string(contents))
+	}
+}
+
+func TestRotationLines(t *testing.T) {
+	for _, tc := range []struct {
+		input, want string
+		code        int
+	}{
+		{`from="192.0.2.0/24",command="echo hello world",restrict ssh-ed25519 OLD comment
+restrict ssh-ed25519 OLD second
+ssh-ed25519 PERSONAL operator`, `from="192.0.2.0/24",command="echo hello world",restrict ssh-ed25519 NEW
+restrict ssh-ed25519 NEW
+`, 0},
+		{"ssh-ed25519 PERSONAL operator\n", "", 3},
+	} {
+		cmd := exec.Command("awk", "-v", "type=ssh-ed25519", "-v", "key=OLD", "-v", "replacement=ssh-ed25519 NEW", rotateLines)
+		cmd.Stdin = strings.NewReader(tc.input)
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState.ExitCode() != tc.code || string(out) != tc.want {
+			t.Fatal(err, string(out))
+		}
 	}
 }

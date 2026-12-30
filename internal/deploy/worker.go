@@ -357,7 +357,7 @@ func (d *deployment) execute(server *store.Row, cmd string, optional bool, attem
 			last = time.Now()
 		}
 	}
-	out, err := d.a.Remote.Do(d.ctx, remote.Call{Server: server, Script: cmd, Output: output})
+	out, err := remote.Retry(d.ctx, d.a.Remote, remote.Call{Server: server, Script: cmd, Output: output})
 	for i, raw := range []string{out.Stdout, out.Stderr} {
 		if sensitive {
 			break

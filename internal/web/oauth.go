@@ -32,6 +32,8 @@ func (s *Server) oauthPages() {
 	s.api.UI("PATCH /settings/oauth/{provider}", api.Ready, s.saveOAuth)
 }
 
+type OpenIDProvider struct{}
+
 func oauthSetting(c *api.Ctx) *store.Row {
 	if !oauth.Supported(c.Param("provider")) {
 		return nil
@@ -113,9 +115,9 @@ func (s *Server) oauthPage(c *api.Ctx) *Page {
 			if !oauth.Supported(n) {
 				continue
 			}
-			label := providerName(n)
+			var label any = providerName(n)
 			if n == "oidc" {
-				label = "OpenID Connect"
+				label = OpenIDProvider{}
 			}
 			status := Badge{"Disabled", ""}
 			if o.Bool("enabled") {

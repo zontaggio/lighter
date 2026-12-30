@@ -9,6 +9,7 @@ import (
 
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/remote"
 	"jangada/internal/server"
 	"jangada/internal/sshkey"
 	"jangada/internal/store"
@@ -181,8 +182,21 @@ func (s *Server) serversPage(c *api.Ctx) *Page {
 			cards.Items = append(cards.Items, Card{Title: h.Str("name"), Note: h.Str("description"), URL: "/server/" + h.UUID(), Badges: badges})
 		}
 	}
-	dashboardCharts(c, hosts, cards.Items)
+	view := c.R.URL.Query().Get("view")
+	if view == "" {
+		if old, err := c.R.Cookie("view_" + c.Actor.User.Str("id") + "_" + slug("/servers")); err == nil {
+			view = old.Value
+		}
+	}
+	if view != "table" {
+		view = "grid"
+		dashboardCharts(c, hosts, cards.Items)
+	}
 	page.cards(cards, "buoy", add)
+	if len(cards.Items) > 0 {
+		list := dashboardSection{view: view, controls: Query{Fields: []any{Field{Name: "view", Label: "View", Type: "select", Value: view, Options: []Option{{Value: "grid", Label: "Grid"}, {Value: "table", Label: "Table"}}}}}}
+		page.Body = list.render(cards, "buoy")
+	}
 	return page
 }
 func keyPicker(c *api.Ctx, value string) []any {
@@ -291,6 +305,22 @@ func (s *Server) serverDestinations(c *api.Ctx, h *store.Row) []any {
 		}
 	}
 	if c.Actor.Allow("update", h) {
+		if app.Functional(c.DB, h) && !server.Transferred(h) {
+			path := "/server/" + h.UUID() + "/destinations"
+			out = append(out, Button{Label: "Scan networks", URL: path + "?scan=1"})
+			if c.R.URL.Path == path && c.R.URL.Query().Get("scan") == "1" {
+				networks, err := remote.Run(c.R.Context(), c.Remote, h, "docker network ls --format '{{.Name}}'")
+				if err != nil {
+					out = append(out, Text("Could not read Docker networks."))
+				}
+				for _, n := range strings.Fields(networks) {
+					if !valid.NetworkPattern.MatchString(n) || n == "bridge" || n == "none" || n == "host" || c.DB.Exists("standalone_dockers", "server_id=? AND network=?", h.ID(), n) || c.DB.Exists("swarm_dockers", "server_id=? AND network=?", h.ID(), n) {
+						continue
+					}
+					out = append(out, Button{Label: "Add " + n, Action: "POST /ui/server/" + h.UUID() + "/network", Body: body{"network": n}})
+				}
+			}
+		}
 		out = append(out, Form{Title: "New destination", Action: "POST /servers/" + h.UUID() + "/destinations", Fields: []any{Field{Name: "network", Label: "Network"}, Field{Name: "name", Label: "Name"}}, Submit: "Create"})
 	}
 	return out

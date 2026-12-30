@@ -120,6 +120,9 @@ func TestJobs(t *testing.T) {
 		a.Jobs.Push(tc.kind, map[string]any{"table": row.T.Name, "id": row.ID(), "force": true})
 		a.Jobs.Drain()
 		calls := strings.Join(fake.Calls(), "\n")
+		if tc.kind == "start_service" && !strings.Contains(calls, "chmod 700 '/data/coolify' || true\nmkdir -p '/data/coolify/services/") {
+			t.Fatal("service data directory is not private")
+		}
 		if tc.kind == "start_service" && synced.Load() != 1 {
 			t.Fatal("unexpected sync count", synced.Load())
 		}

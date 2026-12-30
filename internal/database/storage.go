@@ -185,7 +185,7 @@ func obscure(value string) string {
 
 func rcloneConfig(d *store.DB, s *store.Row) (string, string, error) {
 	u, err := url.Parse(s.Str("endpoint"))
-	if err != nil || u.User != nil || u.Hostname() == "" {
+	if err != nil || u.User != nil || u.Hostname() == "" || strings.IndexFunc(u.Path, unicode.IsControl) >= 0 {
 		return "", "", errors.New("Invalid storage endpoint.")
 	}
 	kind := s.Str("type")

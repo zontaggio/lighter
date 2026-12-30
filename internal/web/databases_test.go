@@ -904,6 +904,18 @@ func TestImportFileCheck(t *testing.T) {
 		return remote.Result{}
 	}}
 	x.app.Remote = fake
+	b.sees(page+"/import", "Check S3 file")
+	b.must("POST", action, body{"path": ""})
+	b.refused(422, "select a storage", "POST", action, body{"source": "s3"})
+	storage := d.Create("s3_storages", body{"name": "remote", "team_id": 0, "type": "sftp", "endpoint": "sftp://1.1.1.1/backups", "key": "backup", "secret": "password", "is_usable": true})
+	b.refused(422, "host key", "POST", action, body{"source": "s3", "s3_storage_uuid": storage.UUID(), "path": "db.sql"})
+	user := x.user("member-check@example.test")
+	d.Create("team_user", body{"user_id": user.ID(), "team_id": 0, "role": "member"})
+	member := x.login(user.Str("email"), rootPassword)
+	member.must("POST", "/ui/team/switch", body{"team": 0})
+	for _, source := range []string{"server", "s3"} {
+		member.refused(403, "", "POST", action, body{"source": source, "path": "invalid"})
+	}
 	for _, p := range []string{"../tmp", "/tmp/../etc/test.sql", "/bad;echo", "relative.sql", "/etc/$VAR", "/bad|command"} {
 		b.refused(422, "path", "POST", action, body{"path": p})
 	}

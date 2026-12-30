@@ -90,12 +90,14 @@ func (s *Server) accountPages() {
 	ui("POST /profile/two-factor", api.InSetup, func(c *api.Ctx) (int, any) {
 		c.NeedPasswordAlways()
 		account.StartTwoFactor(c.DB, c.Actor.User)
+		c.Audit("auth.user.two_factor_enabled", body{"team_id": c.Team})
 		return 200, body{}
 	})
 	ui("POST /profile/two-factor/confirm", api.InSetup, func(c *api.Ctx) (int, any) {
 		if !account.ConfirmTwoFactor(c.App, c.DB, c.Actor.User, c.Str("code")) {
 			panic(app.Invalid("code", "The provided two factor authentication code was invalid."))
 		}
+		c.Audit("auth.user.two_factor_confirmed", body{"team_id": c.Team})
 		c.Session.Data = map[string]string{"codes": "show"}
 		c.API.Sessions.Save(c.Session)
 		return 200, body{}
@@ -103,11 +105,13 @@ func (s *Server) accountPages() {
 	ui("DELETE /profile/two-factor", api.InSetup, func(c *api.Ctx) (int, any) {
 		c.NeedPasswordAlways()
 		account.StopTwoFactor(c.DB, c.Actor.User)
+		c.Audit("auth.user.two_factor_disabled", body{"team_id": c.Team})
 		return 200, body{}
 	})
 	ui("POST /profile/recovery-codes", api.InSetup, func(c *api.Ctx) (int, any) {
 		c.NeedPasswordAlways()
 		account.RenewRecoveryCodes(c.DB, c.Actor.User)
+		c.Audit("auth.user.recovery_codes_regenerated", body{"team_id": c.Team})
 		c.Session.Data = map[string]string{"codes": "show"}
 		c.API.Sessions.Save(c.Session)
 		return 200, body{}
@@ -473,6 +477,7 @@ func (s *Server) forcePassword(c *api.Ctx) (int, any) {
 		panic(app.InvalidAll(errs))
 	}
 	c.DB.Update(u, body{"password": app.HashPassword(c.Str("password")), "force_password_reset": false})
+	c.Audit("ui.user.password_changed", body{"team_id": c.Team, "reason": "forced_reset"})
 	return s.enterAs(c, u, "/")
 }
 

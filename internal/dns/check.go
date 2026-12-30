@@ -36,7 +36,7 @@ func CheckDomainDNS(ctx context.Context, a *app.App, entries map[string]string, 
 		case multiple:
 			status, message = "skipped", "DNS check skipped for multi-server applications."
 		default:
-			status, message = check(ctx, a, server, valid.SplitURL(raw).Host, expected, settings.Str("custom_dns_servers"), lookupIP)
+			status, message = check(ctx, a, server, valid.SplitURL(raw).Host, expected, settings.Str("custom_dns_servers"), LookupIP)
 		}
 		out[key] = map[string]any{"status": status, "message": message, "expected_ip": address, "checked_at": store.Now().Format(time.RFC3339)}
 	}
@@ -109,7 +109,8 @@ func check(ctx context.Context, a *app.App, server *store.Row, host, expected, s
 	return "failed", guidance
 }
 
-func lookupIP(ctx context.Context, network, host, ns string) []netip.Addr {
+// LookupIP uses the system resolver when ns is empty.
+func LookupIP(ctx context.Context, network, host, ns string) []netip.Addr {
 	resolver := net.DefaultResolver
 	if ns != "" {
 		resolver = directResolver(net.JoinHostPort(ns, "53"))

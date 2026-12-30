@@ -178,7 +178,7 @@ func checkTraefik(a *app.App, h *store.Row, j app.Job, versions map[string]any) 
 			field = "upgrade_target"
 		}
 		if info["type"] != before["type"] || info[field] != before[field] {
-			a.Jobs.Push("notify", map[string]any{"team": h.Int("team_id"), "event": "traefik_version_outdated", "server": h.ID()})
+			a.Jobs.PushAt(store.Now().Add(time.Minute), "traefik:"+h.Str("team_id"), "notify", map[string]any{"team": h.Int("team_id"), "event": "traefik_version_outdated", "group": true})
 		}
 	}
 }

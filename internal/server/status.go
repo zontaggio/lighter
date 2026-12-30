@@ -14,6 +14,26 @@ import (
 )
 
 func Register(a *app.App) {
+	a.Jobs.Register("notify_resource_stopped", app.Kind{Run: func(j app.Job) error {
+		r := a.DB.Find(j.Str("table"), j.Int("id"))
+		if r == nil || !strings.HasPrefix(r.Str("status"), "exited") || r.Has("restart_limit_reached") && r.Bool("restart_limit_reached") || a.Limits.Left("expected-stop:"+r.UUID()) > 0 {
+			return nil
+		}
+		if r.T.Name == "applications" && a.DB.Exists("application_deployment_queues", "application_id=? AND pull_request_id=0 AND status='in_progress'", r.ID()) {
+			return nil
+		}
+		if team, ok := a.TeamOf(a.DB, r); ok {
+			args := payload{"event": "status_changed", "team": team}
+			if r.T.Name == "applications" {
+				args["application"] = r.ID()
+			} else {
+				args["database_table"] = r.T.Name
+				args["database_id"] = r.ID()
+			}
+			a.Jobs.Push("notify", args)
+		}
+		return nil
+	}})
 	a.DB.On("servers", func(db *store.DB, event store.Event, h *store.Row) {
 		if event == store.Purging || event == store.Deleting {
 			db.Exec("DELETE FROM key_rotations WHERE server_id=?", h.ID())
@@ -415,7 +435,9 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 				db.Exec("UPDATE additional_destinations SET status=? WHERE application_id=? AND server_id=?", status, r.ID(), id)
 			}
 			if len(group) == 0 {
+				before := r.Str("status")
 				missing(db, r)
+				stopped(a, r, before, r.Str("status"))
 			} else {
 				updateStatus(a, s, r, group, composeStatus(group, raw[r], true))
 			}
@@ -423,7 +445,9 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 		}
 		if len(group) == 0 {
 			if complete {
+				before := r.Str("status")
 				missing(db, r)
+				stopped(a, r, before, r.Str("status"))
 			}
 			continue
 		}
@@ -452,6 +476,15 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 	}
 	return nil
 }
+func stopped(a *app.App, r *store.Row, before, after string) {
+	if !strings.HasPrefix(after, "exited") || before == "" || strings.HasPrefix(before, "exited") || (r.T.Name != "applications" && !strings.HasPrefix(r.T.Name, "standalone_")) {
+		return
+	}
+	if a.Jobs.Has("notify_resource_stopped") && a.Jobs.Has("notify") && a.Limits.Left("expected-stop:"+r.UUID()) == 0 {
+		a.Jobs.PushAt(store.Now().Add(2*time.Minute), "stopped:"+r.UUID(), "notify_resource_stopped", payload{"table": r.T.Name, "id": r.ID()})
+	}
+}
+
 func missing(db *store.DB, r *store.Row) {
 	values := map[string]any{"status": "exited"}
 	if r.T.Name == "applications" {
@@ -495,6 +528,7 @@ func updateStatus(a *app.App, s, r *store.Row, group []Container, status string)
 		limit = r.Int("max_restart_count")
 	}
 	var claimed, reached bool
+	var before string
 	a.DB.Tx(func(db *store.DB) error {
 		current := db.Find(r.T.Name, r.ID())
 		if current == nil {
@@ -514,9 +548,11 @@ func updateStatus(a *app.App, s, r *store.Row, group []Container, status string)
 				values["restart_limit_reached"] = true
 			}
 		}
+		before = current.Str("status")
 		db.Update(current, values)
 		return nil
 	})
+	stopped(a, r, before, status)
 	if !reached {
 		return
 	}

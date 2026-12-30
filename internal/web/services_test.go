@@ -2,6 +2,8 @@ package web
 
 import (
 	"encoding/base64"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -194,6 +196,20 @@ func TestServiceAnalytics(t *testing.T) {
 	b.sees(page, "disabled")
 	d := x.app.DB
 	d.Exec("UPDATE server_settings SET is_reachable=1,is_traffic_analytics_enabled=1, traffic_ip_mode='off'")
+	req, err := http.NewRequest("GET", b.url+page, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	res, err := b.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil || !strings.Contains(string(raw), "data-load-traffic") || len(x.app.Remote.(*apptest.Remote).Calls()) != 0 {
+		t.Fatal("eager analytics", err)
+	}
 	id := d.One("services", "name='blog'").UUID()
 	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
 		if !strings.Contains(cmd, "/resource/"+id+"/traffic/dashboard?") || !strings.Contains(cmd, "range=7d") {

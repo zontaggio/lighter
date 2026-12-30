@@ -39,18 +39,30 @@ function token(    start,c,quoted,escaped) {
     data=token()
     if (first == type && data == key) { print prefix replacement; found=1 }
 }
-END { if (!found) exit 1 }
+END { if (!found) exit 3 }
 `
 const lockKeys = `set -eu
 f="$HOME/.ssh/authorized_keys"
 test -f "$f"
 test -w "$HOME/.ssh" || { echo 'Cannot write to ~/.ssh' >&2; exit 1; }
 lock=""
+path="$HOME/.ssh/.coolify-authorized-keys.lock"
+# Older versions used an empty directory. Never remove a fresh lock.
+reap() {
+ if test -n "$(find "$path" -prune -mmin +10 -print 2>/dev/null)" && mkdir "$path.reap" 2>/dev/null; then
+  if test -n "$(find "$path" -prune -mmin +10 -print 2>/dev/null)"; then
+   rmdir "$path" 2>/dev/null || rm -f "$path" 2>/dev/null || :
+  fi
+  rmdir "$path.reap"
+ fi
+}
 if command -v flock >/dev/null; then
  exec 9<"$HOME/.ssh"
  flock -w 30 9
+ reap
 else
- lock="$HOME/.ssh/.coolify-authorized-keys.lock"
+ lock="$path"
+ reap
  attempt=0
  until (set -C; : > "$lock") 2>/dev/null; do
   attempt=$((attempt+1))
@@ -178,7 +190,13 @@ func rotateKey(ctx context.Context, a *app.App, h, old, next *store.Row) error {
 	}
 	line := replacement + " coolify-" + next.UUID()
 	script := lockKeys + fmt.Sprintf("awk -v type=%s -v key=%s -v replacement=%s %s \"$f\" > \"$tmp.lines\"\n", remote.Quote(typ), remote.Quote(data), remote.Quote(line), remote.Quote(rotateLines))
-	_, err := remote.RunRaw(ctx, a.Remote, h, script+`while IFS= read -r entry; do grep -qxF -- "$entry" "$tmp" || printf '\n%s\n' "$entry" >> "$tmp"; done < "$tmp.lines"
+	added, err := remote.RunRaw(ctx, a.Remote, h, script+`while IFS= read -r entry; do
+ if ! grep -qxF -- "$entry" "$tmp"; then
+  if test -n "$(tail -c 1 "$tmp")"; then printf '\n' >> "$tmp"; fi
+  printf '%s\n' "$entry" >> "$tmp"
+  printf '%s\n' "$entry"
+ fi
+done < "$tmp.lines"
 mv -f "$tmp" "$f"`)
 	if err != nil {
 		return errors.New("Could not add the new key.")
@@ -194,8 +212,9 @@ mv -f "$tmp" "$f"`)
 	}
 	out, err := remote.RunRaw(ctx, runner, probe, "uptime")
 	if err != nil || out == "" {
-		if !keyShared(ctx, a, h, replacement) {
-			_, _ = remote.RunRaw(ctx, a.Remote, h, script+`rc=0
+		if added != "" && !keyShared(ctx, a, h, replacement) {
+			_, _ = remote.RunRaw(ctx, a.Remote, h, lockKeys+`printf '%s\n' `+remote.Quote(added)+` > "$tmp.lines"
+rc=0
 grep -vxF -f "$tmp.lines" -- "$f" > "$tmp" || rc=$?
 test "$rc" -le 1
 mv -f "$tmp" "$f"`)

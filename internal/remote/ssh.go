@@ -153,6 +153,13 @@ func (s *SSH) watch(id int64, c *conn) {
 	}
 }
 
+func connectionTimeout(settings *store.Row) time.Duration {
+	if seconds := settings.Int("connection_timeout"); seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	return 10 * time.Second
+}
+
 func (s *SSH) dial(ctx context.Context, server *store.Row) (*ssh.Client, error) {
 	settings := s.DB.One("server_settings", "server_id = ?", server.ID())
 	key := s.DB.One("private_keys", "id=? AND team_id=?", server.Get("private_key_id"), server.Get("team_id"))
@@ -163,10 +170,7 @@ func (s *SSH) dial(ctx context.Context, server *store.Row) (*ssh.Client, error) 
 	if err != nil {
 		return nil, fmt.Errorf("SSH key: %w", err)
 	}
-	timeout := time.Duration(settings.Int("connection_timeout")) * time.Second
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
+	timeout := connectionTimeout(settings)
 	host := server.Str("ip")
 	if s.Address != nil {
 		host = s.Address(server)

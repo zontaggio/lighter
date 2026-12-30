@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"jangada/internal/app"
+	"jangada/internal/dns"
 )
 
 var hostname = regexp.MustCompile("^[a-zA-Z0-9-]+$")
@@ -61,7 +62,29 @@ func smtpHost(raw string) string {
 }
 
 func resolve(ctx context.Context, a *app.App, host string, private bool) ([]netip.Addr, string) {
-	return resolveHost(ctx, a, host, private, net.DefaultResolver.LookupNetIP)
+	if private || net.ParseIP(host) != nil {
+		return resolveHost(ctx, a, host, private, net.DefaultResolver.LookupNetIP)
+	}
+	return resolveHost(ctx, a, host, false, func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+		return webhookIPs(ctx, host, a.Settings().Str("custom_dns_servers"), dns.LookupIP), nil
+	})
+}
+
+func webhookIPs(ctx context.Context, host, servers string, lookup func(context.Context, string, string, string) []netip.Addr) []netip.Addr {
+	var ips []netip.Addr
+	for _, ns := range strings.Fields(strings.ReplaceAll(servers, ",", " ")) {
+		ns = strings.Trim(ns, "[]")
+		if net.ParseIP(ns) == nil {
+			continue
+		}
+		query, cancel := context.WithTimeout(ctx, time.Second)
+		ips = append(ips, lookup(query, "ip", host, ns)...)
+		cancel()
+	}
+	if len(ips) == 0 {
+		return lookup(ctx, "ip", host, "")
+	}
+	return ips
 }
 
 func resolveHost(ctx context.Context, a *app.App, host string, private bool, lookup func(context.Context, string, string) ([]netip.Addr, error)) ([]netip.Addr, string) {

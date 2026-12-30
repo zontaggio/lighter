@@ -132,7 +132,14 @@ func TestDashboardAccess(t *testing.T) {
 func TestCanvasPreference(t *testing.T) {
 	x := start(t)
 	root := x.root()
-	for _, pair := range [][2]string{{"/projects", "/projects/canvas"}, {"/servers", "/servers/canvas"}, {"/", "/dashboard/canvas"}, {"/tags", "/canvas/tags"}, {"/shared-variables/team", "/shared-variables/team/canvas"}} {
+	server := x.resources()["server"]
+	root.sees("/servers?view=table", "<th scope=\"col\">Description")
+	root.sees("/servers", "<th scope=\"col\">Description")
+	root.sees("/servers?view=grid", "Grid")
+	if _, page := root.open("/servers"); strings.Contains(page, "<th scope=\"col\">Description") {
+		t.Fatal("table after grid")
+	}
+	for _, pair := range [][2]string{{server + "/resources", server + "/canvas"}, {"/projects", "/projects/canvas"}, {"/servers", "/servers/canvas"}, {"/", "/dashboard/canvas"}, {"/tags", "/canvas/tags"}, {"/shared-variables/team", "/shared-variables/team/canvas"}} {
 		root.sees(pair[1], "List view", pair[0]+"?view=list")
 		root.redirects(pair[0], pair[1])
 		root.sees(pair[0]+"?view=list", "Canvas")

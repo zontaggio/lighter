@@ -154,6 +154,9 @@ func checkImportSource(c *Ctx, r, server *store.Row, container string) {
 		if storage == nil || storage.Str("type") == "s3" && !valid.Bucket(storage.Str("bucket")) {
 			c.Fail(422, "S3 storage was not found or has an invalid bucket.")
 		}
+		if storage.Str("type") == "sftp" && storage.Blank("sftp_host_key") {
+			c.Fail(422, "Validate the SFTP host key before checking a file.")
+		}
 		c.In["s3_storage_uuid"] = storage.UUID()
 	}
 	if source == "s3" && (bad || database.BackupExtension(path) == "") {
@@ -462,13 +465,21 @@ func CheckImportFile(c *Ctx) (int, any) {
 	r := c.Database(c.Param("uuid"))
 	c.Authorize("update", r)
 	c.Authorize("deploy", r)
-	c.Check([]string{"path"}, valid.Rules{"path": {"required", "string", "max:4096"}})
+	if c.Str("source") == "s3" && c.Str("s3_storage_uuid") == "" {
+		c.Fail(422, "Please select a storage.")
+	}
+	if c.Str("source") != "s3" && c.Str("path") == "" {
+		return 200, card{}
+	}
+	c.Check([]string{"path", "source", "s3_storage_uuid"}, valid.Rules{"path": {"required", "string", "max:4096"}, "source": {"in:s3,server"}, "s3_storage_uuid": {"string"}})
 	_, container := database.Target(c.DB, r)
 	server := app.ServerOf(c.DB, r)
 	if server == nil || server.Int("team_id") != c.Team || !valid.ContainerPattern.MatchString(container) {
 		c.Fail(400, "The database server or container is invalid.")
 	}
-	c.In["source"] = "server"
+	if !c.Has("source") {
+		c.In["source"] = "server"
+	}
 	checkImportSource(c, r, server, container)
 	return 200, map[string]any{"toast": "Backup file found."}
 }

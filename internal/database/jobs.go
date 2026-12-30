@@ -98,6 +98,7 @@ func stop(ctx context.Context, a *app.App, r *store.Row, j app.Job) error {
 	if server == nil || !app.Functional(a.DB, server) {
 		return errors.New("Server is not functional")
 	}
+	a.ExpectStop(r, 30)
 	defer a.Events.Send(app.Message{Team: server.Int("team_id"), Type: "service_status_changed", UUID: r.UUID()})
 	enabled := func(key string) bool { return j.Args[key] == nil || j.Bool(key) }
 	remove := enabled("remove_container") && enabled("remove_containers") && (Type(r) != "clickhouse" || !enabled("keep_anonymous_data_volume") || !anonymous(ctx, a, r, server))

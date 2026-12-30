@@ -37,6 +37,9 @@ func (a *App) seed() {
 			}
 		}
 		a.seedLocalhost(d)
+		if url := os.Getenv("DEV_SENTINEL_URL"); os.Getenv("APP_ENV") == "local" && url != "" {
+			d.Exec("UPDATE server_settings SET sentinel_custom_url=?", url)
+		}
 		a.seedRootUser(d)
 		return nil
 	})
