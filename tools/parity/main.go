@@ -1,13 +1,14 @@
 // Parity runs all tests and prints, as Markdown, which parts of Coolify they cover: the operations of its OpenAPI
-// document, and its pages, jobs, notifications, commands, and MCP tools.
+// document, its pages, jobs, notifications, commands, and MCP tools, and the files of its own tests.
 //
 //	go run ./tools/parity upstream > PARITY.md
 //
-// An operation counts when a test got a success answer for it. Every other part is a file below upstream/app, and a line
+// An operation counts when a test got a success answer for it. Every other part is a file of upstream, and a line
 // in docs/parity/*.txt names the tests that prove it, or says why it is not here:
 //
 //	Livewire/Project/Database/Import.php = TestImportPage TestRestore
 //	Livewire/Subscription/Index.php = not here: sells Coolify Cloud
+//	tests/Feature/ApplicationRedirectTest.php = TestRedirect
 package main
 
 import (
@@ -25,8 +26,8 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-var kinds = []struct{ dir, title string }{{"Livewire", "Pages and their parts"}, {"Jobs", "Jobs"}, {"Notifications", "Notifications"},
-	{"Console/Commands", "Commands"}, {"Mcp/Tools", "MCP tools"}}
+var kinds = []struct{ dir, title string }{{"app/Livewire", "Pages and their parts"}, {"app/Jobs", "Jobs"}, {"app/Notifications", "Notifications"},
+	{"app/Console/Commands", "Commands"}, {"app/Mcp/Tools", "MCP tools"}, {"tests", "Files with tests"}}
 
 func main() {
 	upstream := os.Args[1]
@@ -50,11 +51,11 @@ func main() {
 	for _, k := range kinds {
 		var out, open []string
 		covered := 0
-		must(0, filepath.WalkDir(filepath.Join(upstream, "app", k.dir), func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+		must(0, filepath.WalkDir(filepath.Join(upstream, k.dir), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || k.dir == "tests" && !strings.HasSuffix(path, "Test.php") {
 				return err
 			}
-			name := must(filepath.Rel(filepath.Join(upstream, "app"), path))
+			name := strings.TrimPrefix(must(filepath.Rel(upstream, path)), "app/")
 			proof := known[name]
 			delete(known, name)
 			if why, ok := strings.CutPrefix(proof, "not here: "); ok {
