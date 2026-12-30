@@ -91,6 +91,13 @@ func TestTemplates(t *testing.T) {
 			}
 		}
 		t.Run(name, func(t *testing.T) {
+			raw, err := doc.ParseMap(template.Compose)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = compose.Validate(raw); err != nil {
+				t.Fatal(err)
+			}
 			r := db.Create("services", map[string]any{"name": name, "service_type": name, "docker_compose_raw": template.Compose, "server_id": 0, "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": dest.ID()})
 			db.Update(r, map[string]any{"uuid": "referenceservice00000001"})
 			parsed, err := compose.Parse(db, r, 0)

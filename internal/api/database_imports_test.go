@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"jangada/internal/database"
+	"jangada/internal/doc"
 	"mime/multipart"
 	"net/http/httptest"
 	"os"
@@ -185,7 +186,20 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 		call("POST", "/imports", root, "application/json", bad, 422)
 	}
 	body := `{"source":"upload","upload_id":"` + upload + `"}`
-	w := call("POST", "/imports", deploy, "application/json", body, 202)
+	call("POST", "/imports", outside, "application/json", body, 404)
+	call("POST", "/imports", root, "application/json", `{"source":"server","path":"/tmp/dump.sql","container":"other","server_id":0}`, 422)
+	server := a.DB.Find("servers", 0)
+	a.DB.Update(server, card{"team_id": outsideTeam.ID()})
+	before := len(a.Remote.(*apptest.Remote).Calls())
+	call("POST", "/imports", root, "application/json", `{"source":"server","path":"/tmp/dump.sql"}`, 400)
+	if len(a.Remote.(*apptest.Remote).Calls()) != before {
+		t.Fatal("inspected a foreign server")
+	}
+	a.DB.Update(server, card{"team_id": 0})
+	w := call("POST", "/imports", deploy, "application/json", strings.TrimSuffix(body, "}")+`,"replace_existing":true}`, 202)
+	if a.DB.Value("SELECT json_extract(args,'$.replace_existing') FROM jobs WHERE kind='database_import'") != int64(1) {
+		t.Error("replacement flag missing")
+	}
 	if !a.DB.Exists("audit_events", "event='api.database.import_started'") {
 		t.Error("missing audit")
 	}
@@ -196,6 +210,7 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	call("POST", "/imports", root, "application/json", body, 409)
 	a.Jobs.Drain()
 	path := strings.TrimPrefix(w.Header().Get("Location"), base)
+	call("GET", path, outside, "", "", 404)
 	if got := call("GET", path, root, "", "", 200).Body.String(); !strings.Contains(got, "private result") || !strings.Contains(got, "finished") {
 		t.Fatal(got)
 	}
@@ -279,6 +294,88 @@ func checkImportAbilities(t *testing.T, a *app.App, call func(string, string, st
 				if !strings.Contains(w.Body.String(), "deploy") {
 					t.Fatal("missing deploy check")
 				}
+			}
+		}
+	}
+}
+
+func TestDatabaseLogContainer(t *testing.T) {
+	f := commonFixture(t, "standalone_postgresqls")
+	f.Remote.(*apptest.Remote).Reply = func(script string) remote.Result {
+		switch {
+		case strings.Contains(script, "docker ps -a --filter 'label=coolify.databaseUuid="+f.row.UUID()+"' --format '{{.ID}}'"):
+			return remote.Result{Stdout: "7ddca16ccb68\n"}
+		case strings.Contains(script, "docker logs -n 100 '7ddca16ccb68' 2>&1"):
+			return remote.Result{Stdout: "ready\n"}
+		}
+		return remote.Result{}
+	}
+	if out := f.call("GET", "/logs", "", 200).(card)["logs"]; out != "ready" {
+		t.Fatal(out)
+	}
+}
+
+func TestImportOpenAPI(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := doc.ParseMap(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := spec.Map("paths")
+	standalone := "/databases/{uuid}"
+	operations := []string{standalone + "/start", standalone + "/restart"}
+	for _, base := range []string{standalone, "/services/{uuid}/databases/{database_uuid}"} {
+		for _, suffix := range []string{"/imports", "/imports/uploads", "/imports/{activity_id}"} {
+			operations = append(operations, base+suffix)
+		}
+	}
+	for _, path := range operations {
+		method := "post"
+		if strings.HasSuffix(path, "{activity_id}") {
+			method = "get"
+		}
+		op := paths.Map(path).Map(method)
+		params := op.List("parameters")
+		for _, v := range params {
+			param := v.(*doc.Map)
+			if param.Str("in") != "path" || param.Get("required") != true || !strings.Contains(path, "{"+param.Str("name")+"}") {
+				t.Fatal(path, param)
+			}
+		}
+		if len(params) != strings.Count(path, "{") {
+			t.Fatal(path)
+		}
+		responses := op.Map("responses")
+		if method == "get" {
+			if responses.Map("200").Map("content").Map("application/json").Map("schema").Str("$ref") != "#/components/schemas/DatabaseImportStatus" {
+				t.Fatal(path)
+			}
+		} else if !strings.HasSuffix(path, "/uploads") && responses.Map("409").Str("description") != "Another start, restart or import of this database is already in progress." {
+			t.Fatal(path)
+		}
+	}
+	schemas := spec.Map("components").Map("schemas")
+	sources := schemas.Map("DatabaseImportRequest").List("oneOf")
+	if !schemas.Has("DatabaseImportStatus") || len(sources) != 3 {
+		t.Fatal(schemas.Keys())
+	}
+	for i, row := range sources {
+		branch := row.(*doc.Map)
+		props := branch.Map("properties")
+		if branch.Get("additionalProperties") != false || props.Map("sqlite_database").Str("type") != "string" {
+			t.Fatal(i)
+		}
+		for _, key := range strings.Fields([]string{"source upload_id", "source s3_storage_uuid path", "source path"}[i]) {
+			if !props.Has(key) {
+				t.Fatal(i, key)
+			}
+		}
+		for _, key := range strings.Fields("replace_existing keep_owners restore_mysql_users dump_all") {
+			if props.Map(key).Str("type") != "boolean" || props.Map(key).Get("default") != false {
+				t.Fatal(i, key)
 			}
 		}
 	}

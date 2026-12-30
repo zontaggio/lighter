@@ -368,6 +368,7 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 			w["warning"] = nil
 			w["upload_failed"] = j.Bool("upload_failed")
 			if output != "" {
+				n.event = "backup_failure"
 				w["warning"] = output
 				n.title = "Storage backup succeeded with a warning"
 				n.level = "warning"

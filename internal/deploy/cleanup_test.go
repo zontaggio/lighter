@@ -2,12 +2,14 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
+	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 )
@@ -128,7 +130,13 @@ func TestCancelInterruptsWorker(t *testing.T) {
 	Register(a)
 	b := &blockedBuild{started: make(chan struct{}), stopped: make(chan struct{})}
 	a.Remote = b
-	Queue(a, a.DB, r, Options{})
+	b.Reply = func(cmd string) remote.Result {
+		if strings.Contains(cmd, "docker ps -a --filter name=cancelme") {
+			return remote.Result{Stdout: "cancelme"}
+		}
+		return remote.Result{}
+	}
+	Queue(a, a.DB, r, Options{DeploymentUUID: "cancelme"})
 	q := a.DB.One(queues, "")
 	a.Jobs.Start()
 	select {
@@ -147,6 +155,22 @@ func TestCancelInterruptsWorker(t *testing.T) {
 	a.Jobs.Drain()
 	if a.DB.Find(queues, q.ID()).Str("status") != "cancelled-by-user" {
 		t.Fatal("worker overwrote cancellation")
+	}
+	calls := strings.Join(b.Calls(), "\n")
+	if !strings.Contains(calls, "docker rm -f cancelme") || strings.Contains(calls, "kill ") {
+		t.Fatal("helper was not cleaned up", calls)
+	}
+	d := deployment{a: a, q: q, ctx: t.Context()}
+	func() {
+		defer func() {
+			if _, ok := recover().(abort); !ok {
+				t.Fatal("worker accepted a command after cancellation")
+			}
+		}()
+		d.call(a.DB.Find("servers", 0), "docker version", false)
+	}()
+	if len(b.Calls()) != 0 {
+		t.Fatal("remote work after cancellation")
 	}
 }
 
@@ -172,16 +196,96 @@ func TestStreamingRedaction(t *testing.T) {
 
 func TestCommandContainer(t *testing.T) {
 	a, r := setup(t)
-	a.DB.Update(r, map[string]any{"post_deployment_command": "echo ready", "post_deployment_command_container": "web"})
-	fake := &apptest.Remote{Reply: func(string) remote.Result {
-		return remote.Result{Stdout: fmt.Sprintf("{\"Names\":\"db-%[1]s\",\"Labels\":\"coolify.applicationUuid=%[1]s\"}\n{\"Names\":\"web-%[1]s\",\"Labels\":\"coolify.applicationUuid=%[1]s\"}", r.UUID())}
-	}}
-	a.Remote = fake
 	Queue(a, a.DB, r, Options{})
 	d := deployment{a: a, r: r, q: a.DB.One(queues, ""), ctx: t.Context(), uuid: r.UUID(), server: a.DB.Find("servers", 0)}
-	d.command("post_deployment_command")
-	if got := fake.Calls(); len(got) != 2 || !strings.Contains(got[1], "docker exec web-"+r.UUID()+" sh -c 'echo ready'") {
-		t.Fatal(got)
+	for _, tc := range []struct {
+		names, specified, want string
+		pr                     int64
+	}{
+		{"", "web", "", 0}, {"db", "", "db", 0}, {"db", "web", "db", 0},
+		{"db web", "", "error", 0}, {"db web", "api", "error", 0}, {"db web", "web", "web", 0}, {"db web", "web", "web", 42},
+	} {
+		d.pr = tc.pr
+		suffix := "-" + r.UUID()
+		if tc.pr != 0 {
+			suffix += "-pr-42"
+		}
+		cmd, want := "echo ready", "echo ready"
+		if tc.pr != 0 {
+			cmd, want = "echo 'one'\r\necho two\recho three\n\necho four", "echo 'one' echo two echo three  echo four"
+		}
+		r.Set("post_deployment_command", cmd)
+		r.Set("post_deployment_command_container", tc.specified)
+		fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if !strings.Contains(cmd, "label=coolify.applicationUuid="+r.UUID()) {
+				return remote.Result{}
+			}
+			var out strings.Builder
+			for _, name := range strings.Fields(tc.names) {
+				fmt.Fprintf(&out, `{"Names":"%s","Labels":"coolify.applicationUuid=%s,coolify.pullRequestId=%d"}`+"\n", name+suffix, r.UUID(), tc.pr)
+			}
+			return remote.Result{Stdout: out.String()}
+		}}
+		a.Remote = fake
+		func() {
+			defer func() {
+				if v := recover(); v != nil {
+					if _, ok := v.(abort); !ok || tc.want != "error" {
+						panic(v)
+					}
+				} else if tc.want == "error" {
+					t.Error(tc)
+				}
+			}()
+			d.command("post_deployment_command")
+		}()
+		calls := fake.Calls()
+		if tc.want == "error" || tc.want == "" {
+			if len(calls) != 1 {
+				t.Error(tc, calls)
+			}
+		} else if len(calls) != 2 || !strings.Contains(calls[1], "docker exec "+tc.want+suffix+" sh -c "+remote.Quote(want)) {
+			t.Error(tc, calls)
+		}
+	}
+}
+
+func TestEndedDeployment(t *testing.T) {
+	a, r := setup(t)
+	Register(a)
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	Queue(a, a.DB, r, Options{})
+	q := a.DB.One(queues, "")
+	for _, status := range []string{"finished", "failed", "cancelled-by-user", "skipped"} {
+		a.DB.Update(q, map[string]any{"status": status})
+		err := a.Jobs.Kind("application_deployment").Run(app.Job{Context: t.Context(), Args: map[string]any{"id": q.ID()}})
+		if err != nil || len(fake.Calls()) != 0 || a.DB.Find(queues, q.ID()).Str("status") != status {
+			t.Fatal(status, err)
+		}
+	}
+}
+
+func TestCommitMessageReuse(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	for _, tc := range []struct {
+		app                     int64
+		commit, status, message string
+	}{
+		{r.ID(), "abc", "finished", "first"}, {r.ID(), "abc", "finished", "second"}, {r.ID(), "abc", "skipped", "skip reason"},
+		{r.ID() + 1, "abc", "finished", "foreign"}, {r.ID(), "HEAD", "finished", "unresolved"},
+	} {
+		db.Create(queues, map[string]any{"application_id": tc.app, "server_id": 0, "deployment_uuid": app.Secret(20), "commit": tc.commit, "status": tc.status, "commit_message": tc.message})
+	}
+	Queue(a, db, r, Options{Commit: "abc", ForceRebuild: true})
+	d := deployment{a: a, r: r, q: db.One(queues, "status='in_progress'")}
+	for _, tc := range []struct{ commit, want string }{{"HEAD", ""}, {"xyz", ""}, {"abc", "second"}, {"xyz", "second"}} {
+		d.commit = tc.commit
+		d.reuseCommitMessage()
+		if got := db.Find(queues, d.q.ID()).Str("commit_message"); got != tc.want {
+			t.Error(tc, got)
+		}
 	}
 }
 
@@ -226,6 +330,17 @@ func TestRecoverQueue(t *testing.T) {
 	}
 	if a.DB.Count(queues, "status='failed' AND finished_at IS NOT NULL") != 2 || a.DB.Value("SELECT count(*) FROM jobs WHERE kind='application_deployment'") != int64(0) {
 		t.Fatal("interrupted jobs left active")
+	}
+	q := a.DB.One(queues, "")
+	when := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	a.DB.Exec("UPDATE application_deployment_queues SET finished_at=NULL,updated_at=? WHERE id=?", when, q.ID())
+	if err := Recover(a); err != nil {
+		t.Fatal(err)
+	}
+	q = a.DB.Find(queues, q.ID())
+	a.DB.Update(q, map[string]any{"status": "finished"})
+	if !a.DB.Find(queues, q.ID()).Time("finished_at").Equal(when) {
+		t.Fatal("lost previous end time")
 	}
 }
 func TestRailpackCancel(t *testing.T) {
@@ -366,17 +481,60 @@ func TestPreviewHealth(t *testing.T) {
 
 func TestDeploymentTimeout(t *testing.T) {
 	a, r := setup(t)
+	Register(a)
 	a.Remote = &apptest.Remote{}
 	Queue(a, a.DB, r, Options{})
 	q := a.DB.One(queues, "")
+	if !q.Null("finished_at") {
+		t.Fatal("premature finish")
+	}
+	builder := a.DB.Create("servers", map[string]any{"team_id": 0, "private_key_id": 0, "user": "root", "name": "build", "ip": "192.0.2.55", "port": 22})
+	a.DB.Update(q, map[string]any{"build_server_id": builder.ID()})
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
 	if err := run(ctx, a, q); err == nil {
 		t.Fatal("no timeout")
 	}
 	got := a.DB.Find(queues, q.ID())
-	if got.Str("status") != "failed" || !strings.Contains(got.Str("logs"), "configured timeout") {
+	if n := a.DB.Value("SELECT count(DISTINCT json_extract(args,'$.server')) FROM jobs WHERE kind='cleanup_helper_containers' AND run_at>? AND json_extract(args,'$.server') IN (0,?)", time.Now().Add(9*time.Minute).UnixMilli(), builder.ID()); n != int64(2) {
+		t.Error("missing delayed cleanup", n)
+	}
+	if got.Null("finished_at") || got.Str("status") != "failed" || !strings.Contains(got.Str("logs"), "configured timeout") {
 		t.Error(got.Str("status"), got.Str("logs"))
+	}
+}
+
+func TestBitbucketRedeploy(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	db.Update(r, map[string]any{"git_repository": "https://bitbucket.org/org/demo.git"})
+	s := db.Find("servers", 0)
+	a.Remote = &importRunner{}
+	Queue(a, db, r, Options{GitType: "bitbucket", PullRequestID: 42})
+	q := db.One(queues, "")
+	d := deployment{a: a, r: r, server: s, builder: s, pr: 42, id: "deploy", q: q, ctx: t.Context(), commit: "HEAD"}
+	func() {
+		defer func() {
+			if _, ok := recover().(abort); !ok {
+				t.Fatal("missing bitbucket commit")
+			}
+		}()
+		d.resolve()
+	}()
+	for i, pr := range []int{42, 42, 7} {
+		db.Create(queues, map[string]any{"application_id": r.ID(), "server_id": 0, "pull_request_id": pr, "commit": strings.Repeat([]string{"a", "b", "c"}[i], 40), "deployment_uuid": app.Secret(20), "status": "finished"})
+	}
+	if d.resolve().Commit != strings.Repeat("b", 40) || db.Find(queues, q.ID()).Str("commit") != d.commit {
+		t.Error("wrong previous commit")
+	}
+	d.commit = strings.Repeat("d", 40)
+	if d.resolve().Commit != strings.Repeat("d", 40) {
+		t.Error("replaced webhook commit")
+	}
+	q.Set("git_type", "github")
+	d.commit = "HEAD"
+	if d.resolve().Commit != strings.Repeat("a", 40) {
+		t.Error("did not resolve Git ref")
 	}
 }
 
@@ -395,5 +553,128 @@ func TestGeneratedComposeOrder(t *testing.T) {
 		if build < 0 || write <= build {
 			t.Errorf("%s: build %d, compose %d, %s", pack, build, write, failure)
 		}
+	}
+}
+
+func TestPrivateDeploymentFailures(t *testing.T) {
+	for _, op := range []string{"pre_deployment_command", "post_deployment_command", "health_check_command"} {
+		a, r := setup(t)
+		Queue(a, a.DB, r, Options{})
+		d := deployment{a: a, r: r, q: a.DB.One(queues, ""), ctx: t.Context(), server: a.DB.Find("servers", 0), s: a.DB.One("application_settings", "application_id=?", r.ID()), uuid: r.UUID(), container: "web"}
+		r.Set(op, "echo private-command").Set("health_check_type", "cmd")
+		a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+			switch {
+			case strings.Contains(cmd, "label=coolify.applicationUuid="):
+				return remote.Result{Stdout: `{"Names":"web","Labels":"coolify.applicationUuid=` + r.UUID() + `,coolify.pullRequestId=0"}`}
+			case strings.Contains(cmd, "Health.Status"):
+				return remote.Result{Stdout: `"unhealthy"`}
+			case strings.Contains(cmd, "Health.Log"):
+				return remote.Result{Stdout: "private-probe"}
+			case strings.Contains(cmd, "docker logs"), strings.Contains(cmd, "docker exec"):
+				return remote.Result{Stderr: "private-output", Code: 1}
+			}
+			return remote.Result{}
+		}}
+		func() {
+			defer func() {
+				cause := recover()
+				v, ok := cause.(abort)
+				if !ok || strings.Contains(string(v), "private-") {
+					t.Fatal(op, cause)
+				}
+				d.log(string(v), "stderr", "")
+			}()
+			if op == "health_check_command" {
+				d.health()
+			} else {
+				d.command(op)
+			}
+		}()
+		var rows []map[string]any
+		if err := json.Unmarshal([]byte(a.DB.Find(queues, d.q.ID()).Str("logs")), &rows); err != nil {
+			t.Fatal(err)
+		}
+		var private, public string
+		for _, row := range rows {
+			if row["admin_only"] == true {
+				private += fmt.Sprint(row["output"])
+			} else {
+				public += fmt.Sprint(row["output"])
+			}
+		}
+		if strings.Contains(public, "private-") || !strings.Contains(private, "private-command") || !strings.Contains(private, "private-output") || op == "health_check_command" && !strings.Contains(private, "private-probe") {
+			t.Error(op, public, private)
+		}
+	}
+}
+
+func TestDeploymentCommandFailure(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{})
+	server := a.DB.Find("servers", 0)
+	d := deployment{a: a, r: r, q: a.DB.One(queues, ""), ctx: t.Context(), locked: []string{"locked-text"}}
+	for _, tc := range []struct {
+		cmd, stderr, want, avoid string
+		code                     int
+	}{
+		{write(".env", "sample-text"), "", "Sensitive command hidden", "c2FtcGxlLXRleHQ=", 1},
+		{helperCommand("build", write("/artifacts/build-time.env", "sample-text")), "", "Sensitive command hidden", "base64", 1},
+		{"railpack prepare --env PASSWORD=private-data", "", "Sensitive command hidden", "private-data", 1},
+		{"ls absent", "locked-text", "ls absent", "locked-text", 2},
+		{"docker build .", "#26 exporting layers", "SSH connection", "Registries page", 255},
+		{"docker network inspect app", `ParseAddr("fde4:75c5:b9d4::1/64"): unexpected character`, "systemctl restart docker", "SSH connection", 1},
+		{"docker network inspect app", `ParseAddr("fde4:75c5:b9d4::1 "): unexpected character`, "ParseAddr", "systemctl restart docker", 1},
+		{"docker pull private", `Head "https://ghcr.io/v2/test/image/manifests/1": denied`, "Registries page", "SSH connection", 1},
+		{"docker pull private", "manifest unknown", "manifest unknown", "Registries page", 1},
+	} {
+		a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result { return remote.Result{Stderr: cmd + "\n" + tc.stderr, Code: tc.code} }}
+		func() {
+			defer func() {
+				msg, ok := recover().(abort)
+				if !ok || !strings.Contains(string(msg), tc.want) || strings.Contains(string(msg), tc.avoid) {
+					t.Error(tc.cmd, msg)
+				}
+			}()
+			d.call(server, tc.cmd, false)
+		}()
+	}
+	logs := a.DB.Find(queues, d.q.ID()).Str("logs")
+	for _, secret := range []string{"c2FtcGxlLXRleHQ=", "private-data", "locked-text"} {
+		if strings.Contains(logs, secret) {
+			t.Fatal("unredacted deployment output")
+		}
+	}
+}
+
+func TestHelperCredentials(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{})
+	server := a.DB.Find("servers", 0)
+	r.Set("custom_docker_run_options", "--security-opt seccomp=/etc/docker/example.json")
+	d := deployment{a: a, r: r, s: a.DB.One("application_settings", "application_id=?", r.ID()), q: a.DB.One(queues, ""), ctx: t.Context(), server: server, builder: server, id: "helper", network: "coolify", root: "/artifacts/test"}
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "echo $HOME"):
+			return remote.Result{Stdout: "/root"}
+		case strings.Contains(cmd, "test -f /root/.docker/config.json"):
+			return remote.Result{Stdout: "OK"}
+		case strings.Contains(cmd, "for f in /etc/ssl"):
+			return remote.Result{Stdout: "/etc/ssl/cert.pem"}
+		}
+		return remote.Result{}
+	}}
+	a.Remote = fake
+	d.prepare()
+	raw := strings.Join(fake.Calls(), "\n")
+	for _, part := range []string{"/root/.docker/config.json:/root/.docker/config.json:ro", "/etc/ssl/cert.pem:/etc/ssl/certs/ca-certificates.crt:ro", "/etc/docker/example.json", "docker run -d"} {
+		if !strings.Contains(raw, part) {
+			t.Error(part)
+		}
+	}
+	if before, _, ok := strings.Cut(raw, "docker run -d"); !ok || !strings.Contains(before, remote.RemoveContainer(d.id)) {
+		t.Error("old helper still present at launch")
+	}
+	if !strings.Contains(d.sourceEnv(), "source /artifacts/build-time.env && set +a && export DOCKER_CONFIG=/root/.docker") {
+		t.Error("build secrets override registry configuration")
 	}
 }

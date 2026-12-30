@@ -1,6 +1,8 @@
 package deploy
 
 import (
+	"encoding/base64"
+	"jangada/internal/remote"
 	"strings"
 	"sync"
 	"testing"
@@ -81,6 +83,9 @@ func TestSupersede(t *testing.T) {
 			t.Fatal(c)
 		}
 		if c.replace {
+			if d.Find(queues, old.ID()).Null("finished_at") {
+				t.Fatal("missing cancellation time")
+			}
 			NextAfterCancel(a, nil, r)
 			if d.Count(queues, "status = 'in_progress'") != 1 {
 				t.Fatal("did not resume")
@@ -277,9 +282,83 @@ func TestDispatchFailure(t *testing.T) {
 			t.Fatal(tc)
 		}
 	}
-	db.Update(r, map[string]any{"docker_registry_image_name": "ghcr.io/demo/app", "docker_registry_image_tag": "latest"})
+	db.Update(r, map[string]any{"docker_registry_image_name": "ghcr.io/demo/app", "docker_registry_image_tag": "$API_VERSION"})
 	Queue(a, db, r, Options{DeploymentUUID: "next"})
 	if !db.Exists(queues, "deployment_uuid='next' AND status='in_progress'") || db.Value("SELECT count(*) FROM jobs WHERE kind='application_deployment'") != int64(1) {
 		t.Fatal("next deployment blocked")
+	}
+}
+
+func TestDispatchExhaustion(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	a.Jobs.Register("notify", app.Kind{})
+	for _, commit := range []string{"first", "second", "third"} {
+		Queue(a, db, r, Options{Commit: commit, ForceRebuild: true})
+	}
+	db.Exec("UPDATE application_deployment_queues SET \"commit\"='invalid ref' WHERE status='queued'")
+	db.Update(db.One(queues, "status='in_progress'"), map[string]any{"status": "finished"})
+	for range 2 {
+		NextAfterCancel(a, db.Find("servers", 0), r)
+		if db.Count(queues, "status='failed'") != 2 || db.Value("SELECT count(*) FROM jobs WHERE kind='notify'") != int64(2) {
+			t.Fatal("failed deployments repeated or skipped")
+		}
+	}
+	for _, name := range []string{"full", "available"} {
+		s := db.Create("servers", map[string]any{"name": name, "team_id": 0, "private_key_id": 0, "ip": name})
+		if name == "full" {
+			db.Update(app.SettingsOf(db, s), map[string]any{"deployment_queue_limit": 0})
+		}
+		dest := db.One("standalone_dockers", "server_id=?", s.ID())
+		db.Create("additional_destinations", map[string]any{"application_id": r.ID(), "server_id": s.ID(), "standalone_docker_id": dest.ID()})
+	}
+	q := db.One(queues, "status='finished'")
+	additional(a, db, q, r, 0)
+	if !db.Exists(queues, "server_name='available' AND status='in_progress'") || !strings.Contains(db.Find(queues, q.ID()).Str("logs"), "Deployment to full was not queued") {
+		t.Fatal("additional server dispatch")
+	}
+}
+
+func TestGitStepHints(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	Queue(a, db, r, Options{})
+	d := deployment{a: a, r: r, q: db.One(queues, ""), builder: db.Find("servers", 0), ctx: t.Context(), network: "coolify", id: "job", branch: "main", commit: "HEAD"}
+	priv, key, err := sshkey.Generate(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Set("git_repository", "git@example.org:repo").Set("private_key_id", 0).Set("git_ssh_known_hosts", "removed.example "+key)
+	db.Update(db.Find("private_keys", 0), map[string]any{"private_key": priv})
+	a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "ls-remote") {
+			return remote.Result{Stdout: strings.Repeat("a", 40) + "\trefs/heads/main"}
+		}
+		return remote.Result{Stdout: "removed.example " + strings.TrimSpace(key) + "\nnew.example " + key}
+	}}
+	d.resolve()
+	if got := db.Find("applications", r.ID()).Str("git_ssh_known_hosts"); got != "new.example "+strings.TrimSpace(key) {
+		t.Fatal("restored a removed key or lost a new key")
+	}
+	if strings.Contains(db.Find(queues, d.q.ID()).Str("logs"), base64.StdEncoding.EncodeToString([]byte(priv))) {
+		t.Fatal("logged key material")
+	}
+	for _, tc := range []struct{ msg, hint string }{
+		{"Host key verification failed.", GitHostHint}, {"ssh: connect to host example port 22: Operation timed out", "Docker network coolify"}, {"Could not resolve hostname example", "Docker network coolify"}, {"Failed to connect to example", "Docker network coolify"}, {"Permission denied (publickey).", ""},
+	} {
+		db.Update(db.Find(queues, d.q.ID()), map[string]any{"logs": "[]"})
+		a.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Code: 128, Stderr: tc.msg} }}
+		func() {
+			defer func() {
+				if _, ok := recover().(abort); !ok {
+					t.Fatal("expected failed Git step")
+				}
+			}()
+			d.resolve()
+		}()
+		logs := db.Find(queues, d.q.ID()).Str("logs")
+		if strings.Contains(logs, GitHostHint) != (tc.hint == GitHostHint) || strings.Contains(logs, "Docker network coolify") != (tc.hint == "Docker network coolify") {
+			t.Error(tc.msg, logs)
+		}
 	}
 }

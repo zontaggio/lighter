@@ -21,6 +21,9 @@ func ConfigureDownloads(ctx context.Context, a *app.App, s *store.Row) error {
 	if err != nil {
 		return err
 	}
+	if u.Hostname() == "coolify-minio" || strings.HasSuffix(u.Hostname(), ".coolify-minio") {
+		return errors.New("Download storage uses an internal Docker host name. Use an endpoint reachable from servers and browsers.")
+	}
 	if u.Scheme != "https" {
 		return errors.New("Use HTTPS for download storage.")
 	}

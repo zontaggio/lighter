@@ -33,7 +33,10 @@ func ParseWithWarnings(text string) (*doc.Map, []string) {
 			}
 			continue
 		}
-		if !strings.HasPrefix(arg, "--") {
+		if !strings.HasPrefix(arg, "--") || strings.HasPrefix(arg, "---") {
+			if len(arg) == 2 && arg[0] == '-' && arg[1] >= 'A' && arg[1] <= 'z' && !slices.Contains(unknown, arg) {
+				unknown = append(unknown, arg)
+			}
 			continue
 		}
 		key, value, inline := strings.Cut(arg[2:], "=")
@@ -150,4 +153,21 @@ func GPU(driver, value, ids, options string) *doc.Map {
 		device.Set("options", m)
 	}
 	return doc.New("resources", doc.New("reservations", doc.New("devices", []any{device})))
+}
+
+var profile = regexp.MustCompile(`^seccomp[=:](/[A-Za-z0-9._/-]+)$`)
+
+func SeccompMounts(options string) string {
+	var mounts []string
+	for _, v := range Parse(options).List("security_opt") {
+		m := profile.FindStringSubmatch(doc.Text(v))
+		if m == nil || strings.Contains(m[1], "..") {
+			continue
+		}
+		flag := "--mount 'type=bind,source=" + m[1] + ",target=" + m[1] + ",readonly' "
+		if !slices.Contains(mounts, flag) {
+			mounts = append(mounts, flag)
+		}
+	}
+	return strings.Join(mounts, "")
 }

@@ -32,12 +32,16 @@ func sudo(s *store.Row, cmd string) string {
 	return cmd
 }
 
-func (d *deployment) save() error {
-	d.persisted = true
+func (d *deployment) composePath() string {
 	file := d.dir + "/docker-compose.yaml"
 	if d.pr != 0 {
 		file = fmt.Sprintf("%s/docker-compose-pr-%d.yaml", d.dir, d.pr)
 	}
+	return file
+}
+func (d *deployment) save() error {
+	d.persisted = true
+	file := d.composePath()
 	readme := d.dir + "/README.md"
 	text := "Resource name: " + d.r.Str("name") + "\nLatest Deployment Date: " + store.Now().UTC().Format("2006-01-02 15:04:05")
 	for _, cmd := range []string{"mkdir -p " + d.dir, "rm -f " + file + " " + readme, "tee " + file + " > /dev/null", "echo " + remote.Quote(text) + " | tee " + readme + " > /dev/null"} {
@@ -100,12 +104,15 @@ func (d *deployment) command(key string) {
 	}
 	cmd = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(cmd)
 	d.log("Executing "+strings.ReplaceAll(key, "_", " ")+".", "stdout", "")
+	d.adminOutput = true
+	defer func() { d.adminOutput = false }()
+	d.log(cmd, "stdout", "")
 	d.host("docker exec " + name + " sh -c " + remote.Quote(cmd))
 }
 
 func (d *deployment) stop(name string) {
 	d.call(d.server, app.DockerStop(d.a.DB, d.server, app.StopGracePeriod(d.s), remote.Quote(name)), true)
-	d.call(d.server, remove(name), true)
+	d.call(d.server, remote.RemoveContainer(name), true)
 }
 func (d *deployment) inspectLabels(image string) {
 	raw := d.host("docker image inspect --format '{{json .Config.Labels}}' " + remote.Quote(image) + " 2>/dev/null")
@@ -331,6 +338,8 @@ done`
 }
 
 func (d *deployment) health() {
+	d.adminOutput = true
+	defer func() { d.adminOutput = false }()
 	name := remote.Quote(d.container)
 	if waitHealthy(d.r, time.Now, d.a.Remote.Sleep, func() string {
 		state := d.host("docker inspect --format='{{json .State.Health.Status}}' " + name)
@@ -338,6 +347,9 @@ func (d *deployment) health() {
 		return strings.Trim(state, "\"")
 	}) {
 		return
+	}
+	if cmd := d.r.Str("health_check_command"); cmd != "" && d.r.Str("health_check_type") == "cmd" {
+		d.log(cmd, "stderr", "")
 	}
 	d.call(d.server, "timeout -k 5s 30s docker logs -n 100 "+name, true)
 	d.call(d.server, app.DockerStop(d.a.DB, d.server, app.StopGracePeriod(d.s), name), true)

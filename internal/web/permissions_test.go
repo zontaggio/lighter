@@ -185,7 +185,7 @@ func TestMemberResourceReads(t *testing.T) {
 			for _, path := range []string{"/ui/applications/" + app.UUID() + "/maintenance", "/ui/databases/" + db.UUID() + "/settings", "/ui/services/" + service.UUID() + "/fields"} {
 				b.refused(want, "", "PATCH", path, body{})
 			}
-			fill := strings.NewReplacer("{part}", part.UUID(), "{deployment}", q.Str("deployment_uuid"))
+			fill := strings.NewReplacer("{scheduled_backup_uuid}", "missing-backup", "{schedule}", "unavailable-schedule", "{part}", part.UUID(), "{deployment}", q.Str("deployment_uuid"))
 			for _, tab := range x.web.tabs {
 				for _, kind := range tab.Kinds {
 					path := strings.TrimSuffix(pages[kind]+"/"+fill.Replace(tab.Path), "/")

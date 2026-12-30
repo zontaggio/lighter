@@ -178,3 +178,20 @@ func TestBackupNames(t *testing.T) {
 		f.call("POST", "/backups", string(raw), status)
 	}
 }
+
+func TestLegacyVariableAPI(t *testing.T) {
+	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
+		f := commonFixture(t, table)
+		f.call("POST", "/envs", `{"key":"QUOTE","value":"a'b"}`, 201)
+		f.DB.Exec("UPDATE environment_variables SET uses_legacy_escaping=1 WHERE key='QUOTE' AND is_preview=0")
+		for _, value := range []string{"a'b", "c'd"} {
+			input := `{"key":"QUOTE","value":"` + value + `"}`
+			f.call("PATCH", "/envs", input, 201)
+			f.call("PATCH", "/envs/bulk", `{"data":[`+input+`]}`, 201)
+			row := f.call("GET", "/envs", "", 200).([]any)[0].(map[string]any)
+			if _, leaked := row["uses_legacy_escaping"]; leaked || row["value"] != value || row["real_value"] != strings.ReplaceAll(value, "'", `\'`) {
+				t.Error(table, "legacy response", row)
+			}
+		}
+	}
+}

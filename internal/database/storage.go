@@ -11,16 +11,19 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/ssh"
 
@@ -191,7 +194,7 @@ func rcloneConfig(d *store.DB, s *store.Row) (string, string, error) {
 	switch kind {
 	case "s3":
 		prefix = s.Str("bucket")
-		pairs = [][2]string{{"type", "s3"}, {"provider", "Other"}, {"endpoint", s.Str("endpoint")}, {"region", s.Str("region")}, {"access_key_id", s.Str("key")}, {"secret_access_key", s.Str("secret")}, {"force_path_style", fmt.Sprint(s.Bool("use_path_style_endpoint"))}}
+		pairs = [][2]string{{"type", "s3"}, {"provider", "Other"}, {"max_upload_parts", "1000"}, {"endpoint", s.Str("endpoint")}, {"region", s.Str("region")}, {"access_key_id", s.Str("key")}, {"secret_access_key", s.Str("secret")}, {"force_path_style", fmt.Sprint(s.Bool("use_path_style_endpoint"))}}
 	case "sftp":
 		if s.Blank("sftp_host_key") {
 			return "", "", errors.New("The SFTP host key of this storage is not saved yet. Validate the connection in the storage settings to save it.")
@@ -237,6 +240,9 @@ func rcloneConfig(d *store.DB, s *store.Row) (string, string, error) {
 }
 
 func transfer(ctx context.Context, a *app.App, server, s *store.Row, op, local, file string) error {
+	if server == nil && s.Str("type") != "s3" {
+		return errors.New("Storage cleanup needs an available server.")
+	}
 	if op == "delete" && s.Str("type") == "s3" {
 		return s3Object(ctx, a, s, "DELETE", strings.TrimLeft(file, "/"), "")
 	}
@@ -271,7 +277,19 @@ func runRclone(ctx context.Context, a *app.App, server, s *store.Row, op, local,
 		return "", err
 	}
 	u, _ := url.Parse(s.Str("endpoint"))
-	if why := notify.Validate(a, "endpoint", "https://"+u.Host); why != "" {
+	if strings.IndexFunc(file, unicode.IsControl) >= 0 || strings.IndexFunc(prefix, unicode.IsControl) >= 0 {
+		return "", errors.New("Invalid storage path.")
+	}
+	var pin string
+	if s.Str("type") == "ftps" {
+		ip, err := notify.CheckedAddress(ctx, a, u.Hostname())
+		if err != nil {
+			return "", err
+		}
+		if _, err := netip.ParseAddr(u.Hostname()); err != nil {
+			pin = " --add-host " + remote.Quote(u.Hostname()+"="+ip.String())
+		}
+	} else if why := notify.Validate(a, "endpoint", "https://"+u.Host); why != "" {
 		return "", errors.New(why)
 	}
 	object := "storage:" + strings.Trim(prefix+"/"+strings.TrimLeft(file, "/"), "/")
@@ -290,7 +308,7 @@ func runRclone(ctx context.Context, a *app.App, server, s *store.Row, op, local,
 	if until, ok := ctx.Deadline(); ok {
 		lifetime = max(1, int64(time.Until(until).Round(time.Second)/time.Second)) + 300
 	}
-	cmd := "docker run --rm -i --label coolify.type=rclone --entrypoint timeout --tmpfs /cfg:mode=0700"
+	cmd := "docker run --rm -i --label coolify.type=rclone --entrypoint timeout --tmpfs /cfg:mode=0700" + pin
 	if server.Str("user") != "" && server.Str("user") != "root" {
 		cmd = "sudo " + cmd
 	}
@@ -306,12 +324,24 @@ func runRclone(ctx context.Context, a *app.App, server, s *store.Row, op, local,
 	target := remote.Quote("/backup/" + filepath.Base(local))
 	const configure = "umask 077; cat > /cfg/rclone.conf && "
 	script := configure + "rclone --config /cfg/rclone.conf --contimeout 15s --retries 3 "
+	if s.Str("type") == "ftps" {
+		script += "--timeout 60s "
+	}
 	if s.Bool("skip_tls_verification") {
 		script += "--no-check-certificate "
 	}
 	switch op {
 	case "stream":
-		script = strings.Replace(script, "&& rclone", "&& set -o pipefail && tar -czf - -C /source . | rclone", 1) + "rcat " + remote.Quote(object)
+		// Count the compressed stream in memory, with no archive on disk.
+		// Print the count only if tar, compression and tee all completed.
+		upload := strings.TrimPrefix(script, configure) + "--s3-disable-checksum=false rcat " + remote.Quote(object)
+		script = configure + `set -o pipefail || exit 1
+mkfifo /cfg/measure || exit 1
+wc -c < /cfg/measure > /cfg/size &
+meter=$!
+( ` + volumeTar + ` ) | gzip -3 | tee /cfg/measure | { ` + upload + ` >/dev/null || touch /cfg/failed; } || exit 1
+wait "$meter" && cat /cfg/size || exit 1
+test ! -f /cfg/failed`
 	case "cat":
 		script += "--retries 1 cat " + remote.Quote(object)
 	case "stat":
@@ -350,10 +380,14 @@ func runRclone(ctx context.Context, a *app.App, server, s *store.Row, op, local,
 	}
 	res, err := a.Remote.Do(ctx, remote.Call{Server: server, Command: cmd + " " + remote.Quote(image) + fmt.Sprintf(" %d sh -c ", lifetime) + remote.Quote(script), Input: config, Stream: output != nil, Output: output})
 	if err != nil || res.Code != 0 {
-		if reason := storageReason.FindString(res.Stderr); reason != "" {
-			return "", fmt.Errorf("Storage %s failed: %s", op, reason)
+		sent := ""
+		if op == "stream" && err == nil {
+			sent = res.Stdout
 		}
-		return "", fmt.Errorf("Storage %s failed.", op)
+		if reason := storageReason.FindString(res.Stderr); reason != "" {
+			return sent, fmt.Errorf("Storage %s failed: %s", op, reason)
+		}
+		return sent, fmt.Errorf("Storage %s failed.", op)
 	}
 	return res.Stdout, nil
 }
@@ -389,7 +423,14 @@ func removeArchive(ctx context.Context, a *app.App, server, x *store.Row, s3 boo
 	}
 	replicas := a.DB.All(replicaTable(b), "execution_id = ?", x.ID())
 	if len(replicas) == 0 && x.Bool("s3_uploaded") {
-		for _, s := range Destinations(a.DB, b) {
+		targets := Destinations(a.DB, b)
+		if x.Has("s3_storage_id") && !x.Null("s3_storage_id") {
+			targets = a.DB.All("s3_storages", "id=? AND team_id=?", x.Int("s3_storage_id"), b.Int("team_id"))
+		}
+		if len(targets) == 0 {
+			return errors.New("Backup storage no longer exists.")
+		}
+		for _, s := range targets {
 			if err := transfer(ctx, a, server, s, "delete", "", file); err != nil {
 				return err
 			}
@@ -503,6 +544,11 @@ func signBucket(s *store.Row, req *http.Request, payload string) {
 	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%x", s.Str("key"), scope, headers, signature))
 }
 
+var (
+	errS3Auth   = errors.New("S3 access denied.")
+	errS3Bucket = errors.New("S3 bucket not found.")
+)
+
 func s3Object(ctx context.Context, a *app.App, s *store.Row, method, key, file string) error {
 	link, e := temporaryURL(s, method, key, "", 3600)
 	if e != nil {
@@ -531,6 +577,15 @@ func s3Object(ctx context.Context, a *app.App, s *store.Row, method, key, file s
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
+		var detail struct{ Code string }
+		if xml.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&detail) == nil {
+			switch detail.Code {
+			case "InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied":
+				return errS3Auth
+			case "NoSuchBucket":
+				return errS3Bucket
+			}
+		}
 		return errors.New("S3 backup " + method + " failed.")
 	}
 	return nil
@@ -571,6 +626,9 @@ func StreamReplica(ctx context.Context, a *app.App, server, b, x *store.Row, beg
 			}
 			n, e := io.WriteString(out, chunk[:min(int64(len(chunk)), size-sent)])
 			sent += int64(n)
+			if sent == size {
+				cancel()
+			}
 			if e != nil {
 				writeErr = e
 				cancel()
@@ -591,4 +649,55 @@ func StreamReplica(ctx context.Context, a *app.App, server, b, x *store.Row, beg
 		}
 	}
 	return false, nil
+}
+
+// The storage deletion transaction owns both the destination list and the
+// execution summaries. A failed update must leave all of them in place.
+func detachStorage(d *store.DB, e store.Event, s *store.Row) {
+	if e != store.Deleting {
+		return
+	}
+	for _, table := range []string{schedules, volumes} {
+		key := strings.TrimSuffix(table, "s")
+		links := key + "_s3_storage"
+		for _, b := range d.All(table, "team_id=? AND s3_storage_id=?", s.Int("team_id"), s.ID()) {
+			changes := map[string]any{"s3_storage_id": nil}
+			for _, other := range Destinations(d, b) {
+				if other.ID() != s.ID() {
+					changes["s3_storage_id"] = other.ID()
+					break
+				}
+			}
+			if changes["s3_storage_id"] == nil {
+				changes["save_s3"] = false
+				changes["disable_local_backup"] = false
+			}
+			d.Update(b, changes)
+		}
+		d.Exec("DELETE FROM "+links+" WHERE s3_storage_id=?", s.ID())
+		reps := strings.TrimPrefix(key, "scheduled_") + "_s3_replicas"
+		ids := d.Ints("SELECT DISTINCT execution_id FROM "+reps+" WHERE s3_storage_id=? AND s3_storage_deleted=0", s.ID())
+		d.Exec("UPDATE "+reps+" SET s3_storage_deleted=1 WHERE s3_storage_id=?", s.ID())
+		for _, id := range ids {
+			x := d.Find(key+"_executions", id)
+			if x == nil {
+				continue
+			}
+			uploaded, live, pending, complete := false, false, false, true
+			for _, rep := range d.All(reps, "execution_id=?", id) {
+				if rep.Bool("s3_uploaded") {
+					uploaded = true
+					live = live || !rep.Bool("s3_storage_deleted")
+				} else {
+					complete = false
+					pending = pending || !rep.Bool("s3_storage_deleted")
+				}
+			}
+			changes := map[string]any{"s3_uploaded": complete, "s3_storage_deleted": uploaded && !live}
+			if table == volumes && !pending {
+				changes["s3_cleanup_pending"] = false
+			}
+			d.Update(x, changes)
+		}
+	}
 }

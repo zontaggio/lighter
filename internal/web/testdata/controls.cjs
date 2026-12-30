@@ -8,7 +8,7 @@ const $ = sel => sel === '#toasts' ? box : sel === '.chips' ? { replaceChildren(
   sel === ':scope > button' || sel === '[data-list="ids"] > button' ? trigger : null
 const $$ = sel => sel === '[aria-selected=true]' ? options : []
 const ctx = { $, $$, el, CSS: { escape: s => s }, Event, document: { execCommand: () => false, body: { append() {} } }, setTimeout: fn => timers.push(fn) }
-for (const name of ['tokens', 'buildPackDefaults', 'query', 'positionList', 'checkedActions', 'composePaths', 'clonePrompt', 'savedPalette', 'codeEditor', 'sharedVariables', 'chips', 'explain', 'toast', 'shut']) {
+for (const name of ['refreshStatus', 'splitImageName', 'tokens', 'buildPackDefaults', 'query', 'positionList', 'checkedActions', 'fileMountPath', 'composePaths', 'clonePrompt', 'savedPalette', 'codeEditor', 'sharedVariables', 'chips', 'explain', 'toast', 'shut']) {
   const start = source.indexOf('function ' + name + '(')
   assert(start >= 0)
   require('node:vm').runInNewContext(source.slice(start, source.indexOf('\n}', start) + 2), ctx)
@@ -146,3 +146,42 @@ for (const line of ['name: "app"', 'FROM alpine', 'PORT=8000', '{"ok": true}', '
   assert.ok(result.some(t => t.className))
   assert.equal(result.map(t => t.textContent ?? t).join(''), line)
 }
+
+const digestHex = 'af'.repeat(32)
+for (const [raw, manual, want, result] of [
+  ['nginx:stable', '', 'nginx', 'stable'],
+  ['nginx', '', 'nginx', ''],
+  ['registry.io:5000/web', '', 'registry.io:5000/web', ''],
+  ['registry.io:5000/web:v1', '', 'registry.io:5000/web', 'v1'],
+  ['nginx:stable', 'latest', 'nginx:stable', 'latest'],
+  ['nginx:stable', digestHex, 'nginx:stable', digestHex],
+  ['nginx@sha256:' + digestHex, '', 'nginx', digestHex],
+  ['ghcr.io/a/web:stable@sha256:' + digestHex, '', 'ghcr.io/a/web:stable', digestHex],
+  ['nginx:sha256:' + digestHex, '', 'nginx:sha256:' + digestHex, '']
+]) {
+  const name = { value: raw }, tag = { value: manual }
+  ctx.splitImageName(name, tag)
+  assert.equal(name.value, want)
+  assert.equal(tag.value, result)
+}
+
+{
+  const trigger = {}, field = { value: 'draft', parentElement: { querySelector: () => trigger } }
+  let badge
+  const current = { querySelectorAll: () => [{ dataset: { statusFor: 'db' }, replaceWith(el) { badge = el } }], querySelector: () => field }
+  for (const disabled of [true, false]) {
+    const next = { querySelector: key => key.includes('status-for') ? 'updated' : { disabled, value: 'server' } }
+    ctx.refreshStatus(current, next)
+    assert.equal(badge, 'updated')
+    assert.equal(field.value, 'draft')
+    assert.equal(trigger.disabled, disabled)
+    assert.equal(field.disabled, disabled)
+  }
+}
+
+const mount = { value: '/config//app' }, host = { defaultValue: '/data/app' }
+ctx.fileMountPath({ elements: { mount_path: mount, fs_preview: host } })
+assert.equal(host.value, '/data/app/config/app')
+mount.value = '../escape'
+mount.oninput()
+assert.equal(host.value, '')

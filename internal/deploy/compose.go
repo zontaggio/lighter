@@ -219,10 +219,7 @@ func (d *deployment) composePack() {
 	if !d.s.Bool("is_preserve_repository_enabled") {
 		d.helper("rm -fr " + d.root + "/.git")
 	}
-	m, err := compose.ParseWithWarnings(d.a.DB, source, d.pr, d.commit, func(w string) { d.log("Warning: "+w, "stdout", "") })
-	if err != nil {
-		fail(err.Error())
-	}
+	m := d.parseCompose(source)
 	services := m.Map("services")
 	var prefix string
 	for _, k := range d.builtins.Keys() {
@@ -244,13 +241,10 @@ func (d *deployment) composePack() {
 		}
 	}
 	fingerprint := d.fingerprint(build, prefix, raw)
-	var paths, pulls, images []string
+	var paths, images []string
 	for _, name := range services.Keys() {
 		svc := services.Map(name)
 		if !svc.Has("build") {
-			if svc.Has("image") {
-				pulls = append(pulls, remote.Quote(name))
-			}
 			continue
 		}
 		b := svc.Map("build")
@@ -366,9 +360,7 @@ func (d *deployment) composePack() {
 	d.preserveCheckout()
 	d.runtime()
 	cmd := prefix + " docker compose --env-file " + d.work + "/.env" + common
-	if len(pulls) > 0 {
-		d.helper(cmd + " pull --ignore-buildable " + strings.Join(pulls, " "))
-	}
+	d.pullCompose(services, images, cmd)
 	d.scanCompose(m, file)
 	d.startDeploy()
 	d.old()
@@ -391,7 +383,7 @@ func (d *deployment) composePack() {
 		for _, old := range compose.RemovedMounts(mounts, d.uuid, services, "", known) {
 			d.log(old.Message(), "stdout", "")
 			d.call(d.server, "docker stop "+remote.Quote(old.Container), true)
-			d.host(remove(old.Container))
+			d.host(remote.RemoveContainer(old.Container))
 		}
 	}
 	if EnsureComposeFiles != nil && !d.fork() {
@@ -426,6 +418,42 @@ var (
 
 // scanCompose checks the image of each service before the running containers stop. Compose must not pull another image
 // for a service that was checked.
+func (d *deployment) parseCompose(source *store.Row) *doc.Map {
+	m, err := compose.ParseWithWarnings(d.a.DB, source, d.pr, d.commit, func(w string) { d.log("Warning: "+w, "stdout", "") })
+	if err != nil {
+		fail(err.Error())
+	}
+	if d.pr == 0 && d.a.Jobs.Has("server_files_from_server") && d.a.DB.Exists("local_file_volumes", "resource_type=? AND resource_id=?", app.Class("applications"), d.r.ID()) {
+		d.a.Jobs.Push("server_files_from_server", map[string]any{"table": "applications", "id": d.r.ID()})
+	}
+	return m
+}
+
+func (d *deployment) pullCompose(services *doc.Map, built []string, cmd string) {
+	if d.builder == d.server && !d.r.Blank("docker_compose_custom_build_command") {
+		return
+	}
+	var names []string
+	for _, name := range services.Keys() {
+		svc := services.Map(name)
+		if image := svc.Str("image"); image != "" && !svc.Has("build") && !slices.Contains(built, image) {
+			names = append(names, remote.Quote(name))
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	pull := " pull --ignore-buildable " + strings.Join(names, " ")
+	if d.builder == d.server {
+		d.helper(cmd + pull)
+		return
+	}
+	if err := d.save(); err != nil {
+		fail(err.Error())
+	}
+	d.host("docker compose --env-file " + d.dir + "/.env --project-name " + d.name + " --project-directory " + d.dir + " -f " + d.composePath() + pull)
+}
+
 func (d *deployment) scanCompose(m *doc.Map, file string) {
 	d.stayBlocked()
 	services := m.Map("services")

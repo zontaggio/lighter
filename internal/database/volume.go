@@ -37,6 +37,10 @@ func volumeSource(v *store.Row) (string, string, error) {
 	return "volume", v.Str("name"), nil
 }
 
+// GNU tar returns 1 when a source file changes while the archive is read.
+// Preserve fatal errors and the compressor's independent exit status.
+const volumeTar = `tar -C /source -cf - . || { code=$?; [ "$code" = 1 ] || exit "$code"; }`
+
 func (w *backup) archiveVolume(x *store.Row, file string) (result error) {
 	kind, source, err := volumeSource(w.target)
 	if err != nil {
@@ -94,19 +98,32 @@ done`)
 			s := targets[0]
 			w.DB.Update(x, map[string]any{"s3_cleanup_pending": true, "local_storage_deleted": true})
 			rep := w.DB.Create(replicaTable(w.schedule), map[string]any{"execution_id": x.ID(), "s3_storage_id": s.ID()})
-			if err := transfer(w.ctx, w.App, w.server, s, "stream", mount, file); err != nil {
-				return err
+			raw, uploadErr := rclone(w.ctx, w.App, w.server, s, "stream", mount, file)
+			size := store.ToInt(strings.TrimSpace(raw))
+			// Multipart completion can become visible after the uploader loses
+			// its response. Accept only a complete object of exactly the sent size.
+			matched := false
+			for attempt := 0; size > 0 && attempt < 3 && w.ctx.Err() == nil; attempt++ {
+				if attempt > 0 {
+					w.Remote.Sleep(time.Second)
+				}
+				if ObjectSize(w.ctx, w.App, w.server, s, file) == size {
+					matched = true
+					break
+				}
 			}
-			size := ObjectSize(w.ctx, w.App, w.server, s, file)
-			if size <= 0 {
-				return errors.New("The storage backup archive is empty or was not created.")
+			if !matched {
+				if uploadErr != nil {
+					return uploadErr
+				}
+				return errors.New("The uploaded archive does not match the streamed size.")
 			}
 			w.DB.Update(rep, map[string]any{"s3_uploaded": true})
 			w.DB.Update(x, map[string]any{"s3_cleanup_pending": false, "s3_uploaded": true, "size": size})
 			return nil
 		}
 	}
-	cmd := "docker run --rm --name " + q("volume-backup-"+x.UUID()) + " --mount " + q(mount) + " alpine:3.22 tar -C /source -cf - . | " + compressor(w.DB, w.server) + " > " + q(file)
+	cmd := "docker run --rm --name " + q("volume-backup-"+x.UUID()) + " --mount " + q(mount) + " alpine:3.22 sh -c " + q(volumeTar) + " | " + compressor(w.DB, w.server) + " > " + q(file)
 	_, err = remote.Run(w.ctx, w.Remote, w.server, "bash -o pipefail -ec "+q("umask 077; "+cmd))
 	if err != nil {
 		remote.Try(w.ctx, w.Remote, w.server, "rm -f -- "+q(file))
@@ -128,20 +145,41 @@ func restartContainers(ctx context.Context, a *app.App, server, x *store.Row) er
 			failures = append(failures, err)
 		}
 	}
-	update := map[string]any{"stop_recovery_pending": len(failures) > 0, "recovery_last_attempt_at": store.Now(), "recovery_error": nil, "recovery_needs_attention": false}
-	if len(failures) == 0 {
-		update["stop_container_ids"] = nil
-	}
-	if len(failures) > 0 {
-		update["stop_container_ids"] = remaining
-		update["recovery_error"] = "Could not restart all containers."
-		update["recovery_needs_attention"] = true
-	}
-	a.DB.Update(x, update)
+	a.DB.Update(x, map[string]any{"stop_recovery_pending": len(remaining) > 0, "stop_container_ids": remaining})
 	return errors.Join(failures...)
 }
 
+func recoveryCategory(restart, cleanup error) string {
+	if restart != nil {
+		var exit *remote.Error
+		if errors.As(restart, &exit) && exit.Code == 255 {
+			return "server_unreachable"
+		}
+		for _, msg := range []string{"ssh connection failed", "connection refused", "connection timed out", "operation timed out", "no route to host", "network is unreachable", "could not resolve hostname", "permission denied (publickey", "host key verification failed"} {
+			if strings.Contains(strings.ToLower(restart.Error()), msg) {
+				return "server_unreachable"
+			}
+		}
+		return "remote_command"
+	}
+	switch {
+	case errors.Is(cleanup, errS3Auth):
+		return "s3_auth"
+	case errors.Is(cleanup, errS3Bucket):
+		return "s3_bucket"
+	default:
+		return "unknown"
+	}
+}
+
 func recoverVolumes(ctx context.Context, a *app.App, id int64) error {
+	if id == 0 {
+		for _, table := range []string{"local_persistent_volumes", "local_file_volumes"} {
+			for _, row := range a.DB.Rows("SELECT id FROM scheduled_volume_backups WHERE backupable_type=? AND NOT EXISTS (SELECT 1 FROM "+table+" WHERE id=backupable_id)", app.Class(table)) {
+				a.Jobs.PushOnce("orphan-volume-backup:"+store.String(row[0]), "delete_orphan_volume_backup", map[string]any{"id": row[0]})
+			}
+		}
+	}
 	var failures []error
 	for _, x := range a.DB.All("scheduled_volume_backup_executions", "(status='running' OR stop_recovery_pending=1 OR s3_cleanup_pending=1) AND (?=0 OR id=?)", id, id) {
 		b := a.DB.Find(volumes, x.Int("scheduled_volume_backup_id"))
@@ -162,7 +200,7 @@ func recoverVolumes(ctx context.Context, a *app.App, id int64) error {
 		if !app.Functional(a.DB, server) {
 			continue
 		}
-		release := claimBackup(a, b)
+		release := ClaimBackup(a, b)
 		if release == nil {
 			continue
 		}
@@ -173,20 +211,23 @@ func recoverVolumes(ctx context.Context, a *app.App, id int64) error {
 				return nil
 			}
 			attention := x.Bool("recovery_needs_attention")
-			var err error
+			var restart, cleanup error
 			if x.Bool("stop_recovery_pending") {
-				err = restartContainers(ctx, a, server, x)
+				restart = restartContainers(ctx, a, server, x)
 			}
 			if x.Bool("s3_cleanup_pending") {
-				err = errors.Join(err, cleanupPartial(ctx, a, server, b, x))
+				cleanup = cleanupPartial(ctx, a, server, b, x)
 			}
+			err := errors.Join(restart, cleanup)
 			if err != nil {
-				a.DB.Update(x, map[string]any{"recovery_needs_attention": true, "recovery_last_attempt_at": store.Now(), "recovery_error": "Backup recovery failed. Check server and storage access."})
-				if !attention && a.Jobs.Has("notify") {
+				category := recoveryCategory(restart, cleanup)
+				needsAttention := category != "server_unreachable"
+				a.DB.Update(x, map[string]any{"recovery_needs_attention": needsAttention, "recovery_last_attempt_at": store.Now(), "recovery_error": category})
+				if needsAttention && !attention && a.Jobs.Has("notify") {
 					a.Jobs.Push("notify", map[string]any{"event": "recovery_failed", "team": b.Int("team_id"), "execution_id": x.ID()})
 				}
 			} else {
-				a.DB.Update(x, map[string]any{"recovery_needs_attention": false, "recovery_error": nil})
+				a.DB.Update(x, map[string]any{"recovery_needs_attention": false, "recovery_error": nil, "recovery_last_attempt_at": nil})
 			}
 			if x.Str("status") == "running" {
 				a.DB.Update(x, map[string]any{"status": "failed", "finished_at": store.Now(), "message": "The backup was interrupted."})
@@ -333,4 +374,45 @@ func cleanupPartial(ctx context.Context, a *app.App, server, b, x *store.Row) er
 		a.DB.Update(x, map[string]any{"s3_cleanup_pending": false})
 	}
 	return errors.Join(failures...)
+}
+
+// DeleteVolumeSchedule keeps the execution history until every selected
+// archive has been removed. A missing mount never authorizes a host command.
+func DeleteVolumeSchedule(ctx context.Context, a *app.App, server, b *store.Row, local, offsite bool) error {
+	release := ClaimBackup(a, b)
+	if release == nil {
+		return errors.New("A volume backup is still in progress.")
+	}
+	defer release()
+	rows := a.DB.All(executionTable(b), scheduleKey(b)+"=?", b.ID())
+	for _, x := range rows {
+		if x.Str("status") == "running" || x.Bool("stop_recovery_pending") || x.Bool("s3_cleanup_pending") {
+			return errors.New("A volume backup is still in progress.")
+		}
+	}
+	for _, x := range rows {
+		if x.Blank("filename") {
+			continue
+		}
+		if local && !x.Bool("local_storage_deleted") {
+			if server == nil || server.Int("team_id") != b.Int("team_id") || !app.Functional(a.DB, server) {
+				return errors.New("The server is unavailable.")
+			}
+			if err := removeArchive(ctx, a, server, x, false, b); err != nil {
+				return err
+			}
+		}
+		if offsite && !x.Bool("s3_storage_deleted") && (x.Bool("s3_uploaded") || a.DB.Exists(replicaTable(b), "execution_id=? AND s3_uploaded=1 AND s3_storage_deleted=0", x.ID())) {
+			if err := removeArchive(ctx, a, server, x, true, b); err != nil {
+				return err
+			}
+		}
+	}
+	return a.DB.Tx(func(d *store.DB) error {
+		for _, x := range rows {
+			d.Delete(x)
+		}
+		d.Delete(b)
+		return nil
+	})
 }

@@ -89,6 +89,9 @@ func (s *Server) placeOf(c *api.Ctx, kind string) *place {
 	}
 	c.Authorize("view", x.Row)
 	x.E = s.DB.Find("environments", x.Row.Get("environment_id"))
+	if x.E == nil {
+		c.Fail(404, "Environment not found.")
+	}
 	x.P = s.DB.Find("projects", x.E.Get("project_id"))
 	x.API = "/" + kind + "s/" + id
 	x.URL = resourceURL(x.P, x.E, x.Row)
@@ -98,6 +101,9 @@ func (s *Server) placeOf(c *api.Ctx, kind string) *place {
 func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 	x := s.placeOf(c, kind)
 	if x.E != nil && (c.Param("environment") != x.E.UUID() || c.Param("project") != x.P.UUID()) { // it moved
+		if (now.Path == "deployment" || now.Path == "deployment/{deployment}" || now.Path == "backups") && !s.DB.Exists("environments", "uuid=? AND project_id=?", c.Param("environment"), x.P.ID()) {
+			c.Fail(404, "Environment not found.")
+		}
 		goTo(x.URL)
 	}
 	if now.Show != nil && !now.Show(x) {
@@ -137,16 +143,21 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 	page.Actions = []any{starButton(x)}
 	if kind == "server" {
 		page.Crumbs = []Link{{Label: "Servers", URL: "/servers"}, {Label: page.Heading, URL: x.URL}}
-		page.Note = serverNote(s.DB, x.Row)
+		page.Note = LiveStatus{x.Row.UUID(), serverNote(s.DB, x.Row)}
 		return page
 	}
 	page.Crumbs = append(projectCrumbs(x.P, x.E), Link{Label: page.Heading, URL: x.URL})
-	note := []any{s.resourceBadge(x.Row), HTML(" "), addresses(s.DB, x.Row)}
+	note := []any{LiveStatus{x.Row.UUID(), s.resourceBadge(x.Row)}, HTML(" "), addresses(s.DB, x.Row)}
 	if kind == "application" {
 		if host := app.ServerOf(x.DB, x.Row); host != nil && !app.Functional(x.DB, host) {
 			badge := serverBadge(x.DB, host)
 			badge.Label = "Server " + strings.ToLower(badge.Label)
 			note = append(note, badge)
+		}
+		if rows := x.DB.Rows(`SELECT "commit",commit_message FROM application_deployment_queues WHERE application_id=? AND status='finished' AND pull_request_id=0 ORDER BY id DESC LIMIT 1`, x.Row.ID()); len(rows) > 0 {
+			if commit := text(rows[0][0]); commit != "" && commit != "HEAD" {
+				note = append(note, commitLink(x, commit), Text(strings.SplitN(text(rows[0][1]), "\n", 2)[0]))
+			}
 		}
 		if x.DB.Exists(deploymentTable, "application_id=? AND status IN ('queued','in_progress')", x.Row.ID()) {
 			note = append(note, Link{Label: "Deploying", URL: x.URL + "/deployment"})
@@ -209,14 +220,7 @@ func (s *Server) lifecycle(x *place) []any {
 			case !compose:
 				restart := action("Restart", "restart", nil)
 				restart.Then = x.URL + "/deployment/{deployment_uuid}"
-				message := "Recreate the container with the current image and runtime settings."
-				if reasons := deploy.RestartReasons(s.App, x.DB, x.Row); len(reasons) > 0 {
-					message = "This restart builds a new image."
-					if x.can("viewSensitive") {
-						message += " Reasons include " + strings.Join(reasons[:min(3, len(reasons))], ", ") + "."
-					}
-				}
-				restart.Confirm = &Confirm{Title: "Restart application?", Text: message, Button: "Restart"}
+				restart.Confirm = &Confirm{Title: "Restart application?", Plan: "/api/ui" + x.API + "/restart-plan", Button: "Restart"}
 				more = []Button{restart, stop}
 			}
 		} else {
@@ -259,7 +263,7 @@ func (s *Server) resourcePages() {
 // container is a container of a resource on one of its servers.
 type container struct {
 	Server         *store.Row
-	Name           string
+	Name, ID       string
 	Preview        string // the pull request
 	Service, State string
 }
@@ -289,7 +293,11 @@ func (s *Server) resourceContainers(x *place, purpose string) (out []container, 
 			out = append(out, container{Server: server, Name: x.Row.UUID() + "_" + x.Row.UUID(), Preview: "0", State: "running"})
 			continue
 		}
-		list, err := remote.Run(x.R.Context(), s.Remote, server, containerLists(x, ps, `'{{.Names}} {{.Label "coolify.pullRequestId"}}|{{.Label "com.docker.compose.service"}}|{{.Label "coolify.name"}}|{{.State}}'`)...)
+		format := `'{{.Names}} {{.Label "coolify.pullRequestId"}}|{{.Label "com.docker.compose.service"}}|{{.Label "coolify.name"}}|{{.State}}'`
+		if purpose == "files" {
+			format = strings.TrimSuffix(format, "'") + "|{{.ID}}'"
+		}
+		list, err := remote.Run(x.R.Context(), s.Remote, server, containerLists(x, ps, format)...)
 		if err != nil {
 			problems = append(problems, Alert{"bad", server.Str("name") + ": " + err.Error()})
 			continue
@@ -301,7 +309,13 @@ func (s *Server) resourceContainers(x *place, purpose string) (out []container, 
 				continue
 			}
 			c := container{Server: server, Name: name, Preview: preview, State: "running"}
-			if len(fields) == 4 {
+			if len(fields) == 5 {
+				c.ID = fields[4]
+				if !valid.ContainerPattern.MatchString(c.ID) {
+					continue
+				}
+			}
+			if len(fields) >= 4 {
 				c.Service, c.State = fields[1], fields[3]
 				if c.Service == "" {
 					c.Service = fields[2]
@@ -309,6 +323,9 @@ func (s *Server) resourceContainers(x *place, purpose string) (out []container, 
 			}
 			if c.Preview == "" || x.Kind != "application" || store.ToInt(c.Preview) <= 0 {
 				c.Preview = "0"
+			}
+			if purpose == "files" && (c.Preview != "0" || c.State != "running") {
+				continue
 			}
 			out = append(out, c)
 		}

@@ -36,7 +36,7 @@ func CheckDomainDNS(ctx context.Context, a *app.App, entries map[string]string, 
 		case multiple:
 			status, message = "skipped", "DNS check skipped for multi-server applications."
 		default:
-			status, message = check(ctx, a, server, valid.SplitURL(raw).Host, expected, settings.Str("custom_dns_servers"))
+			status, message = check(ctx, a, server, valid.SplitURL(raw).Host, expected, settings.Str("custom_dns_servers"), lookupIP)
 		}
 		out[key] = map[string]any{"status": status, "message": message, "expected_ip": address, "checked_at": store.Now().Format(time.RFC3339)}
 	}
@@ -56,7 +56,7 @@ func dnsTarget(expected string) (netip.Addr, string, string) {
 	return target, network, guidance
 }
 
-func check(ctx context.Context, a *app.App, server *store.Row, host, expected, servers string) (string, string) {
+func check(ctx context.Context, a *app.App, server *store.Row, host, expected, servers string, lookup func(context.Context, string, string, string) []netip.Addr) (string, string) {
 	const failed = "Could not validate DNS for this domain."
 	if host == "" {
 		return "failed", failed
@@ -67,22 +67,20 @@ func check(ctx context.Context, a *app.App, server *store.Row, host, expected, s
 	target, network, guidance := dnsTarget(expected)
 	received := false
 	for _, ns := range append(strings.FieldsFunc(servers, func(r rune) bool { return r == ',' || r == ' ' }), "") {
-		resolver := net.DefaultResolver
+		if ctx.Err() != nil {
+			return "failed", failed
+		}
+		if ns == "" && received {
+			break
+		}
 		if ns != "" {
-			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < time.Second {
-				return "failed", failed
-			}
+			ns = strings.Trim(ns, "[]")
 			if _, err := netip.ParseAddr(ns); err != nil {
 				continue
 			}
-			resolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return (&net.Dialer{Timeout: directQueryTimeout}).DialContext(ctx, network, net.JoinHostPort(ns, "53"))
-			}}
-		} else if received || ctx.Err() != nil {
-			break
 		}
 		query, cancel := context.WithTimeout(ctx, directQueryTimeout)
-		ips, _ := resolver.LookupNetIP(query, network, host)
+		ips := lookup(query, network, host, ns)
 		cancel()
 		if len(ips) == 0 {
 			continue
@@ -109,6 +107,15 @@ func check(ctx context.Context, a *app.App, server *store.Row, host, expected, s
 		return "ok", "DNS points to " + label + " (or Cloudflare)."
 	}
 	return "failed", guidance
+}
+
+func lookupIP(ctx context.Context, network, host, ns string) []netip.Addr {
+	resolver := net.DefaultResolver
+	if ns != "" {
+		resolver = directResolver(net.JoinHostPort(ns, "53"))
+	}
+	ips, _ := resolver.LookupNetIP(ctx, network, host)
+	return ips
 }
 
 func anotherServer(ctx context.Context, a *app.App, server *store.Row, host, expected string) bool {
@@ -200,4 +207,10 @@ func checkJob(a *app.App, j app.Job) error {
 		}
 		return nil
 	})
+}
+
+func directResolver(address string) *net.Resolver {
+	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: directQueryTimeout}).DialContext(ctx, network, address)
+	}}
 }

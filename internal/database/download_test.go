@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"crypto/ed25519"
 	"io"
 	"net/http"
@@ -26,7 +27,7 @@ func TestFileDownload(t *testing.T) {
 			id = "failure"
 			f.Reply = func(script string) remote.Result { return remote.Result{Code: 1, Stderr: script} }
 		}
-		a.Jobs.Push("prepare_file_download", map[string]any{"download_id": id, "user_id": 12, "server_id": 0, "s3_storage_id": s.ID(), "path": "/backup/file", "download_name": "backup file.sql"})
+		a.Jobs.Push("prepare_file_download", map[string]any{"download_id": id, "resource": "app", "container": "test-container", "user_id": 12, "server_id": 0, "s3_storage_id": s.ID(), "path": "/backup/file", "download_name": "backup file.sql"})
 		a.Jobs.Drain()
 		d := FileDownload(a, 12, id)
 		if d == nil || FileDownload(a, 11, id) != nil {
@@ -37,6 +38,9 @@ func TestFileDownload(t *testing.T) {
 				t.Fatal("exposed URL after failure")
 			}
 		} else {
+			if TakeFileDownload(a, 12, id, "other", "test-container") != nil || TakeFileDownload(a, 12, id, "app", "test-container") == nil || TakeFileDownload(a, 12, id, "app", "test-container") != nil {
+				t.Fatal("invalid ticket scope or reuse")
+			}
 			u, err := url.Parse(d.URL)
 			if err != nil || u.Query().Get("X-Amz-Expires") != "900" || u.Query().Get("X-Amz-Signature") == "" || !strings.Contains(u.Path, downloadPrefix) || strings.Contains(d.URL, "hidden") {
 				t.Fatal("invalid download link")
@@ -114,6 +118,16 @@ func TestDownloadLifecycle(t *testing.T) {
 	anon = 403
 	if err := ConfigureDownloads(t.Context(), a, s); err != nil || writes != 1 {
 		t.Fatal(err, writes)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	a.HTTP = &http.Client{}
+	if err := ConfigureDownloads(ctx, a, s); err == nil || !strings.Contains(err.Error(), "Cannot reach") {
+		t.Fatal(err)
+	}
+	s.Set("endpoint", "http://coolify-minio:9000")
+	if err := ConfigureDownloads(ctx, a, s); err == nil || !strings.Contains(err.Error(), "Docker host") {
+		t.Fatal(err)
 	}
 }
 

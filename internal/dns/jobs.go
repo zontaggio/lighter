@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -86,16 +87,21 @@ func Register(a *app.App) {
 				}
 			}
 			previous := Users(d, old)
-			for host := range Users(d, r) {
+			for host, users := range Users(d, r) {
 				if previous[host] != nil {
 					continue
 				}
 				zones := Zones(d, team, host)
-				if len(zones) != 1 || !zones[0].Automatic() {
+				if len(zones) != 1 || !zones[0].Automatic() || len(otherUsers(d, host, users)) != 0 {
 					continue
 				}
 				args := map[string]any{"team_id": team, "zone_id": zones[0].Zone.ID(), "table": table, "id": id, "hostname": host, "only_unused_hostname": true}
-				d.AfterCommit(func() { a.Jobs.Push("configure_dns_record", args) })
+				d.AfterCommit(func() {
+					owner := a.DB.Find(table, id)
+					if owner != nil && len(Addresses(context.Background(), a, app.ServerOf(a.DB, owner))) > 0 {
+						a.Jobs.Push("configure_dns_record", args)
+					}
+				})
 			}
 		})
 	}

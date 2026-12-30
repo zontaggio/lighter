@@ -1,12 +1,15 @@
 package dns
 
 import (
-	"jangada/internal/app"
+	"context"
+	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
+	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/store"
 )
@@ -22,7 +25,7 @@ func TestPublicAddresses(t *testing.T) {
 			t.Error(s)
 		}
 	}
-	if !same("2606:4700:0:0:0:0:0:1", "2606:4700::1") {
+	if !same("2606:4700:0:0:0:0:0:1", "2606:4700::1") || !same("2001:DB8::A", "2001:db8::a") || same("8.8.8.8", "::ffff:8.8.8.8") || same("2001:db8::1", "2001:db8::2") {
 		t.Error("ipv6")
 	}
 }
@@ -65,6 +68,10 @@ func TestZoneSyncAndWildcard(t *testing.T) {
 	}
 	if !anotherServer(t.Context(), a, a.DB.Find("servers", 0), "one.example.test", "8.8.8.8") {
 		t.Fatal("wrong server")
+	}
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 403, "" })
+	if anotherServer(t.Context(), a, a.DB.Find("servers", 0), "one.example.test", "8.8.8.8") {
+		t.Fatal("unavailable origin treated as a mismatch")
 	}
 }
 
@@ -189,6 +196,82 @@ func TestServerResolution(t *testing.T) {
 	}
 }
 
+func TestResolverOrder(t *testing.T) {
+	a := apptest.New(t)
+	server := a.DB.Find("servers", 0)
+	const expected = "2001:db8::1"
+	a.UpdateSettings(map[string]any{"is_dns_validation_enabled": true, "custom_dns_servers": "192.0.2.1,192.0.2.2"})
+	out := CheckDomainDNS(t.Context(), a, map[string]string{"app": "https://example.test"}, server, expected, false, 0)
+	if out["app"].(map[string]any)["message"] != "Could not validate DNS for this domain." {
+		t.Fatal(out)
+	}
+	for _, tc := range []struct{ answer, via, want string }{
+		{"2001:0db8:0::1", "::1", "ok"}, {"2001:db8::2", "::1,::2", "failed"}, {"", "::1,::2,", "ok"}, {"timeout", "::1", "failed"},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		var seen []string
+		lookup := func(_ context.Context, network, host, ns string) []netip.Addr {
+			seen = append(seen, ns)
+			if network != "ip6" || host != "example.test" {
+				t.Error(network, host)
+			}
+			if ns == "" {
+				return []netip.Addr{netip.MustParseAddr("2001:0db8::1")}
+			}
+			if tc.answer == "timeout" {
+				cancel()
+				return nil
+			}
+			if tc.answer == "" {
+				return nil
+			}
+			return []netip.Addr{netip.MustParseAddr(tc.answer)}
+		}
+		status, _ := check(ctx, a, server, "example.test", expected, "[::1],::2", lookup)
+		cancel()
+		if status != tc.want || strings.Join(seen, ",") != tc.via {
+			t.Error(tc, status, seen)
+		}
+	}
+}
+
+func TestDNSAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		network, ip string
+		record      []byte
+	}{
+		{"ip4", "192.0.2.1", []byte{0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 1}},
+		{"ip6", "::1", []byte{0xc0, 12, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}},
+		{"ip4", "", []byte{0xc0, 12, 0, 16, 0, 1, 0, 0, 0, 60, 0, 2, 1, 'x'}},
+		{"ip4", "", []byte{0xc0, 30}}, {"ip4", "", []byte{0xc0, 32, 0xc0, 30}},
+		{"ip4", "", nil}, {"ip4", "", []byte{0xc0, 12, 0, 1, 0}},
+	} {
+		conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			var buf [1024]byte
+			for {
+				n, peer, err := conn.ReadFrom(buf[:])
+				if err != nil || n < 30 {
+					return
+				}
+				// The question for test.example. ends at byte 30. Drop any EDNS options.
+				buf[2], buf[3], buf[7], buf[11] = 0x81, 0x80, 1, 0
+				conn.WriteTo(append(buf[:30], tc.record...), peer)
+			}
+		}()
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		ips, _ := directResolver(conn.LocalAddr().String()).LookupNetIP(ctx, tc.network, "test.example.")
+		cancel()
+		conn.Close()
+		if tc.ip == "" && len(ips) != 0 || tc.ip != "" && (len(ips) != 1 || ips[0].String() != tc.ip) {
+			t.Error(tc.ip, ips)
+		}
+	}
+}
+
 func TestArchivedDNS(t *testing.T) {
 	a := apptest.New(t)
 	h := a.DB.Find("servers", 0)
@@ -248,6 +331,33 @@ func TestQueuedDNSCheck(t *testing.T) {
 		run(current)
 		if state()["status"] != "ok" {
 			t.Fatal(state())
+		}
+	}
+}
+
+func TestZoneBoundaries(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	other := d.Create("teams", map[string]any{"name": "Other"})
+	for i, team := range []int64{0, 0, other.ID()} {
+		token := d.Create("integration_tokens", map[string]any{"team_id": team, "name": "cloud", "provider": "cloudflare", "token": "fixture", "capabilities": []string{"dns"}})
+		for _, name := range []string{"example.test", "app.example.test"} {
+			d.Create("dns_provider_zones", map[string]any{"integration_token_id": token.ID(), "name": name, "provider_zone_id": name})
+		}
+		if i == 1 {
+			d.Update(token, map[string]any{"metadata": map[string]any{"automatic_dns": false}})
+		}
+	}
+	for host, want := range map[string]string{"app.example.test": "app.example.test", "x.app.example.test": "app.example.test", "myapp.example.test": "example.test", "notexample.test": ""} {
+		zones := Zones(d, 0, host)
+		if want == "" {
+			if len(zones) != 0 {
+				t.Error(host)
+			}
+			continue
+		}
+		if len(zones) != 2 || zones[0].Zone.Str("name") != want || zones[0].Automatic() == zones[1].Automatic() {
+			t.Error(host, zones)
 		}
 	}
 }

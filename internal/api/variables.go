@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"jangada/internal/app"
+	"jangada/internal/compose"
 	"jangada/internal/env"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -53,6 +54,12 @@ func resourceVariables(c *Ctx, r *store.Row) (int, any) {
 	c.Authorize("manageEnvironment", r)
 	if c.R.Method == "DELETE" {
 		v := c.need(c.DB.One("environment_variables", variableScope+" AND uuid = ?", class, r.ID(), c.Param("variable")), variableMissing)
+		if c.Session != nil && r.Has("docker_compose_raw") {
+			_, inputs := compose.Environment(r.Str("docker_compose_raw"))
+			if _, used := inputs[v.Str("key")]; used && !c.DB.Exists("environment_variables", variableScope+" AND key=? AND is_preview=? AND id<>?", class, r.ID(), v.Str("key"), v.Bool("is_preview"), v.ID()) {
+				c.Fail(422, "Remove "+v.Str("key")+" from Docker Compose first.")
+			}
+		}
 		c.DB.Delete(v)
 		c.variableAudit(r, v, "deleted")
 		return 200, msg("Environment variable deleted.")
@@ -131,6 +138,20 @@ func (c *Ctx) saveVariable(r *store.Row, input map[string]any, bulk bool) any {
 			}
 			if c.Session != nil && !bulk {
 				lockedInput(v, data)
+				// Browser empty strings arrive as nil. Only the explicit default
+				// action should remove an existing Compose override.
+				if value, supplied := data["value"]; supplied && value == nil && !v.Null("value") && r.Has("docker_compose_raw") && !r.Blank("docker_compose_raw") {
+					data["value"] = ""
+				}
+				if v.Bool("is_required") && !v.Bool("is_shown_once") {
+					value := v.Get("value")
+					if supplied, ok := data["value"]; ok {
+						value = supplied
+					}
+					if strings.TrimSpace(store.String(value)) == "" {
+						panic(app.Invalid("value", "Required environment variables cannot be empty."))
+					}
+				}
 			}
 			d.Update(v, data)
 		}

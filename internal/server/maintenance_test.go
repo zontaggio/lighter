@@ -4,6 +4,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
+	"jangada/internal/store"
 	"strings"
 	"testing"
 )
@@ -61,13 +62,36 @@ func TestRenewCertificate(t *testing.T) {
 	if e = regenerate(a, app.Job{}); e != nil || a.DB.Find("ssl_certificates", old.ID()) == nil {
 		t.Fatal("premature renewal", e)
 	}
-	a.DB.Update(old, map[string]any{"valid_until": "2020-01-01 00:00:00"})
+	other := a.DB.Create("servers", payload{"name": "remote", "team_id": 0, "ip": "192.0.2.40", "user": "root", "private_key_id": 0, "port": 22})
+	if _, err := app.CreateCA(a.DB, other.ID()); err != nil {
+		t.Fatal(err)
+	}
+	remoteDB := a.DB.Create("standalone_postgresqls", payload{"name": "remote", "environment_id": env.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "postgres_password": "test"})
+	remoteCert, err := app.CreateCertificate(a.DB, remoteDB, other, "remote", nil, "/remote", "/certs", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.DB.Update(old, payload{"subject_alternative_names": nil, "valid_until": "2020-01-01 00:00:00"})
+	a.DB.Update(remoteCert, payload{"valid_until": "2020-01-01 00:00:00"})
 	if e = regenerate(a, app.Job{}); e != nil {
 		t.Fatal(e)
 	}
 	renewed := a.DB.One("ssl_certificates", "resource_id=?", db.ID())
 	if renewed == nil || renewed.Str("ssl_certificate") == old.Str("ssl_certificate") || a.DB.Count("local_file_volumes", "resource_id=?", db.ID()) != 2 {
 		t.Fatal("renewal")
+	}
+	remoteCert = a.DB.One("ssl_certificates", "resource_id=?", remoteDB.ID())
+	if !remoteCert.Time("valid_until").After(store.Now()) {
+		t.Fatal("skipped renewal after certificate without SANs")
+	}
+	if _, err := app.CreateCA(a.DB, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := regenerate(a, app.Job{Args: payload{"server": 0, "force_regeneration": true}}); err != nil {
+		t.Fatal(err)
+	}
+	if a.DB.Find("ssl_certificates", renewed.ID()) != nil || a.DB.Find("ssl_certificates", remoteCert.ID()) == nil {
+		t.Fatal("wrong server renewed")
 	}
 }
 

@@ -70,8 +70,7 @@ func (s *Server) resourceJobs() {
 		if !valid.ContainerPattern.MatchString(name) {
 			return errors.New("Invalid container name.")
 		}
-		cmd := "timeout -k 10s 60s docker rm -f " + remote.Quote(name)
-		_, err := remote.Run(j.Context, s.Remote, server, "bash -c "+remote.Quote(`output=$(`+cmd+` 2>&1); code=$?; if [ "$code" -eq 124 ]; then echo '__COOLIFY_CONTAINER_REMOVE_TIMEOUT__'; elif printf '%s' "$output" | grep -q 'No such container:'; then exit 0; else printf '%s\n' "$output"; fi; exit "$code"`))
+		_, err := remote.Run(j.Context, s.Remote, server, remote.RemoveContainer(name))
 		return err
 	}})
 }
@@ -90,6 +89,9 @@ func (s *Server) removeRemote(j app.Job, r *store.Row) error {
 	}
 	server := app.ServerOf(s.DB, r)
 	if server == nil {
+		if pr > 0 {
+			return nil
+		}
 		return errors.New("Server not found.")
 	}
 	if pr == 0 && r.T.Name != "applications" && flag("docker_cleanup") && s.Jobs.Has("docker_cleanup") {
@@ -113,8 +115,10 @@ func (s *Server) removeRemote(j app.Job, r *store.Row) error {
 		}
 		for _, q := range s.DB.All("application_deployment_queues", where, args...) {
 			s.DB.Update(q, map[string]any{"status": "cancelled-by-user"})
-			if host := s.DB.Find("servers", q.Get("server_id")); host != nil && host.Int("team_id") == server.Int("team_id") && valid.ContainerPattern.MatchString(q.Str("deployment_uuid")) {
-				remote.Try(ctx, s.Remote, host, "docker rm -f "+remote.Quote(q.Str("deployment_uuid")))
+			if valid.ContainerPattern.MatchString(q.Str("deployment_uuid")) {
+				for _, host := range s.DB.All("servers", "team_id=? AND id IN (?,?)", server.Int("team_id"), q.Get("server_id"), q.Get("build_server_id")) {
+					remote.Try(ctx, s.Remote, host, remote.RemoveContainer(q.Str("deployment_uuid")))
+				}
 			}
 		}
 		deploy.NextAfterCancel(s.App, server, r)
@@ -177,7 +181,7 @@ func (s *Server) removeRemote(j app.Job, r *store.Row) error {
 				}
 			}
 			if networks && r.T.Name == "applications" && r.Str("build_pack") == "dockercompose" {
-				commands = append(commands, "docker network disconnect -f "+remote.Quote(r.UUID())+" coolify-proxy || true", "docker network rm "+remote.Quote(r.UUID()))
+				commands = append(commands, "docker network disconnect -f "+remote.Quote(r.UUID())+" coolify-proxy || true", remote.RemoveNetwork(r.UUID()))
 			}
 		}
 		if len(commands) > 0 {
@@ -215,7 +219,7 @@ func (s *Server) removeApplicationContainers(ctx context.Context, host, r *store
 		if !valid.ContainerPattern.MatchString(x.ID) {
 			return errors.New("Invalid container id.")
 		}
-		if _, err = remote.Run(ctx, s.Remote, host, app.DockerStop(s.DB, host, grace, remote.Quote(x.ID)), "docker rm -f "+remote.Quote(x.ID)); err != nil {
+		if _, err = remote.Run(ctx, s.Remote, host, remote.IgnoreMissingContainer(app.DockerStop(s.DB, host, grace, remote.Quote(x.ID))), remote.IgnoreMissingContainer("docker rm -f "+remote.Quote(x.ID))); err != nil {
 			return err
 		}
 	}
@@ -311,6 +315,6 @@ func (s *Server) removePreviewStorage(ctx context.Context, host, r *store.Row, p
 			return err
 		}
 	}
-	_, err := remote.Run(ctx, s.Remote, host, "docker network rm "+n)
+	_, err := remote.Run(ctx, s.Remote, host, remote.RemoveNetwork(network))
 	return err
 }

@@ -104,7 +104,11 @@ func (w *backup) retention() error {
 		local += " AND id IN (" + copies + ")"
 	}
 	var failures []error
-	for _, x := range expired(w.DB.All(table, local+order, b.ID()), b, "locally", active) {
+	var history []*store.Row
+	if b.T.Name != volumes || b.Int("retention_amount_locally") != 0 || b.Int("retention_days_locally") != 0 || store.String(b.Get("retention_max_storage_locally")) != "0" {
+		history = w.DB.All(table, local+order, b.ID())
+	}
+	for _, x := range expired(history, b, "locally", active) {
 		if !x.Blank("filename") {
 			var err error
 			if instance {

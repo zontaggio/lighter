@@ -77,6 +77,8 @@ type Form struct {
 }
 
 type Field struct {
+	ID          string
+	Autofocus   bool
 	Name, Label string
 	Type        string // text (default), password, email, number, area, code, check, select (one of a list), list (some of a list), many (checkboxes), abilities, hidden, file
 	Value       any
@@ -134,6 +136,7 @@ type Button struct {
 // Confirm asks before an action. With Label, the user types Value. With Password, the user gives the password, unless
 // that happened a short time ago.
 type Confirm struct {
+	Plan         string `json:",omitempty"`
 	Title, Text  string
 	Points       []string // what will happen
 	Label, Value string
@@ -200,6 +203,11 @@ type Card struct {
 	Badges           []any
 }
 
+type LiveStatus struct {
+	UUID    string
+	Content any
+}
+
 type Badge struct{ Label, Kind string } // ok, bad, warn, busy, or ""
 
 // Facts are names with values.
@@ -214,6 +222,7 @@ type Alert struct{ Kind, Text string }
 // Log shows lines of text and follows a source of new ones.
 type Log struct {
 	Label, Text, Source string
+	Paused              bool
 	Tools               bool // a filter, a button to stop following, and a download
 }
 
@@ -379,7 +388,7 @@ func render(part any) (template.HTML, error) {
 		row := false // consecutive buttons and links share a row
 		for _, item := range p {
 			switch item.(type) {
-			case Button, Link, Menu, Badge:
+			case Button, Link, Menu, Badge, LiveStatus:
 				if !row {
 					all.WriteString(`<div class="row">`)
 				}

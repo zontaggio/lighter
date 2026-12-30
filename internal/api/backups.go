@@ -17,6 +17,9 @@ import (
 
 func (s *Server) backupRoutes() {
 	const servicePath = "/services/{uuid}/databases/{part}/backups"
+	for _, base := range []string{servicePath, "/databases/{uuid}/backups"} {
+		s.UI("DELETE "+base+"/{scheduled_backup_uuid}/history/{filter}", Ready, cleanupHistory)
+	}
 	s.UI("POST "+servicePath, Ready, saveBackup)
 	s.UI("PATCH "+servicePath+"/{scheduled_backup_uuid}", Ready, saveBackup)
 	s.UI("DELETE "+servicePath+"/{scheduled_backup_uuid}", Ready, deleteBackup)
@@ -274,6 +277,24 @@ func (c *Ctx) backupOwner() *store.Row {
 	}
 	return c.Database(c.Param("uuid"))
 }
+func cleanupHistory(c *Ctx) (int, any) {
+	r := c.backupOwner()
+	c.Authorize("delete", r)
+	b := c.backupConfig(r)
+	var where string
+	switch c.Param("filter") {
+	case "failed":
+		where = "status='failed'"
+	case "deleted":
+		where = `local_storage_deleted=1 AND status!='running'
+ AND NOT EXISTS (SELECT 1 FROM database_backup_s3_replicas WHERE execution_id=x.id AND s3_uploaded=1 AND s3_storage_deleted=0)
+ AND (COALESCE(s3_uploaded,0)=0 OR s3_storage_deleted=1 OR EXISTS (SELECT 1 FROM database_backup_s3_replicas WHERE execution_id=x.id))`
+	default:
+		c.Fail(404, "Unknown history filter.")
+	}
+	c.DB.Exec("DELETE FROM scheduled_database_backup_executions AS x WHERE scheduled_database_backup_id=? AND "+where, b.ID())
+	return 200, msg("Backup history cleaned up.")
+}
 func deleteBackup(c *Ctx) (int, any) {
 	c.NeedPassword()
 	r := c.backupOwner()
@@ -339,7 +360,32 @@ func (c *Ctx) backupInput(volume, create bool) map[string]any {
 	}
 	return v
 }
-func (c *Ctx) destinations(volume bool) []*store.Row {
+
+// The dashboard can enable offsite copies before choosing a destination.
+func (c *Ctx) browserDestinations(v map[string]any) {
+	if c.Session == nil {
+		return
+	}
+	ids, _ := c.In["s3_storage_uuids"].([]any)
+	if c.Bool("save_s3", false) && len(ids) == 0 && !c.Filled("s3_storage_uuid") {
+		for _, s := range c.DB.All("s3_storages", "team_id=? AND is_usable=1 ORDER BY name,id", c.Team) {
+			if c.Actor.Allow("view", s) {
+				c.In["s3_storage_uuids"] = []any{s.UUID()}
+				return
+			}
+		}
+		c.In["save_s3"] = false
+		v["save_s3"] = false
+	}
+	if c.Has("save_s3") && !c.Bool("save_s3", false) || c.Has("s3_storage_uuids") && len(ids) == 0 && !c.Filled("s3_storage_uuid") {
+		for _, k := range []string{"save_s3", "disable_local_backup"} {
+			c.In[k] = false
+			v[k] = false
+		}
+	}
+}
+
+func (c *Ctx) destinations(volume bool, current *store.Row) []*store.Row {
 	input, list := c.In["s3_storage_uuids"].([]any)
 	primary := c.Str("s3_storage_uuid")
 	key := "s3_storage_uuid"
@@ -367,7 +413,10 @@ func (c *Ctx) destinations(volume bool) []*store.Row {
 	for _, uuid := range input {
 		v := c.DB.One("s3_storages", "team_id = ? AND uuid = ?", c.Team, uuid)
 		if volume && (v == nil || !v.Bool("is_usable")) {
-			panic(app.Invalid(key, "Select a usable S3 storage owned by your team."))
+			// The browser submits the complete form even for an unrelated edit.
+			if c.Session == nil || current == nil || !slices.ContainsFunc(database.Destinations(c.DB, current), func(old *store.Row) bool { return old.UUID() == uuid }) {
+				panic(app.Invalid(key, "Select a usable S3 storage owned by your team."))
+			}
 		}
 		if v == nil {
 			panic(app.Invalid(key, "The selected S3 storage is invalid for this team."))
@@ -468,7 +517,10 @@ func saveBackup(c *Ctx) (int, any) {
 	if c.Filled("frequency") && !backupFrequency(c.Str("frequency")) {
 		panic(app.Invalid("frequency", "Invalid cron expression or frequency format."))
 	}
-	targets := c.destinations(false)
+	if c.Session != nil && (create || !c.Bool("save_s3", false) || c.Has("s3_storage_uuids") || len(database.Destinations(c.DB, c.backupConfig(r))) == 0) {
+		c.browserDestinations(v)
+	}
+	targets := c.destinations(false, nil)
 	replace := c.Has("s3_storage_uuids") || c.Filled("s3_storage_uuid")
 	var b *store.Row
 	if create {
@@ -578,6 +630,19 @@ func (c *Ctx) volumeBackup(area string) (int, any) {
 		c.Fail(404, "Storage not found.")
 	}
 	b := c.DB.One("scheduled_volume_backups", "backupable_id = ? AND backupable_type = ? AND team_id = ?", storage.ID(), app.Class(storage.T.Name), c.Team)
+	if method == "POST" && b == nil && c.Session != nil {
+		c.Authorize("deploy", r)
+		if storage.T.Name == "local_file_volumes" && (!storage.Bool("is_directory") || storage.Bool("is_host_file")) {
+			c.Fail(422, "Only directory file storages can be backed up.")
+		}
+		c.DB.Tx(func(d *store.DB) error {
+			b = d.One("scheduled_volume_backups", "backupable_id=? AND backupable_type=? AND team_id=?", storage.ID(), app.Class(storage.T.Name), c.Team)
+			if b == nil {
+				b = d.Create("scheduled_volume_backups", map[string]any{"backupable_type": app.Class(storage.T.Name), "backupable_id": storage.ID(), "team_id": c.Team, "frequency": "daily", "enabled": false, "save_s3": false})
+			}
+			return nil
+		})
+	}
 	if method != "PUT" && b == nil {
 		c.Fail(404, "Storage backup schedule not found.")
 	}
@@ -587,12 +652,13 @@ func (c *Ctx) volumeBackup(area string) (int, any) {
 		if !backupFrequency(c.Str("frequency")) {
 			panic(app.Invalid("frequency", "The frequency must be a valid cron or human expression."))
 		}
+		c.browserDestinations(v)
 		if c.Bool("disable_local_backup", false) && !c.Bool("save_s3", false) {
 			panic(app.Invalid("disable_local_backup", "Local backups can only be disabled when S3 backups are enabled."))
 		}
 		var targets []*store.Row
-		if c.Bool("save_s3", false) {
-			targets = c.destinations(true)
+		if selected, _ := c.In["s3_storage_uuids"].([]any); c.Bool("save_s3", false) || c.Session != nil && len(selected) > 0 {
+			targets = c.destinations(true, b)
 		}
 		kind := "persistent"
 		if storage.T.Name == "local_file_volumes" {
@@ -638,15 +704,16 @@ func (c *Ctx) volumeBackup(area string) (int, any) {
 		return status, v
 	case "DELETE":
 		c.NeedPassword()
-		for _, x := range c.DB.All("scheduled_volume_backup_executions", "scheduled_volume_backup_id = ?", b.ID()) {
-			if x.Str("status") == "running" || x.Bool("stop_recovery_pending") {
-				c.Fail(409, "A volume backup is still in progress.")
-			}
-			if err := database.DeleteArchive(c.R.Context(), c.App, app.ServerOf(c.DB, r), b, x, true); err != nil {
-				c.Fail(409, err.Error())
-			}
+		local, offsite := true, true
+		if c.Session != nil {
+			local, offsite = c.Bool("delete_local", true), c.Bool("delete_s3", true)
 		}
-		c.DB.Delete(b)
+		if err := database.DeleteVolumeSchedule(c.R.Context(), c.App, app.ServerOf(c.DB, r), b, local, offsite); err != nil {
+			c.Fail(409, err.Error())
+		}
+		if !local || !offsite {
+			return 200, msg("Storage backup schedule deleted.")
+		}
 		return 200, msg("Storage backup schedule and archives deleted.")
 	case "POST":
 		id := store.NewID()

@@ -8,6 +8,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
+	"jangada/internal/service"
 )
 
 func TestServicePages(t *testing.T) {
@@ -69,7 +70,23 @@ func TestServicePages(t *testing.T) {
 	b.refused(422, "Required port", "PATCH", edit, body{"url": "https://blog.example.org"})
 	b.refused(409, "conflicts", "PATCH", edit, body{"url": "http://web.example.com:8080"})
 	b.must("PATCH", edit, body{"url": "https://blog.example.org:8080", "human_name": "Reader"})
-	b.sees(url+"/domains", "blog.example.org")
+	b.sees(url+"/domains", "https://blog.example.org:8080")
+	const domain = "https://blog.example.org"
+	// Seed an older row without invoking today's URL normalization hook.
+	db.Exec("UPDATE service_applications SET fqdn=? WHERE id=?", domain+":3000", site.ID())
+	b.sees(url+"/domains", domain+":8080")
+	db.Exec("UPDATE service_applications SET domain_port_overrides=NULL WHERE id=?", site.ID())
+	b.must("PATCH", edit, body{"description": "New description"})
+	saved := db.Find(site.T.Name, site.ID())
+	if saved.Str("fqdn") != domain || service.URL(saved) != domain+":3000" {
+		t.Fatal("lost legacy service port")
+	}
+	service.ConfigurationChanged(x.app, r, true)
+	b.must("PATCH", edit, body{"noindex_domains": []string{domain + ":3000"}})
+	if !service.ConfigurationChanged(x.app, db.Find("services", r.ID()), false) {
+		t.Fatal("noindex was not marked pending")
+	}
+	b.sees(url+"/domains", domain+":3000")
 	b.sees(url+"/container/"+site.UUID(), "Reader")
 	u := x.user("service-member@example.org")
 	db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
@@ -281,6 +298,9 @@ func TestDomainFavicon(t *testing.T) {
 	if favicon("https://app.example.org:8080/path", nil) != "https://app.example.org:8080/favicon.ico" || favicon("https://app.example.org", body{"status": "ok", "expected_ip": "10.0.0.1"}) != "" {
 		t.Fatal("public domain")
 	}
+	if favicon("https://app.example.org", body{"status": "failed", "expected_ip": "10.0.0.1"}) == "" {
+		t.Error("unconfirmed private address")
+	}
 }
 
 func TestResourceLogos(t *testing.T) {
@@ -316,6 +336,43 @@ func TestResourceLogos(t *testing.T) {
 	}
 }
 
+func TestServicePartCleanup(t *testing.T) {
+	x := start(t)
+	x.resources()
+	b := x.root()
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	d := x.app.DB
+	stack := d.One("services", "name='blog'")
+	base := "/ui/services/" + stack.UUID() + "/container/"
+	settings := d.One("server_settings", "server_id=0")
+	d.Update(d.Find("servers", 0), body{"user": "deploy"})
+	for _, mode := range []string{"offline", "lost", "online", "convert"} {
+		d.Update(settings, body{"is_reachable": mode != "offline", "is_usable": true})
+		fake := &apptest.Remote{}
+		if mode == "lost" {
+			fake.Reply = func(string) remote.Result { return remote.Result{Code: 255} }
+		}
+		x.app.Remote = fake
+		part := d.Create("service_databases", body{"name": mode, "image": "postgres", "service_id": stack.ID(), "is_public": true, "public_port": 15433})
+		path := base + part.UUID()
+		if mode == "convert" {
+			b.must("POST", path+"/convert", nil)
+		} else {
+			reply := b.must("DELETE", path, nil)
+			if strings.Contains(reply["toast"].(string), "does not respond") != (mode != "online") {
+				t.Error(mode, reply)
+			}
+		}
+		calls := strings.Join(fake.Calls(), "\n")
+		if d.Find(part.T.Name, part.ID()) != nil || mode == "offline" && calls != "" || mode != "offline" && !strings.Contains(calls, part.UUID()+"-proxy") {
+			t.Error(mode, calls)
+		}
+		if mode == "online" && (!strings.Contains(calls, "sudo sh -c ") || strings.Contains(calls, "sudo container_ids=") || !strings.Contains(calls, "docker rm -f $container_ids") || !strings.Contains(calls, "coolify.serviceUuid="+stack.UUID()) || !strings.Contains(calls, "coolify.service.subUuid="+part.UUID())) {
+			t.Error("missing service labels", calls)
+		}
+	}
+}
+
 func TestServiceRequiredVariables(t *testing.T) {
 	x := start(t)
 	path := x.resources()["service"]
@@ -332,6 +389,7 @@ func TestServiceRequiredVariables(t *testing.T) {
 
 func TestComposeServiceSubmission(t *testing.T) {
 	x := start(t)
+	x.app.UpdateSettings(body{"public_ipv4": "8.8.8.8"})
 	x.resources()
 	b := x.root()
 	d := x.app.DB

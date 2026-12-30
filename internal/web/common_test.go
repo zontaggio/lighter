@@ -159,7 +159,18 @@ func TestVariableEditor(t *testing.T) {
 	}
 	b.must("POST", path+"/envs", body{"key": "NAME", "value": "test"})
 	b.must("PATCH", path+"/envs", body{"key": "NAME", "value": "changed", "comment": "helpful"})
-	b.sees(page, "changed", "helpful")
+	b.sees(page+"?edit="+d.One("environment_variables", "key='NAME'").UUID(), "changed", "helpful")
+	variable := d.One("environment_variables", "key='NAME'")
+	d.Update(variable, body{"is_required": true, "value": nil})
+	b.sees(page, `class="badge bad">Required`)
+	b.refused(422, "Required environment", "PATCH", path+"/envs", body{"key": "NAME", "value": "", "comment": "not saved"})
+	if d.Find(variable.T.Name, variable.ID()).Str("comment") != "helpful" {
+		t.Fatal("partial update")
+	}
+	b.must("PATCH", path+"/envs", body{"key": "NAME", "value": "updated"})
+	if _, html := b.open(page); strings.Contains(html, `class="badge bad">Required`) {
+		t.Fatal("stale required badge")
+	}
 	b.must("DELETE", path+"/envs/"+d.One("environment_variables", "key='NAME'").UUID(), body{})
 	b.must("POST", path+"/envs", body{"key": "ADDED_KEY", "value": "fresh", "comment": "new comment"})
 	b.sees(page, "ADDED_KEY", "new comment")
@@ -202,6 +213,10 @@ func TestDomainChecks(t *testing.T) {
 	page := pages["application"] + "/dns"
 	path := "/ui/dns/application/" + r.UUID() + "/check"
 	b.sees(page, "web.example.com", "Check DNS")
+	x.app.UpdateSettings(body{"public_ipv4": "8.8.8.8", "public_ipv6": "2606:4700::1111"})
+	d.Update(r, body{"fqdn": "https://web.example.com,https://api.example.com/path,http://web.example.com"})
+	b.sees(page, "Copy all", "api.example.com.  IN A     8.8.8.8\nweb.example.com.  IN A     8.8.8.8\napi.example.com.  IN AAAA  2606:4700::1111\nweb.example.com.  IN AAAA  2606:4700::1111\n</textarea>")
+	d.Update(r, body{"fqdn": "https://web.example.com"})
 	b.refused(404, "", "POST", path, body{"hostname": "another.example.com"})
 	b.must("POST", path, body{"hostname": "web.example.com"})
 	b.sees(page, "checking")
@@ -291,7 +306,8 @@ func TestVariableFiltersAndExternalMounts(t *testing.T) {
 	r := d.One("applications", "1")
 	b.must("POST", "/ui/variables/application/"+r.UUID(), body{"variables": "ONE=first\n# coolify: literal\nTWO=second"})
 	path := pages["application"] + "/environment-variables?environment=production&per_page=1"
-	b.sees(path, "Page 1 of 2", "Next", "ONE=first", "TWO=second")
+	b.sees(path, "Page 1 of 2", "Next", "ONE", "Developer View")
+	b.sees(path+"&developer=1&search=TWO", "ONE=first", "TWO=second")
 	b.sees(path+"&page=2", "Page 2 of 2", "Previous")
 	b.sees(path+"&literal=false&multiline=false&buildtime=false&runtime=false", "Page 1 of 2", "More filters", `data-value="all" aria-selected="true">All`)
 	if _, html := b.open(path); strings.Contains(html, `placeholder="Search variables"`) {
@@ -299,7 +315,7 @@ func TestVariableFiltersAndExternalMounts(t *testing.T) {
 	}
 	for _, filter := range []string{"literal=true", "search=TWO"} {
 		status, page := b.open(path + "&" + filter)
-		if status != 200 || strings.Contains(page, "Page 1 of 2") || !strings.Contains(page, "TWO=second") {
+		if status != 200 || strings.Contains(page, "Page 1 of 2") || !strings.Contains(page, "TWO") {
 			t.Error(filter)
 		}
 	}
@@ -580,7 +596,7 @@ func TestVariableListRefresh(t *testing.T) {
 		b.sees(page, "REFRESH_ADDED")
 		v := d.One("environment_variables", "resourceable_type=? AND resourceable_id=? AND key='REFRESH_ADDED' AND is_preview=0", app.Class(table), r.ID())
 		b.must("PATCH", path, body{"key": "REFRESH_ADDED", "value": "latest-value"})
-		b.sees(page, "latest-value")
+		b.sees(page+"?edit="+v.UUID(), "latest-value")
 		b.must("DELETE", path+"/"+v.UUID(), body{})
 		if code, html := b.open(page + "?environment=production"); code != 200 || strings.Contains(html, "REFRESH_ADDED") {
 			t.Error(table, "deleted variable still visible")
@@ -610,3 +626,5 @@ func TestDatabaseImageChoice(t *testing.T) {
 		t.Fatal("different choice deployed")
 	}
 }
+
+func TestFormSubmission(t *testing.T) { runScript(t, "forms") }

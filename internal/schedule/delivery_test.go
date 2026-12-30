@@ -75,3 +75,20 @@ func TestClaimedTaskShutdown(t *testing.T) {
 		t.Fatal("lost or repeated task", calls)
 	}
 }
+
+func TestExpiredVolumeBackup(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	now := store.Now()
+	for _, name := range []string{"volume_backup", "notify"} {
+		a.Jobs.Register(name, app.Kind{Run: func(app.Job) error { return nil }})
+	}
+	b := d.Create("scheduled_volume_backups", args{"team_id": 0, "frequency": "daily", "backupable_id": 1, "backupable_type": app.Class("local_persistent_volumes")})
+	r := d.Create(deliveries, args{"schedule_key": "volume", "scheduled_for": now.Add(-36 * time.Hour), "job_type": "volume-backup", "resource_id": b.ID(), "status": "enqueued"})
+	for range 2 {
+		recoverDeliveries(a, now)
+	}
+	if d.Find(deliveries, r.ID()).Str("status") != "failed" || d.Count("scheduled_volume_backup_executions", "scheduled_volume_backup_id=? AND status='failed' AND finished_at IS NOT NULL AND message LIKE '%60 minutes%'", b.ID()) != 1 || d.Value("SELECT count(*) FROM jobs WHERE kind='notify' AND json_extract(args,'$.event')='volume_backup_failed'") != int64(1) || d.Value("SELECT 1 FROM jobs WHERE kind='volume_backup'") != nil {
+		t.Fatal("stale backup redelivered or alert missing")
+	}
+}

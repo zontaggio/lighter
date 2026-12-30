@@ -52,9 +52,12 @@ func (z Zone) cloudflare(ctx context.Context, a *app.App, method, path string, b
 	}
 	req.Header.Set("Authorization", "Bearer "+z.Token.Str("token"))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Do(a.HTTP, req)
+	resp, err := a.HTTP.Do(req)
+	if err != nil && method == "GET" && ctx.Err() == nil {
+		resp, err = a.HTTP.Do(req.Clone(ctx))
+	}
 	if err != nil {
-		return 0, unavailable
+		return 0, app.Fail(502, "Could not connect to the Cloudflare API. Check the network connection of Jangada and try again.")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 403 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,6 +27,7 @@ const schedules = "scheduled_database_backups"
 const volumes = "scheduled_volume_backups"
 
 func registerBackups(a *app.App) {
+	a.DB.On("s3_storages", detachStorage)
 	// Retention can remove the last execution before the next missing-backup check.
 	a.DB.On("scheduled_database_backup_executions", func(d *store.DB, e store.Event, x *store.Row) {
 		if e == store.Created {
@@ -64,6 +66,13 @@ func registerBackups(a *app.App) {
 
 	a.Jobs.Register("revalidate_unusable_s3_storages", app.Kind{Timeout: 30 * time.Minute, Run: func(j app.Job) error {
 		return revalidate(j.Context, a, time.Now().Add(20*time.Minute))
+	}})
+	a.Jobs.Register("delete_orphan_volume_backup", app.Kind{Tries: 3, Backoff: time.Minute, Run: func(j app.Job) error {
+		b := a.DB.Find(volumes, j.Int("id"))
+		if b == nil || app.Morph(a.DB, b, "backupable") != nil {
+			return nil
+		}
+		return DeleteVolumeSchedule(j.Context, a, nil, b, false, true)
 	}})
 	a.Jobs.Register("volume_backup_recovery", app.Kind{Run: func(j app.Job) error { return recoverVolumes(j.Context, a, j.Int("id")) }})
 	a.Jobs.Register("volume_clone", app.Kind{Run: func(j app.Job) error { return cloneVolume(a, j) }})
@@ -163,7 +172,9 @@ type backup struct {
 // mutually exclusive, including manual jobs submitted under a different key.
 var backupLocks sync.Map
 
-func claimBackup(a *app.App, b *store.Row) func() {
+// ClaimBackup serializes execution, recovery and deletion for one schedule.
+// A nil release function means another operation is already in progress.
+func ClaimBackup(a *app.App, b *store.Row) func() {
 	key := struct {
 		a     *app.App
 		table string
@@ -193,7 +204,7 @@ func heartbeat(d *store.DB, x *store.Row) func() {
 	return func() { close(stop); <-done }
 }
 func Backup(ctx context.Context, a *app.App, b *store.Row, execution string) error {
-	release := claimBackup(a, b)
+	release := ClaimBackup(a, b)
 	if release == nil {
 		return nil
 	}
@@ -209,7 +220,15 @@ func Backup(ctx context.Context, a *app.App, b *store.Row, execution string) err
 	if team == nil {
 		return errors.New("Backup team no longer exists.")
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(b.Int("timeout"))*time.Second)
+	timeout := time.Duration(b.Int("timeout")) * time.Second
+	if timeout <= 0 {
+		timeout = time.Hour
+	}
+	if b.T.Name == schedules {
+		now := store.Now()
+		a.DB.Exec("UPDATE scheduled_database_backup_executions SET status='failed', message=?, finished_at=?, updated_at=? WHERE scheduled_database_backup_id=? AND status='running' AND created_at<?", "Marked as failed - backup execution exceeded maximum allowed time", now, now, b.ID(), now.Add(-2*timeout))
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	w := &backup{App: a, ctx: ctx, schedule: b, resource: backupResource(a.DB, b)}
 	folder := fmt.Sprintf("%s-%d/", slug(team.Str("name")), team.ID())
@@ -331,12 +350,12 @@ func (w *backup) run(name, id string) (failure error) {
 		w.DB.Update(x, map[string]any{"status": status, "finished_at": store.Now(), "message": message})
 		w.Events.Send(app.Message{Team: b.Int("team_id"), Type: x.T.Name, UUID: x.UUID()})
 		if w.Jobs.Has("notify") {
-			w.Jobs.Push("notify", map[string]any{"team": b.Int("team_id"), "event": event, "backup_id": b.ID(), "execution_id": x.ID(), "database_name": name, "database_uuid": r.UUID(), "database_type": w.kind, "frequency": b.Str("frequency"), "output": message})
+			w.Jobs.Push("notify", map[string]any{"team": b.Int("team_id"), "event": event, "upload_failed": w.target != nil && warning != "" && !x.Bool("s3_uploaded"), "backup_id": b.ID(), "execution_id": x.ID(), "database_name": name, "database_uuid": r.UUID(), "database_type": w.kind, "frequency": b.Str("frequency"), "output": message})
 		}
 		if failure != nil {
 			failure = errors.New(message)
-		} else {
-			failure = w.retention()
+		} else if err := w.retention(); err != nil {
+			slog.Warn("backup retention incomplete", "schedule", b.ID(), "table", b.T.Name)
 		}
 	}()
 	if err := w.ctx.Err(); err != nil {
@@ -443,6 +462,14 @@ func (w *backup) run(name, id string) (failure error) {
 		targets := Destinations(w.DB, b)
 		if len(targets) == 0 {
 			warning = "Storage upload failed: The selected backup storage no longer exists."
+			if w.target == nil {
+				id := b.Str("s3_storage_id")
+				if id == "" {
+					id = "null"
+				}
+				warning = "Backup storage configuration is missing or has been deleted (storage ID: " + id + "). Uploads to a backup storage are disabled for this schedule."
+				w.DB.Update(b, map[string]any{"save_s3": false, "s3_storage_id": nil})
+			}
 			return nil
 		}
 		if w.target != nil {

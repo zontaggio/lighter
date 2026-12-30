@@ -20,9 +20,7 @@ func anonymous(ctx context.Context, a *app.App, r, server *store.Row) bool {
 	name, ok := strings.CutPrefix(out, "volume ")
 	return ok && name != "" && !a.DB.Exists("local_persistent_volumes", "resource_type = ? AND resource_id = ? AND name = ?", app.Class(r.T.Name), r.ID(), name)
 }
-func ignoreMissing(command string) string {
-	return "bash -c " + remote.Quote(`{ errors=$({ `+command+`; } 2>&1 1>&3 3>&-); exit_code=$?; } 3>&1; if [ "$exit_code" -ne 0 ] && [ -n "$errors" ] && ! printf '%s\n' "$errors" | grep -Ev 'No such container:' | grep -q .; then exit 0; fi; if [ -z "$errors" ]; then exit $exit_code; fi; if [ "$exit_code" -ne 0 ]; then printf '%s\n' "$errors" >&2; else printf '%s\n' "$errors"; fi; exit $exit_code`)
-}
+
 func Proxy(ctx context.Context, a *app.App, r *store.Row) error {
 	if r.Int("public_port") == 0 {
 		return nil
@@ -75,10 +73,10 @@ stream {
 	name := id + "-proxy"
 	dir := a.BasePath + "/databases/" + id + "/proxy"
 	target := "/etc/nginx/nginx.conf"
-	v := doc.New("image", "nginx:stable-alpine", "container_name", name, "restart", "unless-stopped", "labels", doc.New("coolify.databaseProxyConfigVersion", "3"), "ports", []string{fmt.Sprintf("%d:%d", p, p)}, "networks", []string{n}, "volumes", []any{doc.New("type", "bind", "source", dir+"/nginx.conf", "target", target)}, "healthcheck", doc.New("test", []string{"CMD", "stat", target}, "interval", "5s", "timeout", "5s", "retries", 3, "start_period", "1s"))
+	v := doc.New("image", "nginx:stable-alpine", "container_name", name, "restart", "unless-stopped", "labels", doc.New("coolify.databaseProxyConfigVersion", app.DatabaseProxyVersion), "ports", []string{fmt.Sprintf("%d:%d", p, p)}, "networks", []string{n}, "volumes", []any{doc.New("type", "bind", "source", dir+"/nginx.conf", "target", target)}, "healthcheck", doc.New("test", []string{"CMD", "stat", target}, "interval", "5s", "timeout", "5s", "retries", 3, "start_period", "1s"))
 	compose := doc.Dump(doc.New("services", doc.New(name, v), "networks", network(n)), 4, 2)
 	cmd := "docker compose --project-directory " + dir + " -f " + dir + "/docker-compose.yaml"
-	_, err := remote.Run(ctx, a.Remote, server, "mkdir -p "+dir, write(dir+"/nginx.conf", conf), write(dir+"/docker-compose.yaml", compose), cmd+" pull", ignoreMissing("docker rm -f "+remote.Quote(name)), cmd+" up -d")
+	_, err := remote.Run(ctx, a.Remote, server, "mkdir -p "+dir, write(dir+"/nginx.conf", conf), write(dir+"/docker-compose.yaml", compose), cmd+" pull", remote.IgnoreMissingContainer("docker rm -f "+remote.Quote(name)), cmd+" up -d")
 	if err != nil {
 		for _, reason := range []string{"port is already allocated", "address already in use", "Bind for"} {
 			if strings.Contains(err.Error(), reason) {
@@ -103,7 +101,7 @@ func stop(ctx context.Context, a *app.App, r *store.Row, j app.Job) error {
 	defer a.Events.Send(app.Message{Team: server.Int("team_id"), Type: "service_status_changed", UUID: r.UUID()})
 	enabled := func(key string) bool { return j.Args[key] == nil || j.Bool(key) }
 	remove := enabled("remove_container") && enabled("remove_containers") && (Type(r) != "clickhouse" || !enabled("keep_anonymous_data_volume") || !anonymous(ctx, a, r, server))
-	if _, err := remote.Run(ctx, a.Remote, server, ignoreMissing(app.DockerStop(a.DB, server, 30, remote.Quote(r.UUID())))); err != nil {
+	if _, err := remote.Run(ctx, a.Remote, server, remote.IgnoreMissingContainer(app.DockerStop(a.DB, server, 30, remote.Quote(r.UUID())))); err != nil {
 		return err
 	}
 	update := map[string]any{"status": "exited"}
@@ -117,7 +115,7 @@ func stop(ctx context.Context, a *app.App, r *store.Row, j app.Job) error {
 		}
 	}
 	if remove {
-		_, err := remote.Run(ctx, a.Remote, server, ignoreMissing("docker rm -f "+remote.Quote(r.UUID())))
+		_, err := remote.Run(ctx, a.Remote, server, remote.IgnoreMissingContainer("docker rm -f "+remote.Quote(r.UUID())))
 		if err != nil {
 			return err
 		}
@@ -132,7 +130,7 @@ func StopProxy(ctx context.Context, a *app.App, r *store.Row) error {
 	if server == nil {
 		return errors.New("Server not found.")
 	}
-	_, err := remote.Run(ctx, a.Remote, server, ignoreMissing("docker rm -f "+remote.Quote(r.UUID()+"-proxy")))
+	_, err := remote.Run(ctx, a.Remote, server, remote.IgnoreMissingContainer("docker rm -f "+remote.Quote(r.UUID()+"-proxy")))
 	if err == nil {
 		a.Events.Send(app.Message{Team: server.Int("team_id"), Type: "database_proxy_stopped", UUID: r.UUID()})
 	}
@@ -186,6 +184,9 @@ func Register(a *app.App) {
 			}
 			r := a.DB.Find(j.Str("table"), j.Int("id"))
 			if r == nil {
+				return nil
+			}
+			if j.Bool("reconcile") && (r.Bool("is_public") != (kind == "start_database_proxy") || !strings.HasPrefix(r.Str("status"), "running")) {
 				return nil
 			}
 			if kind == "database_stop" {

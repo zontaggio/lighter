@@ -322,11 +322,14 @@ func TestApplicationTransitions(t *testing.T) {
 	if f.DB.Find("application_previews", pr.ID()).Bool("is_same_repository") {
 		t.Error("trust persisted")
 	}
-	for _, pack := range []string{"nixpacks", "static", "railpack"} {
+	for _, pack := range []string{"nixpacks", "static", "railpack", "dockercompose", "dockerfile"} {
 		for from, fields := range map[string]map[string]any{
 			"dockerfile":    {"dockerfile": "FROM scratch", "dockerfile_location": "/other", "dockerfile_target_build": "stage", "custom_healthcheck_found": true},
 			"dockercompose": {"docker_compose_raw": "services: {}", "docker_compose": "services: {}", "docker_compose_domains": "{}"},
 		} {
+			if from == pack {
+				continue
+			}
 			fields["build_pack"] = from
 			f.DB.Update(f.row, fields)
 			delete(fields, "build_pack")
@@ -551,6 +554,36 @@ func TestRailpackSwitch(t *testing.T) {
 		v := f.DB.One("environment_variables", "key=? AND is_preview=0", k)
 		if v == nil || v.Str("value") != "explicit" || v.Bool("is_buildtime") != (k != "LITERAL") || v.Bool("is_runtime") != (k == "LITERAL") || !v.Bool("is_literal") || f.DB.Count("environment_variables", "key=? AND is_preview=1", k) != 1 {
 			t.Error(k)
+		}
+	}
+}
+
+func TestDockerImageReferences(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.path = "/api/v1/applications"
+	d := f.DB
+	hash := strings.Repeat("a1", 32)
+	for _, tc := range []struct{ raw, tag, name, want string }{
+		{"nginx:latest", "", "nginx", "latest"},
+		{"ghcr.io/user/api:${API_VERSION:-latest}", "", "ghcr.io/user/api", "${API_VERSION:-latest}"},
+		{"[2a01:4f8::1]:5000/app:v2", "", "[2a01:4f8::1]:5000/app", "v2"},
+		{"example.com:5000/team/app@sha256:" + hash, "", "example.com:5000/team/app@sha256", hash},
+		{"nginx:stable", hash, "nginx@sha256", hash},
+		{"nginx:sha256:" + hash, "", "", ""}, {"nginx:latest\nid", "", "", ""}, {"nginx:latest$(id)", "", "", ""}, {"nginx@sha256:abc", "", "", ""},
+	} {
+		data := card{"project_uuid": d.One("projects", "").UUID(), "environment_name": "production", "server_uuid": d.Find("servers", 0).UUID(), "docker_registry_image_name": tc.raw, "ports_exposes": "80"}
+		if tc.tag != "" {
+			data["docker_registry_image_tag"] = tc.tag
+		}
+		raw, _ := json.Marshal(data)
+		if tc.name == "" {
+			f.call("POST", "/dockerimage", string(raw), 422)
+			continue
+		}
+		created := f.call("POST", "/dockerimage", string(raw), 201).(card)
+		r := d.ByUUID("applications", created["uuid"].(string))
+		if r.Str("docker_registry_image_name") != tc.name || r.Str("docker_registry_image_tag") != tc.want {
+			t.Error(tc.raw, r.Str("docker_registry_image_name"), r.Str("docker_registry_image_tag"))
 		}
 	}
 }

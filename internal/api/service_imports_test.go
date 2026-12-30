@@ -77,6 +77,10 @@ func TestServiceDatabaseImport(t *testing.T) {
 	}
 	call("POST", "/imports", root, "application/json", body, 422)
 	call("POST", "/imports", root, "application/json", `{"source":"server","path":"/tmp/../test.sql"}`, 422)
+	call("PATCH", "", root, "application/json", `{"is_public":true}`, 422)
+	a.DB.Update(r, card{"is_public": true, "public_port": nil})
+	call("PATCH", "", root, "application/json", `{"description":"updated"}`, 200)
+	a.DB.Update(r, card{"is_public": false})
 	write, _ := CreateToken(a.DB, 0, 0, "writer", []string{"write"}, nil)
 	deploy, _ := CreateToken(a.DB, 0, 0, "deployer", []string{"write", "deploy"}, nil)
 	call("PATCH", "", write, "application/json", `{"is_public":true,"public_port":45432}`, 403)
@@ -91,6 +95,7 @@ func TestServiceDatabaseImport(t *testing.T) {
 	if !strings.Contains(config.String(), "set $upstream db-"+stack.UUID()+":5432;") || !strings.Contains(config.String(), "container_name: "+r.UUID()+"-proxy") {
 		t.Fatal("proxy did not target the stack database")
 	}
+	call("PATCH", "", root, "application/json", `{"public_port":null}`, 422)
 	call("PATCH", "", write, "application/json", `{"is_public":0}`, 403)
 	call("PATCH", "", deploy, "application/json", `{"is_public":0}`, 200)
 	if a.DB.Find("service_databases", r.ID()).Bool("is_public") {

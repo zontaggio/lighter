@@ -45,7 +45,7 @@ func TestNotificationPages(t *testing.T) {
 	}
 	b.must("PATCH", "/settings/email", body{"resend_enabled": false})
 	b.refused(422, "required", "PATCH", "/settings/email", body{"resend_enabled": true})
-	b.must("PATCH", "/settings/email", body{"smtp_port": 587, "smtp_from_name": "Example Sender", "smtp_password": "hidden-value", "smtp_ehlo_domain": "instance.example.org", "smtp_enabled": true})
+	b.must("PATCH", "/settings/email", body{"smtp_host": "1.1.1.1", "smtp_encryption": "starttls", "smtp_from_address": "mail@example.org", "smtp_port": 587, "smtp_from_name": "Example Sender", "smtp_password": "hidden-value", "smtp_ehlo_domain": "instance.example.org", "smtp_enabled": true})
 	b.must("PATCH", "/settings/email", body{"resend_enabled": true, "resend_api_key": "hidden-value"})
 	if x.app.Settings().Bool("smtp_enabled") || !x.app.Settings().Bool("resend_enabled") {
 		t.Fatal("Resend not exclusive")
@@ -224,7 +224,7 @@ func TestEmailProviderSelection(t *testing.T) {
 			}
 			return body{"smtp": r.Bool("smtp_enabled"), "resend": r.Bool("resend_enabled"), "password": r.Str("smtp_password")}
 		}
-		b.must("PATCH", path, body{"smtp_enabled": true, "smtp_password": "sample", "smtp_from_name": "Example"})
+		b.must("PATCH", path, body{"smtp_enabled": true, "smtp_host": "1.1.1.1", "smtp_port": 587, "smtp_encryption": "starttls", "smtp_from_address": "mail@example.org", "smtp_password": "sample", "smtp_from_name": "Example"})
 		b.sees(path, "Send test", "Example")
 		b.must("PATCH", path, body{"resend_enabled": true, "resend_api_key": "sample", "smtp_password": ""})
 		if v := settings(); v["smtp"] != false || v["resend"] != true || v["password"] != "sample" {
@@ -307,7 +307,7 @@ func TestSMTPServers(t *testing.T) {
 		b.refused(422, "only SMTP server", "POST", smtp+"delete", nil)
 		b.refused(422, "SMTP password", "PATCH", path, body{"smtp_host": "1.1.1.1", "smtp_username": "me"})
 		b.refused(422, "SMTP username", "PATCH", path, body{"smtp_host": "smtp.gmail.com"})
-		b.must("PATCH", path, body{"smtp_enabled": true, "smtp_host": "1.1.1.1", "smtp_username": "me", "smtp_password": "first"})
+		b.must("PATCH", path, body{"smtp_enabled": true, "smtp_from_name": "Example", "smtp_from_address": "mail@example.org", "smtp_encryption": "starttls", "smtp_port": 587, "smtp_host": "1.1.1.1", "smtp_username": "me", "smtp_password": "first"})
 		b.must("PATCH", path, body{"smtp_username": "you"}) // the password is saved already
 		b.must("POST", smtp+"rename", body{"name": "Main"})
 		b.refused(422, "name", "POST", smtp+"new", body{"name": ""})
@@ -347,7 +347,7 @@ func TestInstanceAudit(t *testing.T) {
 		{"/ui/settings/updates", "updates", "update_check_frequency", body{"update_check_frequency": "0 */2 * * *"}},
 		{"/ui/settings/advanced", "advanced", "domain_connect_private_key", body{"domain_connect_private_key": key}},
 		{"/ui/settings/advanced", "advanced", "domain_connect_private_key", body{"domain_connect_private_key": nil}},
-		{"/settings/email", "email", "smtp_password", body{"smtp_host": "smtp.example.com", "smtp_password": key, "smtp_enabled": true}},
+		{"/settings/email", "email", "smtp_password", body{"smtp_host": "smtp.example.com", "smtp_from_name": "Example", "smtp_from_address": "mail@example.org", "smtp_encryption": "starttls", "smtp_port": 587, "smtp_password": key, "smtp_enabled": true}},
 		{"/settings/email", "email", "resend_api_key", body{"resend_api_key": key, "resend_enabled": true}},
 	} {
 		before := db.Count("audit_events", event)
@@ -363,6 +363,39 @@ func TestInstanceAudit(t *testing.T) {
 			if _, page := b.open("/settings/advanced"); strings.Contains(page, key) {
 				t.Fatal("key displayed")
 			}
+		}
+	}
+}
+
+func TestNotificationActivation(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	for _, path := range []string{"/settings/email", "/notifications/email"} {
+		b.refused(422, "required", "PATCH", path, body{"smtp_enabled": true})
+	}
+	for ch, field := range map[string]string{"slack": "slack_webhook_url", "discord": "discord_webhook_url", "telegram": "telegram_token", "pushover": "pushover_api_token", "webhook": "webhook_url"} {
+		path := "/notifications/" + ch
+		key := ch + "_enabled"
+		b.refused(422, "required", "PATCH", path, body{key: true})
+		row := func() *store.Row { return x.app.DB.One(ch+"_notification_settings", "team_id=0") }
+		if row().Bool(key) {
+			t.Fatal(ch)
+		}
+		values := body{key: true, field: "https://1.1.1.1/example"}
+		if ch == "telegram" {
+			values["telegram_chat_id"] = "42"
+		}
+		if ch == "pushover" {
+			values["pushover_user_key"] = "sample"
+		}
+		b.must("PATCH", path, values)
+		b.refused(422, "required", "PATCH", path, body{field: nil})
+		if row().Blank(field) || !row().Bool(key) {
+			t.Fatal(ch)
+		}
+		b.must("PATCH", path, body{key: false, field: nil})
+		if !row().Blank(field) || row().Bool(key) {
+			t.Fatal(ch)
 		}
 	}
 }

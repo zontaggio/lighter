@@ -1,12 +1,14 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
 	"jangada/internal/access"
 	"jangada/internal/app"
+	"jangada/internal/database"
 	"jangada/internal/deploy"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -40,6 +42,15 @@ func (c *Ctx) deploymentApp(q *store.Row, deleted bool) *store.Row {
 func (c *Ctx) showDeployment(q, r *store.Row) store.Show {
 	out := c.Show(q, "configuration_snapshot", "configuration_diff")
 	out.Secrets = c.CanReadSecrets(r)
+	if out.Secrets && !c.Actor.Allow("update", r) && strings.Contains(q.Str("logs"), `"admin_only"`) {
+		var lines []map[string]any
+		if json.Unmarshal([]byte(q.Str("logs")), &lines) != nil {
+			out.Except["logs"] = true
+		} else {
+			lines = slices.DeleteFunc(lines, func(line map[string]any) bool { return store.ToBool(line["admin_only"]) })
+			out.Redacted = map[string]string{"logs": string(store.AppendJSON(nil, lines))}
+		}
+	}
 	return out
 }
 
@@ -287,7 +298,9 @@ func deployResource(c *Ctx, r *store.Row, o deploy.Options) (text, id string) {
 		if !allowed {
 			return "Unauthorized to start this database.", ""
 		}
-		c.Jobs.Push("database_start", map[string]any{"table": r.T.Name, "id": r.ID()})
+		if err := database.QueueStart(c.App, c.DB, r, "start"); err != nil {
+			return err.Error(), ""
+		}
 		if r.Null("started_at") {
 			c.DB.Update(r, map[string]any{"started_at": store.Now()})
 		}

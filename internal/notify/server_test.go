@@ -44,7 +44,7 @@ func TestServerNotifications(t *testing.T) {
 	storage := d.Create("scheduled_volume_backups", data{"team_id": 0, "uuid": "volume-id", "backupable_id": volume.ID(), "backupable_type": app.Class(volume.T.Name), "frequency": "daily", "missing_backup_notification_days": 3})
 	for _, warning := range []bool{false, true} {
 		n, err := render(a, app.Job{Args: data{"event": "volume_backup_success", "team": 0, "backup_id": storage.ID(), "output": "private warning", "upload_failed": warning}})
-		if err != nil || !strings.Contains(n.mail.html, "private warning") || strings.Contains(n.withoutOutput.text+n.withoutOutput.html, "private warning") {
+		if err != nil || n.event != "backup_failure" || !strings.Contains(n.mail.html, "private warning") || strings.Contains(n.withoutOutput.text+n.withoutOutput.html, "private warning") {
 			t.Fatal("storage warning redaction", err)
 		}
 	}

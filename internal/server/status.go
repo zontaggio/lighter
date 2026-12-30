@@ -381,6 +381,8 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 			}
 		} else if service := Owner(l, "service", services); service != nil {
 			row = ServicePart(parts[service.ID()], l)
+		} else if id := l["coolify.databaseUuid"]; id != "" {
+			row = databases[id]
 		} else {
 			row = databases[l["com.docker.compose.service"]]
 		}
@@ -433,14 +435,14 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 			version, found := proxies[r.UUID()]
 			kind := ""
 			if r.Bool("is_public") {
-				if !found || version != "3" && a.Limits.Once("database-proxy-refresh:"+r.UUID(), 10*time.Minute) {
+				if !found || version != app.DatabaseProxyVersion && a.Limits.Once("database-proxy-refresh:"+r.UUID(), 10*time.Minute) {
 					kind = "start_database_proxy"
 				}
 			} else if found {
 				kind = "stop_database_proxy"
 			}
 			if kind != "" && a.Jobs.Has(kind) {
-				a.Jobs.PushOnce(kind+":"+r.UUID(), kind, payload{"id": r.ID(), "table": r.T.Name})
+				a.Jobs.PushOnce(kind+":"+r.UUID(), kind, payload{"id": r.ID(), "table": r.T.Name, "reconcile": true})
 				if !found && a.Jobs.Has("notify") {
 					a.Jobs.PushOnce("proxy-notice:"+r.UUID(), "notify", payload{"event": "container_restarted", "team": s.Int("team_id"), "server_id": s.ID(), "database_id": r.ID(), "message": "TCP Proxy for " + r.Str("name")})
 				}

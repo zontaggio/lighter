@@ -1,4 +1,4 @@
-restore() { mongorestore --authenticationDatabase=admin --username $MONGO_INITDB_ROOT_USERNAME --password $MONGO_INITDB_ROOT_PASSWORD --uri mongodb://localhost:27017 "$@"; }
+restore() { mongorestore --authenticationDatabase=admin --username "$MONGO_INITDB_ROOT_USERNAME" --password "$MONGO_INITDB_ROOT_PASSWORD" --uri mongodb://localhost:27017 "$@"; }
 if is_tar; then
   extract_tar
   if ! use_single_tar_member; then

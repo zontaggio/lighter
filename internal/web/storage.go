@@ -51,7 +51,7 @@ func storageTab(x *place) []any {
 					}
 					f.Fields = append(f.Fields, Field{Name: "name", Label: "Volume name", Value: prefix + "-" + store.NewID()[:8], Required: true})
 				case "File":
-					f.Fields = append(f.Fields, Field{Name: "content", Label: "Content", Type: "code"})
+					f.Fields = append(f.Fields, Field{Name: "fs_preview", Label: "Host file path", Value: resource.Directory(x.App.BasePath, x.DB, owner), Disabled: true}, Field{Name: "content", Label: "Content", Type: "code"})
 				default:
 					f.Extra["is_directory"] = kind == "Directory"
 					f.Extra["is_host_file"] = kind == "Host File"
@@ -76,6 +76,15 @@ func mountPanel(x *place, owner, v *store.Row) Section {
 	managed := !file && !sqlite && owner != nil && x.Row.Has("docker_compose_raw") && !x.Row.Blank("docker_compose_raw")
 	edit := write && !readonly && !sqlite && !managed
 	s := Section{Title: v.Str("mount_path")}
+	if !file || v.Bool("is_directory") && !v.Bool("is_host_file") {
+		label := "Configure backup"
+		if x.DB.Exists("scheduled_volume_backups", "backupable_type=? AND backupable_id=? AND team_id=? AND enabled=1", app.Class(v.T.Name), v.ID(), x.Team) {
+			label = "Backup enabled"
+		}
+		if write || label == "Backup enabled" {
+			s.Body = append(s.Body, Link{Label: label, URL: x.URL + "/volume-backups?storage=" + v.UUID()})
+		}
+	}
 	if readonly {
 		s.Note = "Read-only mount managed by Docker Compose."
 	}

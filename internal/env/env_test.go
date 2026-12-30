@@ -2,6 +2,7 @@ package env
 
 import (
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -441,6 +442,24 @@ func TestServiceValues(t *testing.T) {
 	for _, v := range []string{`{"http-basic":{"host":{"username":"user"}}}`, `["one","two"]`} {
 		if got := e.Real(variable(a, r, store.RandomString(9, "ABC"), v, "is_literal"), true, nil); got != v {
 			t.Fatal("JSON changed")
+		}
+	}
+}
+
+func TestBashValues(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{"", ""}, {"plain", "plain"}, {"a 'quote'\nsecond line", "a 'quote'\nsecond line"},
+		{"$A/${A}:$1-$2", "value/value:one-two"}, {"${UNSET:-$A}", "value"}, {"${A:+set}", "set"},
+		{"${UNSET:-${A}}", "value"}, {"$& $# $$ $* $@ $!", "$& $# $$ $* $@ $!"},
+		{"${A@P} ${!A} ${X[A]} ${A:1} ${X:-", "${A@P} ${!A} ${X[A]} ${A:1} ${X:-"},
+		{"${X:=changed}", "${X:=changed}"}, {"${X:-<(printf text)}", "${X:-<(printf text)}"},
+		{"a\"b\\c\x60printf test\x60 $(printf test)", "a\"b\\c\x60printf test\x60 $(printf test)"},
+	} {
+		for encoded, want := range map[string]string{Bash(tc.value): tc.value, BashExpanded(tc.value): tc.want} {
+			cmd := exec.Command("bash", "-ec", `unset X UNSET; A=value; B=`+encoded+`; printf %s "$B"`, "test", "one", "two")
+			if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+				t.Errorf("%s: %q want %q (%v)", encoded, out, want, err)
+			}
 		}
 	}
 }

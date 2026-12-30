@@ -51,6 +51,14 @@ func TestJobs(t *testing.T) {
 	a := apptest.New(t)
 	Register(a)
 	var refreshes atomic.Int32
+	var synced atomic.Int64
+	a.Jobs.Register("server_files_from_server", app.Kind{Run: func(j app.Job) error {
+		if j.Str("table") != "service_applications" {
+			t.Error(j.Str("table"))
+		}
+		synced.Add(1)
+		return nil
+	}})
 	a.Jobs.Register("get_containers_status", app.Kind{Run: func(j app.Job) error { refreshes.Add(1); return nil }})
 	fake := &apptest.Remote{}
 	a.Remote = fake
@@ -65,11 +73,16 @@ func TestJobs(t *testing.T) {
       OPTIONAL: ${OPTIONAL:-default}
     volumes:
       - data:/srv
+      - ./config:/etc/site
+      - ./extras:/etc/extra
   db:
     image: postgres
 `})
 	if _, err := compose.Parse(db, r, 0); err != nil {
 		t.Fatal(err)
+	}
+	if db.Value("SELECT 1 FROM jobs WHERE kind='server_files_from_server'") != nil {
+		t.Fatal("parse started a server sync")
 	}
 	part := Parts(db, r)[0]
 	db.Update(part, map[string]any{"fqdn": "https://example.com:8080/api"})
@@ -107,6 +120,9 @@ func TestJobs(t *testing.T) {
 		a.Jobs.Push(tc.kind, map[string]any{"table": row.T.Name, "id": row.ID(), "force": true})
 		a.Jobs.Drain()
 		calls := strings.Join(fake.Calls(), "\n")
+		if tc.kind == "start_service" && synced.Load() != 1 {
+			t.Fatal("unexpected sync count", synced.Load())
+		}
 		if tc.kind == "restart_service" {
 			check := strings.Index(calls, "up --no-start --no-recreate < /dev/null")
 			stop := strings.Index(calls, "docker stop ")
@@ -170,8 +186,12 @@ func TestJobs(t *testing.T) {
 			t.Errorf("mount %v: %v", tc, commands)
 		}
 	}
+	fake.Calls()
+	for _, name := range []string{"busy", "available"} {
+		db.Create("local_persistent_volumes", map[string]any{"name": name, "mount_path": "/" + name, "resource_type": app.Class(part.T.Name), "resource_id": part.ID()})
+	}
 	fake.Reply = func(cmd string) remote.Result {
-		if strings.Contains(cmd, "docker volume rm") {
+		if strings.Contains(cmd, "docker volume rm -f 'busy'") {
 			return remote.Result{Code: 1, Stderr: "in use"}
 		}
 		return remote.Result{}
@@ -179,7 +199,13 @@ func TestJobs(t *testing.T) {
 	if err := CleanupRemote(t.Context(), a, r, nil, true, true, true); err == nil {
 		t.Fatal("lost failed removal")
 	}
-	if !strings.Contains(strings.Join(fake.Calls(), "\n"), "rm -rf -- '/data/coolify/services/"+r.UUID()+"'") {
+	calls := strings.Join(fake.Calls(), "\n")
+	for _, child := range Parts(db, r) {
+		if child.T.Name == "service_databases" && !strings.Contains(calls, child.UUID()+"-proxy") {
+			t.Error("proxy left behind")
+		}
+	}
+	if strings.Index(calls, "docker rm -f") > strings.Index(calls, "docker volume rm") || !strings.Contains(calls, "docker volume rm -f 'available'") || !strings.Contains(calls, "docker network rm ") || !strings.Contains(calls, "rm -rf -- '/data/coolify/services/"+r.UUID()+"'") {
 		t.Fatal("configuration retained after volume error")
 	}
 	db.Purge(r)

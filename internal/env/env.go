@@ -481,3 +481,31 @@ func forgetCompose(d *store.DB, event store.Event, v *store.Row) {
 		}
 	}
 }
+
+// Ordered returns the variables in the order used by the editor and deployment files.
+func Ordered(d *store.DB, r *store.Row, preview bool) []*store.Row {
+	order := `"order",id`
+	if r.T.Name == "applications" && d.Exists("application_settings", "application_id = ? AND is_env_sorting_enabled = 1", r.ID()) {
+		order = "key"
+	}
+	return d.All("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND is_preview = ? ORDER BY "+order, app.Class(r.T.Name), r.ID(), preview)
+}
+
+// Only expand ordinary shell parameters and Compose-style alternatives.
+// Other braced operators can evaluate their operands as shell expressions.
+const bashName = `[a-zA-Z_][a-zA-Z_0-9]*`
+
+var bashReference = regexp.MustCompile(`^\$(?:[a-zA-Z_0-9]|\{` + bashName + `(?::?[-+?](?:[^\\'"$\x60{}<>]|\$[a-zA-Z_0-9]|\$\{` + bashName + `\})*)?\})`)
+
+func BashExpanded(value string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i, c := range value {
+		if c == '\\' || c == '"' || c == '\x60' || c == '$' && !bashReference.MatchString(value[i:]) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(c)
+	}
+	b.WriteByte('"')
+	return b.String()
+}

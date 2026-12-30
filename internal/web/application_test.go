@@ -231,7 +231,11 @@ func TestApplicationReaders(t *testing.T) {
 	if db.Find(deploymentTable, q.ID()).Str("status") != "in_progress" {
 		t.Fatal("not started")
 	}
-	db.Update(q, body{"status": "finished", "logs": `[{"output":"ordinary line","timestamp":"12:34:56"},{"output":"secret-value","hidden":true}]`, "configuration_diff": body{"changes": []any{body{"label": "secret-value", "key": "environment.it's_a_key<script>", "expandable": true}}}, "scan_gate_result": body{"blocked": true}})
+	db.Update(q, body{"status": "finished", "logs": `[{"output":"ordinary line","timestamp":"12:34:56"},{"output":"debug-only secret-value","hidden":true}]`, "configuration_diff": body{"changes": []any{body{"label": "secret-value", "key": "environment.it's_a_key<script>", "expandable": true}}}, "scan_gate_result": body{"blocked": true}})
+	root.refused(400, "", "POST", "/v1/deployments/"+id+"/cancel", nil)
+	if db.Find(deploymentTable, q.ID()).Str("status") != "finished" {
+		t.Fatal("cancelled a finished deployment")
+	}
 	stream := "/deployment-log/" + r.UUID() + "/" + id
 	if status, page := reader.open(stream); status != 403 || strings.Contains(page, "secret-value") {
 		t.Fatal(status)
@@ -247,7 +251,10 @@ func TestApplicationReaders(t *testing.T) {
 	if status, page := root.open(stream); status != 200 || !strings.Contains(page, "ordinary line") || strings.Contains(page, "secret-value") {
 		t.Fatal(status, page)
 	}
-	root.sees(stream+"?debug=true", "12:34:56 ordinary line", "secret-value", "event: complete")
+	root.sees(stream+"?debug=true", "12:34:56 ordinary line", "debug-only", "event: complete")
+	if _, out := root.open(stream + "?debug=true"); strings.Contains(out, "secret-value") {
+		t.Error("debug logs exposed a stored credential")
+	}
 	if status, page := root.open(stream + "?hide_times=true"); status != 200 || strings.Contains(page, "12:34:56") || !strings.Contains(page, "ordinary line") {
 		t.Fatal(status, page)
 	}
@@ -922,6 +929,98 @@ func TestScanPlacement(t *testing.T) {
 	b.refused(403, "", "POST", deploy, v)
 }
 
+func TestDeploymentLogTeam(t *testing.T) {
+	x := start(t)
+	x.resources()
+	d := x.app.DB
+	r := d.One("applications", "name='web'")
+	d.Create(deploymentTable, body{"deployment_uuid": "history", "server_id": 0, "application_id": r.ID(), "status": "finished", "logs": `[{"output":"visible-line deploy-export-canary"},{"output":"command detail","admin_only":true},{"command":"private-command","output":"hidden-line","hidden":true}]`})
+	u := x.user("observer@example.org")
+	team := d.One("team_user", "user_id=?", u.ID()).Int("team_id")
+	member := d.Create("team_user", body{"team_id": 0, "user_id": u.ID(), "role": "member", "access": []body{{"scope": "team", "levels": []string{"read:sensitive"}}}})
+	b := x.login(u.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": team})
+	d.Create("environment_variables", body{"key": "EXPORT_CANARY", "value": "deploy-export-canary", "resourceable_id": r.ID(), "resourceable_type": app.Class("applications")})
+	path := "/deployment-log/" + r.UUID() + "/history?debug=true"
+	for _, suffix := range []string{"", "&download=1"} {
+		if code, out := b.open(path + suffix); code != 200 || strings.Contains(out, "deploy-export-canary") || strings.Contains(out, "command detail") || strings.Contains(out, "hidden-line") || !strings.Contains(out, "visible-line") {
+			t.Error(code, out)
+		}
+	}
+	if status, raw := b.open(path); status != 200 || !strings.Contains(raw, "visible-line") || strings.Contains(raw, "hidden-line") || strings.Contains(raw, "private-command") || strings.Contains(raw, "command detail") {
+		t.Fatal(status)
+	}
+	d.Update(member, body{"role": "admin"})
+	b.sees(path, "private-command", "hidden-line", "visible-line", "command detail")
+	b.sees(strings.Split(path, "?")[0], "command detail", "visible-line")
+	if code, out := b.open(strings.Split(path, "?")[0] + "?download=1"); code != 200 || strings.Contains(out, "deploy-export-canary") || !strings.Contains(out, "[DEBUG] hidden-line") || !strings.Contains(out, "command detail") {
+		t.Error(code, out)
+	}
+	d.Exec("UPDATE teams SET is_two_factor_required=1 WHERE id=0")
+	if status, _ := b.open(path); status != 403 {
+		t.Fatal(status)
+	}
+	d.Delete(member)
+	if status, _ := b.open(path); status != 404 {
+		t.Fatal(status)
+	}
+}
+
+func TestCancelFromPage(t *testing.T) {
+	x := start(t)
+	x.resources()
+	d := x.app.DB
+	b := x.root()
+	r := d.One("applications", "name='web'")
+	builder := d.Create("servers", body{"name": "builder", "ip": "builder", "team_id": 0, "private_key_id": 0})
+	d.Create(deploymentTable, body{"deployment_uuid": "deploying", "server_id": 0, "build_server_id": builder.ID(), "application_id": r.ID(), "status": "in_progress", "current_process_id": 4321})
+	next := d.Create(deploymentTable, body{"deployment_uuid": "waiting", "server_id": 0, "application_id": r.ID(), "status": "queued", "commit": "HEAD"})
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result { return remote.Result{Stdout: "deploying"} }}
+	x.app.Remote = fake
+	b.must("POST", "/v1/deployments/deploying/cancel", nil)
+	calls := strings.Join(fake.Calls(), "\n")
+	if !strings.Contains(calls, "docker rm -f deploying") || strings.Contains(calls, "4321") || d.Find(deploymentTable, next.ID()).Str("status") != "in_progress" {
+		t.Fatal(calls)
+	}
+}
+
+func TestHostKeyCallout(t *testing.T) {
+	x := start(t)
+	path := x.resources()["application"] + "/deployment/gitstep"
+	b := x.root()
+	d := x.app.DB
+	q := d.Create(deploymentTable, body{"deployment_uuid": "gitstep", "server_id": 0, "application_id": d.One("applications", "name='web'").ID(), "status": "in_progress", "logs": []body{{"output": deploy.GitHostHint}}})
+	for i := range 3 {
+		if i == 1 {
+			d.Update(q, body{"status": "failed"})
+		}
+		if i == 2 {
+			d.Update(q, body{"logs": []body{{"output": "RUN git clone: Host key verification failed."}}})
+		}
+		if code, page := b.open(path); code != 200 || strings.Contains(page, "Review SSH host keys") != (i == 1) {
+			t.Error(i, code)
+		}
+	}
+}
+
+func TestRestartPlan(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	path := x.resources()["application"]
+	d := x.app.DB
+	r := d.One("applications", "name='web'")
+	d.Update(r, body{"git_repository": "https://github.com/example/repo.git", "git_branch": "main", "build_pack": "dockerfile", "status": "running:healthy"})
+	d.Create(deploymentTable, body{"deployment_uuid": "last", "application_id": r.ID(), "server_id": 0, "status": "finished", "commit": "abc12345", "commit_message": "Last successful revision", "configuration_snapshot": deploy.Snapshot(x.app, d, r)})
+	d.Update(r, body{"git_branch": "next"})
+	b.sees(path+"/deployment", "Last successful revision", "/restart-plan")
+	if _, html := b.open(path + "/deployment"); strings.Contains(html, "This restart builds") {
+		t.Fatal("restart plan loaded before confirmation")
+	}
+	if got := b.must("GET", "/ui/applications/"+r.UUID()+"/restart-plan", nil); !strings.Contains(text(got["message"]), "Branch") {
+		t.Fatal(got)
+	}
+}
+
 func TestDockerfileHealthPage(t *testing.T) {
 	x := start(t)
 	b := x.root()
@@ -1016,4 +1115,19 @@ func TestManagedDomainEdit(t *testing.T) {
 	if deleted != 1 || d.Exists("managed_dns_records", "name=?", "one.example.test") {
 		t.Fatal("hostname edit did not release owned record", deleted)
 	}
+}
+
+func TestComposeNamesWithoutSync(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["application"] + "/domains"
+	d := x.app.DB
+	r := d.One("applications", "name='web'")
+	d.Update(r, body{"build_pack": "dockercompose", "docker_compose_raw": "services: {alpha: {image: nginx, volumes: ['./data:/one']}, beta: {image: nginx, volumes: ['state:/two']}}"})
+	b.sees(page, "alpha redirect", "beta redirect")
+	if d.Count("local_persistent_volumes", "mount_path='/two'")+d.Count("local_file_volumes", "mount_path='/one'") != 0 {
+		t.Fatal("reading domains parsed volumes")
+	}
+	d.Update(r, body{"docker_compose_raw": "services: ["})
+	b.sees(page, "Load the Compose file first.")
 }

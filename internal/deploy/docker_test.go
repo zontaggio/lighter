@@ -298,6 +298,45 @@ func TestStaticImage(t *testing.T) {
 	}
 }
 
+func TestRegistryTags(t *testing.T) {
+	a, r := setup(t)
+	r.Set("docker_registry_image_name", "org/repo")
+	Queue(a, a.DB, r, Options{})
+	server := a.DB.Find("servers", 0)
+	d := deployment{a: a, r: r, q: a.DB.One(queues, ""), ctx: t.Context(), builder: server, server: server, project: a.DB.One("projects", ""), id: "test", image: "org/repo:build"}
+	for _, tc := range []struct {
+		configured, selected, commit, want string
+		preview, rollback, push            bool
+	}{
+		{"stable", "pr_42", "abc", "pr_42", true, false, false},
+		{"stable", "", "abc", "abc", false, true, false},
+		{"stable", "", "", "stable", false, true, false},
+		{"", "", "", "latest", false, true, false},
+		{"stable", "", "abc", "stable", false, false, true},
+		{"", "", "abc", "latest", false, false, false},
+	} {
+		d.pr = 0
+		if tc.preview {
+			d.pr = 42
+		}
+		d.commit = tc.commit
+		r.Set("docker_registry_image_tag", tc.configured)
+		d.q.Set("rollback", tc.rollback)
+		d.q.Set("docker_registry_image_tag", tc.selected)
+		if got := d.imageTag(); got != tc.want {
+			t.Error(tc, got)
+		}
+		if tc.rollback {
+			continue
+		}
+		fake := &apptest.Remote{}
+		a.Remote = fake
+		d.push()
+		if got := strings.Join(fake.Calls(), "\n"); strings.Contains(got, "org/repo:stable") != tc.push || strings.Contains(got, "docker tag") != tc.push {
+			t.Error(tc, got)
+		}
+	}
+}
 func TestApplicationRouters(t *testing.T) {
 	a, r := setup(t)
 	db := a.DB
@@ -372,6 +411,53 @@ func TestRouterLabels(t *testing.T) {
 			if !strings.Contains(strings.Join(d.labels(), "\n"), "replacement="+prefix+"{1}://www."+prefix+"{2}") {
 				t.Error(custom != "", escape)
 			}
+		}
+	}
+}
+
+func TestDockerfileStages(t *testing.T) {
+	for _, want := range []string{
+		"WORKDIR /app\nRUN npm install",
+		"# comment\nfrom node:22 as build\nARG X\nRUN npm ci\nFrOm nginx\nARG X",
+		"FROM --platform=linux/amd64 \\\n  # base image\n  node:22\nARG X\nRUN echo \\\n FROM not-an-instruction\nFROM nginx\nARG X",
+		"# escape=`\nFROM windows\nARG X\nRUN dir `\n  FROM c:\\\nFROM nginx\nARG X",
+		"FROM python\nARG X\nRUN <<EOF\nfrom app import main\nEOF\nCOPY <<-'SQL' /init.sql\n\tFROM users;\n\tSQL\nRUN cat <<<\"from here-string\"\nFROM nginx\nARG X",
+	} {
+		if got := rewriteDockerfile(strings.ReplaceAll(want, "\nARG X", ""), []string{"ARG X"}, nil); got != want {
+			t.Error(got)
+		}
+	}
+}
+
+func TestNoindexRouters(t *testing.T) {
+	a, r := setup(t)
+	s := a.DB.One("application_settings", "application_id=?", r.ID())
+	d := deployment{r: r, s: s, server: a.DB.Find("servers", 0), name: "sample", domains: "https://App.example.test:3010/path,http://plain.example.test/path,https://other.example.test", port: "3000"}
+	r.Set("redirect", "www")
+	r.Set("domain_port_overrides", map[string]any{"http://plain.example.test/path": "3011"})
+	before := strings.Join(d.proxyLabels(a.DB), "\n")
+	r.Set("noindex_domains", []any{"https://unknown.test"})
+	if strings.Contains(before, "noindex") || before != strings.Join(d.proxyLabels(a.DB), "\n") {
+		t.Fatal("unexpected header")
+	}
+	r.Set("noindex_domains", []any{"https://app.example.test/path", "http://plain.example.test/path"})
+	for _, force := range []bool{true, false} {
+		s.Set("is_force_https_enabled", force)
+		labels := strings.Join(d.proxyLabels(a.DB), "\n")
+		for _, want := range []string{"caddy_0.header.1_X-Robots-Tag", "caddy_1.header.1_X-Robots-Tag", "caddy_2.header=-Server", "{{upstreams 3010}}", "{{upstreams 3011}}", "{{upstreams 3000}}"} {
+			if !strings.Contains(labels, want) {
+				t.Fatal(want, labels)
+			}
+		}
+		for _, name := range []string{"http-0", "https-0", "http-1"} {
+			_, tail, _ := strings.Cut(labels, "traefik.http.routers."+name+"-sample.middlewares=")
+			chain, _, _ := strings.Cut(tail, "\n")
+			if !strings.Contains(chain, "-noindex") || name == "http-0" && (force != strings.Contains(chain, "-noindex,redirect-to-https") || !force && !strings.Contains(chain, "-to-www")) {
+				t.Fatal(name, chain)
+			}
+		}
+		if strings.Contains(labels, "2-sample-noindex") || strings.Contains(labels, "caddy_0=http://") == force || strings.Contains(labels, "caddy_0.redir={scheme}") == force {
+			t.Fatal(labels)
 		}
 	}
 }

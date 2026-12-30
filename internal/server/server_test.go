@@ -604,3 +604,37 @@ func TestProxyBackfillLimit(t *testing.T) {
 		t.Fatal("oversized proxy persisted", err)
 	}
 }
+
+func TestDashboardRedirect(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	if !a.Settings().Bool("is_dashboard_force_https_enabled") {
+		t.Fatal("redirect disabled by default")
+	}
+	for _, kind := range []string{"TRAEFIK", "CADDY"} {
+		SetProxy(a.DB, h, map[string]any{"type": kind})
+		h = a.DB.Find("servers", 0)
+		for _, tc := range []struct {
+			url     string
+			force   bool
+			address string
+		}{
+			{"https://example.org", true, "https://example.org {"}, {"https://example.org", false, "http://example.org, https://example.org {"}, {"http://example.org", true, "http://example.org {"},
+		} {
+			f := &apptest.Remote{}
+			a.Remote = f
+			a.UpdateSettings(map[string]any{"fqdn": tc.url, "is_dashboard_force_https_enabled": tc.force})
+			if err := DashboardRoutes(t.Context(), a, h); err != nil {
+				t.Fatal(err)
+			}
+			out := strings.Join(f.Calls(), "\n")
+			if kind == "CADDY" {
+				if !strings.Contains(out, tc.address) || strings.Contains(out, "http://example.org,") == tc.force {
+					t.Error(out)
+				}
+			} else if strings.Contains(out, "redirectScheme") != (tc.force && strings.HasPrefix(tc.url, "https:")) || !strings.Contains(out, "jangada-http") {
+				t.Error(out)
+			}
+		}
+	}
+}

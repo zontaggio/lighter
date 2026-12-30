@@ -15,6 +15,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/doc"
+	"jangada/internal/dockeropts"
 	"jangada/internal/imagescan"
 	"jangada/internal/remote"
 	"jangada/internal/store"
@@ -448,6 +449,16 @@ func TestRedisPasswordArguments(t *testing.T) {
 			t.Fatal("no generated compose")
 		}
 		check(tc.want)
+		if tc.engine == "keydb" {
+			d.Delete(v)
+			d.Update(r, map[string]any{"keydb_password": "p4$$word"})
+			check("keydb-server --requirepass 'p4$$word' --appendonly yes")
+		}
+		if tc.engine == "redis" {
+			d.Update(v, map[string]any{"value": "p4$$word", "uses_legacy_escaping": true})
+			check("redis-server --requirepass 'p4$$word' --appendonly yes")
+			d.Update(v, map[string]any{"uses_legacy_escaping": false})
+		}
 		if tc.engine != "redis" {
 			continue
 		}
@@ -552,8 +563,123 @@ func TestProxyConfig(t *testing.T) {
 		_, raw, _ := strings.Cut(cmd, "echo '")
 		raw, _, _ = strings.Cut(raw, "'")
 		conf, err := base64.StdEncoding.DecodeString(raw)
+		writes := strings.Split(cmd, "echo '")
+		if len(writes) < 3 || strings.Index(cmd, "yaml pull") < 0 || strings.Index(cmd, "yaml pull") > strings.Index(cmd, "docker rm -f") {
+			t.Fatal("proxy must pull before replacing the container")
+		}
+		encoded, _, _ := strings.Cut(writes[2], "'")
+		compose, e := base64.StdEncoding.DecodeString(encoded)
+		if e != nil || !strings.Contains(string(compose), "coolify.databaseProxyConfigVersion: '3'") {
+			t.Fatal("missing proxy version", string(compose))
+		}
 		if err != nil || strings.Contains(string(conf), "listen [::]") != ipv6 || !strings.Contains(string(conf), "proxy_timeout 3600s") || !strings.Contains(string(conf), "resolver 127.0.0.11") || !strings.Contains(string(conf), "proxy_pass $upstream") || strings.Count(cmd, "/docker-compose.yaml ") < 2 {
 			t.Fatal(string(conf), err)
+		}
+	}
+}
+
+func TestReplacedStart(t *testing.T) {
+	a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"enable_ssl": true, "postgres_password": "example"})
+	if err := QueueStart(a, a.DB, r, "restart"); err != nil {
+		t.Fatal(err)
+	}
+	if app.CA(a.DB, 0) == nil {
+		t.Fatal("start queued without CA")
+	}
+	old := a.DB.One("activity_log", "event='inline'")
+	a.DB.Exec("UPDATE activity_log SET created_at=? WHERE id=?", store.Now().Add(-time.Hour), old.ID())
+	if err := QueueStart(a, a.DB, r, "start"); err != nil {
+		t.Fatal(err)
+	}
+	if a.DB.Find("activity_log", old.ID()).Map("properties")["status"] != "error" {
+		t.Fatal("old reservation still active")
+	}
+	for _, id := range []int64{old.ID(), 99999} {
+		if runStart(a, app.Job{Context: t.Context(), Args: map[string]any{"activity_id": id}}, r) == nil || len(f.Calls()) != 0 {
+			t.Fatal("ran obsolete restart", id)
+		}
+	}
+	if err := QueueStart(a, a.DB, r, "restart"); err == nil {
+		t.Fatal("lost new reservation")
+	}
+}
+
+func TestUnexpectedStartFailure(t *testing.T) {
+	a, r, f := fixture(t, "standalone_redis", map[string]any{})
+	f.Reply = func(string) remote.Result { panic("SQLSTATE: internal details") }
+	if err := QueueStart(a, a.DB, r, "start"); err != nil {
+		t.Fatal(err)
+	}
+	x := a.DB.One("activity_log", "event='inline'")
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("worker failure swallowed")
+			}
+		}()
+		_ = runStart(a, app.Job{Context: t.Context(), Args: map[string]any{"activity_id": x.ID()}}, r)
+	}()
+	x = a.DB.Find("activity_log", x.ID())
+	if x.Map("properties")["status"] != "error" || x.Map("properties")["error"] != "Database start failed." || strings.Contains(x.Str("description"), "SQLSTATE") {
+		t.Fatal("invalid activity after worker failure")
+	}
+}
+
+func TestStartPrerequisites(t *testing.T) {
+	a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"enable_ssl": true, "postgres_password": "example"})
+	db := a.DB
+	for _, table := range []string{"ssl_certificates", "jobs"} {
+		db.Exec("CREATE TRIGGER unavailable BEFORE INSERT ON " + table + " BEGIN SELECT RAISE(ABORT, 'unavailable'); END")
+		for _, action := range []string{"start", "restart"} {
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Fatal("ignored failed insert", table)
+					}
+				}()
+				_ = QueueStart(a, db, r, action)
+			}()
+			if db.Value("SELECT id FROM jobs WHERE kind IN ('database_start','database_restart')") != nil || len(f.Calls()) > 0 {
+				t.Fatal("partially queued", action)
+			}
+			x := db.One("activity_log", "event='inline'")
+			if table == "jobs" {
+				if x == nil || x.Map("properties")["status"] != "error" || x.Map("properties")["error"] != "Database start could not be queued." || store.ToInt(x.Map("properties")["exitCode"]) != 1 {
+					t.Fatal("missing queue failure", action)
+				}
+				db.Delete(x)
+			} else if x != nil {
+				t.Fatal("activity before CA check")
+			}
+		}
+		db.Exec("DROP TRIGGER unavailable")
+	}
+	ca, err := app.CreateCA(db, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := QueueStart(a, db, r, "restart"); err != nil {
+		t.Fatal(err)
+	}
+	db.Update(ca, map[string]any{"ssl_certificate": "damaged"})
+	a.Jobs.Drain()
+	x := db.One("activity_log", "event='inline'")
+	if len(f.Calls()) != 0 || x.Map("properties")["status"] != "error" || !strings.Contains(store.String(x.Map("properties")["error"]), "CA certificate") {
+		t.Fatal("failed to stop before restart", x.Map("properties"))
+	}
+}
+
+func TestDatabaseRunOptions(t *testing.T) {
+	for _, want := range []string{"128", "256"} {
+		v := doc.New("ulimits", doc.New("nofile", "128"))
+		opts := "--ip 10.0.0.2 --ip6=::2 --ulimit core=-1"
+		if want == "256" {
+			opts += " --ulimit nofile=256"
+		}
+		applyRunOptions(v, dockeropts.Parse(opts), "net")
+		network := v.Map("networks").Map("net")
+		if v.Map("ulimits").Str("nofile") != want || v.Map("ulimits").Str("core") != "-1" || network.Str("ipv4_address") != "10.0.0.2" || network.Str("ipv6_address") != "::2" {
+			t.Fatal(v)
 		}
 	}
 }

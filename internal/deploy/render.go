@@ -219,7 +219,12 @@ func (d *deployment) generate() string {
 		}
 		opts, unsupported := dockeropts.ParseWithWarnings(r.Str("custom_docker_run_options"))
 		if len(unsupported) > 0 && d.q != nil {
-			d.log("Unsupported Docker options: --"+strings.Join(unsupported, ", --"), "stderr", "")
+			for i, flag := range unsupported {
+				if !strings.HasPrefix(flag, "-") {
+					unsupported[i] = "--" + flag
+				}
+			}
+			d.log("Unsupported Docker options: "+strings.Join(unsupported, ", "), "stderr", "")
 		}
 		if !consistent && (opts.Has("ip") || opts.Has("ip6")) {
 			network := svc.Map("networks").Map(d.network)
@@ -319,7 +324,7 @@ func (d *deployment) proxyLabels(db *store.DB) []string {
 		port := cmp.Or(p.Port, store.String(d.r.Map("domain_port_overrides")[domain]), d.port)
 		id := fmt.Sprintf("%d-%s", i, d.name)
 		redirect := d.r.Str("redirect")
-		noindex := d.pr != 0 || slices.Contains(d.r.List("noindex_domains"), any(domain))
+		noindex := d.pr != 0 || len(valid.NoindexDomains(d.r.List("noindex_domains"), []string{domain})) > 0
 		if noindex {
 			t = append(t, "traefik.http.middlewares."+id+"-noindex.headers.customresponseheaders.X-Robots-Tag=noindex, nofollow")
 		}

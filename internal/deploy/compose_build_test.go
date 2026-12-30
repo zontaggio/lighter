@@ -579,3 +579,79 @@ func TestComposeBuildInputs(t *testing.T) {
 	}
 	t.Fatal("no fingerprinted compose file")
 }
+
+func TestComposePullOrder(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{})
+	host := a.DB.Find("servers", 0)
+	d := deployment{ctx: t.Context(), a: a, r: r, q: a.DB.One(queues, ""), server: host, id: "deployment", name: "app-pr-42", pr: 42, dir: "/runtime/app"}
+	services := doc.New("worker", doc.New("image", "built"), "app", doc.New("build", ".", "image", "built"))
+	for _, tc := range []struct{ remote, custom, external, fail bool }{
+		{}, {false, false, true, false}, {false, true, true, false}, {true, false, true, false}, {true, true, true, false}, {false, false, true, true},
+	} {
+		d.builder = host
+		if tc.remote {
+			d.builder = a.DB.New("servers", map[string]any{"id": 1})
+		}
+		r.Set("docker_compose_custom_build_command", "")
+		if tc.custom {
+			r.Set("docker_compose_custom_build_command", "docker buildx bake")
+		}
+		if tc.external {
+			services.Set("db", doc.New("image", "db")).Set("cache", doc.New("image", "cache"))
+		}
+		fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if tc.fail {
+				return remote.Result{Code: 1}
+			}
+			return remote.Result{}
+		}}
+		a.Remote = fake
+		func() {
+			defer func() {
+				if _, failed := recover().(abort); failed != tc.fail {
+					t.Error(tc)
+				}
+			}()
+			d.pullCompose(services, []string{"built"}, "docker compose --project-name app-pr-42 --project-directory /build")
+		}()
+		calls := fake.Calls()
+		if !tc.external || tc.custom && !tc.remote {
+			if len(calls) != 0 {
+				t.Error(tc, calls)
+			}
+			continue
+		}
+		if len(calls) == 0 {
+			t.Fatal("no pull")
+		}
+		cmd := calls[len(calls)-1]
+		if !strings.Contains(cmd, "--project-name app-pr-42 --project-directory") || !strings.Contains(cmd, "pull --ignore-buildable") || strings.Contains(cmd, "worker") || !strings.Contains(cmd, "db") || !strings.Contains(cmd, "cache") || strings.Contains(cmd, "--env-file /runtime/app/.env") != tc.remote || strings.Contains(cmd, "docker exec") == tc.remote {
+			t.Error(tc, cmd)
+		}
+	}
+}
+
+func TestComposeFileSync(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	a.Jobs.Register("server_files_from_server", app.Kind{})
+	db.Update(r, map[string]any{"build_pack": "dockercompose", "docker_compose_raw": "services:\n  web: {image: nginx, volumes: ['./one:/one','./two:/two']}\n  db: {image: postgres}\n"})
+	db.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 7, "pull_request_html_url": "https://example.org/7"})
+	count := func() int64 {
+		return store.ToInt(db.Value("SELECT COUNT(*) FROM jobs WHERE kind='server_files_from_server'"))
+	}
+	if _, err := compose.Parse(db, r, 0); err != nil || count() != 0 {
+		t.Fatal("parse", err)
+	}
+	dep := deployment{a: a, r: r, pr: 7}
+	dep.parseCompose(r)
+	if count() != 0 {
+		t.Fatal("preview queued sync")
+	}
+	dep.pr = 0
+	dep.parseCompose(r)
+	if count() != 1 || store.ToInt(db.Value("SELECT json_extract(args,'$.id') FROM jobs WHERE kind='server_files_from_server'")) != r.ID() {
+		t.Fatal("wrong sync owner")
+	}
+}

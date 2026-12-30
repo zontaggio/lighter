@@ -48,7 +48,11 @@ func TestDeploymentMCP(t *testing.T) {
 	}
 	invoke("list_deployments", card{"application_uuid": uuid}, id)
 	invoke("get_deployment", card{"uuid": id}, "in_progress")
+	h := cancellationHost(f, id)
 	invoke("cancel_deployment", card{"uuid": id}, "cancel")
+	if !h.removed || h.wrong {
+		t.Fatal("wrong MCP helper cleanup")
+	}
 	invoke("get_deployment", card{"uuid": id}, "cancelled-by-user")
 	p := f.DB.Create("application_previews", card{"application_id": f.row.ID(), "pull_request_id": 12, "pull_request_html_url": "https://example.org/12", "fqdn": "https://test.example.org"})
 	invoke("list_application_previews", card{"uuid": uuid}, p.UUID())

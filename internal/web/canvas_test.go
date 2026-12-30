@@ -139,3 +139,84 @@ func TestCanvasPreference(t *testing.T) {
 		root.sees(pair[0], "Canvas")
 	}
 }
+
+func TestDeploymentHistory(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	pages := x.resources()
+	base := pages["application"]
+	list := base + "/deployment"
+	db := x.app.DB
+	app := db.One("applications", "name='web'")
+	db.Create("application_previews", body{"application_id": app.ID(), "pull_request_id": 42, "pull_request_html_url": "https://example.test/pull/42"})
+	db.Update(app, body{"build_pack": "dockerfile", "git_repository": "https://github.com/example/repo.git"})
+	for i, name := range []string{"alpha", "beta", "gamma"} {
+		row := body{"commit": "abc12345", "deployment_uuid": "record-" + name, "application_id": app.ID(), "server_id": 0, "server_name": name, "status": "failed", "created_at": "2026-01-01 00:00:00", "logs": `[{"output":"history-canary"}]`}
+		if i == 2 {
+			row["scan_gate_result"] = body{"blocked": true}
+		}
+		db.Create(deploymentTable, row)
+	}
+	for _, tc := range []struct{ query, want, absent string }{
+		{"take=1", "record-gamma", "record-beta"}, {"take=1&page=2", "record-beta", "record-gamma"}, {"take=1&sort=oldest", "record-alpha", "record-gamma"},
+		{"server_name=beta", "record-beta", "record-alpha"}, {"pull_request_id=43", "No deployments found", "record-gamma"},
+	} {
+		code, html := b.open(list + "?" + tc.query)
+		if code != 200 || !strings.Contains(html, tc.want) || strings.Contains(html, tc.absent) || strings.Contains(html, "history-canary") {
+			t.Error(tc, code)
+		}
+	}
+	b.sees(list+"?pull_request_id=43", `value="42"`, `value="43"`)
+	b.sees(list, "Blocked", "Failed", "https://github.com/example/repo/commit/abc12345")
+	b.sees("/", "Blocked")
+	b.sees(list+"/record-gamma", `data-logstop aria-pressed="false"`)
+	db.Exec("UPDATE application_deployment_queues SET status='in_progress' WHERE deployment_uuid='record-beta'")
+	b.sees(list+"/record-beta", `data-logstop aria-pressed="true"`)
+	db.Exec("UPDATE application_deployment_queues SET application_id=99999 WHERE deployment_uuid='record-alpha'")
+	if code, _ := b.open(list + "/record-alpha"); code != 302 {
+		t.Error("other application", code)
+	}
+	for _, path := range []string{list, list + "/record-gamma", pages["database"] + "/backups", pages["database"] + "/backup/unknown"} {
+		missing := strings.Replace(path, "/environment/"+db.Find("environments", app.Get("environment_id")).UUID(), "/environment/missing", 1)
+		if code, _ := b.open(missing); code != 404 {
+			t.Error(path, code)
+		}
+	}
+}
+
+func TestDashboardLists(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	db := x.app.DB
+	for i := 1; i <= 8; i++ {
+		db.Create("projects", body{"team_id": 0, "name": fmt.Sprintf("sort-project-%02d", i)})
+	}
+	if _, html := b.open("/"); strings.Contains(html, "All projects") {
+		t.Fatal("unnecessary link")
+	}
+	db.Create("projects", body{"team_id": 0, "name": "sort-project-09"})
+	for i, name := range []string{"alpha-host", "bravo-host", "charlie-host"} {
+		h := db.Create("servers", body{"team_id": 0, "name": name, "ip": fmt.Sprintf("192.0.2.%d", i+1), "user": "root", "port": 22, "private_key_id": 0})
+		db.Exec("UPDATE server_settings SET is_usable=?,is_reachable=?,force_disabled=? WHERE server_id=?", i == 1, i == 1, i == 2, h.ID())
+	}
+	check := func(path, hidden string, order ...string) {
+		t.Helper()
+		code, html := b.open(path)
+		if code != 200 || strings.Contains(html, hidden) || !strings.Contains(html, "All projects") {
+			t.Fatal(path, code, hidden)
+		}
+		for _, key := range order {
+			_, rest, ok := strings.Cut(html, key)
+			if !ok {
+				t.Fatal(path, key)
+			}
+			html = rest
+		}
+	}
+	check("/", "sort-project-09", "sort-project-01", "sort-project-08", "alpha-host", "bravo-host", "charlie-host")
+	check("/?projects_view=grid&projects_sort=name-desc&servers_sort=name-desc", "sort-project-01", "sort-project-09", "sort-project-08", "sort-project-02", "charlie-host", "bravo-host", "alpha-host")
+	b.sees("/", `name="projects_view" value="grid"`, `name="servers_view" value="table"`)
+	for _, path := range []string{"/?servers_sort=status-asc", "/?servers_sort=status&projects_sort=bad", "/"} {
+		check(path, "sort-project-01", "sort-project-09", "sort-project-08", "charlie-host", "bravo-host", "alpha-host")
+	}
+}

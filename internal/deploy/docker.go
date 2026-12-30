@@ -36,7 +36,7 @@ func (i Image) Repository() string {
 	return i.Name
 }
 
-var heredoc = regexp.MustCompile(`<<-?['"]?([a-zA-Z_][a-zA-Z0-9_]*)['"]?`)
+var heredoc = regexp.MustCompile(`(?:^|[^<])<<-?['"]?([a-zA-Z_][a-zA-Z0-9_]*)['"]?`)
 
 // Edit instructions only, keeping continuation lines and heredoc bodies intact.
 func rewriteDockerfile(raw string, args, secrets []string) string {
@@ -44,9 +44,18 @@ func rewriteDockerfile(raw string, args, secrets []string) string {
 	if len(secrets) > 0 && !strings.HasPrefix(raw, "# syntax=") {
 		out = append(out, "# syntax=docker/dockerfile:1")
 	}
+	escape := "\\"
+	directives := true
 	var keyword string
 	for _, line := range strings.Split(raw, "\n") {
 		trimmed := strings.TrimSpace(line)
+		if directives {
+			key, val, ok := strings.Cut(strings.TrimSpace(strings.TrimPrefix(trimmed, "#")), "=")
+			directives = ok && strings.HasPrefix(trimmed, "#")
+			if directives && strings.EqualFold(strings.TrimSpace(key), "escape") && strings.TrimSpace(val) == "`" {
+				escape = "`"
+			}
+		}
 		if len(ends) > 0 {
 			out = append(out, line)
 			if trimmed == ends[0] {
@@ -65,7 +74,7 @@ func rewriteDockerfile(raw string, args, secrets []string) string {
 			}
 		}
 		out = append(out, line)
-		if strings.HasSuffix(trimmed, "\\") {
+		if strings.HasSuffix(trimmed, escape) {
 			continue
 		}
 		if keyword == "FROM" {

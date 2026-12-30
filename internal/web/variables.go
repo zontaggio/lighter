@@ -12,7 +12,7 @@ import (
 	"jangada/internal/access"
 	"jangada/internal/api"
 	"jangada/internal/app"
-	"jangada/internal/doc"
+	"jangada/internal/compose"
 	"jangada/internal/env"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -29,14 +29,7 @@ type variableSet struct {
 func (s *Server) variablePages() {
 	s.tab(commonKinds, config, "Environment Variables", "environment-variables", nil, func(x *place) []any {
 		v := variables(x.Ctx, x.Kind, x.Row, x.API+"/envs")
-		out := []any{v.filters()}
-		group := x.R.URL.Query().Get("environment")
-		if x.Kind != "application" || group != "preview" {
-			out = append(out, v.panel(false))
-		}
-		if x.Kind == "application" && group != "production" {
-			out = append(out, v.panel(true))
-		}
+		out := v.panels()
 		if v.write {
 			settings := x.Row
 			if x.Kind == "application" {
@@ -55,7 +48,7 @@ func (s *Server) variablePages() {
 		}
 		if v.read && x.Row.Has("docker_compose_raw") {
 			out = append(out, composeAssignments(x))
-			if !x.Row.Blank("docker_compose") {
+			if !x.Row.Blank("docker_compose") && x.R.URL.Query().Get("search") == "" {
 				out = append(out, Fold{Label: "Generated Docker Compose", Fields: []any{Field{Label: "Generated Docker Compose", Type: "code", ReadOnly: true, Value: env.New(x.DB, x.Row).DisplayCompose(x.Actor)}}})
 			}
 		}
@@ -79,7 +72,7 @@ func (s *Server) variablePages() {
 		}
 		s.page(path, func(c *api.Ctx) *Page {
 			v := variableScope(c, kind)
-			return &Page{Title: "Shared Variables", Heading: v.owner.Str("name"), Actions: []any{Button{Label: "Canvas", URL: c.R.URL.Path + "/canvas"}}, Tabs: sharedTabs(c), Body: []any{v.filters(), v.panel(false)}}
+			return &Page{Title: "Shared Variables", Heading: v.owner.Str("name"), Actions: []any{Button{Label: "Canvas", URL: c.R.URL.Path + "/canvas"}}, Tabs: sharedTabs(c), Body: v.panels()}
 		})
 	}
 	s.page("/shared-variables", func(c *api.Ctx) *Page {
@@ -197,14 +190,106 @@ func (v variableSet) rows(d *store.DB, preview bool) []*store.Row {
 	if v.table == "shared_environment_variables" {
 		return d.All(v.table, "team_id = ? AND type = ? AND "+v.kind+"_id = ? ORDER BY key", v.Team, v.kind, v.owner.ID())
 	}
-	order := `"order",id`
-	if v.kind == "application" && d.Exists("application_settings", "application_id = ? AND is_env_sorting_enabled = 1", v.owner.ID()) {
-		order = "key"
-	}
-	return d.All(v.table, "resourceable_type = ? AND resourceable_id = ? AND is_preview = ? ORDER BY "+order, app.Class(v.owner.T.Name), v.owner.ID(), preview)
+	return env.Ordered(d, v.owner, preview)
 }
 
-func (v variableSet) panel(preview bool) Section {
+func (v variableSet) previews() bool {
+	return v.kind == "application" && v.owner.Str("build_pack") != "dockerimage" && !v.owner.Blank("git_repository")
+}
+
+func (v variableSet) panels() []any {
+	q := v.R.URL.Query()
+	shared := v.table == "shared_environment_variables"
+	where := "resourceable_type=? AND resourceable_id=?"
+	args := []any{app.Class(v.owner.T.Name), v.owner.ID()}
+	order := "key"
+	production, preview := true, false
+	if shared {
+		where = "team_id=? AND type=? AND " + v.kind + "_id=?"
+		args = []any{v.Team, v.kind, v.owner.ID()}
+	} else {
+		preview = v.previews() && q.Get("environment") != "production"
+		production = !preview || q.Get("environment") != "preview"
+		if !preview || !production {
+			where += " AND is_preview=?"
+			args = append(args, preview)
+		}
+		if q.Get("type") == "managed" || q.Get("type") == "user" {
+			where += " AND (key GLOB 'SERVICE_FQDN_*' OR key GLOB 'SERVICE_URL_*' OR key GLOB 'SERVICE_NAME_*')=?"
+			args = append(args, q.Get("type") == "managed")
+		}
+		if !(v.kind == "application" && v.DB.Exists("application_settings", "application_id=? AND is_env_sorting_enabled=1", v.owner.ID())) {
+			order = `"order",id`
+		}
+	}
+	if search := q.Get("search"); search != "" {
+		where += " AND (instr(lower(key),lower(?)) OR instr(lower(comment),lower(?)))"
+		args = append(args, search, search)
+	}
+	for _, flag := range []string{"literal", "multiline", "buildtime", "runtime"} {
+		if store.ToBool(q.Get(flag)) && v.DB.New(v.table).Has("is_"+flag) {
+			where += " AND is_" + flag + "=1"
+		}
+	}
+	switch q.Get("sort") {
+	case "asc":
+		order = "key"
+	case "desc":
+		order = "key DESC"
+	}
+	count := int(v.DB.Count(v.table, where, args...))
+	if v.kind == "service" {
+		var missing []string
+		for _, row := range v.DB.All(v.table, where+" AND is_required=1", args...) {
+			if row.Blank("value") {
+				missing = append(missing, row.Str("id"))
+			}
+		}
+		if len(missing) > 0 {
+			order = "id IN (SELECT value FROM json_each(?)) DESC," + order
+			args = append(args, "["+strings.Join(missing, ",")+"]")
+		}
+	}
+	if !shared {
+		order = "is_preview," + order
+	}
+	size := within(q.Get("per_page"), 1, 100, 10)
+	pages := max(1, (count+size-1)/size)
+	page := within(q.Get("page"), 1, pages, 1)
+	rows := v.DB.All(v.table, where+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(args, size, (page-1)*size)...)
+	split := len(rows)
+	if preview {
+		for i, r := range rows {
+			if r.Bool("is_preview") {
+				split = i
+				break
+			}
+		}
+	}
+	out := []any{v.filters()}
+	if production {
+		out = append(out, v.panel(false, rows[:split]))
+	}
+	if preview && (split < len(rows) || q.Get("search") == "" || !production) {
+		out = append(out, v.panel(true, rows[split:]))
+	}
+	if pages > 1 {
+		link := func(n int, label string) Link {
+			q.Set("page", strconv.Itoa(n))
+			return Link{Label: label, URL: "?" + q.Encode()}
+		}
+		if page > 1 {
+			out = append(out, link(page-1, "Previous"))
+		}
+		out = append(out, Text(fmt.Sprintf("Page %d of %d", page, pages)))
+		if page < pages {
+			out = append(out, link(page+1, "Next"))
+		}
+	}
+	return out
+}
+
+func (v variableSet) panel(preview bool, rows []*store.Row) Section {
 	title := "Environment Variables"
 	if preview {
 		title = "Preview Deployments"
@@ -259,7 +344,7 @@ func (v variableSet) panel(preview bool) Section {
 		if r.Bool("is_shown_once") {
 			f.Fields = append(f.Fields, Field{Name: "new_locked_value", Type: "password", Complete: "new-password", Label: "Replace locked value", Help: "Leave blank to keep the existing value."})
 		} else if v.read || !r.Stored {
-			f.Fields = append(f.Fields, Field{Name: "value", Type: "area", Suggestions: refs, Label: "Value", Value: r.Get("value"), Help: "Use {{team.KEY}}, {{project.KEY}}, {{environment.KEY}} or {{server.KEY}}."}, Field{Name: "is_shown_once", Label: "Lock permanently", Type: "check"})
+			f.Fields = append(f.Fields, Field{Name: "value", Type: "area", Suggestions: refs, Autofocus: r.Stored, Required: !shared && r.Bool("is_required"), Label: "Value", Value: r.Get("value"), Help: "Use {{team.KEY}}, {{project.KEY}}, {{environment.KEY}} or {{server.KEY}}."}, Field{Name: "is_shown_once", Label: "Lock permanently", Type: "check"})
 		}
 		f.Fields = append(f.Fields, Field{Name: "comment", Label: "Comment", Value: r.Get("comment")})
 		for _, k := range []string{"is_literal", "is_multiline", "is_buildtime", "is_runtime"} {
@@ -274,47 +359,21 @@ func (v variableSet) panel(preview bool) Section {
 	if v.kind != "team" {
 		idOwner = v.owner.UUID()
 	}
-	rows := v.rows(v.DB, preview)
-	for _, r := range rows {
-		if v.read && v.write && (shared || !protectedKey(r.Str("key"))) {
+	q := v.R.URL.Query()
+	developer := shared || q.Get("developer") == "1"
+	if developer && v.read && v.write {
+		for _, r := range v.rows(v.DB, preview) {
+			if !shared && protectedKey(r.Str("key")) {
+				continue
+			}
 			if fallback := defaults[r.Str("key")]; fallback != "" && !r.Bool("is_shown_once") && r.Str("value") == "" {
 				lines = append(lines, "# Compose default: "+fallback)
 			}
 			lines = append(lines, developerLine(r))
 		}
 	}
-	q := v.R.URL.Query()
-	rows = slices.DeleteFunc(rows, func(r *store.Row) bool {
-		if !strings.Contains(strings.ToLower(r.Str("key")+" "+r.Str("comment")), strings.ToLower(q.Get("search"))) {
-			return true
-		}
-		if !shared {
-			managed := protectedKey(r.Str("key"))
-			if q.Get("type") == "managed" && !managed || q.Get("type") == "user" && managed {
-				return true
-			}
-		}
-		for _, key := range []string{"literal", "multiline", "buildtime", "runtime"} {
-			if store.ToBool(q.Get(key)) && r.Has("is_"+key) && !r.Bool("is_"+key) {
-				return true
-			}
-		}
-		return false
-	})
-	switch v.R.URL.Query().Get("sort") {
-	case "asc":
-		slices.SortStableFunc(rows, func(a, b *store.Row) int { return strings.Compare(a.Str("key"), b.Str("key")) })
-	case "desc":
-		slices.SortStableFunc(rows, func(a, b *store.Row) int { return strings.Compare(b.Str("key"), a.Str("key")) })
-	}
-	size := within(q.Get("per_page"), 1, 100, 10)
-	pages := max(1, (len(rows)+size-1)/size)
-	param := "page"
-	if preview {
-		param = "preview_page"
-	}
-	page := within(q.Get(param), 1, pages, 1)
-	for _, r := range rows[(page-1)*size : min(len(rows), page*size)] {
+	for _, r := range rows {
+		editing := shared || v.R.URL.Query().Get("edit") == r.UUID() || r.Bool("is_shown_once")
 		key := r.Str("key")
 		cells := []any{key}
 		managed := !shared && protectedKey(key)
@@ -327,7 +386,9 @@ func (v variableSet) panel(preview bool) Section {
 		var val any = "Hidden"
 		if r.Bool("is_shown_once") {
 			val = "Locked"
-		} else if v.read {
+		} else if !editing && v.read && r.Bool("is_required") && r.Blank("value") {
+			cells = append(cells, Badge{"Required", "bad"})
+		} else if v.read && editing {
 			val = Field{Label: key, Type: "password", Value: r.Get("value"), ReadOnly: true}
 			if !shared {
 				e := env.New(v.DB, v.owner)
@@ -339,7 +400,10 @@ func (v variableSet) panel(preview bool) Section {
 					}
 				}
 				resolved := text(e.Real(r, false, v.Actor))
-				if len(env.Refs(r.Str("value"))) > 0 {
+				if r.Bool("uses_legacy_escaping") && resolved != r.Str("value") && len(env.Refs(r.Str("value"))) == 0 && (v.kind == "database" || !r.Bool("is_literal") && !r.Bool("is_multiline")) {
+					cells = append(cells, Badge{"Legacy escaping changes this value", "warn"})
+				}
+				if resolved != r.Str("value") || len(env.Refs(r.Str("value"))) > 0 {
 					val = []any{val, Field{Label: "Resolved value", Type: "password", Value: resolved, ReadOnly: true}}
 				}
 				if r.Bool("is_required") && resolved == "" {
@@ -361,7 +425,18 @@ func (v variableSet) panel(preview bool) Section {
 			if !shared {
 				suffix = r.UUID()
 			}
-			buttons = []any{Button{Label: "Edit", Opens: id}, Dialog{ID: id, Title: key, Body: []any{form(r)}}, removeButton("Delete", "DELETE "+v.endpoint+"/"+suffix)}
+			if editing && !shared && !r.Bool("is_shown_once") {
+				buttons = []any{form(r)}
+			} else if editing {
+				buttons = []any{Button{Label: "Edit", Opens: id}, Dialog{ID: id, Title: key, Body: []any{form(r)}}}
+			} else {
+				q.Set("edit", r.UUID())
+				buttons = []any{Link{Label: "Edit", URL: "?" + q.Encode()}}
+			}
+			buttons = append(buttons, removeButton("Delete", "DELETE "+v.endpoint+"/"+suffix))
+		} else if v.read && !editing {
+			q.Set("edit", r.UUID())
+			buttons = append(buttons, Link{Label: "Show", URL: "?" + q.Encode()})
 		}
 		if v.read && !r.Bool("is_shown_once") {
 			buttons = append(buttons, Button{Label: "Copy value", Action: "POST /ui/variables/" + v.kind + "/" + idOwner + "/copy", Body: body{"id": r.ID(), "preview": preview}})
@@ -372,23 +447,14 @@ func (v variableSet) panel(preview bool) Section {
 		t.Rows = append(t.Rows, Row{Cells: []any{cells, val, r.Str("comment"), buttons}, Find: key})
 	}
 	section.Body = []any{t}
-	if pages > 1 {
-		link := func(n int, label string) Link {
-			q.Set(param, strconv.Itoa(n))
-			return Link{Label: label, URL: "?" + q.Encode()}
-		}
-		if page > 1 {
-			section.Body = append(section.Body, link(page-1, "Previous"))
-		}
-		section.Body = append(section.Body, Text(fmt.Sprintf("Page %d of %d", page, pages)))
-		if page < pages {
-			section.Body = append(section.Body, link(page+1, "Next"))
-		}
-	}
 	if v.write {
 		id := slug(title, "-add")
 		section.Body = append(section.Body, Button{Label: "Add", Opens: id}, Dialog{ID: id, Title: "New Variable", Body: []any{form(nil)}})
-		if v.read {
+		if v.read && !developer {
+			q.Del("edit")
+			q.Set("developer", "1")
+			section.Body = append(section.Body, Link{Label: "Developer View", URL: "?" + q.Encode()})
+		} else if v.read {
 			section.Body = append(section.Body, Form{Title: "Developer View", Action: "POST /ui/variables/" + v.kind + "/" + idOwner, Extra: body{"preview": preview}, Fields: []any{Field{Name: "variables", Label: title, Type: "code", Value: strings.Join(lines, "\n")}, Field{Name: "delete_missing", Type: "check", Label: "Delete missing variables"}}})
 		}
 	}
@@ -569,15 +635,7 @@ func saveDeveloperView(c *api.Ctx) (int, any) {
 			}
 		}
 		if c.Bool("delete_missing", false) {
-			used := map[string]bool{}
-			if v.owner.Has("docker_compose_raw") {
-				eachAssignment(v.owner, func(_, key, value string) {
-					used[key] = true
-					for _, part := range composeRef.FindAllStringSubmatch(value, -1) {
-						used[part[1]] = true
-					}
-				})
-			}
+			_, used := composeVariables(v.owner)
 			for key, copies := range existing {
 				if !shared && protectedKey(key) {
 					continue
@@ -586,7 +644,7 @@ func saveDeveloperView(c *api.Ctx) (int, any) {
 					if r.Bool("is_shown_once") {
 						continue
 					}
-					if used[key] {
+					if _, linked := used[key]; linked {
 						return app.Invalid("variables", "Remove "+key+" from Docker Compose first.")
 					}
 					d.Delete(r)
@@ -601,38 +659,19 @@ func saveDeveloperView(c *api.Ctx) (int, any) {
 	return 200, body{"toast": "Environment variables saved."}
 }
 
-var composeRef = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
-
-func eachAssignment(r *store.Row, visit func(string, string, string)) {
+func composeVariables(r *store.Row) ([]compose.Assignment, map[string]compose.Input) {
 	if !r.Has("docker_compose_raw") {
-		return
+		return nil, nil
 	}
-	root, err := doc.ParseMap(r.Str("docker_compose_raw"))
-	if err != nil {
-		return
-	}
-	for _, name := range root.Map("services").Keys() {
-		service := root.Map("services").Map(name)
-		m := service.Map("environment")
-		for _, key := range m.Keys() {
-			visit(name, key, m.Str(key))
-		}
-		for _, line := range service.List("environment") {
-			k, val, _ := strings.Cut(text(line), "=")
-			visit(name, k, val)
-		}
-	}
+	return compose.Environment(r.Str("docker_compose_raw"))
 }
 
-var composeDefault = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*):?-([^{}\r\n]+)\}$`)
-
 func composeDefaults(r *store.Row) map[string]string {
+	_, inputs := composeVariables(r)
 	out := map[string]string{}
-	eachAssignment(r, func(_, key, value string) {
-		if match := composeDefault.FindStringSubmatch(value); match != nil && match[1] == key {
-			out[key] = match[2]
-		}
-	})
+	for k, input := range inputs {
+		out[k] = input.Default
+	}
 	return out
 }
 
@@ -649,7 +688,7 @@ func applyComposeDefault(c *api.Ctx) (int, any) {
 	if value == "" {
 		c.Fail(422, "No Compose default.")
 	}
-	c.DB.Update(r, body{"value": value})
+	c.DB.Update(r, body{"value": nil, "preserve_compose_null": false})
 	return 200, body{}
 }
 
@@ -699,11 +738,13 @@ func copyAssignment(c *api.Ctx) (int, any) {
 	c.Authorize("update", r)
 	c.Authorize("viewSensitive", r)
 	var value string
-	eachAssignment(r, func(service, key, val string) {
+	assignments, _ := composeVariables(r)
+	for _, a := range assignments {
+		service, key, val := a.Service, a.Key, a.Value
 		if service == c.Str("service") && key == c.Str("key") && !assignmentLocked(c, r, key) {
 			value = val
 		}
-	})
+	}
 	if value == "" {
 		c.Fail(404, "Variable not found.")
 	}
@@ -713,9 +754,11 @@ func copyAssignment(c *api.Ctx) (int, any) {
 
 func composeAssignments(x *place) any {
 	table := Table{Head: []string{"Service", "Key", "Value", ""}}
-	eachAssignment(x.Row, func(name, key, val string) {
-		if val == "" || val == "$"+key || val == "${"+key+"}" {
-			return
+	assignments, _ := composeVariables(x.Row)
+	for _, a := range assignments {
+		name, key, val := a.Service, a.Key, a.Value
+		if !strings.Contains(strings.ToLower(key), strings.ToLower(x.R.URL.Query().Get("search"))) || a.Passthrough || val == "$"+key || val == "${"+key+"}" || strings.HasPrefix(val, "${"+key+":-") && strings.HasSuffix(val, "}") {
+			continue
 		}
 		var button any
 		if assignmentLocked(x.Ctx, x.Row, key) {
@@ -724,7 +767,7 @@ func composeAssignments(x *place) any {
 			button = Button{Label: "Copy value", Action: "POST /ui/variables/" + x.Kind + "/" + x.Row.UUID() + "/compose-value", Body: body{"service": name, "key": key}, Then: "-"}
 		}
 		table.Rows = append(table.Rows, Row{Cells: []any{name, key, Field{Type: "password", Label: key, Value: val, ReadOnly: true}, button}})
-	})
+	}
 	if len(table.Rows) == 0 {
 		return nil
 	}
@@ -781,7 +824,7 @@ func secretPanel(x *place) Section {
 func (v variableSet) filters() Query {
 	q := v.R.URL.Query()
 	fields := []any{Field{Name: "search", Label: "Search variables", Value: q.Get("search")}, appSelect("sort", "Order", cmp.Or(q.Get("sort"), "default"), "default asc desc"), Field{Name: "per_page", Type: "number", Label: "Per page", Value: within(q.Get("per_page"), 1, 100, 10)}}
-	if v.kind == "application" {
+	if v.previews() {
 		fields = append(fields, variableFilter("environment", "Environment", q.Get("environment"), "all production preview"))
 	}
 	var more []any

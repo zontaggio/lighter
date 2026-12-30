@@ -380,9 +380,13 @@ func targets(ctx context.Context, a *app.App, w work, r *store.Row, given any) (
 
 // dockerImage is the image of an application that runs a finished one.
 func dockerImage(r *store.Row) string {
-	name, tag := r.Str("docker_registry_image_name"), r.Str("docker_registry_image_tag")
+	return DockerImage(r.Str("docker_registry_image_name"), r.Str("docker_registry_image_tag"))
+}
+
+// DockerImage supports both stored digest formats, including records with both markers.
+func DockerImage(name, tag string) string {
 	if hash, ok := strings.CutPrefix(tag, "sha256-"); ok {
-		return name + "@sha256:" + hash
+		return strings.TrimSuffix(name, "@sha256") + "@sha256:" + hash
 	}
 	if tag == "" {
 		tag = "latest"

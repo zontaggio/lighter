@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 var initFilename = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
 
 func (s *Server) databasePages() {
+	s.api.UI("POST /backups/{kind}/{uuid}/{schedule}/{execution}/prepare", api.Ready, s.prepareBackup)
 	s.api.UI("POST /backups/volume/{schedule}/{execution}/recover", api.Ready, retryVolumeRecovery)
 	s.page("/settings/backup", s.instanceBackupPage)
 	s.api.UI("POST /databases/{uuid}/check-file", api.Ready, api.CheckImportFile)
@@ -37,6 +39,18 @@ func (s *Server) databasePages() {
 	s.tab("database", config, "Backups", "backups", func(x *place) bool {
 		return !slices.Contains(strings.Fields("redis keydb dragonfly"), database.Type(x.Row))
 	}, backupTab)
+	for _, suffix := range []string{"", "/executions", "/danger", "/s3", "/retention"} {
+		s.tab("database", config, "", "backups/{scheduled_backup_uuid}"+suffix, nil, func(x *place) []any {
+			if !x.DB.Exists("scheduled_database_backups", "team_id=? AND database_type=? AND database_id=? AND uuid=?", x.Team, app.Class(x.Row.T.Name), x.Row.ID(), x.Param("scheduled_backup_uuid")) {
+				x.Fail(404, "Schedule not found.")
+			}
+			goTo(x.URL + "/backups?schedule=" + url.QueryEscape(x.Param("scheduled_backup_uuid")))
+			return nil
+		})
+		s.tab("application", config, "", "backups/{schedule}"+suffix, nil, volumeTab)
+	}
+	s.tab("application", config, "", "backups", nil, volumeTab)
+	s.tab("service", config, "", "storage-backups", nil, volumeTab)
 	s.tab("service", config, "Database Backups", "database-backups", nil, serviceBackupTab)
 	s.tab("database application service", config, "Volume Backups", "volume-backups", nil, volumeTab)
 	s.api.UI("POST /databases/{uuid}/scripts", api.Ready, dbScript)
@@ -87,7 +101,7 @@ func databaseGeneral(x *place) []any {
 		advanced = append(advanced, dbFields(r, "custom_docker_run_options")...)
 		if r.Has("enable_ssl") {
 			disabled := strings.HasPrefix(r.Str("status"), "running")
-			advanced = append(advanced, Field{Name: "enable_ssl", Type: "check", Label: "Enable SSL", Value: r.Bool("enable_ssl"), Disabled: disabled})
+			advanced = append(advanced, Field{Name: "enable_ssl", Type: "check", Label: "Enable SSL", Help: "Encryption settings can only be changed while the database is stopped.", Value: r.Bool("enable_ssl"), Disabled: disabled})
 			if r.Has("ssl_mode") {
 				mode := appSelect("ssl_mode", "SSL mode", r.Str("ssl_mode"), sslModes(r))
 				mode.Disabled = disabled
@@ -243,6 +257,9 @@ func dbSettings(c *api.Ctx) (int, any) {
 	r := c.Database(c.Param("uuid"))
 	c.Authorize("update", r)
 	c.Authorize("viewSensitive", r)
+	if strings.HasPrefix(r.Str("status"), "running") && (c.Has("enable_ssl") && c.Bool("enable_ssl", false) != r.Bool("enable_ssl") || c.Has("ssl_mode") && c.Str("ssl_mode") != r.Str("ssl_mode")) {
+		c.Fail(422, "Encryption settings can only be changed while the database is stopped.")
+	}
 	v := body{}
 	for key := range c.In {
 		switch {
@@ -359,16 +376,22 @@ func importTab(x *place) []any {
 		}
 		parts = append(parts, f)
 	}
+	forms := len(parts)
+	active := false
 	for _, a := range x.DB.All("activity_log", "subject_type=? AND subject_id=? AND description='Database import' ORDER BY id DESC LIMIT 10", app.Class(x.Row.T.Name), x.Row.ID()) {
 		p := a.Map("properties")
 		if !database.ActivityOf(a, x.Row, x.Team) {
 			continue
 		}
+		active = active || p["status"] == "queued" || p["status"] == "in_progress"
 		log := Log{Label: "Import · " + store.String(p["status"])}
 		if x.can("viewSensitive") {
 			log.Text = store.String(p["output"])
 		}
 		parts = append(parts, log)
+	}
+	if active {
+		return append(parts[forms:], HTML(`<span data-poll="2" hidden></span>`))
 	}
 	return parts
 }

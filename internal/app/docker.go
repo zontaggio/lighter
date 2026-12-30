@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const DatabaseProxyVersion = "3"
+
 var engineVersion = regexp.MustCompile(`^v?([0-9]+\.[0-9]+)(\.[0-9]+)?(?:[-+].*)?$`)
 
 func DockerVersion(raw string) string {

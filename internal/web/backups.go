@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"mime"
 	"net/http"
 	"net/url"
@@ -187,7 +188,7 @@ func backupForm(x *place, b *store.Row, action string, volume bool) Form {
 		}
 	}
 	fields = append(fields, Field{Name: "s3_storage_uuids", Label: "Backup destinations", Type: "many", Options: options, Value: selected})
-	return Form{Action: action, Submit: "Save", All: volume, Fields: retentionFields(fields, b, prefix)}
+	return Form{Action: action, Submit: "Save", Auto: b.ID() > 0, All: volume, Fields: retentionFields(fields, b, prefix)}
 }
 func retentionFields(fields []any, b *store.Row, prefix string) []any {
 	for _, dest := range []string{"locally", "s3"} {
@@ -209,8 +210,22 @@ func backupTab(x *place) []any {
 		b := x.DB.New("scheduled_database_backups", body{"frequency": "daily", "save_s3": false, "enabled": true})
 		parts = append(parts, Button{Label: "New Backup", Opens: "backup-" + x.Row.UUID()}, Dialog{ID: "backup-" + x.Row.UUID(), Title: "New Backup", Body: []any{backupForm(x, b, "POST "+path, false)}})
 	}
+	summaries := map[int64]Text{}
+	for _, row := range x.DB.Rows(`SELECT b.id, count(e.id),
+ (SELECT status FROM scheduled_database_backup_executions WHERE scheduled_database_backup_id=b.id ORDER BY created_at DESC,id DESC LIMIT 1)
+ FROM scheduled_database_backups b JOIN scheduled_database_backup_executions e ON e.scheduled_database_backup_id=b.id
+ WHERE b.database_type=? AND b.database_id=? AND b.team_id=? GROUP BY b.id`, app.Class(x.Row.T.Name), x.Row.ID(), x.Team) {
+		summaries[store.ToInt(row[0])] = Text(fmt.Sprintf("Executions: %v · Latest: %v", row[1], row[2]))
+	}
 	for _, b := range x.DB.All("scheduled_database_backups", "database_type=? AND database_id=? AND team_id=?", app.Class(x.Row.T.Name), x.Row.ID(), x.Team) {
-		parts = append(parts, backupSection(x, b, path+"/"+b.UUID(), false))
+		if id := x.R.URL.Query().Get("schedule"); id != "" && id != b.UUID() {
+			continue
+		}
+		section := backupSection(x, b, path+"/"+b.UUID(), false)
+		if note, ok := summaries[b.ID()]; ok {
+			section.Note = note
+		}
+		parts = append(parts, section)
 	}
 	return parts
 }
@@ -225,8 +240,14 @@ func volumeTab(x *place) []any {
 			if table == "local_file_volumes" && (!v.Bool("is_directory") || v.Bool("is_host_file")) {
 				continue
 			}
+			if id := x.R.URL.Query().Get("storage"); id != "" && id != v.UUID() {
+				continue
+			}
 			path := x.API + "/storages/" + v.UUID() + "/backups"
 			b := x.DB.One("scheduled_volume_backups", "backupable_type=? AND backupable_id=? AND team_id=?", app.Class(table), v.ID(), x.Team)
+			if id := x.Param("schedule"); id != "" && (b == nil || id != b.UUID()) {
+				continue
+			}
 			if b == nil {
 				if !x.can("update") {
 					continue
@@ -238,10 +259,16 @@ func volumeTab(x *place) []any {
 			if table == "local_persistent_volumes" && !v.Blank("name") {
 				section.Title = v.Str("name") + " · " + section.Title
 			}
+			if x.Kind == "application" && b.ID() > 0 && x.Param("schedule") == "" {
+				section.Body = append(section.Body, Link{Label: "Schedule settings", URL: x.URL + "/backups/" + b.UUID()}, Link{Label: "Executions", URL: x.URL + "/backups/" + b.UUID() + "/executions"})
+			}
 			targets = append(targets, section)
 		}
 	}
 	if len(targets) == 0 {
+		if x.Param("schedule") != "" {
+			x.Fail(404, "Schedule not found.")
+		}
 		return []any{Text("No persistent storage.")}
 	}
 	slices.SortStableFunc(targets, func(a, b Section) int { return strings.Compare(a.Title, b.Title) })
@@ -266,6 +293,9 @@ func backupSection(x *place, b *store.Row, path string, volume bool) Section {
 		section.Body = append(section.Body, backupForm(x, b, action, volume))
 	}
 	if b.ID() == 0 {
+		if volume && x.can("update") && x.can("deploy") {
+			section.Body = append(section.Body, Button{Label: "Backup Now", Action: "POST " + path + "/run"})
+		}
 		return section
 	}
 	if !b.Bool("save_s3") {
@@ -322,8 +352,12 @@ func backupSection(x *place, b *store.Row, path string, volume bool) Section {
 	}
 	for _, e := range rows[:min(len(rows), limit)] {
 		var actions []any
-		if x.can("viewSensitive") && e.Str("status") == "success" && (!e.Bool("local_storage_deleted") || database.HasReplica(x.DB, b, e) || len(reps[e.ID()]) == 0 && e.Bool("s3_uploaded") && !e.Bool("s3_storage_deleted")) {
-			actions = append(actions, Button{Label: "Download", URL: "/backups/" + x.Kind + "/" + pathpkg.Base(x.URL) + "/" + b.UUID() + "/" + e.UUID()})
+		if x.can("manageBackups") && e.Str("status") == "success" && (!e.Bool("local_storage_deleted") || database.HasReplica(x.DB, b, e) || len(reps[e.ID()]) == 0 && e.Bool("s3_uploaded") && !e.Bool("s3_storage_deleted")) {
+			button := Button{Label: "Download", URL: "/backups/" + x.Kind + "/" + pathpkg.Base(x.URL) + "/" + b.UUID() + "/" + e.UUID()}
+			if !e.Bool("local_storage_deleted") && x.Settings().Int("file_download_s3_storage_id") > 0 && e.Int("size") <= 5<<30 {
+				button.Action, button.URL = "POST /ui"+button.URL+"/prepare", ""
+			}
+			actions = append(actions, button)
 		}
 		if !volume && x.can("delete") {
 			actions = append(actions, Button{Label: "Delete", Action: "DELETE " + path + "/executions/" + e.UUID(), Confirm: &Confirm{Title: "Delete backup?", Password: true}})
@@ -355,12 +389,25 @@ func backupSection(x *place, b *store.Row, path string, volume bool) Section {
 		if !e.Null("finished_at") {
 			finished = e.Time("finished_at").In(zone).Format("2006-01-02 15:04:05 MST")
 		}
-		if volume && e.Bool("recovery_needs_attention") && x.can("deploy") && x.can("update") {
-			actions = append(actions, Button{Label: "Retry recovery", Action: "POST /ui/backups/volume/" + b.UUID() + "/" + e.UUID() + "/recover", Confirm: &Confirm{Title: "Retry volume recovery?", Password: true}})
+		if volume && e.Bool("recovery_needs_attention") {
+			label := map[string]string{"s3_auth": "S3 credentials", "s3_bucket": "S3 bucket", "remote_command": "remote command"}[e.Str("recovery_error")]
+			if label == "" {
+				label = "recovery failed"
+			}
+			actions = append(actions, Text("Needs attention ("+label+")"))
+			if x.can("deploy") && x.can("update") {
+				actions = append(actions, Button{Label: "Retry recovery", Action: "POST /ui/backups/volume/" + b.UUID() + "/" + e.UUID() + "/recover", Confirm: &Confirm{Title: "Retry volume recovery?", Password: true}})
+			}
 		}
 		logs.Rows = append(logs.Rows, Row{Cells: []any{e.Time("created_at").In(zone).Format("2006-01-02 15:04:05 MST"), finished, e.Str("status"), formatBytes(e.Int("size"), 2), e.Str("filename"), copies, message, actions}})
 	}
 	section.Body = append(section.Body, logs)
+	if !volume && x.can("delete") && len(rows) > 0 {
+		for _, filter := range []string{"failed", "deleted"} {
+			label := "Clear " + filter + " entries"
+			section.Body = append(section.Body, Button{Label: label, Action: "DELETE /ui" + strings.TrimPrefix(path, "/ui") + "/history/" + filter, Confirm: &Confirm{Title: label + "?"}})
+		}
+	}
 	for _, link := range []struct {
 		label string
 		n     int
@@ -373,19 +420,25 @@ func backupSection(x *place, b *store.Row, path string, volume bool) Section {
 		}
 	}
 	if x.can("delete") {
-		section.Body = append(section.Body, Button{Label: "Delete schedule", Action: "DELETE " + path, Kind: "danger", Confirm: &Confirm{Title: "Delete schedule and archives?", Password: true}})
+		confirm := &Confirm{Title: "Delete schedule and archives?", Password: true}
+		if volume {
+			confirm.Checks = []Field{{Name: "delete_local", Label: "Delete local archives", Value: true}, {Name: "delete_s3", Label: "Delete offsite archives", Value: true}}
+		}
+		section.Body = append(section.Body, Button{Label: "Delete schedule", Action: "DELETE " + path, Kind: "danger", Confirm: confirm})
 	}
 	return section
 }
 
-func (s *Server) archivePage(c *api.Ctx) *Page {
+func (s *Server) archive(c *api.Ctx) (*store.Row, *store.Row, *store.Row) {
 	kind := c.Param("kind")
 	if kind != "application" && kind != "database" && kind != "service" {
 		c.Fail(404, "Resource not found.")
 	}
 	// Check the owning team's policy without changing the session for a download.
+	var schedule *store.Row
 	for _, table := range []string{"scheduled_database_backups", "scheduled_volume_backups"} {
 		if b := c.DB.ByUUID(table, c.Param("schedule")); b != nil {
+			schedule = b
 			team := b.Int("team_id")
 			if !c.Actor.Member(team) {
 				c.Fail(404, "Backup not found.")
@@ -397,69 +450,102 @@ func (s *Server) archivePage(c *api.Ctx) *Page {
 			break
 		}
 	}
-	x := s.placeOf(c, kind)
-	c.Authorize("viewSensitive", x.Row)
-	for _, key := range []string{"scheduled_database_backup", "scheduled_volume_backup"} {
-		b := c.DB.One(key+"s", "team_id=? AND uuid=?", c.Team, c.Param("schedule"))
-		if b == nil {
-			continue
-		}
-		var owner *store.Row
-		if key == "scheduled_database_backup" {
-			owner = app.Morph(c.DB, b, "database")
-		} else {
-			owner = app.Morph(c.DB, app.Morph(c.DB, b, "backupable"), "resource")
-		}
-		if owner == nil {
-			continue
-		}
-		if owner.T.Name == "service_applications" || owner.T.Name == "service_databases" {
-			owner = c.DB.Find("services", owner.Get("service_id"))
-		}
-		if owner == nil || owner.T.Name != x.Row.T.Name || owner.ID() != x.Row.ID() {
-			continue
-		}
-		e := c.DB.One(key+"_executions", key+"_id=? AND uuid=? AND status='success'", b.ID(), c.Param("execution"))
-		if e == nil {
-			continue
-		}
-		file := e.Str("filename")
-		if filepath.Clean(file) != file || !strings.HasPrefix(file, filepath.Clean(c.BasePath)+"/backups/") {
-			continue
-		}
-		if e.Bool("local_storage_deleted") {
-			if n, _ := c.Limits.Hit("download:"+c.Actor.User.Str("id"), time.Minute); n > 30 {
-				c.Fail(429, "Too many downloads.")
-			}
-			if link := database.ArchiveURL(c.App, b, e); link != "" {
-				c.W.Header().Set("Cache-Control", "private, no-store")
-				http.Redirect(c.W, c.R, link, http.StatusFound)
-				return nil
-			}
-			server := app.ServerOf(c.DB, x.Row)
-			requireArchiveKey(c, server)
-			ok, err := database.StreamReplica(c.R.Context(), c.App, server, b, e, func(size int64) {
-				h := c.W.Header()
-				h.Set("Content-Type", "application/octet-stream")
-				h.Set("Cache-Control", "private, no-store")
-				h.Set("Content-Length", strconv.FormatInt(size, 10))
-				h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(file)}))
-			}, c.W)
-			if err != nil {
-				panic(http.ErrAbortHandler)
-			}
-			if ok {
-				return nil
-			}
-			if key == "scheduled_volume_backup" {
-				c.Fail(404, "Backup not found locally on the server.")
-			}
-			c.Fail(404, "Backup not available locally, but available on S3.")
-		}
-		return sendArchive(c, app.ServerOf(c.DB, x.Row), "", file, false)
+	if schedule == nil {
+		c.Fail(404, "Backup not found.")
 	}
-	c.Fail(404, "Backup not found.")
-	return nil
+	x := s.placeOf(c, kind)
+	c.Authorize("manageBackups", x.Row)
+	b := schedule
+	key := strings.TrimSuffix(b.T.Name, "s")
+	var owner *store.Row
+	if key == "scheduled_database_backup" {
+		owner = app.Morph(c.DB, b, "database")
+	} else {
+		owner = app.Morph(c.DB, app.Morph(c.DB, b, "backupable"), "resource")
+	}
+	if owner == nil {
+		c.Fail(404, "Backup not found.")
+	}
+	if owner.T.Name == "service_applications" || owner.T.Name == "service_databases" {
+		owner = c.DB.Find("services", owner.Get("service_id"))
+	}
+	if owner == nil || owner.T.Name != x.Row.T.Name || owner.ID() != x.Row.ID() {
+		c.Fail(404, "Backup not found.")
+	}
+	e := c.DB.One(key+"_executions", key+"_id=? AND uuid=? AND status='success'", b.ID(), c.Param("execution"))
+	if e == nil {
+		c.Fail(404, "Backup not found.")
+	}
+	file := e.Str("filename")
+	if filepath.Clean(file) != file || !strings.HasPrefix(file, filepath.Clean(c.BasePath)+"/backups/") {
+		c.Fail(404, "Backup not found.")
+	}
+	return app.ServerOf(c.DB, x.Row), b, e
+}
+
+func (s *Server) prepareBackup(c *api.Ctx) (int, any) {
+	server, b, e := s.archive(c)
+	requireArchiveKey(c, server)
+	path := "/backups/" + c.Param("kind") + "/" + c.Param("uuid") + "/" + b.UUID() + "/" + e.UUID()
+	if e.Bool("local_storage_deleted") || e.Int("size") > 5<<30 || c.Settings().Int("file_download_s3_storage_id") == 0 {
+		return 200, body{"redirect": path}
+	}
+	file := e.Str("filename")
+	if n, ok := archiveSize(c.R.Context(), c, server, file); !ok || n > 5<<30 {
+		return 200, body{"redirect": path}
+	}
+	id := s.queueDownload(c, body{"server_id": server.ID(), "path": file, "download_name": filepath.Base(file), "archive": b.UUID() + "/" + e.UUID()})
+	return 200, body{"redirect": path + "?download=" + id}
+}
+
+func (s *Server) archivePage(c *api.Ctx) *Page {
+	server, b, e := s.archive(c)
+	file := e.Str("filename")
+	if id := c.R.URL.Query().Get("download"); id != "" {
+		c.W.Header().Set("Cache-Control", "private, no-store")
+		d := database.FileDownload(c.App, c.Actor.User.ID(), id)
+		if d == nil {
+			return &Page{Title: "Preparing download", Live: true, Body: []any{Button{Label: "Check download", URL: c.R.URL.RequestURI()}}}
+		}
+		if d.Archive != b.UUID()+"/"+e.UUID() {
+			c.Fail(404, "Backup not found.")
+		}
+		if d.URL == "" {
+			return &Page{Title: "Download failed", Body: []any{Alert{"bad", d.Message}, Button{Label: "Download directly", URL: c.R.URL.Path}}}
+		}
+		http.Redirect(c.W, c.R, d.URL, http.StatusFound)
+		return nil
+	}
+	if e.Bool("local_storage_deleted") {
+		if n, _ := c.Limits.Hit("download:"+c.Actor.User.Str("id"), time.Minute); n > 30 {
+			c.Fail(429, "Too many downloads.")
+		}
+		if link := database.ArchiveURL(c.App, b, e); link != "" {
+			c.W.Header().Set("Cache-Control", "private, no-store")
+			http.Redirect(c.W, c.R, link, http.StatusFound)
+			return nil
+		}
+
+		requireArchiveKey(c, server)
+		ok, err := database.StreamReplica(c.R.Context(), c.App, server, b, e, func(size int64) {
+			h := c.W.Header()
+			h.Set("Content-Type", "application/octet-stream")
+			h.Set("Cache-Control", "private, no-store")
+			h.Set("Content-Length", strconv.FormatInt(size, 10))
+			h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(file)}))
+		}, c.W)
+		if err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		if ok {
+			return nil
+		}
+		if b.T.Name == "scheduled_volume_backups" {
+			c.Fail(404, "Backup not found locally on the server.")
+		}
+		c.Fail(404, "Backup not available locally, but available on S3.")
+	}
+	return sendArchive(c, server, "", file, false)
 }
 
 func serviceBackupTab(x *place) []any {

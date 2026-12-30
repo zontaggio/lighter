@@ -48,10 +48,12 @@ func feedback(c *Ctx) (int, any) {
 		raw, _ := json.Marshal(map[string]any{"content": c.In["content"], "allowed_mentions": map[string]any{"parse": []string{}}})
 		client := http.Client{Timeout: 5 * time.Second}
 		res, err := client.Post(url, "application/json", bytes.NewReader(raw))
+		if err == nil {
+			res.Body.Close()
+		}
 		if err != nil || res.StatusCode >= 300 {
 			return 502, msg("Feedback could not be delivered.")
 		}
-		res.Body.Close()
 	}
 	return 200, msg("Feedback sent.")
 }

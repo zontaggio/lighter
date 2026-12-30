@@ -42,9 +42,13 @@ func (s *Server) settingsTabs(c *api.Ctx, p *Page) *Page {
 
 func (s *Server) settingsPage(c *api.Ctx) *Page {
 	r := s.Settings()
+	var redirect any
+	if strings.HasPrefix(r.Str("fqdn"), "https://") {
+		redirect = Field{Name: "is_dashboard_force_https_enabled", Label: "Redirect HTTP to HTTPS", Type: "check", Value: r.Bool("is_dashboard_force_https_enabled")}
+	}
 	return s.settingsTabs(c, &Page{Actions: []any{Button{Label: "Detect public IPs", Action: "POST /ui/settings/detect"}}, Body: []any{Form{Action: "PATCH /ui/settings", Submit: "Save changes", Done: "Instance settings updated successfully!", Fields: []any{
 		Field{Name: "fqdn", Label: "URL", Value: r.Str("fqdn"), Placeholder: "https://jangada.example.com", Help: "Where people open this interface. The proxy of this server gets a certificate for an https address."},
-		Field{Name: "force_domain_override", Type: "check", Label: "Allow conflicting domains"}, Field{Name: "is_dashboard_force_https_enabled", Label: "Redirect HTTP to HTTPS", Type: "check", Value: r.Bool("is_dashboard_force_https_enabled")},
+		Field{Name: "force_domain_override", Type: "check", Label: "Allow conflicting domains"}, redirect,
 		Field{Name: "instance_name", Label: "Name", Value: r.Str("instance_name"), Placeholder: "Jangada"},
 		Field{Name: "instance_timezone", Label: "Time zone", Value: r.Str("instance_timezone"), Required: true, Placeholder: "UTC", Help: "Schedules run in this zone, such as America/Sao_Paulo."},
 		Field{Name: "public_ipv4", Label: "Public IPv4", Value: r.Str("public_ipv4")},

@@ -283,6 +283,10 @@ func NextAfterCancel(a *app.App, server, application *store.Row) {
 }
 
 func appendLog(d *store.DB, q *store.Row, text, kind string, command any, hidden bool, batch int) {
+	storeLog(d, q, text, kind, command, hidden, batch, false)
+}
+
+func storeLog(d *store.DB, q *store.Row, text, kind string, command any, hidden bool, batch int, admin bool) {
 	d.Tx(func(tx *store.DB) error {
 		r := tx.Find(queues, q.ID())
 		if r == nil {
@@ -296,7 +300,11 @@ func appendLog(d *store.DB, q *store.Row, text, kind string, command any, hidden
 		if strings.HasPrefix(text, "╔") {
 			text = "\n" + text
 		}
-		lines = append(lines, map[string]any{"command": command, "output": env.RedactText(text, nil, nil), "type": kind, "timestamp": store.Now().UTC().Format("2006-01-02T15:04:05.000000Z"), "hidden": hidden, "batch": batch, "order": len(lines) + 1})
+		entry := map[string]any{"command": command, "output": env.RedactText(text, nil, nil), "type": kind, "timestamp": store.Now().UTC().Format("2006-01-02T15:04:05.000000Z"), "hidden": hidden, "batch": batch, "order": len(lines) + 1}
+		if admin {
+			entry["admin_only"] = true
+		}
+		lines = append(lines, entry)
 		raw, _ := json.Marshal(lines)
 		tx.Update(r, map[string]any{"logs": string(raw)})
 		return nil

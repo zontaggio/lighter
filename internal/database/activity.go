@@ -15,6 +15,19 @@ import (
 )
 
 func QueueStart(a *app.App, d *store.DB, r *store.Row, action string) error {
+	// An enqueue error rolls back both the job and the reservation. Record
+	// the failure afterwards, without exposing the queue error to readers.
+	var failed map[string]any
+	defer func() {
+		if cause := recover(); cause != nil {
+			if failed != nil {
+				props := failed["properties"].(map[string]any)
+				props["status"], props["exitCode"], props["error"] = "error", 1, "Database start could not be queued."
+				d.Create("activity_log", failed)
+			}
+			panic(cause)
+		}
+	}()
 	return d.Tx(func(tx *store.DB) error {
 		key := "database-operation:" + r.UUID()
 		if OperationBusy(tx, key) {
@@ -24,12 +37,20 @@ func QueueStart(a *app.App, d *store.DB, r *store.Row, action string) error {
 		if server == nil {
 			return app.Fail(400, "Server not found.")
 		}
-		x := tx.Create("activity_log", map[string]any{"description": "[]", "subject_type": app.Class(r.T.Name), "subject_id": r.ID(), "event": "inline", "properties": map[string]any{"server_uuid": server.UUID(), "type": "inline", "type_uuid": r.UUID(), "status": "queued", "team_id": server.Int("team_id"), "operation": "database-start"}})
+		if r.Has("enable_ssl") && r.Bool("enable_ssl") && app.CA(tx, server.ID()) == nil {
+			if _, err := app.CreateCA(tx, server.ID()); err != nil {
+				return app.Fail(400, "No CA certificate found.")
+			}
+		}
+		record := map[string]any{"description": "[]", "subject_type": app.Class(r.T.Name), "subject_id": r.ID(), "event": "inline", "properties": map[string]any{"server_uuid": server.UUID(), "type": "inline", "type_uuid": r.UUID(), "status": "queued", "team_id": server.Int("team_id"), "operation": "database-start"}}
+		x := tx.Create("activity_log", record)
 		args := map[string]any{"table": r.T.Name, "id": r.ID(), "activity_id": x.ID()}
 		if by, _ := d.By.(*app.By); by != nil && by.Actor != nil && by.Actor.User != nil {
 			args["user_id"] = by.Actor.User.ID()
 		}
+		failed = record
 		a.Jobs.Enqueue(tx, store.Now(), key, "database_"+action, args)
+		failed = nil
 		return nil
 	})
 }
@@ -86,18 +107,36 @@ func (o *startOutput) append(i int, text string) {
 }
 
 func runStart(a *app.App, j app.Job, r *store.Row) (err error) {
-	x := a.DB.Find("activity_log", j.Int("activity_id"))
-	if x == nil {
+	if j.Args["activity_id"] == nil {
 		return Start(j.Context, a, r)
 	}
-	if err = checkReservation(a.DB, x); err != nil {
+	var x *store.Row
+	var p map[string]any
+	var rejected error
+	if err = a.DB.Tx(func(d *store.DB) error {
+		x = d.Find("activity_log", j.Int("activity_id"))
+		if x == nil || x.Str("subject_type") != app.Class(r.T.Name) || x.Int("subject_id") != r.ID() || x.Map("properties")["operation"] != "database-start" {
+			return errors.New("Database start activity not found.")
+		}
+		if rejected = checkReservation(d, x); rejected != nil {
+			return nil
+		}
+		p = maps.Clone(x.Map("properties"))
+		p["status"] = "in_progress"
+		d.Update(x, map[string]any{"properties": p})
+		return nil
+	}); err != nil {
 		return err
 	}
-	p := maps.Clone(x.Map("properties"))
-	p["status"] = "in_progress"
-	a.DB.Update(x, map[string]any{"properties": p})
+	if rejected != nil {
+		return rejected
+	}
 	output := &startOutput{Runner: a.Remote, db: a.DB, row: x}
 	defer func() {
+		failure := recover()
+		if failure != nil {
+			err = errors.New("Database start failed.")
+		}
 		p = maps.Clone(p)
 		p["status"], p["exitCode"] = "finished", 0
 		if err != nil {
@@ -106,9 +145,13 @@ func runStart(a *app.App, j app.Job, r *store.Row) (err error) {
 			if errors.As(err, &exit) {
 				p["exitCode"] = exit.Code
 			}
+			p["error"] = env.RedactText(err.Error(), output.known, output.locked)
 			output.append(1, err.Error())
 		}
 		a.DB.Update(x, map[string]any{"properties": p})
+		if failure != nil {
+			panic(failure)
+		}
 	}()
 	return startDatabase(j.Context, a, r, output)
 }

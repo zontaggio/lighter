@@ -94,6 +94,18 @@ func TestSSH(t *testing.T) {
 	}
 	ctx := context.Background()
 
+	var chunks strings.Builder
+	raw, err := r.Do(ctx, Call{Server: server, Script: `printf 'FROM alpine\nARG FIRST\n'; printf 'ARG SECOND\nRUN true\n'`, Output: func(stderr bool, data string) {
+		if !stderr {
+			chunks.WriteString(data)
+		}
+	}})
+	if err != nil || raw.Stdout != "FROM alpine\nARG FIRST\nARG SECOND\nRUN true\n" || chunks.String() != raw.Stdout {
+		t.Fatal(err, raw.Stdout, chunks.String())
+	}
+	if out, err := Run(ctx, r, server, `printf '  healthy\n'`); err != nil || out != "healthy" {
+		t.Fatal(out, err)
+	}
 	if out, err := Run(ctx, r, server, "a=1", `echo "$a 'two'"`); err != nil || out != "1 'two'" {
 		t.Error(out, err)
 	}
@@ -214,6 +226,47 @@ func TestCommandRetry(t *testing.T) {
 		_, _ = RunRaw(t.Context(), r, nil, "echo test")
 		if r.calls != tc.calls {
 			t.Fatal(tc.err, r.calls)
+		}
+	}
+}
+
+func TestDockerRemoval(t *testing.T) {
+	dir := t.TempDir()
+	for file, body := range map[string]string{"timeout": `[ "$1 $2 $3" = "-k 10s 60s" ] || exit 3
+shift 3
+exec "$@"`, "docker": `printf "%s\n" "$@"
+echo "$MESSAGE" >&2
+exit "$CODE"`} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("#!/bin/sh\n"+body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const name = "a 'b; echo c"
+	bounded := RemoveContainer(name)
+	if SudoCommand(bounded, "bob") != "sudo "+bounded {
+		t.Fatal("lost bounded cleanup under sudo")
+	}
+	regular := IgnoreMissingContainer("docker rm -f " + Quote(name))
+	network := RemoveNetwork(name)
+	const missing = "Error response from daemon: No such container: " + name
+	for _, tc := range []struct {
+		command, code, message string
+		want                   int
+		part                   string
+	}{
+		{bounded, "0", "", 0, "rm\n-f\n" + name + "\n"},
+		{bounded, "124", missing, 124, "__COOLIFY_CONTAINER_REMOVE_TIMEOUT__"},
+		{bounded, "1", missing, 0, ""}, {regular, "1", missing, 0, ""},
+		{bounded, "1", "removal already in progress", 1, "in progress"},
+		{regular, "1", "permission denied", 1, "permission denied"},
+		{network, "1", "network " + name + " not found", 0, ""},
+		{network, "1", "network has active endpoints", 1, "active endpoints"},
+	} {
+		cmd := exec.Command("sh", "-c", tc.command)
+		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "CODE=" + tc.code, "MESSAGE=" + tc.message}
+		out, _ := cmd.CombinedOutput()
+		if cmd.ProcessState.ExitCode() != tc.want || !strings.Contains(string(out), tc.part) {
+			t.Errorf("%+v: %s %q", tc, cmd.ProcessState, out)
 		}
 	}
 }

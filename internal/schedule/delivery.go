@@ -90,6 +90,15 @@ func recoverDeliveries(a *app.App, now time.Time) {
 			backup := kind == "volume_backup" || kind == "database_backup"
 			newer := d.Exists(deliveries, "schedule_key=? AND scheduled_for>?", key, when)
 			if r.Str("status") == "claimed" || late && (!backup || newer || now.Sub(when) > 24*time.Hour) {
+				if kind == "volume_backup" && r.Str("status") != "claimed" {
+					if b := d.Find("scheduled_volume_backups", r.Int("resource_id")); b != nil {
+						const msg = "Skipped: the queued job did not start within 60 minutes."
+						x := d.Create("scheduled_volume_backup_executions", args{"scheduled_volume_backup_id": b.ID(), "status": "failed", "message": msg, "finished_at": now})
+						if a.Jobs.Has("notify") {
+							a.Jobs.Enqueue(d, now, "", "notify", args{"event": "volume_backup_failed", "team": b.Int("team_id"), "backup_id": b.ID(), "execution_id": x.ID(), "output": msg})
+						}
+					}
+				}
 				d.Update(r, args{"status": "failed"})
 				d.Exec("DELETE FROM jobs WHERE key=? AND json_extract(args,'$.occurrence')=?", key, r.UUID())
 				continue

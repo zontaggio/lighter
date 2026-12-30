@@ -232,13 +232,15 @@ func TestDeleteResource(t *testing.T) {
 		t.Run(table, func(t *testing.T) {
 			f := commonFixture(t, table)
 			if table == "services" {
-				f.DB.Create("service_applications", map[string]any{"name": "web", "service_id": f.row.ID()})
+				part := f.DB.Create("service_applications", map[string]any{"name": "web", "service_id": f.row.ID()})
+				v := f.DB.Create("local_persistent_volumes", map[string]any{"resource_id": part.ID(), "resource_type": app.Class(part.T.Name), "mount_path": "/data", "name": "data"})
+				f.DB.Create("scheduled_volume_backups", map[string]any{"team_id": 0, "frequency": "daily", "backupable_id": v.ID(), "backupable_type": app.Class(v.T.Name)})
 			}
 			f.call("POST", "/envs", `{"key":"SAMPLE","value":"item"}`, 201)
 			f.DB.Delete(f.row)
 			f.Jobs.Push("delete_resource", map[string]any{"table": table, "id": f.row.ID(), "delete_from_coolify_only": true})
 			f.Jobs.Drain()
-			if resource.WithDeleted(f.DB, table, f.row.ID()) != nil || f.DB.Count("environment_variables", variableScope, app.Class(table), f.row.ID()) != 0 || f.DB.Count("service_applications", "") != 0 {
+			if f.DB.Count("scheduled_volume_backups", "") != 0 || resource.WithDeleted(f.DB, table, f.row.ID()) != nil || f.DB.Count("environment_variables", variableScope, app.Class(table), f.row.ID()) != 0 || f.DB.Count("service_applications", "") != 0 {
 				t.Fatal("records left after deletion")
 			}
 			if calls := f.Remote.(*apptest.Remote).Calls(); len(calls) != 0 {
@@ -1587,5 +1589,64 @@ func TestLifecycleClones(t *testing.T) {
 	v := f.DB.One(resource.Volumes, resource.Scope, app.Class(c.T.Name), c.ID())
 	if v == nil || !strings.Contains(v.Str("name"), c.UUID()) {
 		t.Error("volume identity")
+	}
+}
+
+func TestDeleteWhenOffline(t *testing.T) {
+	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
+		f := commonFixture(t, table)
+		d := f.DB
+		d.Update(app.SettingsOf(d, d.Find("servers", 0)), card{"is_reachable": true, "is_usable": true})
+		if table == "services" {
+			d.Create("service_applications", card{"name": "web", "service_id": f.row.ID(), "image": "nginx"})
+		}
+		f.Remote.(*apptest.Remote).Reply = func(string) remote.Result { return remote.Result{Code: 255, Stderr: "unreachable"} }
+		f.Jobs.Register("notify", app.Kind{})
+		d.Delete(f.row)
+		err := f.Jobs.Kind("delete_resource").Run(app.Job{Context: t.Context(), Args: card{"table": table, "id": f.row.ID()}})
+		if err != nil || resource.WithDeleted(d, table, f.row.ID()) != nil || d.Value("SELECT count(*) FROM jobs WHERE kind='notify' AND json_extract(args,'$.event')='general_notification' AND json_extract(args,'$.team')=0") != int64(1) {
+			t.Error(table, err)
+		}
+	}
+}
+
+func TestServicePurgeRollback(t *testing.T) {
+	f := commonFixture(t, "services")
+	d := f.DB
+	part := d.Create("service_databases", card{"name": "data", "service_id": f.row.ID(), "image": "postgres"})
+	v := d.Create("local_persistent_volumes", card{"name": "test", "mount_path": "/data", "resource_type": app.Class(part.T.Name), "resource_id": part.ID()})
+	b := d.Create("scheduled_volume_backups", card{"team_id": 0, "frequency": "daily", "backupable_type": app.Class(v.T.Name), "backupable_id": v.ID()})
+	d.Exec("CREATE TRIGGER reject_purge BEFORE DELETE ON services BEGIN SELECT RAISE(ABORT,'failed'); END")
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("missing purge error")
+			}
+		}()
+		resource.Purge(d, f.row)
+	}()
+	for _, r := range []*store.Row{f.row, part, v, b} {
+		if d.Find(r.T.Name, r.ID()) == nil {
+			t.Error("partial purge", r.T.Name)
+		}
+	}
+}
+
+func TestDeleteWithoutDestination(t *testing.T) {
+	for _, table := range []string{"services", "applications"} {
+		f := commonFixture(t, table)
+		d, r := f.DB, f.row
+		if table == "applications" {
+			d.Update(r, card{"destination_id": 999999})
+			r = d.Create("application_previews", card{"application_id": r.ID(), "pull_request_id": 45, "pull_request_html_url": "https://example.org/45"})
+		} else {
+			d.Exec("UPDATE servers SET deleted_at=? WHERE id=0", store.Now())
+		}
+		v := d.Create("local_persistent_volumes", card{"resource_id": r.ID(), "resource_type": app.Class(r.T.Name), "mount_path": "/data", "name": "sample"})
+		d.Delete(r)
+		err := f.Jobs.Kind("delete_resource").Run(app.Job{Context: t.Context(), Args: card{"table": r.T.Name, "id": r.ID()}})
+		if err != nil || resource.WithDeleted(d, r.T.Name, r.ID()) != nil || d.Find(v.T.Name, v.ID()) != nil || len(f.Remote.(*apptest.Remote).Calls()) != 0 {
+			t.Error(table, err)
+		}
 	}
 }

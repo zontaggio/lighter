@@ -373,6 +373,7 @@ func TestPushDelivery(t *testing.T) {
 	attrs["environment_id"] = r.Get("environment_id")
 	second := d.Create("applications", attrs)
 	d.Exec("UPDATE application_settings SET is_auto_deploy_enabled=1")
+	event := "repo:push"
 	send := func(path, raw string) {
 		t.Helper()
 		req := httptest.NewRequest("POST", "/webhooks/source/"+path, strings.NewReader(raw))
@@ -384,7 +385,7 @@ func TestPushDelivery(t *testing.T) {
 			req.Header.Set("X-GitHub-Hook-Installation-Target-Id", "10")
 			req.Header.Set("X-Hub-Signature-256", sig)
 		} else {
-			req.Header.Set("X-Event-Key", "repo:push")
+			req.Header.Set("X-Event-Key", event)
 			req.Header.Set("X-Hub-Signature", sig)
 		}
 		w := httptest.NewRecorder()
@@ -423,6 +424,35 @@ func TestPushDelivery(t *testing.T) {
 			t.Error(changes, q != nil)
 		}
 		d.Exec("DELETE FROM application_deployment_queues")
+	}
+
+	d.Update(second, card{"git_branch": "123"})
+	const deleted = `{"old":{"type":"branch","name":"gone"},"new":null}`
+	const numeric = `{"new":{"type":"branch","name":"123","target":{"hash":"abcdef3"}}}`
+	for _, tc := range []struct {
+		changes string
+		count   int64
+	}{
+		{deleted, 0}, {deleted + "," + branch + "," + numeric, 2}, {strings.TrimSuffix(branch, "}") + `,"commits":[{"message":"[skip ci]"}]},` + numeric, 1},
+	} {
+		send("bitbucket/events/manual", `{"repository":{"full_name":"org/demo"},"push":{"changes":[`+tc.changes+`]}}`)
+		if d.Count(deploymentTable, "") != tc.count || tc.count > 0 && !d.Exists(deploymentTable, `application_id=? AND "commit"='abcdef3'`, second.ID()) || tc.count == 2 && !d.Exists(deploymentTable, `application_id=? AND "commit"='abcdef2'`, r.ID()) {
+			t.Error(tc)
+		}
+		d.Exec("DELETE FROM application_deployment_queues")
+	}
+	d.Exec("UPDATE application_settings SET is_preview_deployments_enabled=1")
+	const pr = `{"repository":{"full_name":"org/demo","uuid":"demo"},"pullrequest":{"id":123,"source":{"branch":{"name":"topic"},"repository":{"uuid":"demo"},"commit":{"hash":"abcdef1"}},"destination":{"branch":{"name":"old-main"},"repository":{"uuid":"demo"}}}}`
+	event = "pullrequest:created"
+	send("bitbucket/events/manual", pr)
+	if d.Count("application_previews", "") != 0 {
+		t.Fatal("unrelated destination")
+	}
+	preview := newPreview(d, r, card{"pull_request_id": 123, "pull_request_html_url": "https://example.test/123", "git_type": "bitbucket"})
+	event = "pullrequest:fulfilled"
+	send("bitbucket/events/manual", pr)
+	if d.Find("application_previews", preview.ID()) != nil {
+		t.Fatal("preview not cleaned after destination change")
 	}
 }
 func TestSignedPullRequests(t *testing.T) {

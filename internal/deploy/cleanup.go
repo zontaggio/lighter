@@ -15,6 +15,18 @@ import (
 )
 
 func registerCleanup(a *app.App) {
+	a.DB.On(queues, func(db *store.DB, event store.Event, q *store.Row) {
+		if event != store.Updated || !q.Dirty("status") || q.Str("status") != "failed" {
+			return
+		}
+		team, ok := a.TeamOf(db, db.Find("applications", q.Get("application_id")))
+		if !ok {
+			return
+		}
+		for _, h := range db.All("servers", "id IN (?,?) AND team_id=?", q.Get("server_id"), q.Get("build_server_id"), team) {
+			a.Jobs.Enqueue(db, store.Now().Add(10*time.Minute), "cleanup-helpers:"+h.Str("id"), "cleanup_helper_containers", map[string]any{"server": h.ID()})
+		}
+	})
 	a.Jobs.Register("cleanup_helper_containers", app.Kind{Run: func(j app.Job) error {
 		if s := a.DB.Find("servers", j.Int("server")); s != nil {
 			cleanupHelpers(j.Context, a, s)
@@ -175,6 +187,7 @@ func cleanupPreviews(ctx context.Context, a *app.App, s *store.Row) {
 // remote operation after Docker has applied it, so do not replay these jobs.
 func Recover(a *app.App) error {
 	return a.DB.Tx(func(db *store.DB) error {
+		db.Exec("UPDATE application_deployment_queues SET finished_at=updated_at WHERE finished_at IS NULL AND updated_at IS NOT NULL AND status IN ('finished','failed','cancelled-by-user')")
 		for _, table := range []string{"scheduled_task_executions", "scheduled_database_backup_executions"} {
 			db.Exec("UPDATE "+table+" SET status='failed',message=?,finished_at=? WHERE status='running'", "Marked as failed during Jangada startup - job was interrupted", store.Now())
 		}

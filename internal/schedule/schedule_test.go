@@ -192,7 +192,7 @@ func TestVolumeSchedule(t *testing.T) {
 		if d.Value("SELECT count(*) FROM jobs WHERE kind='volume_backup'") != int64(0) {
 			t.Fatal("started during recovery")
 		}
-		d.Update(x, args{"stop_recovery_pending": false})
+		d.Update(x, args{"stop_recovery_pending": false, "s3_cleanup_pending": true, "recovery_needs_attention": true})
 		e.run(a, now.Add(time.Minute))
 		if d.Value("SELECT json_extract(args,'$.id') FROM jobs WHERE kind='volume_backup'") != b.ID() {
 			t.Fatal("missing backup")

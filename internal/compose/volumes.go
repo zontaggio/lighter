@@ -143,6 +143,9 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 			}
 			if keep {
 				file := p.db.One("local_file_volumes", "resource_type = ? AND resource_id = ? AND mount_path = ? AND fs_path = ?", app.Class(owner.T.Name), owner.ID(), target, source)
+				if file == nil && p.pr == 0 && !long.Has("content") && variable == nil {
+					file = p.renameBind(owner, name, target, source)
+				}
 				if file == nil {
 					dir := !long.Has("content")
 					for _, k := range []string{"is_directory", "isDirectory"} {
@@ -211,6 +214,59 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 
 // Only append mounts created independently in Storages. Rows discovered by
 // parsing an earlier Compose revision must not bring deleted mounts back.
+// Preserve the saved content on a path change only when exactly one old
+// binding and one new binding are unmatched. Sibling services often mount
+// distinct files at the same container path.
+func (p *parser) renameBind(owner *store.Row, name, target, source string) *store.Row {
+	root := p.bindPath(".") + "/"
+	if !strings.HasPrefix(source, root) {
+		return nil
+	}
+	rows := p.db.All("local_file_volumes", "resource_type=? AND resource_id=? AND mount_path=?", app.Class(owner.T.Name), owner.ID(), target)
+	if len(rows) == 0 {
+		return nil
+	}
+	declared := map[string]bool{}
+	for _, service := range p.services.Keys() {
+		if p.service && name != service {
+			continue
+		}
+		for _, raw := range p.services.Map(service).List("volumes") {
+			m, _ := raw.(*doc.Map)
+			src, dst := m.Str("source"), m.Str("target")
+			if m == nil {
+				src, dst, _ = splitVolume(doc.Text(raw))
+			}
+			if dst != target {
+				continue
+			}
+			if strings.Contains(src, "$") {
+				return nil
+			}
+			if localPath(src) || m.Str("type") == "bind" {
+				declared[p.bindPath(src)] = true
+			}
+		}
+	}
+	var old *store.Row
+	for _, row := range rows {
+		path := row.Str("fs_path")
+		if declared[path] {
+			delete(declared, path)
+			continue
+		}
+		if old != nil || row.Bool("is_host_file") || row.Bool("is_based_on_git") || !strings.HasPrefix(path, root) {
+			return nil
+		}
+		old = row
+	}
+	if old == nil || len(declared) != 1 || !declared[source] {
+		return nil
+	}
+	p.db.Update(old, map[string]any{"fs_path": source})
+	return old
+}
+
 func (p *parser) serviceMounts(owner *store.Row, s *doc.Map, mounts []any) {
 	targets := map[string]bool{}
 	for _, v := range mounts {

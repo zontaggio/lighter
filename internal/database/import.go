@@ -21,6 +21,7 @@ import (
 	"jangada/internal/env"
 	"jangada/internal/remote"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 const MaxImportBytes = 10 << 30
@@ -105,15 +106,46 @@ func registerImports(a *app.App) {
 		if act == nil {
 			return nil
 		}
-		if err := checkReservation(a.DB, act); err != nil {
-			return err
-		}
-		p := maps.Clone(act.Map("properties"))
-		p["status"] = "in_progress"
-		a.DB.Update(act, map[string]any{"properties": p})
 		r := a.DB.Find(j.Str("table"), j.Int("id"))
-		p = maps.Clone(p)
-		out, err := importSource(j, a, r)
+		p := maps.Clone(act.Map("properties"))
+		if r == nil || p["operation"] != "database_import" || !ActivityOf(act, r, j.Int("team")) {
+			return errors.New("Database import activity no longer matches its resource.")
+		}
+		server := app.ServerOf(a.DB, r)
+		_, container := Target(a.DB, r)
+		if server == nil || server.Int("team_id") != j.Int("team") || !valid.ContainerPattern.MatchString(container) {
+			return errors.New("Invalid database server or container.")
+		}
+		var out string
+		var err error
+		interrupted := p["status"] == "in_progress"
+		switch p["status"] {
+		case "queued":
+			p["status"], p["operation_id"], p["server_uuid"], p["container"] = "in_progress", rand.Text(), server.UUID(), container
+			a.DB.Update(act, map[string]any{"properties": p})
+			j.Args["operation_id"] = p["operation_id"]
+			p = maps.Clone(p)
+			out, err = importSource(j, a, r)
+		case "in_progress":
+			err = errors.New("The database import was interrupted.")
+		default:
+			return nil
+		}
+		var exit *remote.Error
+		var lost *remote.Lost
+		if err != nil && (j.Context.Err() != nil || errors.As(err, &lost) || errors.As(err, &exit) && (exit.Code == 255 || exit.Code == 124) || interrupted) {
+			op := store.String(p["operation_id"])
+			if len(op) == 26 && safeID.MatchString(op) && p["server_uuid"] == server.UUID() && p["container"] == container {
+				p["stopping"] = true
+				p["output"] = "The import was interrupted. Waiting for the remote restore to stop."
+				a.DB.Update(act, map[string]any{"properties": p})
+				if !stopImport(j.Context, a, server, container, op) {
+					return app.Later{After: time.Minute, Args: j.Args}
+				}
+				p = maps.Clone(p)
+				delete(p, "stopping")
+			}
+		}
 		p["status"], p["exitCode"] = "finished", 0
 		if err != nil {
 			p["status"], p["exitCode"], out = "error", 1, err.Error()
@@ -149,7 +181,14 @@ func registerImports(a *app.App) {
 		return err
 	}})
 }
-func importSource(j app.Job, a *app.App, r *store.Row) (string, error) {
+func importSource(j app.Job, a *app.App, r *store.Row) (out string, err error) {
+	// A worker panic, like a disconnect, leaves the remote outcome unknown.
+	defer func() {
+		if recover() != nil {
+			out = ""
+			err = &remote.Lost{Err: errors.New("Import worker interrupted.")}
+		}
+	}()
 	if r == nil {
 		return "", errors.New("Database not found.")
 	}
@@ -160,7 +199,7 @@ func importSource(j app.Job, a *app.App, r *store.Row) (string, error) {
 	ctx := j.Context
 	file := j.Str("path")
 	if j.Str("source") != "server" {
-		dir := "/tmp/jangada-import-" + rand.Text()
+		dir := "/tmp/jangada-import-" + importID(j)
 		if _, err := remote.RunRaw(ctx, a.Remote, server, "mkdir -m 700 "+dir); err != nil {
 			return "", err
 		}
@@ -190,4 +229,28 @@ func importSource(j app.Job, a *app.App, r *store.Row) (string, error) {
 		return "", errors.New("The backup file is empty or exceeds the 10 GiB limit.")
 	}
 	return Restore(ctx, a, r, file, j)
+}
+
+func importID(j app.Job) string {
+	if id := j.Str("operation_id"); len(id) == 26 && safeID.MatchString(id) {
+		return id
+	}
+	return rand.Text()
+}
+
+// Only processes started by this import inherit its marker. Never trust a
+// cached PID, a user-supplied path or a command line containing a filename.
+func stopImport(ctx context.Context, a *app.App, server *store.Row, container, op string) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	cmd := "docker exec -u 0 " + remote.Quote(container) + " sh -c " + remote.Quote(fragment("stop")) + " sh " + remote.Quote(op)
+	// A stopped or removed container cannot have surviving import processes.
+	if _, err := remote.Run(ctx, a.Remote, server, cmd); err != nil {
+		running, err := remote.Run(ctx, a.Remote, server, "docker ps --format '{{.Names}}'")
+		if err != nil || slices.Contains(strings.Fields(running), container) {
+			return false
+		}
+	}
+	_, err := remote.Run(ctx, a.Remote, server, "rm -rf /tmp/jangada-import-"+op)
+	return err == nil
 }

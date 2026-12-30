@@ -88,7 +88,12 @@ func TestEnvironmentComments(t *testing.T) {
 	c := environmentComments(`services:
   web:
     environment:
+      # full line
       TOKEN: "text # inside"
+      SERVICE_URL_WEB: http://a:80#fragment # URL # note
+      EMPTY: val #
+      SINGLE: 'val # text' # quoted
+      NONE: # no value
       KEY: ok # keep
       VALUE: |
         text # hidden
@@ -96,8 +101,12 @@ func TestEnvironmentComments(t *testing.T) {
     environment:
       - WORKER=value # worker
       - 'PASSWORD=value # private'
+      - RAW # passthrough
+      - TARGET=http://b:123 # endpoint
+    ports:
+      - "80:80" # port
 `)
-	if len(c) != 2 || c["KEY"] != "keep" || c["WORKER"] != "worker" {
+	if len(c) != 7 || c["RAW"] != "passthrough" || c["TARGET"] != "endpoint" || c["SINGLE"] != "quoted" || c["NONE"] != "no value" || c["SERVICE_URL_WEB"] != "URL # note" || c["KEY"] != "keep" || c["WORKER"] != "worker" {
 		t.Fatal(c)
 	}
 }
@@ -441,6 +450,10 @@ func TestPublicComposeValues(t *testing.T) {
 
 func TestVariableParts(t *testing.T) {
 	for _, tc := range []struct{ raw, name, op, value string }{
+		{"${}", "", "", ""}, {"${{VAR}}", "{VAR}", "", ""}, {":-default", "", ":-", "default"},
+		{"${_MY_VAR_:-https://db:5432/a-b?x=y}", "_MY_VAR_", ":-", "https://db:5432/a-b?x=y"},
+		{"${A:-${B:?${C:-${D}}}}", "A", ":-", "${B:?${C:-${D}}}"},
+		{"${A:-${B}/${C}/${D}}", "A", ":-", "${B}/${C}/${D}"},
 		{"${API:-${URL}:${PORT}/api}", "API", ":-", "${URL}:${PORT}/api"},
 		{"${A:-${B:-${C}}}", "A", ":-", "${B:-${C}}"},
 		{"${API_URL:-${SERVICE_URL_YOLO?missing}/api/v${VERSION:-1}}", "API_URL", ":-", "${SERVICE_URL_YOLO?missing}/api/v${VERSION:-1}"},
@@ -456,13 +469,21 @@ func TestVariableParts(t *testing.T) {
 			t.Error(op, key, got, v)
 		}
 	}
+	for _, name := range []string{"", "VAR123", strings.Repeat("V", 1024)} {
+		if got, end := braced("${"+name+"}}", 0); got != name || end != len(name)+2 {
+			t.Error(name)
+		}
+	}
+	if _, end := braced("${VAR}", 22); end != -1 {
+		t.Fatal("past end")
+	}
 	const raw = "foo ${VAR} ${B:-${C}}"
 	if a, i := braced(raw, 4); a != "VAR" || i != 9 {
 		t.Fatal(a, i)
 	} else if b, end := braced(raw, i+2); b != "B:-${C}" || end != len(raw)-1 {
 		t.Fatal(b, end)
 	}
-	for _, bad := range []string{"VAR", "${VAR", ""} {
+	for _, bad := range []string{"VAR", "${VAR", "", "$", "{", "}", "${", "${A:-${B:-${C}"} {
 		if _, end := braced(bad, 0); end != -1 {
 			t.Error(bad)
 		}
@@ -678,5 +699,134 @@ func TestCaddyTraffic(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(CaddyTraffic("caddy_0", "app uuid\n{x}", 209), "\n"), "coolify_app_id app-uuid-x-") {
 		t.Fatal("unsafe key")
+	}
+}
+
+func TestServiceDomainPairs(t *testing.T) {
+	for _, tc := range []struct{ list, url, host string }{
+		{"http://user:secret@git.example.com:80", "http://git.example.com", "git.example.com"},
+		{" https://one.example:5678/v1 ,http://two:80", "https://one.example/v1", "one.example/v1"},
+		{"git.example.com:80", "git.example.com", "git.example.com"},
+		{"not-a-url", "not-a-url", "not-a-url"},
+		{"", "", ""},
+	} {
+		m := doc.New()
+		setDomainEntries(m, firstDomain(tc.list), true)
+		if m.Str("COOLIFY_URL") != tc.url || m.Str("COOLIFY_FQDN") != tc.host {
+			t.Error(tc, m)
+		}
+	}
+}
+
+func TestBindReparse(t *testing.T) {
+	for _, table := range []string{"applications", "services"} {
+		d := apptest.New(t).DB
+		project := d.Create("projects", map[string]any{"name": "project", "team_id": 0})
+		e := d.One("environments", "project_id=?", project.ID())
+		raw := "# keep header\nservices:\n  first:\n    image: nginx # keep image\n    volumes: [{type: bind, source: ./first.conf, target: /settings, content: example, is_directory: false}]\n"
+		attrs := map[string]any{"name": "example", "environment_id": e.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers")}
+		if table == "services" {
+			attrs["server_id"] = 0
+		} else {
+			attrs["git_repository"] = "org/repo"
+			attrs["git_branch"] = "main"
+			attrs["build_pack"] = "dockercompose"
+			raw += "  second:\n    image: nginx\n    volumes: ['./second.conf:/settings']\n"
+		}
+		attrs["docker_compose_raw"] = raw
+		r := d.Create(table, attrs)
+		parse := func() {
+			t.Helper()
+			if _, err := Parse(d, r, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		parse()
+		clean := r.Str("docker_compose_raw")
+		if !strings.Contains(clean, "# keep header") || !strings.Contains(clean, "# keep image") || strings.Contains(clean, "content:") {
+			t.Error(table, clean)
+		}
+		first := d.One("local_file_volumes", "fs_path LIKE '%/first.conf'")
+		if first == nil || first.Str("content") != "example" || first.Bool("is_directory") {
+			t.Fatal("missing first file", table)
+		}
+		if table == "applications" {
+			second := d.One("local_file_volumes", "fs_path LIKE '%/second.conf'")
+			if second == nil || !second.Bool("is_directory") {
+				t.Fatal("sibling mount missing")
+			}
+			d.Update(second, map[string]any{"content": "", "is_directory": false})
+		}
+		d.Update(r, map[string]any{"docker_compose_raw": strings.Replace(clean, "./first.conf", "./changed.conf", 1)})
+		parse()
+		parse()
+		row := d.Find(first.T.Name, first.ID())
+		if row == nil || row.Str("content") != "example" || !strings.HasSuffix(row.Str("fs_path"), "/changed.conf") || row.Bool("is_directory") || row.Str("fs_path_hash") != fmt.Sprintf("%x", sha256.Sum256([]byte(row.Str("fs_path")))) {
+			t.Error(table, "lost file on rename")
+		}
+		if table == "applications" && !d.Exists("local_file_volumes", "fs_path LIKE '%/second.conf' AND is_directory=0") {
+			t.Fatal("lost empty sibling")
+		}
+	}
+}
+
+func TestComposeInputs(t *testing.T) {
+	for _, bad := range []string{"", "bad: [", "volumes: {}", "services: {app: {image: nginx}}"} {
+		if a, in := Environment(bad); len(a)+len(in) != 0 {
+			t.Error(bad)
+		}
+	}
+	raw := `services:
+  app:
+    image: nginx
+    environment:
+      URL: https://${HOST:-${INNER_HOST:-localhost}/api}
+      TOKEN_PATH: ${TOKEN?TOKEN is required}/v1
+      BARE:
+      EMPTY: ''
+      ESCAPED: $$ESCAPED
+      LITERAL: demo # literal comment
+      TZ: ${TZ:?UTC}
+      LEVEL: ${LEVEL:-info}
+  db:
+    image: postgres
+    environment:
+      - PASSTHROUGH
+      - EMPTY_STRING=
+      - DB_NAME=shop # Database
+      - DB_URL=$HOST
+`
+	entries, in := Environment(raw)
+	if len(entries) != 12 || !entries[2].Passthrough || entries[3].Passthrough || !entries[8].Passthrough || entries[9].Passthrough || entries[5].Comment != "literal comment" || entries[10].Comment != "Database" {
+		t.Fatal(entries)
+	}
+	for _, key := range []string{"EMPTY", "ESCAPED", "LITERAL", "EMPTY_STRING", "DB_NAME"} {
+		if _, ok := in[key]; ok {
+			t.Error(key)
+		}
+	}
+	if h := in["HOST"]; len(h.Services) != 2 || h.Default != "${INNER_HOST:-localhost}/api" || h.Operator != ":-" || h.Required || !in["TOKEN"].Required || in["TOKEN"].Operator != "?" || in["TOKEN"].Default != "" || in["INNER_HOST"].Default != "localhost" {
+		t.Fatal(in)
+	}
+	d := apptest.New(t).DB
+	p := d.Create("projects", map[string]any{"team_id": 0, "name": "Shop"})
+	r := d.Create("services", map[string]any{"name": "web", "environment_id": d.One("environments", "project_id=?", p.ID()).ID(), "server_id": 0, "docker_compose_raw": raw})
+	parse := func() {
+		t.Helper()
+		if _, err := Parse(d, r, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parse()
+	tz := d.One("environment_variables", "key='TZ'")
+	if tz == nil || !tz.Bool("is_required") || tz.Str("value") != "UTC" || !d.Exists("environment_variables", "key='LEVEL' AND value IS NULL") || d.Exists("environment_variables", "key='ESCAPED'") {
+		t.Fatal("template inputs")
+	}
+	d.Update(tz, map[string]any{"value": "configured"})
+	parse()
+	d.Update(r, map[string]any{"docker_compose_raw": strings.Replace(raw, "TZ:?UTC", "TZ:-local", 1)})
+	parse()
+	if v := d.Find(tz.T.Name, tz.ID()); v.Bool("is_required") || v.Str("value") != "configured" {
+		t.Error("stale required flag or overwritten value")
 	}
 }

@@ -649,3 +649,20 @@ git -c user.name=Test -c user.email=test@example.test -c commit.gpgsign=false co
 	}
 	run(scan("HEAD:missing"), false)
 }
+
+func TestDeploymentKeyPaths(t *testing.T) {
+	a := apptest.New(t)
+	r := a.DB.New("applications", map[string]any{"git_repository": "git@example.org:team/repo", "git_branch": "main"})
+	for _, key := range []any{nil, 0} {
+		r.Set("private_key_id", key)
+		for _, host := range []bool{true, false} {
+			for _, ls := range []bool{true, false} {
+				c, err := build(t.Context(), a, r, Options{UUID: "job", OnServer: host, PullRequestID: 3}, ls)
+				const path = "/root/.ssh/id_rsa_coolify_job"
+				if err != nil || strings.Contains(c.Commands, path) != (key != nil) || strings.Contains(c.Commands, "trap ") != host || key != nil && (!strings.Contains(c.Commands, "chmod 600 "+path) || host && !strings.Contains(c.Commands, "rm -f "+path) || !ls && strings.Count(c.Commands, "-i "+path) < 2) {
+					t.Errorf("host=%t ls=%t key=%v err=%v", host, ls, key, err)
+				}
+			}
+		}
+	}
+}

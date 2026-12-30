@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -42,7 +43,23 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 			p.Body = append(p.Body, Section{Title: "Traffic", Body: summary})
 		}
 		servers := Cards{Empty: "No servers yet."}
+		list := dashboardList(c, "servers", "status")
 		hosts := s.DB.All("servers", "team_id = ? ORDER BY name COLLATE NOCASE", c.Team)
+		hosts = list.first(hosts, func(h *store.Row) string {
+			set := app.SettingsOf(s.DB, h)
+			switch {
+			case set.Bool("force_disabled"):
+				return "Disabled"
+			case app.Functional(s.DB, h):
+				return "Ready"
+			case set.Bool("is_reachable"):
+				return "Not ready"
+			case set.Bool("is_usable"):
+				return "Unreachable"
+			default:
+				return "Unavailable"
+			}
+		})
 		for _, r := range hosts {
 			servers.Items = append(servers.Items, Card{Title: r.Str("name"), URL: "/server/" + r.UUID(), Note: r.Str("description"), Badges: []any{serverBadge(s.DB, r)}})
 		}
@@ -56,9 +73,11 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 		} else if c.Actor.DenyCreate("servers", c.Team, nil) == "" {
 			actions = append(actions, Button{Label: "Add server", URL: "/servers/new/manual"})
 		}
-		p.Body = append(p.Body, Section{Title: "Servers", Body: servers.withActions("buoy", actions...)})
+		p.Body = append(p.Body, Section{Title: "Servers", Body: list.render(servers, "buoy", actions...)})
 	}
-	projects := s.projectCards(c).withActions("raft", s.newProject(c))
+	list := dashboardList(c, "projects", "resources")
+	cards := s.projectCards(c, &list)
+	projects := list.render(cards, "raft", s.newProject(c))
 	p.Body = append([]any{Section{Title: "Projects", Body: projects}}, p.Body...)
 	if stars := s.starred(c); len(stars.Items) > 0 {
 		p.Body = append([]any{Section{Title: "Starred", Body: []any{stars}}}, p.Body...)
@@ -73,6 +92,82 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 	}
 	p.Body = append(p.Body, s.reminders(c)...)
 	return p
+}
+
+type dashboardSection struct {
+	name, order, view string
+	controls          Query
+	more              bool
+}
+
+func dashboardList(c *api.Ctx, name, extra string) dashboardSection {
+	choice := func(key string, opts []Option) string {
+		key = name + "_" + key
+		cookie := "dashboard_" + c.Actor.User.Str("id") + "_" + key
+		value := c.R.URL.Query().Get(key)
+		old, _ := c.R.Cookie(cookie)
+		selected := opts[0].Value
+		for _, o := range opts {
+			if value == o.Value {
+				http.SetCookie(c.W, &http.Cookie{Name: cookie, Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 31536000})
+				return value
+			}
+			if old != nil && old.Value == o.Value {
+				selected = o.Value
+			}
+		}
+		return selected
+	}
+	var sorts []Option
+	for _, col := range []string{"name", "description", extra} {
+		sorts = append(sorts, Option{Value: col + "-asc", Label: headline(col) + " ↑"}, Option{Value: col + "-desc", Label: headline(col) + " ↓"})
+	}
+	views := []Option{{Value: "table", Label: "Table"}, {Value: "grid", Label: "Grid"}}
+	order, view := choice("sort", sorts), choice("view", views)
+	return dashboardSection{name: name, order: order, view: view, controls: Query{Fields: []any{
+		Field{Name: name + "_sort", Label: "Sort " + name, Type: "select", Options: sorts, Value: order},
+		Field{Name: name + "_view", Label: "View", Type: "select", Options: views, Value: view},
+	}}}
+}
+
+func (l *dashboardSection) first(rows []*store.Row, extra func(*store.Row) string) []*store.Row {
+	col, direction, _ := strings.Cut(l.order, "-")
+	if l.order != "name-asc" {
+		values := map[int64]string{}
+		for _, r := range rows {
+			if col == "name" || col == "description" {
+				values[r.ID()] = strings.ToLower(r.Str(col))
+			} else {
+				values[r.ID()] = extra(r)
+			}
+		}
+		slices.SortStableFunc(rows, func(a, b *store.Row) int {
+			if direction == "desc" {
+				a, b = b, a
+			}
+			return strings.Compare(values[a.ID()], values[b.ID()])
+		})
+	}
+	l.more = len(rows) > 8
+	return rows[:min(8, len(rows))]
+}
+
+func (l dashboardSection) render(cards Cards, scene string, actions ...any) []any {
+	if len(cards.Items) == 0 {
+		return cards.withActions(scene, actions...)
+	}
+	var content any = cards
+	if l.view == "table" {
+		table := Table{Head: []string{"Name", "Description", ""}}
+		for _, item := range cards.Items {
+			table.Rows = append(table.Rows, Row{Cells: []any{Link{Label: item.Title, URL: item.URL}, item.Note, item.Badges}})
+		}
+		content = table
+	}
+	if l.more {
+		actions = append(actions, Button{Label: "All " + l.name, URL: "/" + l.name})
+	}
+	return append([]any{l.controls, content}, actions...)
 }
 
 func serverBadge(db *store.DB, r *store.Row) Badge {
@@ -91,7 +186,7 @@ func serverBadge(db *store.DB, r *store.Row) Badge {
 func (s *Server) deploymentRows(c *api.Ctx, dashboard bool) [][]any {
 	where, args := c.Actor.Visible("applications", c.Team)
 	const active = "q.status IN ('in_progress','queued')"
-	query := `SELECT q.deployment_uuid, COALESCE(q.application_name,a.name), q.server_name, q.status, a.uuid, e.uuid, p.uuid, a.deleted_at, p.name || ' / ' || e.name, q.created_at
+	query := `SELECT q.deployment_uuid, COALESCE(q.application_name,a.name), q.server_name, q.status, a.uuid, e.uuid, p.uuid, a.deleted_at, p.name || ' / ' || e.name, q.created_at,json_extract(q.scan_gate_result,'$.blocked')
  FROM application_deployment_queues q JOIN applications a ON a.id=q.application_id
  JOIN environments e ON e.id=a.environment_id JOIN projects p ON p.id=e.project_id
  WHERE p.team_id=? AND a.id IN (SELECT id FROM applications WHERE ` + where + ")"
@@ -135,6 +230,9 @@ func (s *Server) dashboardDeployments(c *api.Ctx) []any {
 		status := store.String(r[3])
 		target := &recent
 		badge := statusBadge(status)
+		if store.ToBool(r[10]) {
+			badge.Label = "Blocked"
+		}
 		switch status {
 		case "in_progress":
 			badge.Label = "In progress"
@@ -158,7 +256,7 @@ func (s *Server) dashboardDeployments(c *api.Ctx) []any {
 
 // ---- projects
 
-func (s *Server) projectCards(c *api.Ctx) Cards {
+func (s *Server) projectCards(c *api.Ctx, list *dashboardSection) Cards {
 	cards := Cards{Empty: "No projects yet."}
 	counts := map[int64]int64{}
 	for _, t := range access.ResourceTables {
@@ -166,7 +264,16 @@ func (s *Server) projectCards(c *api.Ctx) Cards {
 			counts[store.ToInt(r[0])] += store.ToInt(r[1])
 		}
 	}
-	for _, p := range s.visible(c, "projects", "team_id = ? ORDER BY name COLLATE NOCASE", c.Team) {
+	projects := s.visible(c, "projects", "team_id = ? ORDER BY name COLLATE NOCASE", c.Team)
+	if list != nil {
+		projects = list.first(projects, func(p *store.Row) string {
+			if !c.Actor.WholeTeam(c.Team) {
+				return ""
+			}
+			return fmt.Sprintf("%020d", counts[p.ID()])
+		})
+	}
+	for _, p := range projects {
 		envs := s.visible(c, "environments", `project_id = ? ORDER BY CASE lower(name)
  WHEN 'production' THEN 0 WHEN 'staging' THEN 1 WHEN 'development' THEN 2 ELSE 3 END, name COLLATE NOCASE`, p.ID())
 		url := "/project/" + p.UUID()
@@ -207,7 +314,7 @@ func (s *Server) newProject(c *api.Ctx) any {
 }
 
 func (s *Server) projectsPage(c *api.Ctx) *Page {
-	cards := s.projectCards(c)
+	cards := s.projectCards(c, nil)
 	page := &Page{Title: "Projects", Live: true, Actions: []any{Button{Label: "Canvas", URL: "/projects/canvas"}}}
 	page.cards(cards, "raft", s.newProject(c))
 	return page

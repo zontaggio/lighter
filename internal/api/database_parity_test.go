@@ -53,9 +53,9 @@ func TestDatabaseWrites(t *testing.T) {
 		t.Fatal("invalid write persisted")
 	}
 	f.call("PATCH", pg, `{"name":"edited","instant_deploy":false}`, 200)
-	for _, image := range []string{"not a valid image name!!", "postgres:17-alpine; echo x", "foo && bar", "", "postgres:16-alpine", "registry.example.com:5000/team/postgres:16", "postgres@sha256:" + strings.Repeat("a", 64)} {
+	for _, image := range []string{"postgres:${VERSION:-latest}", "not a valid image name!!", "postgres:17-alpine; echo x", "foo && bar", "", "postgres:16-alpine", "registry.example.com:5000/team/postgres:16", "postgres@sha256:" + strings.Repeat("a", 64)} {
 		status := 200
-		if image == "" || strings.Contains(image, " ") {
+		if image == "" || strings.ContainsAny(image, " $") {
 			status = 422
 			create("postgresql", data{"image": image}, 422)
 		}
@@ -262,6 +262,162 @@ func TestBackupSchedules(t *testing.T) {
 	f.token = ""
 	send("POST", "/backups", single, 401)
 }
+
+func TestDirectoryBackup(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	dir := d.Create("local_file_volumes", card{"resource_type": app.Class(f.row.T.Name), "resource_id": f.row.ID(), "fs_path": "./uploads", "mount_path": "/app/uploads"})
+	storage := "/storages/" + dir.UUID()
+	path := storage + "/backups"
+	const daily = `{"frequency":"daily"}`
+	root := f.token
+	f.token = ""
+	f.call("PUT", path, daily, 401)
+	f.call("GET", path+"/executions", "", 401)
+	other := d.Create("teams", card{"name": "other"})
+	d.Create("team_user", card{"team_id": other.ID(), "user_id": 0, "role": "owner"})
+	f.token, _ = CreateToken(d, 0, other.ID(), "other", []string{"root"}, nil)
+	f.call("PUT", path, daily, 404)
+	f.token = root
+	for _, pair := range [][2]bool{{false, false}, {true, true}, {true, false}} {
+		d.Update(dir, card{"is_directory": pair[0], "is_host_file": pair[1]})
+		if !pair[0] || pair[1] {
+			f.call("PUT", path, daily, 422)
+		}
+	}
+	d.Update(dir, card{"resource_id": f.row.ID() + 1})
+	f.call("PUT", path, daily, 404)
+	d.Update(dir, card{"resource_id": f.row.ID()})
+	reply := f.call("PUT", path, daily, 201).(card)
+	if reply["storage_type"] != "directory" || reply["storage_uuid"] != dir.UUID() {
+		t.Fatal(reply)
+	}
+	b := d.ByUUID("scheduled_volume_backups", reply["uuid"].(string))
+	if f.call("PUT", path, `{"frequency":"weekly"}`, 200).(card)["uuid"] != b.UUID() {
+		t.Fatal("duplicate schedule")
+	}
+	f.call("DELETE", storage, "", 422)
+	job := f.call("POST", path+"/run", "{}", 200).(card)
+	if job["execution_uuid"] == "" || d.Value("SELECT json_extract(args,'$.execution_uuid') FROM jobs WHERE kind='volume_backup'") != job["execution_uuid"] {
+		t.Fatal(job)
+	}
+	for _, name := range []string{"first", "second"} {
+		d.Create("scheduled_volume_backup_executions", card{"scheduled_volume_backup_id": b.ID(), "uuid": name, "status": "failed", "message": "upload failed password=volumesecret01", "local_storage_deleted": true})
+	}
+	read, _ := CreateToken(d, 0, 0, "read", []string{"read"}, nil)
+	for _, token := range []string{read, root} {
+		f.token = token
+		out := f.call("GET", path+"/executions", "", 200).(card)
+		rows := out["executions"].([]any)
+		if len(rows) != 2 || rows[0].(card)["uuid"] != "second" || out["message_included"] != (token == root) {
+			t.Fatal(out)
+		}
+		msg, ok := rows[0].(card)["message"].(string)
+		if ok != (token == root) || ok && (!strings.Contains(msg, "upload failed") || strings.Contains(msg, "volumesecret01")) {
+			t.Fatal("message visibility")
+		}
+	}
+	f.call("DELETE", path, "", 200)
+	f.call("GET", path+"/executions", "", 404)
+}
+
+func TestDatabasePublicPort(t *testing.T) {
+	f := commonFixture(t, "standalone_postgresqls")
+	f.call("PATCH", "", `{"is_public":true}`, 422)
+	f.DB.Update(f.row, card{"is_public": true, "public_port": nil})
+	f.call("PATCH", "", `{"description":"updated"}`, 200)
+	f.call("PATCH", "", `{"is_public":true,"public_port":15432}`, 200)
+	f.call("PATCH", "", `{"public_port":null}`, 422)
+	if f.DB.Find(f.row.T.Name, f.row.ID()).Int("public_port") != 15432 {
+		t.Fatal("lost public port")
+	}
+	f.call("PATCH", "", `{"is_public":false,"public_port":null}`, 200)
+	if r := f.DB.Find(f.row.T.Name, f.row.ID()); r.Bool("is_public") || !r.Null("public_port") {
+		t.Fatal("port not cleared")
+	}
+}
+func TestDatabaseStartConflict(t *testing.T) {
+	for _, first := range []string{"start", "restart"} {
+		f := commonFixture(t, "standalone_postgresqls")
+		f.call("POST", "/"+first, "{}", 200)
+		for _, path := range []string{"/start", "/restart"} {
+			f.call("POST", path, "{}", 409)
+		}
+		root := f.token
+		other := f.DB.Create("teams", card{"name": "other"})
+		f.DB.Create("team_user", card{"team_id": other.ID(), "user_id": 0, "role": "owner"})
+		f.token, _ = CreateToken(f.DB, 0, other.ID(), "other", []string{"root"}, nil)
+		f.call("POST", "/start", "{}", 404)
+		f.token = root
+		f.path = "/api/v1/deploy"
+		res := f.call("POST", "", `{"uuid":"`+f.row.UUID()+`"}`, 200).(card)["deployments"].([]any)
+		if len(res) != 1 || res[0].(card)["message"] != "Another start, restart or import of this database is already in progress." {
+			t.Fatal(res)
+		}
+		if len(f.DB.Rows("SELECT id FROM jobs WHERE kind IN ('database_start','database_restart','database_stop')")) != 1 {
+			t.Fatal("duplicate start")
+		}
+	}
+}
+
+func TestDatabaseResponseSchema(t *testing.T) {
+	// Coolify 4.7.13 openapi.json, components.schemas.Database.properties.
+	allowed := strings.Fields(`uuid name description database_type image status server_status environment_id environment
+destination_id destination_type destination is_public public_port public_port_timeout ports_mappings
+enable_ssl ssl_mode internal_db_url external_db_url init_scripts custom_docker_run_options
+is_log_drain_enabled is_include_timestamps include_coolify_default_variables
+redact_all_env_values_in_logs health_check_enabled health_check_interval health_check_timeout
+health_check_retries health_check_start_period limits_memory limits_memory_swap
+limits_memory_swappiness limits_memory_reservation limits_cpus limits_cpuset limits_cpu_shares
+config_hash restart_count last_restart_at last_restart_type last_online_at started_at backup_configs
+postgres_user postgres_password postgres_db postgres_initdb_args postgres_host_auth_method
+postgres_conf redis_password redis_conf mongo_initdb_root_username mongo_initdb_root_password
+mongo_initdb_database mongo_conf mysql_user mysql_password mysql_root_password mysql_database
+mysql_conf mariadb_user mariadb_password mariadb_root_password mariadb_database mariadb_conf
+keydb_password keydb_conf dragonfly_password clickhouse_admin_user clickhouse_admin_password
+clickhouse_db sqlite_databases created_at updated_at deleted_at`)
+	f := commonFixture(t, "standalone_postgresqls")
+	f.path = "/api/v1/databases"
+	for _, table := range access.DatabaseTables {
+		if table == f.row.T.Name {
+			continue
+		}
+		e := f.DB.Find("environments", f.row.Get("environment_id"))
+		body, _ := json.Marshal(card{"project_uuid": f.DB.Find("projects", e.Get("project_id")).UUID(), "server_uuid": f.DB.Find("servers", 0).UUID(), "environment_uuid": e.UUID()})
+		f.call("POST", "/"+strings.TrimPrefix(app.Snake(table), "standalone_"), string(body), 201)
+	}
+	rows := f.call("GET", "", "", 200).([]any)
+	if len(rows) != len(access.DatabaseTables) {
+		t.Fatal("missing database type")
+	}
+	for _, row := range rows {
+		item := row.(card)
+		detail := f.call("GET", "/"+item["uuid"].(string), "", 200).(card)
+		if detail["database_type"] != item["database_type"] || !strings.HasPrefix(detail["database_type"].(string), "standalone-") {
+			t.Error("type mismatch")
+		}
+		for _, v := range []card{item, detail} {
+			for k := range v {
+				if !slices.Contains(allowed, k) {
+					t.Errorf("%v: undocumented field %s", v["database_type"], k)
+				}
+			}
+		}
+	}
+	f.path = "/api/v1/resources"
+	resources := f.call("GET", "", "", 200).([]any)
+	if len(resources) != len(rows) {
+		t.Fatal("incomplete resources")
+	}
+	for _, v := range resources {
+		for _, key := range strings.Fields("uuid name description type status environment_id created_at updated_at") {
+			if _, ok := v.(card)[key]; !ok {
+				t.Error("resource missing", key)
+			}
+		}
+	}
+}
+
 func TestDatabaseDeployAbility(t *testing.T) {
 	for _, deploy := range []bool{false, true} {
 		f := commonFixture(t, "standalone_postgresqls")

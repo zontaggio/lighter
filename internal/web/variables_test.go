@@ -30,7 +30,7 @@ func TestDeveloperVariables(t *testing.T) {
 		d.Update(row, body{"is_shown_once": true})
 	}
 	d.Create("shared_environment_variables", body{"team_id": 0, "type": "team", "key": "SUGGESTED", "value": "hidden-value"})
-	b.sees(page, "{{team.SUGGESTED}}", "SECOND", "private-two", "Locked", "example")
+	b.sees(page+"?developer=1", "{{team.SUGGESTED}}", "SECOND", "private-two", "Locked", "example")
 	_, html := b.open(page)
 	if strings.Contains(html, "hidden-value") || strings.Contains(html, "private-one") {
 		t.Error("locked value visible")
@@ -41,7 +41,7 @@ func TestDeveloperVariables(t *testing.T) {
 	d.Update(r, body{"build_pack": "dockercompose", "docker_compose_raw": "services:\n  web:\n    image: nginx\n    environment:\n      - 'BACKUP_KEEP=${BACKUP_KEEP:-3}'\n"})
 	b.must("POST", path, body{"variables": "BACKUP_KEEP="})
 	backup := d.One("environment_variables", "key='BACKUP_KEEP' AND is_preview=0")
-	b.sees(page, "# Compose default: 3\nBACKUP_KEEP=", "Use Compose default")
+	b.sees(page+"?developer=1", "# Compose default: 3\nBACKUP_KEEP=", "Use Compose default")
 	b.must("POST", path, body{"variables": "# Compose default: 3\nBACKUP_KEEP="})
 	if d.Find(backup.T.Name, backup.ID()).Str("value") != "" {
 		t.Error("default saved as value")
@@ -61,7 +61,7 @@ func TestDeveloperVariables(t *testing.T) {
 	use := path + "/compose-default"
 	reader.refused(403, "", "POST", use, body{"variable": backup.UUID()})
 	b.must("POST", use, body{"variable": backup.UUID()})
-	if d.Find(backup.T.Name, backup.ID()).Str("value") != "3" {
+	if !d.Find(backup.T.Name, backup.ID()).Null("value") {
 		t.Error("default ignored")
 	}
 	d.Update(r, body{"docker_compose_raw": ""})
@@ -231,6 +231,21 @@ func TestStorageEdits(t *testing.T) {
 	}
 	r := d.One("applications", "name='web'")
 	api := "/applications/" + r.UUID() + "/storages"
+	base := resource.Directory(x.app.BasePath, d, r)
+	owner.sees(pages["application"]+"/persistent-storage", "Host file path", base)
+	dir := body{"type": "file", "mount_path": "/dir", "fs_path": "./dir", "is_directory": true}
+	reader.refused(403, "", "POST", api, dir)
+	owner.refused(422, "", "POST", api, body{"type": "file", "mount_path": "/foo/../bar"})
+	x.app.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: "LINK"} }}
+	owner.refused(422, "fs_path", "POST", api, dir)
+	if d.Exists(resource.Files, "resource_type=? AND resource_id=?", app.Class(r.T.Name), r.ID()) {
+		t.Fatal("rejected mount persisted")
+	}
+	x.app.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: "OK"} }}
+	owner.must("POST", api, dir)
+	owner.must("POST", api, body{"type": "file", "mount_path": "/outside", "fs_path": "/srv/data", "is_directory": true})
+	owner.must("POST", api, body{"type": "file", "mount_path": "/socket", "fs_path": "/etc/hostname", "is_host_file": true})
+	owner.sees(pages["application"]+"/persistent-storage", base+"/dir", "/srv/data", "/etc/hostname")
 	for _, field := range []string{"chown", "chmod"} {
 		owner.refused(422, field, "POST", api, body{"type": "file", "mount_path": "/etc/config", field: "777"})
 	}
@@ -243,7 +258,7 @@ func TestStorageEdits(t *testing.T) {
 			owner.must("POST", api, fields)
 		}
 	}
-	v := d.One("local_file_volumes", "resource_id=? AND resource_type=? ORDER BY id", r.ID(), app.Class(r.T.Name))
+	v := d.One("local_file_volumes", "resource_id=? AND resource_type=? AND mount_path='/file-first' ORDER BY id", r.ID(), app.Class(r.T.Name))
 	d.Update(v, body{"fs_path": x.app.BasePath + "/applications/" + r.UUID() + "/changed"})
 	vol := d.One("local_persistent_volumes", "resource_id=? AND resource_type=? ORDER BY id", r.ID(), app.Class(r.T.Name))
 	d.Update(vol, body{"name": "renamed"})
@@ -279,6 +294,20 @@ func TestLockedEditor(t *testing.T) {
 	b.must("POST", path, body{"key": "KEY", "value": "initial-secret", "is_shown_once": true})
 	page := pages["application"] + "/environment-variables"
 	b.sees(page, "Replace locked value")
+	for _, key := range []string{"TEMP_FIRST", "TEMP_SECOND"} {
+		b.must("POST", path, body{"key": key, "value": "temporary"})
+		b.must("PATCH", path, body{"key": key, "is_shown_once": true})
+		b.sees(page, key)
+		tmp := d.One("environment_variables", "key=? AND is_preview=0", key)
+		if !tmp.Bool("is_shown_once") {
+			t.Error("lock not saved")
+		}
+		b.must("DELETE", path+"/"+tmp.UUID(), nil)
+		if d.Find("environment_variables", tmp.ID()) != nil {
+			t.Error("variable remained")
+		}
+		b.sees(page, "Replace locked value")
+	}
 	v := d.One("environment_variables", "key='KEY' AND is_preview=0")
 	d.Update(v, body{"is_required": true})
 	b.must("PATCH", path, body{"key": "KEY", "is_shown_once": false, "value": "ignored", "is_runtime": true})
@@ -305,7 +334,7 @@ func TestLockedEditor(t *testing.T) {
 		t.Error("copy value")
 	}
 	b.refused(404, "", "POST", "/ui/variables/application/"+r.UUID()+"/copy", body{"id": v.ID()})
-	_, html := b.open(page)
+	_, html := b.open(page + "?edit=" + d.One("environment_variables", "key='REF' AND is_preview=0").UUID())
 	if strings.Contains(html, "rotated-secret") || strings.Contains(html, "shared-secret") || !strings.Contains(html, "prefix-{{team.TOKEN}}-visible-reference") {
 		t.Fatal("resolved value")
 	}
@@ -337,7 +366,7 @@ func TestSharedReferenceDisplay(t *testing.T) {
 			}
 		}
 		d.Update(r, body{"docker_compose": "services:\n  web:\n    image: nginx\n    environment: [KEY=never-show, PLAIN=visible]"})
-		_, html := b.open(pages[strings.TrimSuffix(table, "s")] + "/environment-variables")
+		_, html := b.open(pages[strings.TrimSuffix(table, "s")] + "/environment-variables?developer=1")
 		if strings.Contains(html, "never-show") || !strings.Contains(html, "PLAIN=visible") || !strings.Contains(html, "prefix-{{team.TEAM_TOKEN}}") {
 			t.Error(table)
 		}
@@ -369,6 +398,7 @@ func TestScopedSuggestions(t *testing.T) {
 	other := d.Create("teams", body{"name": "another"})
 	d.Create("shared_environment_variables", body{"team_id": other.ID(), "type": "team", "key": "HIDDEN_KEY", "value": "synthetic-other"})
 	page += "/environment-variables"
+	x.browser().redirects(page, "/login")
 	b.sees(page, "team.SAMPLE", "project.SAMPLE", "environment.SAMPLE", "server.SAMPLE", "data-insert")
 	if _, html := b.open(page); strings.Contains(html, "HIDDEN_KEY") || strings.Contains(html, "synthetic-shared-value") {
 		t.Fatal("leaked shared variable")
@@ -435,7 +465,8 @@ func TestDeveloperRoundTrip(t *testing.T) {
 	}
 	b.refused(422, "Preview deployments: Line 2:", "POST", path, body{"variables": "A=1\n# coolify: literal", "preview": true})
 	b.must("POST", path, body{"variables": "ZEBRA=1\nALPHA=2\nMIDDLE=3", "preview": true})
-	b.sees(pages["application"]+"/environment-variables", "ZEBRA=1\nALPHA=2\nMIDDLE=3")
+	d.Update(d.One("applications", "1"), body{"git_repository": "org/project", "build_pack": "nixpacks"})
+	b.sees(pages["application"]+"/environment-variables?developer=1", "ZEBRA=1\nALPHA=2\nMIDDLE=3")
 	for _, endpoint := range []string{path, "/ui/variables/team/current"} {
 		b.must("POST", endpoint, body{"variables": "# coolify: literal\nFIRST=one # original\nSECOND=two\nTHIRD=three"})
 		b.must("POST", endpoint, body{"variables": "FIRST=changed\nSECOND=two # added\nTHIRD=three"})
@@ -588,6 +619,31 @@ func TestComposeStorageActions(t *testing.T) {
 	}
 }
 
+func TestVariableInput(t *testing.T) {
+	f := Field{Name: "value", Type: "area"}
+	raw, err := render(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prop := range []string{"required", "disabled", "readonly", "autofocus", "data-insert"} {
+		if strings.Contains(string(raw), prop) {
+			t.Fatal(prop)
+		}
+	}
+	f.ID = "variable-value"
+	f.Suggestions = []string{"{{team.NAME}}", "{{project.KEY}}", "{{environment.DEBUG}}"}
+	f.Autofocus, f.ReadOnly, f.Required, f.Disabled = true, true, true, true
+	raw, err = render(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prop := range []string{`id="variable-value"`, `for="variable-value"`, `data-insert="variable-value"`, "team.NAME", "project.KEY", "environment.DEBUG", "autofocus", "required", "disabled", "readonly"} {
+		if !strings.Contains(string(raw), prop) {
+			t.Fatal(prop)
+		}
+	}
+}
+
 func TestCloneResourceEnvironment(t *testing.T) {
 	x := start(t)
 	pages := x.resources()
@@ -619,4 +675,141 @@ func TestMigrationVisibility(t *testing.T) {
 			t.Error(mode, status)
 		}
 	}
+}
+
+func TestVariablePages(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["application"] + "/environment-variables"
+	d := x.app.DB
+	r := d.One("applications", "1")
+	d.Update(r, body{"build_pack": "nixpacks", "git_repository": "org/project"})
+	path := "/ui/variables/application/" + r.UUID()
+	for range 2 {
+		b.must("POST", path, body{"variables": "B_ONE=private-first\nAXONE=private-second"})
+	}
+	v := d.One("environment_variables", "key='B_ONE' AND is_preview=0")
+	if d.Count(v.T.Name, "key IN ('B_ONE','AXONE')") != 4 {
+		t.Fatal("duplicate rows")
+	}
+	for range 2 {
+		_, html := b.open(page + "?per_page=1")
+		if !strings.Contains(html, "B_ONE") || strings.Contains(html, "AXONE") || strings.Contains(html, "private-") {
+			t.Error("list leaked value or extra row")
+		}
+	}
+	b.sees(page+"?per_page=3", "Page 1 of 2", "Preview Deployments", "AXONE", "B_ONE")
+	b.sees(page+"?per_page=3&page=2", "Page 2 of 2", "Preview Deployments", "AXONE")
+	b.sees(page+"?edit="+v.UUID(), "private-first")
+	for _, scope := range []string{"production", "preview"} {
+		_, html := b.open(page + "?search=_oNe&environment=" + scope)
+		if strings.Contains(html, "AXONE") || !strings.Contains(html, "B_ONE") {
+			t.Error(scope, "wildcard search")
+		}
+	}
+	d.Exec("UPDATE application_settings SET is_env_sorting_enabled=1 WHERE application_id=?", r.ID())
+	b.sees(page+"?per_page=1", "AXONE")
+	d.Update(r, body{"build_pack": "dockerimage", "git_repository": nil})
+	if _, html := b.open(page + "?environment=preview"); strings.Contains(html, "Preview Deployments") {
+		t.Error("non-git preview")
+	}
+	d.Create(v.T.Name, body{"resourceable_id": r.ID(), "resourceable_type": app.Class(r.T.Name), "key": "SERVICE_URL_APP", "value": "generated-hidden"})
+	b.must("POST", path, body{"variables": "NEW=updated", "delete_missing": true})
+	if _, html := b.open(page + "?developer=1"); !strings.Contains(html, "SERVICE_URL_APP") || strings.Contains(html, "generated-hidden") || !strings.Contains(html, "NEW=updated") {
+		t.Error("generated variable changed or exported")
+	}
+}
+
+func TestLegacyVariableEditor(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	pages := x.resources()
+	d := x.app.DB
+	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
+		r := d.One(table, "1")
+		kind := kinds[table][0]
+		path := "/" + kind + "s/" + r.UUID() + "/envs"
+		b.must("POST", path, body{"key": "HINT", "value": "plain"})
+		v := d.One("environment_variables", "key='HINT' AND resourceable_type=? AND is_preview=0", app.Class(table))
+		if v.Bool("uses_legacy_escaping") {
+			t.Fatal("legacy by default")
+		}
+		d.Update(v, body{"uses_legacy_escaping": true})
+		page := pages[kind] + "/environment-variables?edit=" + v.UUID()
+		for _, tc := range []struct {
+			value         string
+			literal, warn bool
+		}{{"plain", false, false}, {"a'b", false, true}, {"plain", true, kind == "database"}} {
+			b.must("PATCH", path, body{"key": "HINT", "value": tc.value, "is_literal": tc.literal})
+			b.must("PATCH", path, body{"key": "HINT", "comment": "note"})
+			_, html := b.open(page)
+			if strings.Contains(html, "Legacy escaping changes this value") != tc.warn || !d.Find(v.T.Name, v.ID()).Bool("uses_legacy_escaping") {
+				t.Error(kind, tc)
+			}
+		}
+		b.must("DELETE", path+"/"+v.UUID(), body{})
+		b.must("POST", path, body{"key": "HINT", "value": "plain"})
+		if d.Exists(v.T.Name, "key='HINT' AND resourceable_type=? AND is_preview=0 AND uses_legacy_escaping=1", app.Class(table)) {
+			t.Error("legacy on recreation")
+		}
+	}
+}
+
+func TestComposeOverrides(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["service"] + "/environment-variables"
+	d := x.app.DB
+	r := d.One("services", "1")
+	raw := "services:\n  web:\n    image: nginx\n    environment:\n      LEVEL: ${LEVEL:-info}\n      LITERAL: baked\n      SECOND: other-literal\n"
+	d.Update(r, body{"docker_compose_raw": raw})
+	if _, err := compose.Parse(d, r, 0); err != nil {
+		t.Fatal(err)
+	}
+	v := d.One("environment_variables", "key='LEVEL'")
+	path := "/services/" + r.UUID() + "/envs"
+	duplicate := d.Create(v.T.Name, body{"resourceable_type": app.Class("services"), "resourceable_id": r.ID(), "key": "LEVEL", "value": "other"})
+	b.must("POST", "/ui/variables/service/"+r.UUID(), body{"variables": "LEVEL=sync"})
+	if d.Find(v.T.Name, v.ID()).Str("value") != "sync" || d.Find(v.T.Name, duplicate.ID()).Str("value") != "sync" {
+		t.Error("duplicate not updated")
+	}
+	b.must("DELETE", path+"/"+duplicate.UUID(), body{})
+	b.refused(422, "Docker Compose", "DELETE", path+"/"+v.UUID(), body{})
+	d.Update(v, body{"preserve_compose_null": true, "value": nil})
+	b.must("PATCH", path, body{"key": "LEVEL", "comment": "metadata"})
+	if !d.Find(v.T.Name, v.ID()).Bool("preserve_compose_null") {
+		t.Error("lost migrated null")
+	}
+	release := "/ui/variables/service/" + r.UUID() + "/compose-default"
+	b.must("POST", release, body{"variable": v.UUID()})
+	if d.Find(v.T.Name, v.ID()).Bool("preserve_compose_null") {
+		t.Error("still preserving null")
+	}
+	for _, val := range []string{"debug", ""} {
+		b.must("PATCH", path, body{"key": "LEVEL", "value": val})
+		if got := d.Find(v.T.Name, v.ID()); got.Null("value") || got.Str("value") != val {
+			t.Error("lost explicit value")
+		}
+	}
+	b.must("POST", release, body{"variable": v.UUID()})
+	if !d.Find(v.T.Name, v.ID()).Null("value") || d.Find(r.T.Name, r.ID()).Str("docker_compose_raw") != raw {
+		t.Error("changed compose or retained override")
+	}
+	if _, html := b.open(page + "?search=litEr"); !strings.Contains(html, "baked") || strings.Contains(html, "other-literal") {
+		t.Error("literal filter")
+	}
+}
+
+func TestRequiredVariableOrder(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["service"] + "/environment-variables?per_page=1"
+	d := x.app.DB
+	r := d.One("services", "1")
+	for i, key := range []string{"FIRST_OPTION", "MISSING_SETTING"} {
+		d.Create("environment_variables", body{"resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID(), "key": key, "order": i, "is_required": i == 1, "value": ""})
+	}
+	b.sees(page, "MISSING_SETTING", "Required")
+	b.must("PATCH", "/services/"+r.UUID()+"/envs", body{"key": "MISSING_SETTING", "value": "configured"})
+	b.sees(page, "FIRST_OPTION")
 }

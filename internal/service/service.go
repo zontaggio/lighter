@@ -81,7 +81,7 @@ func URL(part *store.Row) any {
 		return nil
 	}
 	for i, d := range urls {
-		if port := part.Map("domain_port_overrides")[d]; port != nil {
+		if port := part.Map("domain_port_overrides")[valid.WithoutPort(d)]; port != nil {
 			u := valid.SplitURL(d)
 			u.Port = store.String(port)
 			urls[i] = u.String()

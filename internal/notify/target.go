@@ -125,6 +125,17 @@ func resolveHost(ctx context.Context, a *app.App, host string, private bool, loo
 	}
 	return ips, ""
 }
+
+// CheckedAddress returns an address from the same lookup that validated
+// every result. Callers must pin it while retaining the hostname for TLS.
+func CheckedAddress(ctx context.Context, a *app.App, host string) (netip.Addr, error) {
+	ips, why := resolve(ctx, a, host, false)
+	if why != "" {
+		return netip.Addr{}, invalidTarget("The endpoint " + why)
+	}
+	return ips[0].Unmap(), nil
+}
+
 func Validate(a *app.App, field, value string) string {
 	if field == "smtp_ehlo_domain" {
 		value = strings.TrimSpace(value)

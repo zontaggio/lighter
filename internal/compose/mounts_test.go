@@ -223,6 +223,9 @@ networks:
 		if err != nil {
 			t.Fatal(err)
 		}
+		if raw := d.Find(table, r.ID()).Str("docker_compose_raw"); strings.Contains(raw, "coolify.managed") || !strings.Contains(raw, "COOLIFY_RESOURCE_UUID") {
+			t.Errorf("generated labels leaked into %s source", table)
+		}
 		env := m.Map("services").Map("web").Map("environment")
 		if env.Str("COOLIFY_RESOURCE_UUID") != r.UUID() || env.Str("MY_UUID") != "${COOLIFY_RESOURCE_UUID}" || env.Str("COOLIFY_CONTAINER_NAME") == "" || d.Count("environment_variables", "") != 0 || m.Map("networks").Map("mynet").Str("name") != "${COOLIFY_RESOURCE_UUID:-mynet}" {
 			t.Error(table, env.Keys())

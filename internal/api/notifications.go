@@ -126,6 +126,19 @@ func notificationSettings(channel string) Handler {
 				}
 			}
 			r.Fill(values)
+			if c.Session != nil {
+				enabled, required := channel+"_enabled", map[string]string{"discord": "discord_webhook_url", "slack": "slack_webhook_url", "telegram": "telegram_token telegram_chat_id", "pushover": "pushover_user_key pushover_api_token", "webhook": "webhook_url"}[channel]
+				if mail {
+					enabled, required = "smtp_enabled", "smtp_from_address smtp_from_name smtp_host smtp_port smtp_encryption"
+				}
+				if required != "" && r.Bool(enabled) {
+					for _, key := range strings.Fields(required) {
+						if r.Blank(key) {
+							panic(app.Invalid(key, "The "+strings.ReplaceAll(key, "_", " ")+" field is required."))
+						}
+					}
+				}
+			}
 			changed := auditFields(r)
 			c.DB.Save(r)
 			event := "api.notifications." + channel + ".updated"

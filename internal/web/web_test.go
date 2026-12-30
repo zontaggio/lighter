@@ -1624,3 +1624,18 @@ func TestTwoFactorSwitch(t *testing.T) {
 	db.Exec("UPDATE users SET force_password_reset=1 WHERE id=0")
 	root.redirects("/two-factor-required", "/force-password-reset")
 }
+
+func TestDashboardRedirectControl(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	for _, scheme := range []string{"http", "https"} {
+		x.app.UpdateSettings(body{"fqdn": scheme + "://example.org"})
+		if code, page := b.open("/settings"); code != 200 || strings.Contains(page, "Redirect HTTP to HTTPS") != (scheme == "https") {
+			t.Fatal(scheme, code)
+		}
+	}
+	b.must("PATCH", "/ui/settings", body{"is_dashboard_force_https_enabled": false})
+	if x.app.Settings().Bool("is_dashboard_force_https_enabled") {
+		t.Fatal("redirect remains enabled")
+	}
+}

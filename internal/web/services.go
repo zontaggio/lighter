@@ -100,7 +100,7 @@ func (s *Server) serviceGeneral(x *place) []any {
 	}
 	table := Table{Head: []string{"Container", "Image", "Status", "Ports"}}
 	for _, p := range service.Parts(s.DB, r) {
-		table.Rows = append(table.Rows, Row{Cells: []any{Link{Label: p.Str("name"), URL: x.URL + "/container/" + p.UUID()}, Text(p.Str("image")), statusBadge(p.Str("status")), Text(p.Str("ports"))}})
+		table.Rows = append(table.Rows, Row{Cells: []any{Link{Label: p.Str("name"), URL: x.URL + "/container/" + p.UUID()}, Text(p.Str("image")), LiveStatus{p.UUID(), statusBadge(p.Str("status"))}, Text(p.Str("ports"))}})
 	}
 	return append(out, Section{Title: "Containers", Body: []any{table}})
 }
@@ -167,7 +167,7 @@ func (s *Server) serviceDomains(x *place) []any {
 			domains = append(domains, Option{Label: d, Value: d})
 		}
 		out = append(out, Form{Title: p.Str("name"), Action: "PATCH " + partPath(x, p), Submit: "Save domains", Fields: []any{
-			Field{Name: "url", Label: "Domains", Help: help, Value: p.Str("fqdn")},
+			Field{Name: "url", Label: "Domains", Help: help, Value: service.URL(p)},
 			Field{Name: "force_domain_override", Label: "Allow conflicting domains", Type: "check"}, Field{Name: "override_port", Label: "Allow a different port", Type: "check"}, Field{Name: "redirect", Label: "Redirect", Type: "select", Value: p.Str("redirect"), Options: []Option{{Label: "Both", Value: "both"}, {Label: "www", Value: "www"}, {Label: "Non-www", Value: "non-www"}}},
 			Field{Name: "noindex_domains", Label: "Prevent indexing", Type: "many", Options: domains, Value: p.List("noindex_domains")},
 		}})
@@ -176,7 +176,7 @@ func (s *Server) serviceDomains(x *place) []any {
 			if port != "" {
 				u.Port = port
 			}
-			value := strings.TrimLeft(p.Str("fqdn")+","+u.String(), ",")
+			value := strings.TrimLeft(text(service.URL(p))+","+u.String(), ",")
 			out = append(out, Button{Label: "Generate Domain for " + p.Str("name"), Action: "PATCH " + partPath(x, p), Body: body{"url": value}})
 		}
 	}
@@ -210,7 +210,7 @@ func (s *Server) serviceContainer(x *place) []any {
 			}
 			f.Fields = append(f.Fields, v)
 		}
-		out := []any{statusBadge(p.Str("status")), f}
+		out := []any{LiveStatus{p.UUID(), statusBadge(p.Str("status"))}, f}
 		if p.T.Name == "service_databases" && p.Bool("is_public") && p.Int("public_port") > 0 && x.can("viewSensitive") {
 			if host := app.ServerOf(s.DB, x.Row); host != nil {
 				out = append(out, Facts{{"Public address", app.URLHost(host.Str("ip")) + ":" + p.Str("public_port")}})

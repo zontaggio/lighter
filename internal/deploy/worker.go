@@ -17,6 +17,7 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/doc"
+	"jangada/internal/dockeropts"
 	"jangada/internal/env"
 	"jangada/internal/git"
 	"jangada/internal/imagescan"
@@ -40,6 +41,7 @@ type deployment struct {
 	known, locked                                        []string
 	builtins, serviceNames                               *doc.Map
 	batch                                                int
+	adminOutput                                          bool
 	persisted, skipCleanup, additional, swarm, rolledOut bool
 
 	gate    imagescan.Gate
@@ -97,7 +99,7 @@ func Run(a *app.App, q *store.Row) string {
 
 var safeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 var safePath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]*$`)
-var safeImage = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:@-]*$`)
+var safeImage = regexp.MustCompile(`^(?:[a-zA-Z0-9]|\[[a-fA-F0-9:.]+\])[a-zA-Z0-9_./:@-]*$`)
 
 const failed = "failed: Deployment failed. Removing the new version of your application."
 const stopped = "failed: ========================================"
@@ -142,7 +144,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	d.values = env.New(db, r)
 	d.values.Server = server
 	d.gate = imagescan.Gate{App: a, Queue: q, Row: r, Server: server, Log: func(text, stream string) { d.log(text, stream, "") }}
-	d.vars = db.All("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND is_preview = ? ORDER BY id", app.Class("applications"), r.ID(), d.pr != 0)
+	d.vars = env.Ordered(db, r, d.pr != 0)
 	if d.fork() {
 		d.vars = d.forkVariables()
 	}
@@ -184,7 +186,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 			}
 			remote.Try(context.WithoutCancel(ctx), a.Remote, d.builder, app.DockerStop(a.DB, d.builder, 30, remote.Quote(d.id)))
 			if err != nil && d.removeFailedContainer() {
-				remote.Try(context.WithoutCancel(ctx), a.Remote, d.builder, remove(d.container))
+				remote.Try(context.WithoutCancel(ctx), a.Remote, d.builder, remote.RemoveContainer(d.container))
 			}
 		}
 		status := "finished"
@@ -265,11 +267,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 		return nil
 	}
 	if d.pack == "dockerimage" {
-		tag := d.imageTag()
-		d.image = r.Str("docker_registry_image_name") + ":" + tag
-		if hash, ok := strings.CutPrefix(tag, "sha256-"); ok {
-			d.image = r.Str("docker_registry_image_name") + "@sha256:" + hash
-		}
+		d.image = imagescan.DockerImage(r.Str("docker_registry_image_name"), d.imageTag())
 		pinned := store.String(q.Map("scan_gate_result")["repo_digest"])
 		if parent := db.One(queues, "deployment_uuid = ? AND application_id = ? AND scan_gate_bypassed_by IS NOT NULL", q.Str("parent_deployment_uuid"), r.ID()); pinned == "" && parent != nil {
 			pinned = store.String(parent.Map("scan_gate_result")["repo_digest"])
@@ -301,7 +299,7 @@ type abort string
 func fail(reason string) { panic(abort(reason)) }
 func (d *deployment) log(text, kind, cmd string) {
 	clean := func(s string) string { return env.RedactText(s, d.known, d.locked) }
-	appendLog(d.a.DB, d.q, clean(text), kind, optional(clean(cmd)), cmd != "", d.batch)
+	storeLog(d.a.DB, d.q, clean(text), kind, optional(clean(cmd)), cmd != "" && !d.adminOutput, d.batch, d.adminOutput)
 }
 func (d *deployment) removeFailedContainer() bool {
 	return !d.rolledOut && d.pr == 0 && d.pack != "dockercompose" && !d.s.Bool("is_consistent_container_name_enabled")
@@ -310,6 +308,10 @@ func (d *deployment) removeFailedContainer() bool {
 func (d *deployment) call(server *store.Row, cmd string, optional bool) string {
 	return d.execute(server, cmd, optional, 1)
 }
+
+var gitFailure = regexp.MustCompile(`(?i)host key verification failed|remote host identification has changed|could not resolve host|failed to connect to|ssh: connect to host`)
+var gatewayPrefix = regexp.MustCompile(`ParseAddr\("[a-fA-F0-9:]*:[a-fA-F0-9:]+/[0-9]+"`)
+var registryDenied = regexp.MustCompile(`(?i)pull access denied|no basic auth credentials|/v2/[^\s]+: (unauthorized|denied)`)
 
 func (d *deployment) execute(server *store.Row, cmd string, optional bool, attempts int) string {
 	if d.ctx.Err() != nil || d.a.DB.Value("SELECT status FROM application_deployment_queues WHERE id = ?", d.q.ID()) != "in_progress" {
@@ -321,7 +323,8 @@ func (d *deployment) execute(server *store.Row, cmd string, optional bool, attem
 	}
 	d.batch++
 	display := cmd
-	if strings.Contains(cmd, "base64 -d") || strings.Contains(cmd, "x-access-token:") || strings.Contains(cmd, " sh -c ") {
+	sensitive := strings.Contains(displayCommand, "base64 -d") || strings.Contains(displayCommand, "x-access-token:") || strings.Contains(displayCommand, " --env ") || strings.Contains(displayCommand, "railpack prepare") || strings.Contains(displayCommand, "/artifacts/railpack-plan.json") && strings.Contains(displayCommand, "cat ")
+	if sensitive || strings.Contains(cmd, " sh -c ") {
 		display = "[redacted]"
 	}
 	// SSH writes arbitrary chunks. Redact whole lines, including values split
@@ -332,6 +335,11 @@ func (d *deployment) execute(server *store.Row, cmd string, optional bool, attem
 	kinds := [2]string{"stdout", "stderr"}
 	last := time.Now()
 	output := func(stderr bool, text string) {
+		// A failed helper may repeat an entire shell command, including encoded
+		// files or flags that cannot be recognized by value-based redaction.
+		if sensitive {
+			return
+		}
 		i := 0
 		if stderr {
 			i = 1
@@ -351,6 +359,9 @@ func (d *deployment) execute(server *store.Row, cmd string, optional bool, attem
 	}
 	out, err := d.a.Remote.Do(d.ctx, remote.Call{Server: server, Script: cmd, Output: output})
 	for i, raw := range []string{out.Stdout, out.Stderr} {
+		if sensitive {
+			break
+		}
 		if streamed[i] {
 			raw = pending[i]
 		}
@@ -367,13 +378,36 @@ func (d *deployment) execute(server *store.Row, cmd string, optional bool, attem
 		if optional {
 			return ""
 		}
-		fail(err.Error())
+		if sensitive {
+			fail("Deployment command failed (sensitive command hidden).")
+		}
+		if d.adminOutput {
+			d.log(err.Error(), "stderr", "")
+			fail("Deployment command failed.")
+		}
+		fail(env.RedactText(err.Error(), d.known, d.locked))
 	}
 	if out.Code != 0 {
 		if optional {
 			return ""
 		}
-		fail(remote.Failure(out).Error())
+		if d.adminOutput {
+			fail(fmt.Sprintf("Command execution failed (exit code %d).", out.Code))
+		}
+		if sensitive {
+			// Only pass known diagnostic phrases to the Git hint handler.
+			fail(fmt.Sprintf("Command execution failed (exit code %d). Sensitive command hidden. %s", out.Code, gitFailure.FindString(out.Stderr)))
+		}
+		message := fmt.Sprintf("Command execution failed (exit code %d): %s\n%s", out.Code, display, remote.Failure(out).Error())
+		switch {
+		case out.Code == 255:
+			message += "\nThe SSH connection to the server closed or the remote process returned 255. Check server connectivity and the command output before retrying."
+		case gatewayPrefix.MatchString(out.Stderr):
+			message += "\nDocker reported an IPv6 gateway with a prefix. Upgrade Docker Engine to 28.0.1 or newer. Plan for downtime before running systemctl restart docker."
+		case registryDenied.MatchString(out.Stderr):
+			message += fmt.Sprintf("\nCheck Docker registry logins of the SSH user (%s) on the server %s. Use the Registries page of this server.", server.Str("user"), server.Str("name"))
+		}
+		fail(env.RedactText(message, d.known, d.locked))
 	}
 	return strings.TrimSpace(out.Stdout)
 }
@@ -386,9 +420,6 @@ func (d *deployment) helper(cmd string) string {
 func (d *deployment) host(cmd string) string { return d.call(d.server, cmd, false) }
 func write(file, data string) string {
 	return "echo '" + base64.StdEncoding.EncodeToString([]byte(data)) + "' | base64 -d | tee " + file + " > /dev/null"
-}
-func remove(name string) string {
-	return "bash -c " + remote.Quote(`if command -v timeout >/dev/null 2>&1; then output=$(timeout -k 10s 60s docker rm -f `+remote.Quote(name)+` 2>&1); exit_code=$?; else output=''; exit_code=124; fi; if [ "$exit_code" -eq 124 ]; then echo '__COOLIFY_CONTAINER_REMOVE_TIMEOUT__'; elif [ "$exit_code" -ne 0 ] && printf '%s' "$output" | grep -q 'No such container:'; then exit 0; elif [ "$exit_code" -ne 0 ]; then printf '%s\n' "$output" >&2; else printf '%s\n' "$output"; fi; exit $exit_code`)
 }
 
 func (d *deployment) prepare() {
@@ -429,6 +460,9 @@ func (d *deployment) prepare() {
 			break
 		}
 	}
+	if config == "" && b != d.server {
+		d.log("No Docker registry logins found for the SSH user on the build server. Configure private registry credentials on its Registries page.", "stderr", "")
+	}
 	ca := probe(`for f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/ca-bundle.pem /etc/pki/tls/cacert.pem /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/cert.pem; do if [ -f "$f" ]; then echo "$f"; break; fi; done`)
 	extra := ""
 	if b == d.server {
@@ -437,7 +471,10 @@ func (d *deployment) prepare() {
 	if safePath.MatchString(ca) {
 		extra = "-v " + ca + ":/etc/ssl/certs/ca-certificates.crt:ro "
 	}
-	d.call(b, remove(d.id), true)
+	if d.pr == 0 {
+		extra += dockeropts.SeccompMounts(d.r.Str("custom_docker_run_options"))
+	}
+	d.call(b, remote.RemoveContainer(d.id), true)
 	d.call(b, "docker run -d "+network+"--name "+d.id+"  --rm "+config+"-v "+home+"/.docker/buildx:/root/.docker/buildx -v /var/run/docker.sock:/var/run/docker.sock "+extra+d.a.HelperImage+":"+d.a.HelperTag(), false)
 	d.helper("mkdir -p " + d.root)
 	d.helper(git.SSHSetup(d.a.DB, d.id, d.r.Str("git_ssh_known_hosts"), false))

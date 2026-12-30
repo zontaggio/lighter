@@ -382,11 +382,27 @@ func applicationForm(c *Ctx, kind string, scan bool) (int, any) {
 		r.Fill(map[string]any{"build_pack": kind, "git_repository": "coollabsio/coolify", "git_branch": "main"})
 		if kind == "dockerimage" {
 			name, tag := c.Str("docker_registry_image_name"), c.Str("docker_registry_image_tag")
-			if tag == "" {
-				parsed := deploy.ParseImage(name)
-				name, tag = parsed.Repository(), parsed.Tag
+			if strings.Contains(name, ":sha256:") {
+				panic(app.Invalid("docker_registry_image_name", "Invalid Docker image format."))
 			}
-			if !valid.ImageNamePattern.MatchString(name) || !valid.ImageTagPattern.MatchString(tag) {
+			if digestSuffix.MatchString("@sha256:" + tag) {
+				name = strings.TrimSuffix(name, "@sha256") + "@sha256:" + tag
+			} else if tag != "" {
+				name += ":" + tag
+			}
+			parsed := deploy.ParseImage(name)
+			name, tag = parsed.Repository(), parsed.Tag
+			if parsed.Digest {
+				// A pinned digest takes precedence over an optional human-readable tag.
+				if i := strings.LastIndexByte(name, ':'); i > strings.LastIndexByte(name, '/') {
+					if !valid.ImageTagPattern.MatchString(name[i+1:]) || strings.Contains(name[i+1:], "$") || len(name[i+1:]) > 128 {
+						panic(app.Invalid("docker_registry_image_name", "Invalid Docker image format."))
+					}
+					name = name[:i]
+				}
+				name = strings.TrimSuffix(name, "@sha256") + "@sha256"
+			}
+			if !valid.ImageNamePattern.MatchString(name) || !valid.ImageTagPattern.MatchString(tag) || len(tag) > 128 || !parsed.Digest && strings.Contains(name, "@") {
 				panic(app.Invalid("docker_registry_image_name", "Invalid Docker image format."))
 			}
 			r.Set("docker_registry_image_name", name)

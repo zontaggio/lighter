@@ -80,8 +80,18 @@ func assignments(s *doc.Map) *doc.Map {
 func keyName(n string) string {
 	return strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(n))
 }
+func firstDomain(domains string) string {
+	first, _, _ := strings.Cut(domains, ",")
+	return strings.TrimSpace(first)
+}
+
 func withoutPort(value string) string {
-	u, err := url.Parse(value)
+	value = strings.TrimSpace(value)
+	raw := value
+	if !strings.Contains(raw, "://") && !strings.HasPrefix(raw, "//") {
+		raw = "//" + raw
+	}
+	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return value
 	}
@@ -89,7 +99,7 @@ func withoutPort(value string) string {
 	if u.Port() != "" {
 		u.Host = strings.TrimSuffix(u.Host, ":"+u.Port())
 	}
-	return u.String()
+	return strings.TrimPrefix(u.String(), "//")
 }
 func (p *parser) address(n string) string { return p.addressFor(n, p.r.UUID()) }
 func (p *parser) addressFor(n, id string) string {
@@ -146,6 +156,7 @@ func (p *parser) domainVars(key, domain, port string) {
 	}
 }
 func (p *parser) declarations() {
+	optional := map[string]bool{}
 	seen := map[string]bool{}
 	ports := map[string]bool{}
 	for _, n := range p.services.Keys() {
@@ -172,7 +183,7 @@ func (p *parser) declarations() {
 					part := p.parts[n]
 					if part.Has("fqdn") {
 						if !part.Blank("fqdn") {
-							domain = strings.Split(part.Str("fqdn"), ",")[0]
+							domain = firstDomain(part.Str("fqdn"))
 						} else if !part.Bool("is_domain_removed") {
 							p.db.Update(part, map[string]any{"fqdn": domain})
 						}
@@ -212,6 +223,11 @@ func (p *parser) declarations() {
 				if key == "" {
 					continue
 				}
+				if strings.HasSuffix(r[2], "?") {
+					optional[key] = false
+				} else if _, exists := optional[key]; !exists {
+					optional[key] = true
+				}
 				if m := domainKey.FindStringSubmatch(key); m != nil {
 					ports["SERVICE_URL_"+m[2]+"_"+m[3]] = true
 					ports["SERVICE_FQDN_"+m[2]+"_"+m[3]] = true
@@ -239,6 +255,11 @@ func (p *parser) declarations() {
 			}
 		}
 	}
+	for key, clear := range optional {
+		if v := p.vars[key]; clear && v != nil && v.Bool("is_required") {
+			p.db.Update(v, map[string]any{"is_required": false})
+		}
+	}
 	if signing := p.vars["SERVICE_PASSWORD_JWT"]; signing != nil && !signing.Blank("value") {
 		for key, v := range p.vars {
 			role := ""
@@ -255,7 +276,7 @@ func (p *parser) declarations() {
 	}
 	if !p.service && p.pr == 0 {
 		for _, n := range p.domains.Keys() {
-			domain := strings.Split(p.domains.Map(n).Str("domain"), ",")[0]
+			domain := firstDomain(p.domains.Map(n).Str("domain"))
 			u, _ := url.Parse(domain)
 			if u != nil {
 				p.domainVars(keyName(n), withoutPort(domain), "")
@@ -361,7 +382,7 @@ func (p *parser) environmentFor(name string, s *doc.Map, cn, domain string) *doc
 	}
 	if !p.service {
 		for _, n := range p.domains.Keys() {
-			d := withoutPort(strings.Split(p.domains.Map(n).Str("domain"), ",")[0])
+			d := withoutPort(firstDomain(p.domains.Map(n).Str("domain")))
 			if u, err := url.Parse(d); err == nil && u.Host != "" {
 				entries.Set("SERVICE_URL_"+keyName(n), d).Set("SERVICE_FQDN_"+keyName(n), u.Host)
 			}
@@ -562,9 +583,81 @@ func variableParts(raw string) (name, operator, value string) {
 			raw, _, _ = strings.Cut(raw[1:], "}")
 		}
 	}
+	if strings.HasPrefix(raw, ":-") || strings.HasPrefix(raw, ":?") {
+		return "", raw[:2], raw[2:]
+	}
 	m := reference.FindStringSubmatch("$" + raw)
 	if len(m) == 0 || m[2] == "" {
 		return raw, "", ""
 	}
 	return m[1], m[2], raw[len(m[0])-1:]
+}
+
+// Assignment preserves the distinction between KEY and KEY= in a Compose list.
+type Assignment struct {
+	Service, Key, Value, Comment string
+	Passthrough                  bool
+}
+
+type Input struct {
+	Services          []string
+	Operator, Default string
+	Required          bool
+}
+
+func Environment(raw string) ([]Assignment, map[string]Input) {
+	root, err := doc.ParseMap(raw)
+	if err != nil {
+		return nil, nil
+	}
+	comments := environmentComments(raw)
+	inputs := map[string]Input{}
+	var out []Assignment
+	for _, service := range root.Map("services").Keys() {
+		item := root.Map("services").Map(service)
+		add := func(key, value string, pass bool) {
+			key = strings.TrimSpace(key)
+			out = append(out, Assignment{service, key, value, comments[key], pass})
+			record := func(name, op, fallback string) {
+				info := inputs[name]
+				if !slices.Contains(info.Services, service) {
+					info.Services = append(info.Services, service)
+				}
+				if strings.HasSuffix(op, "?") {
+					info.Required = true
+					info.Operator = op
+					info.Default = ""
+				} else if !info.Required && op != "" {
+					info.Operator = op
+					if strings.HasSuffix(op, "-") {
+						info.Default = fallback
+					}
+				}
+				inputs[name] = info
+			}
+			if pass {
+				record(key, "", "")
+			}
+			for _, m := range reference.FindAllStringSubmatchIndex(value, -1) {
+				if m[2] < 0 {
+					continue
+				}
+				key := value[m[2]:m[3]]
+				op, fallback := "", ""
+				if strings.HasPrefix(value[m[0]:], "${") {
+					_, op, fallback = variableParts(value[m[0]:])
+				}
+				record(key, op, fallback)
+			}
+		}
+		m := item.Map("environment")
+		for _, key := range m.Keys() {
+			add(key, m.Str(key), m.Get(key) == nil)
+		}
+		for _, line := range item.List("environment") {
+			key, value, ok := strings.Cut(doc.Text(line), "=")
+			add(key, value, !ok)
+		}
+	}
+	return out, inputs
 }

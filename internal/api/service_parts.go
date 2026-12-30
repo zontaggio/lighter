@@ -253,6 +253,9 @@ func updatePart(c *Ctx, kind string) (int, any) {
 			changes["fqdn"] = fqdn
 			changes["domain_port_overrides"] = nil
 		}
+		if c.Session != nil && c.Has("description") && !c.Has("url") {
+			changes["fqdn"], changes["domain_port_overrides"] = valid.SplitPorts(store.String(service.URL(part)), nil)
+		}
 		if c.Has("noindex_domains") {
 			flags, _ := c.In["noindex_domains"].([]any)
 			changes["noindex_domains"] = valid.NoindexDomains(flags, valid.DomainList(fqdn))

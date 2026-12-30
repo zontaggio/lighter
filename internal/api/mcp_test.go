@@ -364,10 +364,13 @@ func TestDatabaseMCP(t *testing.T) {
 	db := a.DB.Create("service_databases", card{"name": "store", "service_id": stack.ID(), "image": "postgres:16"})
 	check("list_service_databases", card{"uuid": stack.UUID()}, "store")
 	check("get_service_database", card{"service_uuid": stack.UUID(), "uuid": db.UUID()}, "store")
+	check("control", card{"resource": "database", "action": "start", "uuid": r.UUID()}, "queued")
+	check("control", card{"resource": "database", "action": "restart", "uuid": r.UUID()}, "already in progress")
 }
 
 func TestMCPServices(t *testing.T) {
 	a, call := mcpClient(t)
+	a.UpdateSettings(card{"public_ipv4": "8.8.8.8"})
 	a.Remote = &apptest.Remote{}
 	db := a.DB
 	p := db.Create("projects", card{"name": "mcp", "team_id": 0})

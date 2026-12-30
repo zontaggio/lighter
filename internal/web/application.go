@@ -23,6 +23,7 @@ func gitApp(x *place) bool {
 }
 
 func (s *Server) applicationPages() {
+	s.api.UI("GET /applications/{uuid}/restart-plan", api.Ready, restartPlan)
 	const a = "application"
 	s.tab(a, "", "Deployments", "deployment", nil, deploymentList)
 	s.tab(a, "", "", "deployment/{deployment}", nil, deploymentDetail)

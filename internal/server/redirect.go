@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"jangada/internal/app"
@@ -119,19 +120,27 @@ func SetupRedirect(ctx context.Context, a *app.App, h *store.Row) error {
 		}
 	}
 	if kind == "CADDY" {
+		if err := DashboardRoutes(ctx, a, h); err != nil {
+			return err
+		}
 		return run("docker exec coolify-proxy caddy reload --config /config/caddy/Caddyfile.autosave")
 	}
 	return DashboardRoutes(ctx, a, h)
 }
 
+var dashboardName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
 // DashboardRoutes shares the same backend for pages and websocket requests.
 // Only the local proxy can reach the Jangada container by its network alias.
 func DashboardRoutes(ctx context.Context, a *app.App, h *store.Row) error {
-	if h == nil || h.ID() != 0 || Transferred(h) || ProxyType(h) != "TRAEFIK" {
+	if h == nil || h.ID() != 0 || Transferred(h) || ProxyType(h) != "TRAEFIK" && ProxyType(h) != "CADDY" {
 		return nil
 	}
 	dir := strings.TrimSuffix(ProxyPath(a, h), "/") + "/dynamic"
 	file := dir + "/jangada.yaml"
+	if ProxyType(h) == "CADDY" {
+		file = dir + "/jangada.caddy"
+	}
 	settings := a.Settings()
 	if settings.Blank("fqdn") {
 		_, err := remote.Run(ctx, a.Remote, h, "rm -f "+remote.Quote(file))
@@ -145,6 +154,19 @@ func DashboardRoutes(ctx context.Context, a *app.App, h *store.Row) error {
 	routes := doc.New()
 	http := doc.New("routers", routes, "services", doc.New("jangada", doc.New("loadBalancer", doc.New("servers", []any{doc.New("url", "http://jangada:8080")}))))
 	force := u.Scheme == "https" && settings.Bool("is_dashboard_force_https_enabled")
+	if ProxyType(h) == "CADDY" {
+		if !dashboardName.MatchString(u.Hostname()) {
+			return errors.New("Invalid dashboard hostname.")
+		}
+		address := u.Scheme + "://" + u.Hostname()
+		if !force && u.Scheme == "https" {
+			address = "http://" + u.Hostname() + ", " + address
+		}
+		if _, err := remote.Run(ctx, a.Remote, h, "mkdir -p "+remote.Quote(dir)); err != nil {
+			return err
+		}
+		return remote.Write(ctx, a.Remote, h, file, address+" {\n    reverse_proxy jangada:8080\n}\n")
+	}
 	if force {
 		http.Set("middlewares", doc.New("jangada-https", doc.New("redirectScheme", doc.New("scheme", "https", "permanent", true))))
 	}

@@ -92,7 +92,7 @@ func DatabaseImport(c *Ctx, r *store.Row) (int, any) {
 		c.Fail(422, "The database must be running before an import can start.")
 	}
 	server := app.ServerOf(c.DB, r)
-	if server == nil || !valid.ContainerPattern.MatchString(container) {
+	if server == nil || server.Int("team_id") != c.Team || !valid.ContainerPattern.MatchString(container) {
 		c.Fail(400, "The database server or container is invalid.")
 	}
 	settings := app.SettingsOf(c.DB, server)
@@ -465,7 +465,7 @@ func CheckImportFile(c *Ctx) (int, any) {
 	c.Check([]string{"path"}, valid.Rules{"path": {"required", "string", "max:4096"}})
 	_, container := database.Target(c.DB, r)
 	server := app.ServerOf(c.DB, r)
-	if server == nil || !valid.ContainerPattern.MatchString(container) {
+	if server == nil || server.Int("team_id") != c.Team || !valid.ContainerPattern.MatchString(container) {
 		c.Fail(400, "The database server or container is invalid.")
 	}
 	c.In["source"] = "server"

@@ -12,6 +12,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/doc"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 const excluded = "text/event-stream,video/mp4,video/webm,video/ogg,video/quicktime,video/x-matroska,video/x-msvideo,video/mpeg,video/mp2t,video/3gpp,video/x-m4v,video/x-flv,audio/mpeg,audio/mp4,audio/aac,audio/ogg,audio/opus,audio/webm,audio/wav,audio/x-wav,audio/flac,audio/x-m4a,image/jpeg,image/png,image/gif,image/webp,image/avif,application/pdf,application/octet-stream,application/zip,application/gzip,application/x-gzip,application/zstd,application/x-7z-compressed,application/x-rar-compressed,application/x-bzip2,application/x-xz,application/x-tar"
@@ -167,7 +168,7 @@ func (p *parser) labels(name string, s *doc.Map, cn, domain string, opt *store.R
 		}
 		id := fmt.Sprintf("%d-%s", i, p.network)
 		router := id + "-" + serviceKey(name)
-		noindex := p.pr != 0 || opt.Has("noindex_domains") && slices.Contains(opt.List("noindex_domains"), any(d))
+		noindex := p.pr != 0 || opt.Has("noindex_domains") && len(valid.NoindexDomains(opt.List("noindex_domains"), []string{d})) > 0
 		ghost := strings.Contains(s.Str("image"), "ghost")
 		www := redirect == "www" && !strings.HasPrefix(host, "www.")
 		nonwww := redirect == "non-www" && strings.HasPrefix(host, "www.")

@@ -118,3 +118,21 @@ func TestDomainParts(t *testing.T) {
 		}
 	}
 }
+
+func TestDockerRegistryPatterns(t *testing.T) {
+	for _, s := range strings.Fields("nginx library/nginx ghcr.io/a/b--c registry.test:5000/web [::ffff:192.0.2.1]:5000/app nginx@sha256") {
+		if !ImageNamePattern.MatchString(s) {
+			t.Error(s)
+		}
+	}
+	for _, s := range strings.Fields("latest v1.2.3 PR_123 $API_VERSION ${API_VERSION} v${API_VERSION}-alpine ${API_VERSION:-latest} ${API_VERSION-1.27-alpine}") {
+		if !ImageTagPattern.MatchString(s) {
+			t.Error(s)
+		}
+	}
+	for _, s := range []string{"name$(id)", "name;id", "name\nid", "name|id", "name&&id", "name\x60id\x60", "$", "$1", "$$", "${VERSION", "${VERSION:-$(id)}", "${VERSION:-${OTHER}}", "${VERSION:?missing}", "${VERSION:=latest}"} {
+		if ImageNamePattern.MatchString(s) || ImageTagPattern.MatchString(s) {
+			t.Error(s)
+		}
+	}
+}

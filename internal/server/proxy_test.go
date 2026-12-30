@@ -172,6 +172,9 @@ func TestDatabaseProxyRefresh(t *testing.T) {
 		project := d.Create("projects", payload{"name": "demo", "team_id": 0})
 		r := d.Create("standalone_postgresqls", payload{"name": "cache", "image": "postgres:17", "postgres_password": "fixture", "environment_id": d.One("environments", "project_id=?", project.ID()).ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "is_public": tc.public, "public_port": 16379})
 		item := payload{"name": r.UUID(), "state": "running", "labels": payload{"coolify.managed": true, "com.docker.compose.service": r.UUID()}}
+		if tc.version == "2" {
+			item["labels"] = payload{"coolify.managed": true, "coolify.databaseUuid": r.UUID()}
+		}
 		entries := []any{item, item}
 		if tc.version != "missing" {
 			entries = append(entries, payload{"name": r.UUID() + "-proxy", "state": "running", "labels": payload{"coolify.databaseProxyConfigVersion": tc.version}})

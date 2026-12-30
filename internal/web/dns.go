@@ -1,9 +1,12 @@
 package web
 
 import (
+	"fmt"
+	"html/template"
 	"maps"
 	"net/url"
 	"slices"
+	"strings"
 
 	"jangada/internal/access"
 	"jangada/internal/api"
@@ -29,7 +32,23 @@ func domainKeys(r *store.Row, host string) []string {
 func dnsTab(x *place) []any {
 	users := dns.Users(x.DB, x.Row)
 	out := []any{}
-	for _, host := range slices.Sorted(maps.Keys(users)) {
+	hosts := slices.Sorted(maps.Keys(users))
+	if len(hosts) > 0 && x.can("update") {
+		var zone strings.Builder
+		for _, ip := range dns.Addresses(x.R.Context(), x.App, app.ServerOf(x.DB, x.Row)) {
+			kind := "A"
+			if strings.Contains(ip, ":") {
+				kind = "AAAA"
+			}
+			for _, host := range hosts {
+				fmt.Fprintf(&zone, "%s.  IN %-4s  %s\n", host, kind, ip)
+			}
+		}
+		if zone.Len() > 0 {
+			out = append(out, Section{Title: "DNS records to add", Body: []any{HTML(`<textarea readonly aria-label="DNS zone records">` + template.HTMLEscapeString(zone.String()) + `</textarea><button type="button" data-copy>Copy all</button>`)}})
+		}
+	}
+	for _, host := range hosts {
 		s := Section{Title: host}
 		for _, owner := range users[host] {
 			for _, key := range domainKeys(owner, host) {

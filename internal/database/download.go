@@ -46,9 +46,12 @@ func temporaryURL(s *store.Row, method, key, name string, seconds int) (string, 
 }
 
 type Download struct {
-	Status  string `json:"status"`
-	URL     string `json:"url,omitempty"`
-	Message string `json:"message,omitempty"`
+	Archive   string `json:"archive,omitempty"`
+	Resource  string `json:"resource,omitempty"`
+	Container string `json:"container,omitempty"`
+	Status    string `json:"status"`
+	URL       string `json:"url,omitempty"`
+	Message   string `json:"message,omitempty"`
 }
 
 // FileDownload returns only the requesting user's unexpired result.
@@ -69,6 +72,17 @@ func FileDownload(a *app.App, user int64, id string) *Download {
 	return &d
 }
 
+func TakeFileDownload(a *app.App, user int64, id, resource, container string) *Download {
+	result := FileDownload(a, user, id)
+	if result == nil || result.Resource != resource || result.Container != container || result.Archive != "" {
+		return nil
+	}
+	if os.Remove(filepath.Join(a.DataDir, "downloads", fmt.Sprint(user), id)) != nil {
+		return nil
+	}
+	return result
+}
+
 func registerDownloads(a *app.App) {
 	a.Jobs.Register("prepare_file_download", app.Kind{Run: func(j app.Job) error {
 		id := j.Str("download_id")
@@ -84,6 +98,8 @@ func registerDownloads(a *app.App) {
 		if link, err := prepareDownload(a, j); err == nil {
 			result = Download{Status: "ready", URL: link}
 		}
+		result.Archive = j.Str("archive")
+		result.Resource, result.Container = j.Str("resource"), j.Str("container")
 		raw, err := json.Marshal(result)
 		if err != nil {
 			return err
@@ -129,7 +145,7 @@ func prepareDownload(a *app.App, j app.Job) (string, error) {
 	s := a.DB.One("s3_storages", "id=? AND team_id=0 AND type='s3' AND is_usable=1", j.Int("s3_storage_id"))
 	server := a.DB.Find("servers", j.Int("server_id"))
 	path, id := j.Str("path"), j.Str("container")
-	if s == nil || server == nil || !strings.HasPrefix(path, "/") || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\r\n") || id != "" && !valid.ContainerPattern.MatchString(id) {
+	if s == nil || server == nil || server.Int("team_id") != j.Int("team") || !strings.HasPrefix(path, "/") || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\r\n") || id != "" && !valid.ContainerPattern.MatchString(id) {
 		return "", errors.New("Invalid download.")
 	}
 	if why := notify.Validate(a, "endpoint", s.Str("endpoint")); why != "" {
@@ -144,13 +160,18 @@ func prepareDownload(a *app.App, j app.Job) (string, error) {
 	q := remote.Quote
 	cmd := "curl -fsS --retry 2 -T " + q(path) + " " + q(put)
 	if id != "" {
+		exec := "docker exec " + q(id) + " "
+		if j.Bool("use_helper") {
+			prefix, root, err := ContainerFiles(j.Context, a, server, id)
+			if err != nil || root == "" {
+				return "", errors.New("File helper unavailable.")
+			}
+			exec = strings.TrimPrefix(prefix, "sudo ")
+			path = root + path
+		}
 		read := "cat -- " + q(path)
 		if j.Bool("is_dir") {
 			read = "tar -C " + q(path) + " -czf - ."
-		}
-		exec := "docker exec " + q(id) + " "
-		if j.Bool("use_helper") {
-			exec = "docker run --rm --network none --volumes-from " + q(id+":ro") + " alpine:3.22 "
 		}
 		check := "test -f " + q(path) + " && test ! -L " + q(path) + " && stat -c %s -- " + q(path)
 		if j.Bool("is_dir") {
@@ -158,7 +179,7 @@ func prepareDownload(a *app.App, j app.Job) (string, error) {
 		}
 		cmd = "bash -o pipefail -c " + q("bytes=$("+exec+"sh -ec "+q(check)+") && test \"$bytes\" -le 5368709120 && "+exec+read+" | curl -fsS -T - "+q(put))
 	} else {
-		cmd = "test -f " + q(path) + " && test \"$(stat -c %s -- " + q(path) + ")\" -le 5368709120 && " + cmd
+		cmd = "bash -ec " + q("test -f "+q(path)+" && test ! -L "+q(path)+" && test \"$(stat -c %s -- "+q(path)+")\" -le 5368709120 && "+cmd)
 	}
 	if _, err := remote.Run(j.Context, a.Remote, server, cmd); err != nil {
 		return "", errors.New("Download upload failed.")

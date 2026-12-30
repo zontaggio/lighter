@@ -119,14 +119,15 @@ func Restore(ctx context.Context, a *app.App, r *store.Row, file string, j app.J
 	if server == nil || !valid.ContainerPattern.MatchString(id) {
 		return "", errors.New("The database server or container is invalid.")
 	}
-	dir := "/tmp/jangada-" + rand.Text()
+	op := importID(j)
+	dir := "/tmp/jangada-" + op
 	path := dir + "/restore"
 	script, err := restoreScript(r, kind, path, j)
 	if err != nil {
 		return "", err
 	}
 	q := remote.Quote
-	exec := "docker exec " + q(id) + " "
+	exec := "docker exec -e JANGADA_IMPORT=" + op + " " + q(id) + " "
 	defer remote.Try(context.WithoutCancel(ctx), a.Remote, server, exec+"rm -rf "+dir)
 	copy := "cat -- " + q(file)
 	magic, err := remote.Run(ctx, a.Remote, server, "head -c 6 -- "+q(file)+" | od -An -tx1 | tr -d ' \\n'")
@@ -137,7 +138,7 @@ func Restore(ctx context.Context, a *app.App, r *store.Row, file string, j app.J
 		// Only the archive enters the disposable helper. No host path or Docker socket is mounted.
 		copy = "docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint sh " + q(a.HelperImage+":"+a.HelperTag()) + " -ec " + q(unpack) + " < " + q(file)
 	}
-	prepare := copy + " | docker exec -i " + q(id) + " sh -ec " + q("umask 077; mkdir "+dir+"; cat > "+path+"; test -s "+path)
+	prepare := copy + " | docker exec -i -e JANGADA_IMPORT=" + op + " " + q(id) + " sh -ec " + q("umask 077; mkdir "+dir+"; cat > "+path+"; test -s "+path)
 	runner := a.Remote
 	if x := a.DB.Find("activity_log", j.Int("activity_id")); x != nil && x.Map("properties")["type_uuid"] == r.UUID() {
 		known, locked := env.New(a.DB, r).LogSecrets(a.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=?", app.Class(r.T.Name), r.ID()), true)
@@ -152,7 +153,12 @@ func Restore(ctx context.Context, a *app.App, r *store.Row, file string, j app.J
 			a.Events.Send(app.Message{Team: j.Int("team"), Type: "database_import", UUID: r.UUID()})
 		}}
 	}
-	return remote.Run(ctx, runner, server, "bash -o pipefail -c "+q(prepare)+" && "+exec+"sh -c "+q(script))
+	// Keep SSH disconnects and timeouts distinct from a client's own exit status.
+	return remote.Run(ctx, runner, server, restoreCommand(prepare, exec+"sh -c "+q(script)))
+}
+
+func restoreCommand(prepare, run string) string {
+	return "bash -o pipefail -c " + remote.Quote(prepare+" && "+run+` || { rc=$?; case $rc in 124|255) exit 1;; *) exit "$rc";; esac; }`)
 }
 
 func archiveDecoder(magic string) string {

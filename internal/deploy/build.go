@@ -26,6 +26,16 @@ var variableKey = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 func (d *deployment) resolve() git.Options {
 	o := git.Options{UUID: d.id, GitType: d.q.Str("git_type"), Untrusted: d.fork()}
+	if d.pr != 0 && o.GitType == "bitbucket" && (d.commit == "HEAD" || strings.TrimSpace(d.commit) == "") {
+		// Bitbucket doesn't advertise pull request refs. A new webhook supplies the commit.
+		db := d.a.DB
+		prev := db.One(queues, `application_id=? AND pull_request_id=? AND id!=? AND "commit" NOT IN ('HEAD','') ORDER BY id DESC`, d.r.ID(), d.pr, d.q.ID())
+		if prev == nil || invalidCommit(prev.Str("commit")) != "" {
+			fail(fmt.Sprintf("Cannot find the commit of Bitbucket pull request #%d. Push a commit to the pull request and try again.", d.pr))
+		}
+		d.commit = prev.Str("commit")
+		db.Update(d.q, map[string]any{"commit": d.commit})
+	}
 	cmd, err := git.LsRemote(d.ctx, d.a, d.r, o)
 	if err != nil {
 		fail(err.Error())
@@ -36,10 +46,10 @@ func (d *deployment) resolve() git.Options {
 	}
 	var out string
 	if strings.HasPrefix(cmd.Git, "GIT_SSH_COMMAND=") {
-		out = d.call(d.builder, strings.TrimSuffix(cmd.Commands, "'")+" "+strings.TrimSuffix(strings.TrimPrefix(remote.Quote(remote.Quote(branch)), "'"), "'")+"'", false)
+		out = d.gitCommand(strings.TrimSuffix(cmd.Commands, "'")+" "+strings.TrimSuffix(strings.TrimPrefix(remote.Quote(remote.Quote(branch)), "'"), "'")+"'", 1)
 	} else {
 		_, port := git.Convert(d.r.Str("git_repository"))
-		out = d.helper(fmt.Sprintf(`GIT_SSH_COMMAND="ssh -F /root/.ssh/coolify_git_%s.config -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -p %d -o Port=%d -o LogLevel=ERROR" `, d.id, port, port) + cmd.Git + " ls-remote -- " + remote.Quote(cmd.FullRepoURL) + " " + remote.Quote(branch))
+		out = d.gitCommand(helperCommand(d.id, fmt.Sprintf(`GIT_SSH_COMMAND="ssh -F /root/.ssh/coolify_git_%s.config -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -p %d -o Port=%d -o LogLevel=ERROR" `, d.id, port, port)+cmd.Git+" ls-remote -- "+remote.Quote(cmd.FullRepoURL)+" "+remote.Quote(branch)), 1)
 	}
 	d.saveHosts(d.helper("cat /root/.ssh/coolify_git_" + d.id + ".known_hosts"))
 	if d.commit == "HEAD" {
@@ -50,8 +60,20 @@ func (d *deployment) resolve() git.Options {
 		d.commit = m[1]
 		d.a.DB.Update(d.q, map[string]any{"commit": d.commit})
 	}
+	d.reuseCommitMessage()
 	o.Commit = d.commit
 	return o
+}
+
+func (d *deployment) reuseCommitMessage() {
+	if !d.q.Blank("commit_message") || strings.TrimSpace(d.commit) == "" || strings.TrimSpace(d.commit) == "HEAD" {
+		return
+	}
+	db := d.a.DB
+	old := db.One(queues, `application_id=? AND "commit"=? AND status!='skipped' AND commit_message!='' ORDER BY id DESC`, d.r.ID(), d.commit)
+	if old != nil && !old.Blank("commit_message") {
+		db.Update(d.q, map[string]any{"commit_message": old.Str("commit_message")})
+	}
 }
 
 func (d *deployment) checkout(o git.Options) {
@@ -59,7 +81,7 @@ func (d *deployment) checkout(o git.Options) {
 	if err != nil {
 		fail(err.Error())
 	}
-	d.execute(d.builder, cmd.Commands, false, remote.Tries)
+	d.gitCommand(cmd.Commands, remote.Tries)
 	d.saveHosts(d.helper("cat /root/.ssh/coolify_git_" + d.id + ".known_hosts"))
 	if d.work != d.root {
 		check := d.helper("root=$(realpath " + d.root + ") && dir=" + d.work + ` && while [ ! -e "$dir" ] && [ ! -L "$dir" ]; do dir=$(dirname "$dir"); done && real=$(realpath "$dir") && case "$real/" in "$root"/*) echo inside ;; *) echo outside ;; esac`)
@@ -167,11 +189,18 @@ func (d *deployment) build() {
 	} else {
 		d.readHealth(file)
 	}
+	expanded := map[string]bool{}
+	for _, v := range d.vars {
+		k := v.Str("key")
+		if v.Bool("is_buildtime") && vars.Has(k) && !d.builtins.Has(k) {
+			expanded[k] = d.values.Interpolates(v, vars.Str(k))
+		}
+	}
 	var lines []string
 	for _, k := range vars.Keys() {
 		value := env.Bash(vars.Str(k))
-		if !d.builtins.Has(k) && !strings.ContainsAny(vars.Str(k), "$`\"\\\n") {
-			value = env.Dotenv(vars.Str(k), false)
+		if expanded[k] {
+			value = env.BashExpanded(vars.Str(k))
 		}
 		lines = append(lines, k+"="+value)
 	}

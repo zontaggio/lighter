@@ -222,11 +222,12 @@ const busy = () => dirty || $('dialog[open], [data-terminal], [data-source]') ||
 
 // refresh loads the page again and replaces its content, without a flash and without losing the place.
 async function refresh(force) {
-  if (!force && busy()) return
+  if (!force && busy() && !$('[data-status-for]')) return
   const res = await fetch(location.href, { headers: { Accept: 'text/html', 'X-Page-Team': document.documentElement.dataset.team } })
   if (res.redirected) return void (location.href = res.url)
-  if (!res.ok || !force && busy()) return
+  if (!res.ok) return
   const next = new DOMParser().parseFromString(await res.text(), 'text/html')
+  if (!force && busy()) return refreshStatus(document, next)
   document.body.append($('#toasts'))
   $$('dialog[open]').forEach(d => d.close())
   for (const sel of ['main', '.crumbs', 'body > nav', '.body > header > .menu']) {
@@ -236,6 +237,22 @@ async function refresh(force) {
   document.title = next.title
   dirty = false
   start()
+}
+
+// Keep drafts and focused controls intact during a status broadcast.
+function refreshStatus(current, next) {
+  for (const el of current.querySelectorAll('[data-status-for]')) {
+    const replacement = next.querySelector('[data-status-for="' + CSS.escape(el.dataset.statusFor) + '"]')
+    if (replacement) el.replaceWith(replacement)
+  }
+  for (const name of ['enable_ssl', 'ssl_mode']) {
+    const selector = 'form[data-action^="/api/ui/databases/"] [name="' + name + '"]'
+    const field = current.querySelector(selector), updated = next.querySelector(selector)
+    if (!field || !updated) continue
+    field.disabled = updated.disabled
+    const trigger = field.parentElement.querySelector('button')
+    if (trigger) trigger.disabled = updated.disabled
+  }
 }
 
 // ---- forms
@@ -418,6 +435,9 @@ async function submit(form, approved = false, automatic = false) {
     }
     if (form.dataset.body) Object.assign(body, JSON.parse(form.dataset.body))
   }
+  if (body.source === 'server' && form.dataset.checkedPath && form.dataset.checkedPath !== body.path) {
+    return toast('The server path changed. Check the file again before importing.', true)
+  }
   form.setAttribute('aria-busy', 'true')
   const res = await send(form.dataset.method, form.dataset.action, body)
   form.removeAttribute('aria-busy')
@@ -428,7 +448,23 @@ async function submit(form, approved = false, automatic = false) {
     if (res.ok) await after(form, res.data)
     else toast(explain(res.data, form), true)
   })
-  if (!res.ok) return toast(explain(res.data, form), true)
+  if (!res.ok) {
+    if (/^\/api\/v1\/(notifications\/|settings\/email)/.test(form.dataset.action)) {
+      const saved = initial.get(form) || {}
+      for (const box of $$('input[type=checkbox]', form)) {
+        if (box.name in saved) box.checked = saved[box.name]
+      }
+    }
+    return toast(explain(res.data, form), true)
+  }
+  if (form.dataset.action.endsWith('/check-file')) {
+    const target = form.dataset.action.replace('/api/ui/', '/api/v1/').replace(/check-file$/, 'imports')
+    for (const other of $$('form[data-body]')) {
+      if (other.dataset.action === target && JSON.parse(other.dataset.body).source === 'server') {
+        other.dataset.checkedPath = other.elements.path.value = body.path
+      }
+    }
+  }
   dirty = false
   await after(form, res.data)
 }
@@ -486,11 +522,22 @@ document.addEventListener('input', e => {
   if ('filter' in e.target.dataset) filter(e.target)
   if ('search' in e.target.dataset) search(e.target)
 })
+function splitImageName(name, tag) {
+  if (!tag || tag.value.trim()) return
+  const raw = name.value.trim()
+  const digest = raw.match(/^([^@]+)@sha256:([a-f0-9]{64})$/i)
+  const match = digest || raw.match(/^([^@]+):([a-z0-9_][a-z0-9_.-]{0,127})$/i)
+  if (!match || /\s/.test(match[1]) || !digest && match[1].lastIndexOf(":") > match[1].lastIndexOf("/")) return
+  name.value = match[1]
+  tag.value = match[2]
+}
+
 document.addEventListener('change', e => {
   const form = e.target.closest('form')
   if (e.target.closest('[data-abilities]')) abilities(e.target)
   if (!form) return
   conditions(form)
+  if (e.target.name === 'docker_registry_image_name' && form.dataset.action?.endsWith('/applications/dockerimage')) splitImageName(e.target, form.elements.docker_registry_image_tag)
   const style = form.elements.use_path_style_endpoint
   if (e.target === style) style.dataset.manual = 'true'
   if (style && !style.dataset.manual && e.target.name === 'endpoint') {
@@ -514,6 +561,17 @@ function composePaths(base, file, fallback = 'docker-compose.yaml') {
   const parts = value => value.split('/').filter(Boolean).join('/')
   const dir = parts(base), path = parts(file) || fallback
   return { full: '/' + (dir ? dir + '/' : '') + path, fix: dir && path.startsWith(dir + '/') ? path.slice(dir.length) : '' }
+}
+
+function fileMountPath(form) {
+  const { mount_path: mount, fs_preview: host } = form.elements
+  if (!host || !mount) return
+  const update = () => {
+    host.value = /(^|\/)\.{1,2}(\/|$)/.test(mount.value) ? '' :
+      [host.defaultValue, ...mount.value.split('/').filter(Boolean)].join('/')
+  }
+  mount.oninput = update
+  update()
 }
 
 function repositoryPaths(form) {
@@ -802,6 +860,11 @@ function checkedActions(checks) {
 }
 
 async function showConfirm(button, c, resume) {
+  if (c.Plan) {
+    const plan = await send('GET', c.Plan)
+    if (!plan.ok) return toast(plan.data.message || 'Could not load the restart plan.', true)
+    c.Text = plan.data.message
+  }
   const field = (label, type, value = '') => {
     const id = 'c' + Math.random().toString(36).slice(2)
     const input = el('input', { id, type, value })
@@ -918,7 +981,7 @@ function logViewer(log, tools) {
   const view = el('button', { type: 'button' })
   const count = el('small')
   tools.append(level, view, count)
-  let textView = load('log-text') !== 'false', following = true, filtered = [], frame, dirty = false
+  let textView = load('log-text') !== 'false', following = $('[data-logstop]', tools).getAttribute?.('aria-pressed') !== 'false', filtered = [], frame, dirty = false
   const paint = () => {
     frame = 0
     const needle = search.value.toLowerCase()
@@ -987,7 +1050,7 @@ function logViewer(log, tools) {
   }
   const url = new URL(log.dataset.source, location.href)
   const times = url.searchParams.has('times')
-  if (url.pathname === '/logs') {
+  if (url.pathname === '/logs' || url.pathname.startsWith('/deployment-log/')) {
     url.searchParams.set('download', '1')
     const save = $('[data-logsave]', tools)
     const menu = el('div', { className: 'menu' })
@@ -1287,6 +1350,10 @@ function sharedVariables(select) {
 }
 
 function start(root = document) {
+  if ($('[data-load-files]', root)) {
+    history.replaceState(history.state, '', '?load=1')
+    refresh(true)
+  }
   for (const tab of $$('.tabs [aria-current], .side [aria-current]', root)) {
     const nav = tab.parentElement
     if (nav.scrollWidth > nav.clientWidth) nav.scrollLeft += tab.getBoundingClientRect().left - nav.getBoundingClientRect().left - (nav.clientWidth - tab.offsetWidth) / 2
@@ -1315,7 +1382,7 @@ function start(root = document) {
   $$('[data-scan]', root).forEach(smartScan)
   $$('[data-abilities]', root).forEach(summary)
   $$('.listbox.many', root).forEach(chips)
-  $$('form[data-action]', root).forEach(f => { initial.set(f, values(f)); conditions(f); repositoryPaths(f) })
+  $$('form[data-action]', root).forEach(f => { initial.set(f, values(f)); conditions(f); repositoryPaths(f); fileMountPath(f) })
   $$('time', root).forEach(t => { t.textContent = new Date(t.dateTime).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) })
   $$('[data-source]', root).forEach(follow)
   $$('[data-canvas]', root).forEach(graph)

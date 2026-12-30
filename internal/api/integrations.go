@@ -71,6 +71,9 @@ func integrationTokens(c *Ctx) (int, any) {
 			}
 			count, err := dns.SyncZones(c.R.Context(), c.App, t)
 			if err != nil {
+				if p, ok := err.(*app.Problem); ok {
+					panic(p)
+				}
 				c.Fail(400, err.Error())
 			}
 			return 200, map[string]any{"zones_count": count}
@@ -191,6 +194,9 @@ func integrationTokens(c *Ctx) (int, any) {
 	if cloud && changed {
 		var err error
 		if zones, err = dns.ListZones(c.R.Context(), c.App, t); err != nil {
+			if p, ok := err.(*app.Problem); ok {
+				panic(p)
+			}
 			c.Fail(400, err.Error())
 		}
 	}

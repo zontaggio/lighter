@@ -36,7 +36,8 @@ type pageMux interface {
 }
 
 type Server struct {
-	providers oauth.Cache
+	fileTickets sync.Map
+	providers   oauth.Cache
 	*app.App
 	api       *api.Server
 	mux       pageMux

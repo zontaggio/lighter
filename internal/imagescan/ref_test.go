@@ -9,6 +9,12 @@ import (
 var sha = "sha256:" + strings.Repeat("ab", 32)
 
 func TestRef(t *testing.T) {
+	hash := strings.TrimPrefix(sha, "sha256:")
+	for _, pair := range [][2]string{{"app@sha256", hash}, {"app", "sha256-" + hash}, {"app@sha256", "sha256-" + hash}} {
+		if got := DockerImage(pair[0], pair[1]); got != "app@"+sha {
+			t.Error(got)
+		}
+	}
 	for raw, want := range map[string]Ref{
 		"nginx": {"docker.io", "library/nginx", "", ""},
 		"index.docker.io/library/postgres:15.0-alpine": {"docker.io", "library/postgres", "15.0-alpine", ""},
