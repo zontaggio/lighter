@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -29,6 +30,13 @@ const dbPublic = "is_public public_port public_port_timeout"
 const dbPlacement = "project_uuid environment_name environment_uuid server_uuid destination_uuid tags"
 
 func (s *Server) databaseRoutes() {
+	for _, route := range []string{"POST /databases/{uuid}/imports/uploads", "POST /databases/{uuid}/imports", "GET /databases/{uuid}/imports/{activity}"} {
+		ability := "write"
+		if strings.HasPrefix(route, "GET") {
+			ability = "read"
+		}
+		s.on(route, ability, func(c *Ctx) (int, any) { return DatabaseImport(c, c.Database(c.Param("uuid"))) })
+	}
 	for _, table := range access.DatabaseTables {
 		k := strings.TrimPrefix(app.Snake(table), "standalone_")
 		s.on("POST /databases/"+k, "write", func(c *Ctx) (int, any) { return createDatabase(c, k, table) })
@@ -72,11 +80,9 @@ func (c *Ctx) queueDatabase(r *store.Row, action string) {
 		c.Jobs.Push("database_stop", args)
 		return
 	}
-	key := "database-operation:" + r.UUID()
-	if c.DB.Value("SELECT 1 FROM jobs WHERE key = ?", key) != nil {
-		c.Fail(409, "Another start, restart or import of this database is already in progress.")
+	if err := database.QueueStart(c.App, c.DB, r, action); err != nil {
+		panic(err)
 	}
-	c.Jobs.PushOnce(key, "database_"+action, args)
 }
 func (c *Ctx) databaseResource(r, server *store.Row) store.Show {
 	r.With("database_type", "standalone-"+database.Type(r))
@@ -113,7 +119,7 @@ func listDatabases(c *Ctx) (int, any) {
 		for _, table := range access.DatabaseTables {
 			where, args := c.Actor.Visible(table, c.Team)
 			for _, r := range c.DB.All(table, "environment_id IN (SELECT id FROM environments WHERE project_id = ?) AND "+where, append([]any{project.ID()}, args...)...) {
-				r.With("backup_configs", []any{})
+				r.With("backup_configs", c.backupConfigs(r, true))
 				out = append(out, c.showDatabase(r))
 			}
 		}
@@ -141,7 +147,15 @@ func databaseInput(c *Ctx, k string, create bool) map[string]any {
 		}
 	} else {
 		rules["public_port"] = append(rules["public_port"], "between:1024,65535")
-		for _, key := range strings.Fields("is_log_drain_enabled include_coolify_default_variables redact_all_env_values_in_logs") {
+		for _, key := range strings.Fields("health_check_interval health_check_timeout health_check_retries health_check_start_period") {
+			allowed = append(allowed, key)
+			min := "min:1"
+			if key == "health_check_start_period" {
+				min = "min:0"
+			}
+			rules[key] = []any{"integer", min}
+		}
+		for _, key := range strings.Fields("health_check_enabled is_log_drain_enabled include_coolify_default_variables redact_all_env_values_in_logs") {
 			allowed = append(allowed, key)
 			rules[key] = []any{"boolean"}
 		}
@@ -336,7 +350,9 @@ func updateDatabase(c *Ctx) (int, any) {
 	public := c.Bool("is_public", r.Bool("is_public"))
 	changed := public != r.Bool("is_public")
 	if changed {
-		c.requireDatabaseDeploy()
+		if !can(c.Actor.Token, "root") && !can(c.Actor.Token, "deploy") {
+			c.Fail(403, "Missing required permissions: deploy. Making a database public or private starts or stops its proxy on the server, so it needs a token with the deploy permission.")
+		}
 		c.Authorize("deploy", r)
 	}
 	if public && (c.Has("is_public") || c.Has("public_port")) && (!c.Filled("public_port") && (c.Has("public_port") || r.Blank("public_port"))) {
@@ -384,6 +400,9 @@ func deleteDatabase(c *Ctx) (int, any) {
 	c.Jobs.Push("delete_resource", args)
 	return 200, msg("Database deletion request queued.")
 }
+
+var logBoundPattern = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})?)?|\d{1,10}(\.\d{1,9})?|(\d{1,6}(\.\d{1,6})?(ns|us|ms|s|m|h)){1,6})$`)
+
 func databaseLogs(c *Ctx) (int, any) {
 	r := c.Database(c.Param("uuid"))
 	c.Authorize("viewSensitive", r)
@@ -392,20 +411,40 @@ func databaseLogs(c *Ctx) (int, any) {
 	if !valid.ContainerPattern.MatchString(id) {
 		c.Fail(400, "Database is not running.")
 	}
-	lines := store.ToInt(c.In["lines"])
-	if lines < 1 {
-		lines = 100
+	lines := c.Str("lines")
+	n, err := strconv.Atoi(lines)
+	switch {
+	case lines == "all" || lines == "-1":
+		lines = "all"
+	case err != nil || n < 0:
+		lines = "100"
+	default:
+		lines = strconv.Itoa(min(n, 10000))
 	}
-	cmd := "docker logs --tail " + store.String(min(lines, 10000))
+	cmd := "docker logs"
+	if !c.Filled("until") {
+		cmd += " -n " + lines
+	}
 	if c.Bool("show_timestamps", false) {
 		cmd += " --timestamps"
 	}
+	errs := valid.Errors{}
 	for _, key := range []string{"since", "until"} {
 		if c.Filled(key) {
+			if !logBoundPattern.MatchString(c.Str(key)) {
+				errs.Add(key, key+" must be a timestamp such as 2026-12-17T19:15:00Z, a Unix timestamp, or a duration before now such as 2h or 1h30m.")
+			}
 			cmd += " --" + key + " " + remote.Quote(c.Str(key))
 		}
 	}
-	logs, err := remote.Run(c.R.Context(), c.Remote, server, cmd+" "+remote.Quote(id)+" 2>&1")
+	if len(errs) > 0 {
+		panic(app.InvalidAll(errs))
+	}
+	cmd += " " + remote.Quote(id) + " 2>&1"
+	if c.Filled("until") && lines != "all" {
+		cmd += " | tail -n " + lines
+	}
+	logs, err := remote.Run(c.R.Context(), c.Remote, server, cmd)
 	if err != nil {
 		c.Fail(500, "Failed to get database logs.")
 	}

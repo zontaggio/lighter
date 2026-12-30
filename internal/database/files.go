@@ -5,28 +5,12 @@ import (
 	"fmt"
 	"jangada/internal/app"
 	"jangada/internal/remote"
+	"jangada/internal/resource"
 	"jangada/internal/store"
 	"path/filepath"
 	"strings"
 )
 
-const confine = `resolve() {
-    path=$1
-    rest=
-    case $path in /*) ;; *) return 1 ;; esac
-    while [ ! -e "$path" ]; do
-        if [ -L "$path" ]; then return 1; fi
-        rest=/${path##*/}$rest
-        path=${path%/*}
-        [ -n "$path" ] || path=/
-    done
-    case "$rest/" in */./*|*/../*) return 1 ;; esac
-    path=$(readlink -f "$path") || return 1
-    printf "%s\n" "${path%/}$rest"
-}
-base=$(resolve "$1") || exit 1
-target=$(resolve "$2") || exit 1
-case $target in "$base"|"$base"/*) echo OK ;; *) echo NOK ;; esac`
 const states = `i=0
 for path in "$@"; do
     i=$((i + 1))
@@ -56,16 +40,18 @@ func (s *start) probe(script string, args ...string) (string, error) {
 }
 func (s *start) put(v *store.Row) error {
 	path := v.Str("fs_path")
-	ok, err := s.probe(confine, s.dir, path)
-	if err != nil {
+	if err := resource.CheckPath(s.ctx, s.App, s.server, s.dir, path, false); err != nil {
 		return err
-	}
-	if ok != "OK" {
-		return errors.New("Configuration file is outside the database directory.")
 	}
 	state, err := s.probe(states, path)
 	if err != nil {
 		return err
+	}
+	if state == "1:empty-directory" {
+		if _, err := remote.Run(s.ctx, s.Remote, s.server, "rmdir "+remote.Quote(path)); err != nil {
+			return err
+		}
+		state = "1:missing"
 	}
 	if !strings.HasPrefix(state, "1:missing") && !strings.HasPrefix(state, "1:file") {
 		return errors.New("Invalid configuration file path.")
@@ -131,7 +117,7 @@ func (s *start) files() error {
 			continue
 		}
 		s.volumes = append(s.volumes, path+":"+v.Str("mount_path"))
-		if v.Bool("is_directory") || v.Null("content") {
+		if v.Bool("is_host_file") || v.Bool("is_directory") || v.Null("content") || v.Str("content") == resource.Binary || v.Str("content") == resource.Large {
 			continue
 		}
 		if ssl && fresh {
@@ -151,7 +137,7 @@ func (s *start) files() error {
 		for _, line := range strings.Split(out, "\n") {
 			idx, state, _ := strings.Cut(line, ":")
 			i := int(store.ToInt(idx)) - 1
-			if i >= 0 && i < len(content) && state == "missing" {
+			if i >= 0 && i < len(content) && (state == "missing" || state == "empty-directory") {
 				if err := s.put(content[i]); err != nil {
 					return err
 				}

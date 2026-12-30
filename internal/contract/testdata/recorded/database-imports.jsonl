@@ -1,0 +1,21 @@
+{"do":"POST /projects","status":201,"body":{"uuid":"$project"}}
+{"do":"POST /databases/postgresql","status":201,"body":{"internal_db_url":"postgres://postgres:\u003csecret\u003e@$pg:5432/postgres","uuid":"$pg"}}
+{"do":"POST /databases/redis","status":201,"body":{"internal_db_url":"redis://default:\u003csecret\u003e@$redis:6379/0","uuid":"$redis"}}
+{"do":"POST /databases/missing/imports/uploads","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$pg/imports/uploads","status":422,"body":{"errors":{"file":["The file field is required."],"upload_id":["The upload id field is required."]},"message":"Validation failed."}}
+{"do":"POST /databases/$pg/imports/uploads","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /databases/$pg/imports","status":422,"body":{"errors":{"source":["The source field is required."]},"message":"Validation failed."}}
+{"do":"POST /databases/$pg/imports","status":422,"body":{"errors":{"extra":["This field is not allowed."],"source":["The selected source is invalid."]},"message":"Validation failed."}}
+{"do":"POST /databases/$pg/imports","status":422,"body":{"errors":{"upload_id":["The upload id field is required when source is upload."]},"message":"Validation failed."}}
+{"do":"POST /databases/$pg/imports","status":422,"body":{"errors":{"path":["The path field is prohibited when source is upload."],"upload_id":["The upload id field must be a valid UUID."]},"message":"Validation failed."}}
+{"do":"POST /databases/$pg/imports","status":422,"body":{"errors":{"path":["The path field is required when source is s3."],"s3_storage_uuid":["The s3 storage uuid field is required when source is s3."]},"message":"Validation failed."}}
+{"do":"POST /databases/$pg/imports","status":403,"body":{"message":"Missing required permissions: deploy. An import runs the dump in the database container, so it needs a token with the deploy permission."}}
+{"do":"POST /databases/$pg/imports","status":422,"body":{"message":"The database must be running before an import can start."}}
+{"do":"POST /databases/$redis/imports","status":422,"body":{"message":"Database imports are not supported for this database type."}}
+{"do":"POST /databases/$pg/imports","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/$pg/imports/100","status":404,"body":{"message":"Database import not found."}}
+{"do":"POST /databases/$pg/start","status":200,"body":{"message":"Database starting request queued."}}
+{"do":"POST /databases/$redis/restart","status":200,"body":{"message":"Database restarting request queued."}}
+{"do":"DELETE /databases/$pg","status":200,"body":{"message":"Database deletion request queued."}}
+{"do":"DELETE /databases/$redis","status":200,"body":{"message":"Database deletion request queued."}}
+{"do":"DELETE /projects/$project","status":200,"body":{"message":"Project deleted."}}

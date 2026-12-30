@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -109,14 +110,29 @@ func DatabaseImport(c *Ctx, r *store.Row) (int, any) {
 func checkImportSource(c *Ctx, r, server *store.Row, container string) {
 	source, path := c.Str("source"), c.Str("path")
 	if source == "upload" {
-		if _, err := os.Stat(database.UploadPath(c.App, c.Team, r, c.Str("upload_id"))); err != nil {
+		file := database.UploadPath(c.App, c.Team, r, c.Str("upload_id"))
+		info, err := os.Stat(file)
+		if err != nil {
 			c.Fail(422, "The completed upload was not found.")
 		}
+		if kind, _ := database.Target(c.DB, r); kind == "postgresql" && database.BlockedUpload(file) {
+			os.RemoveAll(filepath.Dir(file))
+			c.Fail(422, "The uploaded backup contains disallowed PostgreSQL restore directives.")
+		}
+		importSpace(c, server, info.Size())
 		return
 	}
 	bad := !utf8.ValidString(path) || strings.Contains(path, "..") || strings.ContainsAny(path, "$()\x60|;&><\r\n\x00'\"\\")
 	if source == "server" && (bad || !strings.HasPrefix(path, "/")) {
 		c.Fail(422, "The server path is invalid.")
+	}
+	var storage *store.Row
+	if source == "s3" {
+		storage = c.DB.One("s3_storages", "team_id=? AND (uuid=? OR CAST(id AS TEXT)=?) AND is_usable=1", c.Team, c.Str("s3_storage_uuid"), c.Str("s3_storage_uuid"))
+		if storage == nil || storage.Str("type") == "s3" && !valid.BucketPattern.MatchString(storage.Str("bucket")) {
+			c.Fail(422, "S3 storage was not found or has an invalid bucket.")
+		}
+		c.In["s3_storage_uuid"] = storage.UUID()
 	}
 	if source == "s3" && (bad || database.BackupExtension(path) == "") {
 		c.Fail(422, "The S3 path is invalid.")
@@ -132,8 +148,36 @@ func checkImportSource(c *Ctx, r, server *store.Row, container string) {
 		if size <= 0 || size > database.MaxImportBytes {
 			c.Fail(422, "The backup file is empty or exceeds the 10 GiB limit.")
 		}
-	} else if !c.DB.Exists("s3_storages", "team_id=? AND uuid=? AND is_usable=1 AND bucket<>''", c.Team, c.Str("s3_storage_uuid")) {
-		c.Fail(422, "S3 storage was not found or has an invalid bucket.")
+		importSpace(c, server, size)
+	} else {
+		size := database.ObjectSize(c.R.Context(), c.App, server, storage, path)
+		if size < 1 || size > database.MaxImportBytes {
+			c.Fail(422, "The S3 backup was not found or exceeds the 10 GiB limit.")
+		}
+		importSpace(c, server, size)
+	}
+}
+
+func importSpace(c *Ctx, server *store.Row, size int64) {
+	root := remote.Try(c.R.Context(), c.Remote, server, "docker info --format '{{.DockerRootDir}}'")
+	cmd := "df -Pk -- /tmp"
+	if strings.HasPrefix(root, "/") && !strings.ContainsAny(root, " \t\n\r") {
+		cmd += " " + remote.Quote(root)
+	}
+	var free int64 = -1
+	for _, line := range strings.Split(remote.Try(c.R.Context(), c.Remote, server, cmd), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		kb, err := strconv.ParseInt(fields[3], 10, 64)
+		if err == nil && (free < 0 || kb*1024 < free) {
+			free = kb * 1024
+		}
+	}
+	const gib = 1 << 30
+	if needed := size*2 + gib; free >= 0 && free < needed {
+		c.Fail(507, fmt.Sprintf("The database server has %.1f GiB free disk space, but the import needs about %.1f GiB: two copies of the backup and 1 GiB that stays free.", float64(free)/gib, float64(needed)/gib))
 	}
 }
 

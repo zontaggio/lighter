@@ -1,0 +1,74 @@
+- GET /s3-storages
+- GET /s3-storages/missing
+- POST /s3-storages/missing/validate
+- do: POST /s3-storages
+  as: read
+- do: POST /s3-storages
+  body: {name: Bad}
+- do: POST /s3-storages
+  body: {name: Bad, type: other, bucket: '-bad', endpoint: not-a-url}
+- do: POST /s3-storages
+  body: &s3 {name: Backup test, bucket: example-bucket, endpoint: 'https://s3.amazonaws.com', region: us-east-1, key: test-key, secret: test-value}
+  save: {s: uuid}
+- do: POST /s3-storages
+  body: {<<: *s3, name: Replica}
+  save: {replica: uuid}
+- do: GET /s3-storages/$s
+  as: read
+- do: GET /s3-storages/$s
+  as: otherTeamRoot
+- GET /s3-storages/$s
+- do: PATCH /s3-storages/$s
+  body: {name: Updated, skip_tls_verification: true}
+- do: PATCH /s3-storages/$s
+  body: {type: webdav}
+- do: GET /s3-storages
+  as: read
+- do: POST /projects
+  body: {name: Backup test}
+  save: {project: uuid}
+- do: POST /databases/postgresql
+  body: &db {project_uuid: $project, server_uuid: $localhost, environment_name: production}
+  save: {pg: uuid}
+- do: POST /databases/redis
+  body: *db
+  save: {redis: uuid}
+- GET /databases/missing/backups
+- do: POST /databases/$redis/backups
+  body: {frequency: daily}
+- do: POST /databases/$pg/backups
+  as: read
+- do: POST /databases/$pg/backups
+  body: {timeout: 1}
+- do: POST /databases/$pg/backups
+  body: {frequency: xxx}
+- do: POST /databases/$pg/backups
+  body: {frequency: daily, save_s3: true}
+- do: POST /databases/$pg/backups
+  body: {frequency: daily, disable_local_backup: true}
+- do: POST /databases/$pg/backups
+  body: {frequency: daily, databases_to_backup: 'db;test'}
+- do: POST /databases/$pg/backups
+  body: {frequency: daily, s3_storage_uuid: missing}
+- do: POST /databases/$pg/backups
+  body: {frequency: daily, backup_now: true}
+  as: write
+- do: POST /databases/$pg/backups
+  body: {frequency: '0 3 * * *', enabled: false}
+  save: {b: uuid}
+- GET /databases/$pg/backups
+- do: GET /databases/$pg/backups
+  as: otherTeamRoot
+- do: PATCH /databases/$pg/backups/$b
+  body: {save_s3: true, s3_storage_uuid: $replica, s3_storage_uuids: [$s, $replica], database_backup_retention_days_s3: 7}
+- GET /databases/$pg/backups
+- GET /databases/$pg/backups/$b/executions
+- DELETE /databases/$pg/backups/$b/executions/missing
+- DELETE /databases/$pg/backups/missing
+- DELETE /databases/$pg/backups/$b
+- GET /databases/$pg/backups
+- DELETE /databases/$pg
+- DELETE /databases/$redis
+- DELETE /projects/$project
+- DELETE /s3-storages/$s
+- DELETE /s3-storages/$replica

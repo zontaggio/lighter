@@ -10,6 +10,7 @@ import (
 	"jangada/internal/store"
 	"jangada/internal/valid"
 	"strings"
+	"time"
 )
 
 func anonymous(ctx context.Context, a *app.App, r, server *store.Row) bool {
@@ -76,18 +77,38 @@ stream {
 	compose := doc.Dump(doc.New("services", doc.New(name, v), "networks", network(n)), 4, 2)
 	cmd := "docker compose --project-directory " + dir + " -f " + dir + "/docker-compose.yaml"
 	_, err := remote.Run(ctx, a.Remote, server, "mkdir -p "+dir, write(dir+"/nginx.conf", conf), write(dir+"/docker-compose.yaml", compose), cmd+" pull", ignoreMissing("docker rm -f "+remote.Quote(name)), cmd+" up -d")
+	if err != nil {
+		for _, reason := range []string{"port is already allocated", "address already in use", "Bind for"} {
+			if strings.Contains(err.Error(), reason) {
+				a.DB.Update(r, map[string]any{"is_public": false})
+				if a.Jobs.Has("notify") {
+					a.Jobs.Push("notify", map[string]any{"team": server.Int("team_id"), "event": "container_restarted", "server_id": server.ID(), "database_id": r.ID(), "message": "TCP Proxy for " + r.Str("name") + " database has been disabled due to error: " + err.Error()})
+				}
+				return nil
+			}
+		}
+	}
 	return err
 }
 func Stop(ctx context.Context, a *app.App, r *store.Row) error {
+	return stop(ctx, a, r, app.Job{})
+}
+func stop(ctx context.Context, a *app.App, r *store.Row, j app.Job) error {
 	server := app.ServerOf(a.DB, r)
 	if server == nil || !app.Functional(a.DB, server) {
 		return errors.New("Server is not functional")
 	}
-	remove := Type(r) != "clickhouse" || !anonymous(ctx, a, r, server)
+	defer a.Events.Send(app.Message{Team: server.Int("team_id"), Type: "service_status_changed", UUID: r.UUID()})
+	enabled := func(key string) bool { return j.Args[key] == nil || j.Bool(key) }
+	remove := enabled("remove_container") && enabled("remove_containers") && (Type(r) != "clickhouse" || !enabled("keep_anonymous_data_volume") || !anonymous(ctx, a, r, server))
 	if _, err := remote.Run(ctx, a.Remote, server, ignoreMissing("docker stop --time=30 "+remote.Quote(r.UUID()))); err != nil {
 		return err
 	}
-	a.DB.Update(r, map[string]any{"status": "exited", "restart_count": 0, "last_restart_at": nil, "last_restart_type": nil})
+	update := map[string]any{"status": "exited"}
+	if enabled("reset_restart_count") {
+		update["restart_count"], update["last_restart_at"], update["last_restart_type"] = 0, nil, nil
+	}
+	a.DB.Update(r, update)
 	if r.Has("is_public") && r.Bool("is_public") {
 		if err := StopProxy(ctx, a, r); err != nil {
 			return err
@@ -95,12 +116,24 @@ func Stop(ctx context.Context, a *app.App, r *store.Row) error {
 	}
 	if remove {
 		_, err := remote.Run(ctx, a.Remote, server, ignoreMissing("docker rm -f "+remote.Quote(r.UUID())))
-		return err
+		if err != nil {
+			return err
+		}
+	}
+	if enabled("docker_cleanup") && a.Jobs.Has("docker_cleanup") && !a.DB.Exists("docker_cleanup_executions", "server_id=? AND created_at>=?", server.ID(), store.Now().Add(-time.Hour)) {
+		a.Jobs.PushOnce(fmt.Sprintf("docker-cleanup:%d", server.ID()), "docker_cleanup", map[string]any{"server": server.ID(), "id": server.ID()})
 	}
 	return nil
 }
 func StopProxy(ctx context.Context, a *app.App, r *store.Row) error {
-	_, err := remote.Run(ctx, a.Remote, app.ServerOf(a.DB, r), ignoreMissing("docker rm -f "+remote.Quote(r.UUID()+"-proxy")))
+	server := app.ServerOf(a.DB, r)
+	if server == nil {
+		return errors.New("Server not found.")
+	}
+	_, err := remote.Run(ctx, a.Remote, server, ignoreMissing("docker rm -f "+remote.Quote(r.UUID()+"-proxy")))
+	if err == nil {
+		a.Events.Send(app.Message{Team: server.Int("team_id"), Type: "database_proxy_stopped", UUID: r.UUID()})
+	}
 	return err
 }
 func Flush(ctx context.Context, a *app.App, r *store.Row) error {
@@ -126,11 +159,18 @@ func Flush(ctx context.Context, a *app.App, r *store.Row) error {
 func Register(a *app.App) {
 	registerBackups(a)
 	registerImports(a)
+	registerDownloads(a)
 	for kind, run := range map[string]func(context.Context, *app.App, *store.Row) error{"database_start": Start, "database_restart": Start, "database_stop": Stop, "database_flush": Flush, "start_database_proxy": Proxy, "stop_database_proxy": StopProxy} {
 		a.Jobs.Register(kind, app.Kind{Run: func(j app.Job) error {
 			r := a.DB.Find(j.Str("table"), j.Int("id"))
 			if r == nil {
 				return nil
+			}
+			if kind == "database_stop" {
+				return stop(j.Context, a, r, j)
+			}
+			if kind == "database_start" || kind == "database_restart" {
+				return runStart(a, j, r)
 			}
 			return run(j.Context, a, r)
 		}})

@@ -1,0 +1,58 @@
+- do: POST /projects
+  body: {name: Volumes}
+  save: {project: uuid}
+- do: POST /databases/redis
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production}
+  save: {db: uuid}
+- do: POST /databases/$db/storages
+  body: {type: persistent, name: snapshot, mount_path: /example}
+  save: {volume: uuid}
+- GET /databases/$db/storages/$volume/backups/executions
+- do: PUT /databases/$db/storages/missing/backups
+  body: {frequency: daily}
+- do: PUT /databases/$db/storages/$volume/backups
+  body: {frequency: daily}
+  as: otherTeamRoot
+- do: PUT /databases/$db/storages/$volume/backups
+  body: {frequency: daily}
+  as: read
+- do: PUT /databases/$db/storages/$volume/backups
+  body: {frequency: daily, stop_during_backup: true}
+  as: write
+- do: PUT /databases/$db/storages/$volume/backups
+  body: {frequency: nonsense}
+- do: PUT /databases/$db/storages/$volume/backups
+  body: {frequency: daily, disable_local_backup: true}
+- do: PUT /databases/$db/storages/$volume/backups
+  body: {frequency: daily, save_s3: true}
+- do: PUT /databases/$db/storages/$volume/backups
+  body: {frequency: daily, save_s3: true, s3_storage_uuid: missing}
+- do: PUT /databases/$db/storages/$volume/backups
+  body: {frequency: daily}
+  save: {schedule: uuid}
+- do: PUT /databases/$db/storages/$volume/backups
+  body: {frequency: '0 1 * * *', stop_during_backup: true, retention_amount_locally: 5, timeout: 600}
+- GET /databases/$db/storages/$volume/backups/executions
+- do: GET /databases/$db/storages/$volume/backups/executions
+  as: read
+- do: GET /databases/$db/storages/$volume/backups/executions
+  as: otherTeamRoot
+- GET /databases/$db/storages/$volume/backups/executions?page=0
+- do: POST /databases/$db/storages/$volume/backups/run
+  as: write
+- do: POST /databases/$db/storages/$volume/backups/run
+  as: otherTeamRoot
+- do: DELETE /databases/$db/storages/$volume/backups
+  as: write
+- do: DELETE /databases/$db/storages/$volume/backups
+  as: otherTeamRoot
+- DELETE /databases/$db/storages/$volume/backups
+- DELETE /databases/$db/storages/$volume/backups
+- do: PUT /databases/$db/storages/$volume/backups
+  body: {frequency: weekly}
+  save: {second: uuid}
+- do: POST /databases/$db/storages/$volume/backups/run
+  save: {execution: execution_uuid}
+  jobs: [volume_backup]
+- DELETE /databases/$db
+- DELETE /projects/$project

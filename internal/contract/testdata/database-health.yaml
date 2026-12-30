@@ -1,0 +1,67 @@
+- do: POST /projects
+  body: {name: Health}
+  save: {project: uuid}
+- do: POST /databases/postgresql
+  body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, name: Check}
+  save: {db: uuid}
+- do: PATCH /databases/$db
+  body: {health_check_enabled: bad, health_check_retries: 0, health_check_start_period: -1, health_check_timeout: 0, health_check_interval: -1}
+- do: PATCH /databases/$db
+  body: {health_check_enabled: false, health_check_retries: 7, health_check_start_period: 0, health_check_timeout: 10, health_check_interval: 60}
+- do: GET /databases/$db
+  as: read
+  ignore: [destination.server]
+- do: PATCH /databases/$db
+  body: {is_public: true, public_port: 16432}
+  as: write
+- do: PATCH /databases/$db
+  body: {instant_deploy: true}
+  as: write
+- do: PATCH /databases/$db
+  body: {is_log_drain_enabled: true}
+- do: PATCH /databases/$db
+  body: {name: other}
+  as: otherTeamRoot
+- do: PATCH /databases/$db
+  body: {name: other}
+  as: read
+- do: GET /databases/$db/logs
+  as: otherTeamRoot
+- do: POST /databases/$db/start
+  as: otherTeamRoot
+- do: POST /databases/$db/stop
+  as: otherTeamRoot
+- do: POST /databases/$db/restart
+  as: otherTeamRoot
+- do: POST /databases/$db/stop
+  as: write
+- do: POST /databases/$db/restart
+  as: write
+- do: POST /databases/$db/backups
+  body: {frequency: daily, backup_now: true}
+  as: write
+- do: POST /databases/$db/backups
+  body: {frequency: daily, backup_now: true}
+  save: {schedule: uuid}
+  jobs: [database_backup]
+- do: GET /databases/$db/backups/$schedule/executions
+  as: otherTeamRoot
+- do: GET /databases/$db/backups/$schedule/executions
+  as: write
+- do: PATCH /databases/$db/backups/$schedule
+  body: {frequency: weekly}
+  as: otherTeamRoot
+- do: PATCH /databases/$db/backups/$schedule
+  body: {frequency: weekly}
+  as: read
+- do: DELETE /databases/$db/backups/$schedule/executions/missing
+  as: otherTeamRoot
+- do: DELETE /databases/$db/backups/$schedule/executions/missing
+  as: write
+- do: DELETE /databases/$db/backups/$schedule
+  as: otherTeamRoot
+- do: DELETE /databases/$db/backups/$schedule
+  as: write
+- DELETE /databases/$db/backups/$schedule
+- DELETE /databases/$db
+- DELETE /projects/$project

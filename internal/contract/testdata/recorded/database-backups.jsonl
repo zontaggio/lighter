@@ -1,0 +1,42 @@
+{"do":"GET /s3-storages","status":200,"body":[]}
+{"do":"GET /s3-storages/missing","status":404,"body":{"message":"S3 storage not found."}}
+{"do":"POST /s3-storages/missing/validate","status":404,"body":{"message":"S3 storage not found."}}
+{"do":"POST /s3-storages","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /s3-storages","status":422,"body":{"errors":{"bucket":["This field is required."],"endpoint":["This field is required."],"key":["This field is required."],"region":["This field is required."],"secret":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /s3-storages","status":422,"body":{"errors":{"bucket":["The bucket must be a valid S3 bucket name: 3-63 letters, numbers, dots, or hyphens; start and end with a letter or number; no consecutive dots, dot-hyphen pairs, or IP address format."],"endpoint":["The endpoint must be a valid URL."],"key":["This field is required."],"region":["This field is required."],"secret":["This field is required."],"type":["The selected type is invalid."]},"message":"Validation failed."}}
+{"do":"POST /s3-storages","status":201,"body":{"uuid":"$s"}}
+{"do":"POST /s3-storages","status":201,"body":{"uuid":"$replica"}}
+{"do":"GET /s3-storages/$s","status":200,"body":{"bucket":"example-bucket","created_at":"\u003ctime\u003e","description":null,"endpoint":"https://s3.amazonaws.com","is_usable":false,"name":"Backup test","region":"us-east-1","sftp_host_key":null,"skip_tls_verification":false,"team_id":0,"type":"s3","unusable_email_sent":false,"updated_at":"\u003ctime\u003e","use_path_style_endpoint":true,"uuid":"$s"}}
+{"do":"GET /s3-storages/$s","status":404,"body":{"message":"S3 storage not found."}}
+{"do":"GET /s3-storages/$s","status":200,"body":{"bucket":"example-bucket","created_at":"\u003ctime\u003e","description":null,"endpoint":"https://s3.amazonaws.com","is_usable":false,"key":"test-key","name":"Backup test","region":"us-east-1","secret":"test-value","sftp_host_key":null,"skip_tls_verification":false,"team_id":0,"type":"s3","unusable_email_sent":false,"updated_at":"\u003ctime\u003e","use_path_style_endpoint":true,"uuid":"$s"}}
+{"do":"PATCH /s3-storages/$s","status":200,"body":{"uuid":"$s"}}
+{"do":"PATCH /s3-storages/$s","status":422,"body":{"errors":{"type":["This field is not allowed."]},"message":"Validation failed."}}
+{"do":"GET /s3-storages","status":200,"body":[{"bucket":"example-bucket","created_at":"\u003ctime\u003e","description":null,"endpoint":"https://s3.amazonaws.com","is_usable":false,"name":"Replica","region":"us-east-1","sftp_host_key":null,"skip_tls_verification":false,"team_id":0,"type":"s3","unusable_email_sent":false,"updated_at":"\u003ctime\u003e","use_path_style_endpoint":true,"uuid":"$replica"},{"bucket":"example-bucket","created_at":"\u003ctime\u003e","description":null,"endpoint":"https://s3.amazonaws.com","is_usable":false,"name":"Updated","region":"us-east-1","sftp_host_key":null,"skip_tls_verification":true,"team_id":0,"type":"s3","unusable_email_sent":false,"updated_at":"\u003ctime\u003e","use_path_style_endpoint":true,"uuid":"$s"}]}
+{"do":"POST /projects","status":201,"body":{"uuid":"$project"}}
+{"do":"POST /databases/postgresql","status":201,"body":{"internal_db_url":"postgres://postgres:\u003csecret\u003e@$pg:5432/postgres","uuid":"$pg"}}
+{"do":"POST /databases/redis","status":201,"body":{"internal_db_url":"redis://default:\u003csecret\u003e@$redis:6379/0","uuid":"$redis"}}
+{"do":"GET /databases/missing/backups","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$redis/backups","status":422,"body":{"message":"Scheduled backups are not supported for this database type."}}
+{"do":"POST /databases/$pg/backups","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /databases/$pg/backups","status":422,"body":{"errors":{"frequency":["This field is required."],"timeout":["The timeout field must be at least 60."]},"message":"Validation failed."}}
+{"do":"POST /databases/$pg/backups","status":422,"body":{"errors":{"frequency":["Invalid cron expression or frequency format."]},"message":"Validation failed."}}
+{"do":"POST /databases/$pg/backups","status":422,"body":{"errors":{"s3_storage_uuid":["The s3_storage_uuid or s3_storage_uuids field is required when save_s3 is true."]},"message":"Validation failed."}}
+{"do":"POST /databases/$pg/backups","status":422,"body":{"errors":{"disable_local_backup":["Local backups can only be disabled when save_s3 is true."]},"message":"Validation failed."}}
+{"do":"POST /databases/$pg/backups","status":422,"body":{"errors":{"databases_to_backup":["Invalid database name: contains forbidden character ';' (command separator). Shell metacharacters are not allowed for security reasons."]},"message":"Validation failed."}}
+{"do":"POST /databases/$pg/backups","status":422,"body":{"errors":{"s3_storage_uuid":["The selected s3 storage uuid is invalid."]},"message":"Validation failed."}}
+{"do":"POST /databases/$pg/backups","status":403,"body":{"message":"Missing required permissions: deploy. A backup that runs now copies the database on the server, so it needs a token with the deploy permission."}}
+{"do":"POST /databases/$pg/backups","status":201,"body":{"message":"Backup configuration created successfully.","uuid":"$b"}}
+{"do":"GET /databases/$pg/backups","status":200,"body":[{"created_at":"\u003ctime\u003e","database_backup_retention_amount_locally":0,"database_backup_retention_amount_s3":0,"database_backup_retention_days_locally":0,"database_backup_retention_days_s3":0,"database_backup_retention_max_storage_locally":0,"database_backup_retention_max_storage_s3":0,"database_id":"\u003cnumber\u003e","database_type":"App\\Models\\StandalonePostgresql","databases_to_backup":"postgres","description":null,"disable_local_backup":false,"dump_all":false,"enabled":false,"executions":[],"frequency":"0 3 * * *","id":"\u003cnumber\u003e","last_execution_at":null,"missing_backup_notification_days":0,"s3_storage_id":null,"s3_storage_uuid":null,"s3_storage_uuids":[],"save_s3":false,"team_id":0,"timeout":3600,"updated_at":"\u003ctime\u003e","uuid":"$b"}]}
+{"do":"GET /databases/$pg/backups","status":404,"body":{"message":"Database not found."}}
+{"do":"PATCH /databases/$pg/backups/$b","status":200,"body":{"message":"Database backup configuration updated"}}
+{"do":"GET /databases/$pg/backups","status":200,"body":[{"created_at":"\u003ctime\u003e","database_backup_retention_amount_locally":0,"database_backup_retention_amount_s3":0,"database_backup_retention_days_locally":0,"database_backup_retention_days_s3":7,"database_backup_retention_max_storage_locally":0,"database_backup_retention_max_storage_s3":0,"database_id":"\u003cnumber\u003e","database_type":"App\\Models\\StandalonePostgresql","databases_to_backup":"postgres","description":null,"disable_local_backup":false,"dump_all":false,"enabled":false,"executions":[],"frequency":"0 3 * * *","id":"\u003cnumber\u003e","last_execution_at":null,"missing_backup_notification_days":0,"s3_storage_id":"\u003cnumber\u003e","s3_storage_uuid":"$replica","s3_storage_uuids":["$replica","$s"],"save_s3":true,"team_id":0,"timeout":3600,"updated_at":"\u003ctime\u003e","uuid":"$b"}]}
+{"do":"GET /databases/$pg/backups/$b/executions","status":200,"body":{"executions":[]}}
+{"do":"DELETE /databases/$pg/backups/$b/executions/missing","status":404,"body":{"message":"Backup execution not found."}}
+{"do":"DELETE /databases/$pg/backups/missing","status":404,"body":{"message":"Backup configuration not found."}}
+{"do":"DELETE /databases/$pg/backups/$b","status":200,"body":{"message":"Backup configuration and all executions deleted."}}
+{"do":"GET /databases/$pg/backups","status":200,"body":[]}
+{"do":"DELETE /databases/$pg","status":200,"body":{"message":"Database deletion request queued."}}
+{"do":"DELETE /databases/$redis","status":200,"body":{"message":"Database deletion request queued."}}
+{"do":"DELETE /projects/$project","status":200,"body":{"message":"Project deleted."}}
+{"do":"DELETE /s3-storages/$s","status":200,"body":{"message":"S3 storage deleted."}}
+{"do":"DELETE /s3-storages/$replica","status":200,"body":{"message":"S3 storage deleted."}}

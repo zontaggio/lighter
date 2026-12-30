@@ -1,0 +1,28 @@
+{"do":"POST /projects","status":201,"body":{"uuid":"$project"}}
+{"do":"POST /databases/redis","status":201,"body":{"internal_db_url":"redis://default:\u003csecret\u003e@$db:6379/0","uuid":"$db"}}
+{"do":"POST /databases/$db/storages","status":201,"body":{"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","mount_path":"/example","name":"$db-snapshot","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandaloneRedis","updated_at":"\u003ctime\u003e","uuid":"$volume"}}
+{"do":"GET /databases/$db/storages/$volume/backups/executions","status":404,"body":{"message":"Storage backup schedule not found."}}
+{"do":"PUT /databases/$db/storages/missing/backups","status":404,"body":{"message":"Storage not found."}}
+{"do":"PUT /databases/$db/storages/$volume/backups","status":404,"body":{"message":"Database not found."}}
+{"do":"PUT /databases/$db/storages/$volume/backups","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PUT /databases/$db/storages/$volume/backups","status":403,"body":{"message":"Missing required permissions: deploy. A backup that stops the containers needs a token with the deploy permission."}}
+{"do":"PUT /databases/$db/storages/$volume/backups","status":422,"body":{"errors":{"frequency":["The frequency must be a valid cron or human expression."]},"message":"Validation failed."}}
+{"do":"PUT /databases/$db/storages/$volume/backups","status":422,"body":{"errors":{"disable_local_backup":["Local backups can only be disabled when S3 backups are enabled."]},"message":"Validation failed."}}
+{"do":"PUT /databases/$db/storages/$volume/backups","status":422,"body":{"errors":{"s3_storage_uuid":["Select a usable S3 storage owned by your team."]},"message":"Validation failed."}}
+{"do":"PUT /databases/$db/storages/$volume/backups","status":422,"body":{"errors":{"s3_storage_uuid":["Select a usable S3 storage owned by your team."]},"message":"Validation failed."}}
+{"do":"PUT /databases/$db/storages/$volume/backups","status":201,"body":{"disable_local_backup":false,"enabled":true,"frequency":"daily","message":"Storage backup schedule created.","missing_backup_notification_days":0,"retention_amount_locally":7,"retention_amount_s3":7,"retention_days_locally":0,"retention_days_s3":0,"retention_max_storage_locally":0,"retention_max_storage_s3":0,"s3_storage_uuid":null,"s3_storage_uuids":[],"save_s3":false,"stop_during_backup":false,"storage_type":"persistent","storage_uuid":"$volume","timeout":null,"uuid":"$schedule"}}
+{"do":"PUT /databases/$db/storages/$volume/backups","status":200,"body":{"disable_local_backup":false,"enabled":true,"frequency":"0 1 * * *","message":"Storage backup schedule updated.","missing_backup_notification_days":0,"retention_amount_locally":5,"retention_amount_s3":7,"retention_days_locally":0,"retention_days_s3":0,"retention_max_storage_locally":0,"retention_max_storage_s3":0,"s3_storage_uuid":null,"s3_storage_uuids":[],"save_s3":false,"stop_during_backup":true,"storage_type":"persistent","storage_uuid":"$volume","timeout":600,"uuid":"$schedule"}}
+{"do":"GET /databases/$db/storages/$volume/backups/executions","status":200,"body":{"executions":[],"message_included":true,"page":1,"per_page":50,"storage_uuid":"$volume","total":0,"uuid":"$schedule"}}
+{"do":"GET /databases/$db/storages/$volume/backups/executions","status":200,"body":{"executions":[],"message_included":false,"page":1,"per_page":50,"storage_uuid":"$volume","total":0,"uuid":"$schedule"}}
+{"do":"GET /databases/$db/storages/$volume/backups/executions","status":404,"body":{"message":"Resource not found."}}
+{"do":"GET /databases/$db/storages/$volume/backups/executions?page=0","status":422,"body":{"errors":{"page":["The page field must be at least 1."]},"message":"Validation failed."}}
+{"do":"POST /databases/$db/storages/$volume/backups/run","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"POST /databases/$db/storages/$volume/backups/run","status":404,"body":{"message":"Database not found."}}
+{"do":"DELETE /databases/$db/storages/$volume/backups","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /databases/$db/storages/$volume/backups","status":404,"body":{"message":"Resource not found."}}
+{"do":"DELETE /databases/$db/storages/$volume/backups","status":200,"body":{"message":"Storage backup schedule and archives deleted."}}
+{"do":"DELETE /databases/$db/storages/$volume/backups","status":404,"body":{"message":"Storage backup schedule not found."}}
+{"do":"PUT /databases/$db/storages/$volume/backups","status":201,"body":{"disable_local_backup":false,"enabled":true,"frequency":"weekly","message":"Storage backup schedule created.","missing_backup_notification_days":0,"retention_amount_locally":7,"retention_amount_s3":7,"retention_days_locally":0,"retention_days_s3":0,"retention_max_storage_locally":0,"retention_max_storage_s3":0,"s3_storage_uuid":null,"s3_storage_uuids":[],"save_s3":false,"stop_during_backup":false,"storage_type":"persistent","storage_uuid":"$volume","timeout":null,"uuid":"$second"}}
+{"do":"POST /databases/$db/storages/$volume/backups/run","status":200,"body":{"execution_uuid":"$execution","message":"Storage backup queued.","uuid":"$second"}}
+{"do":"DELETE /databases/$db","status":200,"body":{"message":"Database deletion request queued."}}
+{"do":"DELETE /projects/$project","status":200,"body":{"message":"Project deleted."}}

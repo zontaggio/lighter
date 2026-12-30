@@ -48,6 +48,8 @@ func TestLiveDatabase(t *testing.T) {
 			if redis {
 				table, fields = "standalone_redis", map[string]any{"image": "redis:7.4-alpine"}
 			}
+			tls := os.Getenv("JANGADA_BASELINE_TLS") == "1"
+			fields["enable_ssl"] = tls
 			a, r, _ := fixture(t, table, fields)
 			if redis {
 				for k, v := range map[string]string{"REDIS_USERNAME": "default", "REDIS_PASSWORD": app.Secret(32)} {
@@ -69,6 +71,9 @@ func TestLiveDatabase(t *testing.T) {
 			}
 			prefix := "docker exec " + r.UUID() + " "
 			cli := func(s string) string {
+				if tls {
+					s = "--tls --cacert /etc/redis/certs/coolify-ca.crt -p 6380 " + s
+				}
 				return prefix + "sh -c " + remote.Quote("REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli "+s)
 			}
 			start := func() {
@@ -96,13 +101,38 @@ func TestLiveDatabase(t *testing.T) {
 				}
 				b = volumeSchedule(a, r)
 			} else {
+				if tls && sql("SHOW ssl") != "on" {
+					t.Fatal("SSL disabled")
+				}
 				sql("CREATE TABLE marker(value text); INSERT INTO marker VALUES ('restored')")
 				b = schedule(a, r)
+			}
+			var s3 *store.Row
+			if os.Getenv("JANGADA_BASELINE_S3") == "1" {
+				name := "backup-" + r.UUID()
+				defer remote.Try(context.Background(), a.Remote, server, "docker rm -fv "+name)
+				run("docker run -d --name " + name + " --tmpfs /objects docker.io" + rcloneImage + " serve s3 /objects --addr :9000")
+				ip := run("docker inspect --format '{{.NetworkSettings.Networks.bridge.IPAddress}}' " + name)
+				a.UpdateSettings(map[string]any{"webhook_allowed_internal_hosts": []any{ip}})
+				s3 = a.DB.Create("s3_storages", map[string]any{"name": "temporary", "endpoint": "http://" + ip + ":9000", "team_id": 0, "bucket": "backups", "key": "example", "secret": app.Secret(24), "is_usable": true})
+				a.DB.Update(b, map[string]any{"save_s3": true, "s3_storage_id": s3.ID(), "disable_local_backup": true})
 			}
 			if err := Backup(ctx, a, b, ""); err != nil {
 				t.Fatal(err)
 			}
-			file := a.DB.One(executionTable(b), "status='success'").Str("filename")
+			x := a.DB.One(executionTable(b), "status='success'")
+			file := x.Str("filename")
+			if s3 != nil {
+				if !x.Bool("s3_uploaded") || !x.Bool("local_storage_deleted") {
+					t.Fatal("archive missing", x.Str("message"))
+				}
+				run("test ! -f " + remote.Quote(file))
+				if redis {
+					if err := transfer(ctx, a, server, s3, "download", file, file); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			if redis {
 				if err := Stop(ctx, a, r); err != nil {
 					t.Fatal(err)
@@ -117,7 +147,11 @@ func TestLiveDatabase(t *testing.T) {
 				}
 			} else {
 				sql("DROP TABLE marker")
-				if _, err := Restore(ctx, a, r, file, app.Job{}); err != nil {
+				if s3 != nil {
+					if _, err := importSource(app.Job{Context: ctx, Args: map[string]any{"source": "s3", "path": file, "s3_storage_uuid": s3.UUID(), "team": 0}}, a, r); err != nil {
+						t.Fatal(err)
+					}
+				} else if _, err := Restore(ctx, a, r, file, app.Job{}); err != nil {
 					t.Fatal(err)
 				}
 				if got := sql("SELECT value FROM marker"); got != "restored" {

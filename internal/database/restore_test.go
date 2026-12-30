@@ -42,9 +42,29 @@ func TestPostgresPreflight(t *testing.T) {
 		if err := os.WriteFile(file, []byte(tc.sql), 0600); err != nil {
 			t.Fatal(err)
 		}
+		if BlockedUpload(file) != tc.blocked {
+			t.Errorf("early upload scan: %q", tc.sql)
+		}
 		out, err := exec.Command("sh", "-c", script).CombinedOutput()
 		if (err != nil) != tc.blocked {
 			t.Errorf("%q: %v %s", tc.sql, err, out)
+		}
+	}
+}
+
+func TestBackupFileValidation(t *testing.T) {
+	file := t.TempDir() + "/upload"
+	for _, tc := range []struct {
+		name, content string
+		ok            bool
+	}{
+		{"export.sql", "SELECT 1;", true}, {"export.SQL.GZ", "\x1f\x8b", true}, {"export.sql.gz", "not gzip", false}, {"export.php.sql", "SELECT 1;", false}, {"export.SH.dmp", "PGDMP", false}, {".sql", "SELECT 1;", false}, {"demo..bak", "SELECT 1;", false}, {"test.dump", "PGDMP\x00", true}, {"test.db", "SQLite format 3\x00", true}, {"test.sql", "ab\x00c", false}, {"test.bson", "\x05\x00\x00\x00\x00", true}, {"test.bson", "\x06\x00\x00\x00\x00", false}, {"test.xz", "\xfd7zXZ\x00", true}, {"test.bz2", "BZh", true}, {"test.zip", "PK\x03\x04", true}, {"test.tar", strings.Repeat("a", 257) + "ustar", true},
+	} {
+		if err := os.WriteFile(file, []byte(tc.content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := InspectUpload(file, BackupExtension(tc.name), int64(len(tc.content))); ok != tc.ok {
+			t.Error(tc.name)
 		}
 	}
 }

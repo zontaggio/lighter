@@ -1,0 +1,47 @@
+- do: POST /s3-storages
+  body: {type: sftp, name: SSH}
+- do: POST /s3-storages
+  body: &ssh {type: sftp, name: SSH, key: example, endpoint: 'sftp://example.com/archive'}
+- do: POST /s3-storages
+  body: {<<: *ssh, private_key_uuid: missing}
+- do: POST /s3-storages
+  body: {<<: *ssh, secret: example, endpoint: 'https://example.com'}
+- do: POST /s3-storages
+  body: {<<: *ssh, secret: example, endpoint: 'sftp://example@example.com'}
+- do: POST /s3-storages
+  body: {<<: *ssh, secret: example}
+  save: {sftp: uuid}
+- GET /s3-storages/$sftp
+- do: GET /s3-storages/$sftp
+  as: read
+- do: PATCH /s3-storages/$sftp
+  body: {bucket: test}
+- do: PATCH /s3-storages/$sftp
+  body: {private_key_uuid: null, secret: updated}
+- do: POST /s3-storages
+  body: {type: ftps, name: FTP, endpoint: 'ftp://example.com'}
+- do: POST /s3-storages
+  body: {type: ftps, name: FTP, endpoint: 'ftps://example.com:21', key: example, secret: example}
+  save: {ftp: uuid}
+- GET /s3-storages/$ftp
+- do: POST /s3-storages
+  body: {type: webdav, name: Web, endpoint: 'https://example.com/files', key: example, secret: example}
+  save: {web: uuid}
+- GET /s3-storages/$web
+- do: PATCH /s3-storages/$web
+  body: {endpoint: 'https://example.com/files/new'}
+  as: otherTeamRoot
+- do: PATCH /s3-storages/$web
+  body: {name: Web}
+  as: read
+- do: POST /s3-storages/$web/validate
+  as: read
+- do: POST /s3-storages/$web/validate
+  as: otherTeamRoot
+- do: DELETE /s3-storages/$web
+  as: write
+- do: DELETE /s3-storages/$web
+  as: otherTeamRoot
+- DELETE /s3-storages/$web
+- DELETE /s3-storages/$sftp
+- DELETE /s3-storages/$ftp

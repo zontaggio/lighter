@@ -70,6 +70,9 @@ func (s *start) config(file, target, value string, chmod bool) {
 	s.bind(path, target)
 }
 func Start(ctx context.Context, a *app.App, r *store.Row) error {
+	return startDatabase(ctx, a, r, nil)
+}
+func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startOutput) error {
 	dest := app.Morph(a.DB, r, "destination")
 	server := app.ServerOf(a.DB, r)
 	if server == nil || dest == nil || !app.Functional(a.DB, server) {
@@ -117,8 +120,17 @@ func Start(ctx context.Context, a *app.App, r *store.Row) error {
 	s.add(write(path, doc.Dump(compose, 10, 4)), "echo "+remote.Quote(readme)+" | tee "+s.dir+"/README.md > /dev/null", "echo "+remote.Quote("Pulling "+r.Str("image")+" image."), pull)
 	s.add(s.after...)
 	s.add("docker stop --time=30 "+id+" 2>/dev/null || true", "docker rm -f "+id+" 2>/dev/null || true", cmd+" up -d", "echo 'Database started.'")
-	if _, err := remote.Run(ctx, a.Remote, server, s.lines...); err != nil {
-		known, locked := e.LogSecrets(vars, true)
+	runner := a.Remote
+	known, locked := e.LogSecrets(vars, true)
+	if output != nil {
+		output.known, output.locked = known, locked
+		runner = output
+	}
+	if _, err := remote.Run(ctx, runner, server, s.lines...); err != nil {
+		var exit *remote.Error
+		if errors.As(err, &exit) {
+			return &remote.Error{Message: env.RedactText(exit.Message, known, locked), Code: exit.Code}
+		}
 		return errors.New(env.RedactText(err.Error(), known, locked))
 	}
 	state := remote.Try(ctx, a.Remote, server, "docker container inspect "+remote.Quote(id)+" --format '{{json .}}'")
@@ -196,11 +208,19 @@ func (s *start) compose() *doc.Map {
 	if !r.Null("limits_cpuset") {
 		v.Set("cpuset", r.Str("limits_cpuset"))
 	}
+	if r.Bool("is_log_drain_enabled") {
+		if logging := logDrain(app.SettingsOf(s.DB, s.server)); logging != nil {
+			v.Set("logging", logging)
+		}
+	}
 	if r.Has("ports_mappings") && !r.Blank("ports_mappings") {
 		v.Set("ports", strings.Split(r.Str("ports_mappings"), ","))
 	}
 	if len(s.volumes) > 0 {
 		v.Set("volumes", s.volumes)
+	}
+	if DockerRunOptions != nil && r.Has("custom_docker_run_options") && !r.Blank("custom_docker_run_options") {
+		applyRunOptions(v, DockerRunOptions(r.Str("custom_docker_run_options")), n)
 	}
 	if len(s.command) > 0 {
 		v.Set("command", s.command)
@@ -226,7 +246,14 @@ func (s *start) engine() {
 				field(k)
 			}
 		}
-		s.test = []string{"CMD", "psql", "-U", user, "-d", name, "-c", "SELECT 1"}
+		s.test = []string{"CMD", "psql"}
+		if supabase.MatchString(r.Str("image")) {
+			s.test = append(s.test, "-h", "127.0.0.1")
+		}
+		if port := healthPort(r.Str("postgres_conf")); port != "" {
+			s.test = append(s.test, "-p", port)
+		}
+		s.test = append(s.test, "-U", user, "-d", name, "-c", "SELECT 1")
 		s.add("find " + s.dir + "/docker-entrypoint-initdb.d -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true")
 		for _, item := range r.List("init_scripts") {
 			script, _ := item.(map[string]any)
@@ -250,6 +277,9 @@ func (s *start) engine() {
 		if s.ssl {
 			if len(s.command) == 0 {
 				s.command = []string{"postgres"}
+				if supabase.MatchString(r.Str("image")) {
+					s.command = append(s.command, "-D", "/etc/postgresql")
+				}
 			}
 			s.command = append(s.command, "-c", "ssl=on", "-c", "ssl_cert_file="+cert+"/server.crt", "-c", "ssl_key_file="+cert+"/server.key")
 		}
@@ -288,6 +318,9 @@ func (s *start) engine() {
 		}
 		check := func(bin, flag string) string {
 			text := remote.Quote(bin) + " '--quiet' '--host' " + remote.Quote(s.id)
+			if port := healthPort(r.Str("mongo_conf")); port != "" {
+				text += " '--port' " + remote.Quote(port)
+			}
 			if s.ssl {
 				text += " '--" + flag + "' '--" + flag + "CAFile' '/etc/mongo/certs/ca.pem'"
 			}
@@ -316,7 +349,16 @@ func (s *start) engine() {
 
 var requirePass = regexp.MustCompile(`(?im)^\s*requirepass\s+\S`)
 var oldRedis = regexp.MustCompile(`(^|/)redis:([0-5]|6\.[01])\b`)
-var redisPort = regexp.MustCompile(`(?im)^[ \t]*port[ \t]+([0-9]+)\b`)
+var supabase = regexp.MustCompile(`(^|/)supabase/postgres(:|@|$)`)
+var configPort = regexp.MustCompile(`(?im)^\s*port\s*[=:\s]\s*["']?(\d+)`)
+
+func healthPort(conf string) string {
+	ports := configPort.FindAllStringSubmatch(conf, -1)
+	if len(ports) == 0 {
+		return ""
+	}
+	return ports[len(ports)-1][1]
+}
 
 func (s *start) redis() {
 	r, k, c := s.db, s.kind, s.cert
@@ -342,8 +384,8 @@ func (s *start) redis() {
 			}
 			s.config(k+".conf", target, conf, false)
 			cmd += " " + target
-			if m := redisPort.FindStringSubmatch(conf); m != nil {
-				s.test = append(s.test, "-p", m[1])
+			if port := healthPort(conf); port != "" {
+				s.test = append(s.test, "-p", port)
 			}
 		}
 		if !requirePass.MatchString(conf) {
@@ -366,4 +408,47 @@ func (s *start) redis() {
 	}
 	s.test = append(s.test, "ping")
 	s.service.Set("command", cmd)
+}
+
+// DockerRunOptions is the deployment package's shared docker run parser.
+var DockerRunOptions func(string) *doc.Map
+
+func applyRunOptions(v, opts *doc.Map, network string) {
+	addresses := doc.New()
+	for _, k := range opts.Keys() {
+		switch k {
+		case "ip":
+			addresses.Set("ipv4_address", opts.Str(k))
+		case "ip6":
+			addresses.Set("ipv6_address", opts.Str(k))
+		case "ulimits":
+			if v.Map(k) == nil {
+				v.Set(k, doc.New())
+			}
+			for _, name := range opts.Map(k).Keys() {
+				v.Map(k).Set(name, opts.Map(k).Get(name))
+			}
+		default:
+			v.Set(k, opts.Get(k))
+		}
+	}
+	if addresses.Len() > 0 {
+		v.Set("networks", doc.New(network, addresses))
+	}
+}
+
+func logDrain(s *store.Row) *doc.Map {
+	if s.Bool("is_logdrain_newrelic_enabled") || s.Bool("is_logdrain_axiom_enabled") || s.Bool("is_logdrain_custom_enabled") {
+		return doc.New("driver", "fluentd", "options", doc.New("fluentd-address", "tcp://127.0.0.1:24224", "fluentd-async", "true", "fluentd-sub-second-precision", "true", "env", "COOLIFY_APP_NAME,COOLIFY_PROJECT_NAME,COOLIFY_SERVER_IP,COOLIFY_ENVIRONMENT_NAME", "labels", "coolify.projectName,coolify.environmentName,coolify.resourceName,coolify.serviceName"))
+	}
+	if !s.Bool("is_logdrain_cloudwatch_enabled") {
+		return nil
+	}
+	opts := doc.New()
+	for _, k := range []string{"region", "group"} {
+		if value := s.Str("logdrain_cloudwatch_" + k); value != "" {
+			opts.Set("awslogs-"+k, value)
+		}
+	}
+	return doc.New("driver", "awslogs", "options", opts.Set("awslogs-create-group", "true").Set("mode", "non-blocking").Set("tag", s.Str("logdrain_cloudwatch_stream_prefix")+"{{.Name}}"))
 }

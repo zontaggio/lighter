@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,8 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/crypto/ssh"
 
 	"jangada/internal/app"
 	"jangada/internal/notify"
@@ -39,6 +42,9 @@ func Destinations(d *store.DB, b *store.Row) []*store.Row {
 }
 
 func ValidateStorage(ctx context.Context, a *app.App, s *store.Row) error {
+	return validateStorage(ctx, a, s, true)
+}
+func validateStorage(ctx context.Context, a *app.App, s *store.Row, firstUse bool) error {
 	var err error
 	if s.Str("type") == "s3" && !s.Bool("skip_tls_verification") {
 		err = listBucket(ctx, a, s, s.Bool("use_path_style_endpoint"))
@@ -53,30 +59,48 @@ func ValidateStorage(ctx context.Context, a *app.App, s *store.Row) error {
 		if server == nil {
 			return errors.New("No local server available.")
 		}
-		err = transfer(ctx, a, server, s, "list", "", "")
+		pin := s.Str("type") == "sftp" && s.Blank("sftp_host_key") && firstUse
+		if pin {
+			var key string
+			key, err = scanHostKey(ctx, a, server, s)
+			if err == nil {
+				s.Set("sftp_host_key", key)
+			}
+		}
+		if err == nil && s.Str("type") != "s3" {
+			file := ".coolify-write-test-" + strings.ToLower(app.Secret(12))
+			err = transfer(ctx, a, server, s, "probe", "", file)
+			if err == nil {
+				_ = transfer(ctx, a, server, s, "delete", "", file)
+			}
+		} else if err == nil {
+			err = transfer(ctx, a, server, s, "list", "", "")
+		}
+		if pin && err != nil {
+			s.Set("sftp_host_key", nil)
+		}
 	}
 	s.Set("is_usable", err == nil)
 	if err == nil {
 		s.Set("unusable_email_sent", false)
 	}
-	a.DB.Save(s)
-	return err
+	saveErr := a.DB.Tx(func(d *store.DB) error {
+		current := d.Find("s3_storages", s.ID())
+		if current == nil || current.Str("endpoint") != s.Str("endpoint") || current.Str("sftp_host_key") != "" && current.Str("sftp_host_key") != s.Str("sftp_host_key") {
+			return errors.New("Storage changed during validation.")
+		}
+		d.Save(s)
+		return nil
+	})
+	return errors.Join(err, saveErr)
 }
 
 var errPathStyle = errors.New("The storage requires a virtual-hosted style URL.")
 
 func listBucket(ctx context.Context, a *app.App, s *store.Row, pathStyle bool) error {
-	u, err := url.Parse(s.Str("endpoint"))
-	if err != nil || u.User != nil || u.Host == "" {
-		return errors.New("Invalid storage endpoint.")
-	}
-	if pathStyle {
-		u.Path = strings.TrimRight(u.Path, "/") + "/" + s.Str("bucket")
-	} else {
-		u.Host = s.Str("bucket") + "." + u.Host
-		if u.Path == "" {
-			u.Path = "/"
-		}
+	u, err := bucketURL(s, pathStyle)
+	if err != nil {
+		return err
 	}
 	u.RawQuery = "list-type=2&max-keys=1"
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
@@ -86,21 +110,11 @@ func listBucket(ctx context.Context, a *app.App, s *store.Row, pathStyle bool) e
 	date := store.Now().UTC().Format("20060102T150405Z")
 	region := s.Str("region")
 	scope := date[:8] + "/" + region + "/s3/aws4_request"
-	hash := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
-	sign := func(key []byte, s string) []byte {
-		h := hmac.New(sha256.New, key)
-		h.Write([]byte(s))
-		return h.Sum(nil)
-	}
-	key := []byte("AWS4" + s.Str("secret"))
-	for _, part := range strings.Split(scope, "/") {
-		key = sign(key, part)
-	}
 	const headers = "host;x-amz-content-sha256;x-amz-date"
-	canonical := "GET\n" + u.EscapedPath() + "\n" + u.RawQuery + "\nhost:" + u.Host + "\nx-amz-content-sha256:" + hash("") + "\nx-amz-date:" + date + "\n\n" + headers + "\n" + hash("")
-	signature := sign(key, "AWS4-HMAC-SHA256\n"+date+"\n"+scope+"\n"+hash(canonical))
+	canonical := "GET\n" + u.EscapedPath() + "\n" + u.RawQuery + "\nhost:" + u.Host + "\nx-amz-content-sha256:" + awsHash("") + "\nx-amz-date:" + date + "\n\n" + headers + "\n" + awsHash("")
+	signature := awsSignature(s, date, scope, canonical)
 	req.Header.Set("X-Amz-Date", date)
-	req.Header.Set("X-Amz-Content-Sha256", hash(""))
+	req.Header.Set("X-Amz-Content-Sha256", awsHash(""))
 	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%x", s.Str("key"), scope, headers, signature))
 	res, err := notify.Do(a, req)
 	if err != nil {
@@ -170,14 +184,14 @@ func rcloneConfig(d *store.DB, s *store.Row) (string, string, error) {
 			if key == nil {
 				return "", "", errors.New("Private key not found.")
 			}
-			pairs = append(pairs, [2]string{"key_pem", strings.ReplaceAll(key.Str("private_key"), "\n", `\n`)})
+			pairs = append(pairs, [2]string{"key_pem", strings.ReplaceAll(strings.TrimSpace(strings.ReplaceAll(key.Str("private_key"), "\r\n", "\n")), "\n", `\n`)})
 		} else {
 			pairs = append(pairs, [2]string{"pass", obscure(s.Str("secret"))})
 		}
 	}
 	config := "[storage]\n"
 	for _, p := range pairs {
-		if strings.ContainsAny(p[1], "\r\n\x00") {
+		if strings.IndexFunc(p[1], func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
 			return "", "", errors.New("Invalid storage configuration.")
 		}
 		config += p[0] + " = " + p[1] + "\n"
@@ -186,25 +200,46 @@ func rcloneConfig(d *store.DB, s *store.Row) (string, string, error) {
 }
 
 func transfer(ctx context.Context, a *app.App, server, s *store.Row, op, local, file string) error {
+	_, err := rclone(ctx, a, server, s, op, local, file)
+	return err
+}
+
+func ObjectSize(ctx context.Context, a *app.App, server, s *store.Row, file string) int64 {
+	out, err := rclone(ctx, a, server, s, "stat", "", file)
+	var info struct {
+		Size  int64
+		IsDir bool
+	}
+	if err != nil || json.Unmarshal([]byte(out), &info) != nil || info.IsDir {
+		return -1
+	}
+	return info.Size
+}
+
+const rcloneImage = "/rclone/rclone:1.75.2@sha256:2687085f718d3c628f7fdfb77c52a1d344332aed543110bb88088f2c70d43eb5"
+
+func rclone(ctx context.Context, a *app.App, server, s *store.Row, op, local, file string) (string, error) {
 	config, prefix, err := rcloneConfig(a.DB, s)
 	if err != nil {
-		return err
+		return "", err
 	}
 	u, _ := url.Parse(s.Str("endpoint"))
 	if why := notify.Validate(a, "endpoint", "https://"+u.Host); why != "" {
-		return errors.New(why)
+		return "", errors.New(why)
 	}
 	object := "storage:" + strings.Trim(prefix+"/"+strings.TrimLeft(file, "/"), "/")
 	image := strings.TrimSuffix(a.RegistryURL, "/")
 	if image == "" {
 		image = "docker.io"
 	}
-	image += "/rclone/rclone:1.75.2@sha256:2687085f718d3c628f7fdfb77c52a1d344332aed543110bb88088f2c70d43eb5"
+	image += rcloneImage
 	cmd := "docker run --rm -i --entrypoint sh --tmpfs /cfg:mode=0700"
 	if server.Str("user") != "" && server.Str("user") != "root" {
 		cmd = "sudo " + cmd
 	}
-	if local != "" {
+	if op == "stream" {
+		cmd += " --mount " + remote.Quote(local)
+	} else if local != "" {
 		mount := "type=bind,src=" + filepath.Dir(local) + ",dst=/backup"
 		if op == "upload" {
 			mount += ",readonly"
@@ -217,6 +252,12 @@ func transfer(ctx context.Context, a *app.App, server, s *store.Row, op, local, 
 		script += "--no-check-certificate "
 	}
 	switch op {
+	case "stream":
+		script = strings.Replace(script, "&& rclone", "&& set -o pipefail && tar -czf - -C /source . | rclone", 1) + "rcat " + remote.Quote(object)
+	case "stat":
+		script += "lsjson --stat " + remote.Quote(object)
+	case "probe":
+		script = strings.Replace(script, "&& rclone", "&& printf coolify | rclone", 1) + "rcat " + remote.Quote(object)
 	case "list":
 		script += "lsf --max-depth 1 " + remote.Quote(object) + " >/dev/null"
 	case "upload":
@@ -226,12 +267,13 @@ func transfer(ctx context.Context, a *app.App, server, s *store.Row, op, local, 
 	case "delete":
 		script += "deletefile " + remote.Quote(object)
 	default:
-		return errors.New("Invalid storage operation.")
+		return "", errors.New("Invalid storage operation.")
 	}
-	if err := remote.Input(ctx, a.Remote, server, cmd+" "+remote.Quote(image)+" -c "+remote.Quote(script), config); err != nil {
-		return fmt.Errorf("Storage %s failed.", op)
+	res, err := a.Remote.Do(ctx, remote.Call{Server: server, Command: cmd + " " + remote.Quote(image) + " -c " + remote.Quote(script), Input: config})
+	if err != nil || res.Code != 0 {
+		return "", fmt.Errorf("Storage %s failed.", op)
 	}
-	return nil
+	return res.Stdout, nil
 }
 
 func replicaTable(b *store.Row) string {
@@ -286,4 +328,59 @@ func removeArchive(ctx context.Context, a *app.App, server, x *store.Row, s3 boo
 	}
 	a.DB.Update(x, map[string]any{"s3_storage_deleted": true})
 	return nil
+}
+
+func bucketURL(s *store.Row, pathStyle bool) (*url.URL, error) {
+	u, err := url.Parse(s.Str("endpoint"))
+	if err != nil || u.User != nil || u.Host == "" {
+		return nil, errors.New("Invalid storage endpoint.")
+	}
+	if pathStyle {
+		u.Path = strings.TrimRight(u.Path, "/") + "/" + s.Str("bucket")
+	} else {
+		u.Host = s.Str("bucket") + "." + u.Host
+		if u.Path == "" {
+			u.Path = "/"
+		}
+	}
+
+	return u, nil
+}
+func awsHash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+func awsSignature(s *store.Row, date, scope, canonical string) []byte {
+
+	sign := func(key []byte, s string) []byte {
+		h := hmac.New(sha256.New, key)
+		h.Write([]byte(s))
+		return h.Sum(nil)
+	}
+	key := []byte("AWS4" + s.Str("secret"))
+	for _, part := range strings.Split(scope, "/") {
+		key = sign(key, part)
+	}
+
+	return sign(key, "AWS4-HMAC-SHA256\n"+date+"\n"+scope+"\n"+awsHash(canonical))
+}
+
+// Only an explicit connection test may trust the first key. rclone verifies it
+// during authentication and on every subsequent transfer.
+func scanHostKey(ctx context.Context, a *app.App, server, s *store.Row) (string, error) {
+	u, err := url.Parse(s.Str("endpoint"))
+	if err != nil || u.Hostname() == "" || notify.Validate(a, "endpoint", "https://"+u.Host) != "" {
+		return "", errors.New("Invalid SFTP endpoint.")
+	}
+	port := u.Port()
+	if port == "" {
+		port = "22"
+	}
+	out, err := remote.Run(ctx, a.Remote, server, "ssh-keyscan -T 10 -p "+remote.Quote(port)+" "+remote.Quote(u.Hostname())+" 2>/dev/null")
+	if err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			_, _, key, _, _, err := ssh.ParseKnownHosts([]byte(line))
+			if err == nil && key != nil {
+				return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), nil
+			}
+		}
+	}
+	return "", errors.New("The SFTP host key could not be read.")
 }

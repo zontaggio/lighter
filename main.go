@@ -18,6 +18,7 @@ import (
 	"jangada/internal/account"
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/schedule"
 	"jangada/internal/session"
 	"jangada/internal/store"
 	"jangada/internal/web"
@@ -85,6 +86,8 @@ func serve([]string) error {
 	mux.Handle("/webhooks/", s.Webhooks())
 	mux.Handle("/", web.New(a, s))
 	server := &http.Server{Addr: a.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	stopSchedule := schedule.Start(context.Background(), a)
+	defer stopSchedule()
 	a.Jobs.Start()
 	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

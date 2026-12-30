@@ -1,0 +1,108 @@
+package api
+
+import (
+	"jangada/internal/notify"
+	"jangada/internal/store"
+	"jangada/internal/valid"
+	"slices"
+	"strings"
+)
+
+func (s *Server) notificationRoutes() {
+	for _, channel := range notify.Channels {
+		h := notificationSettings(channel)
+		s.on("GET /notifications/"+channel, "read", h)
+		s.on("PATCH /notifications/"+channel, "write", h)
+	}
+	s.on("GET /settings/email", "read", notificationSettings(""))
+	s.on("PATCH /settings/email", "write:sensitive", notificationSettings(""))
+}
+
+func notificationSettings(channel string) Handler {
+	return func(c *Ctx) (int, any) {
+		instance := channel == ""
+		var r *store.Row
+		var fields []string
+		if instance {
+			if c.Team != 0 {
+				c.Fail(403, "Instance email settings require a root-team API token.")
+			}
+			r = c.DB.Find("instance_settings", 0)
+			c.Authorize("view", r)
+			fields = strings.Fields("smtp_enabled smtp_from_address smtp_from_name notification_from_address notification_from_name smtp_host smtp_port smtp_encryption smtp_username smtp_password smtp_timeout smtp_ehlo_domain resend_enabled resend_api_key resend_from_address resend_from_name")
+		} else {
+			table := channel + "_notification_settings"
+			r = c.DB.One(table, "team_id = ?", c.Team)
+			if r == nil {
+				r = c.DB.Create(table, map[string]any{"team_id": c.Team})
+			}
+			for _, col := range r.T.Cols {
+				if !slices.Contains([]string{"id", "team_id", "failure_count", "smtp_servers", "smtp_server_name"}, col.Name) {
+					fields = append(fields, col.Name)
+				}
+			}
+		}
+		if c.R.Method == "PATCH" {
+			allowed := fields
+			if instance {
+				c.Authorize("update", r)
+				allowed = nil
+			} else {
+				c.NeedJSON()
+			}
+			rules := valid.Rules{}
+			for _, k := range fields {
+				rule := []any{"nullable", "string", "max:255"}
+				switch {
+				case strings.HasSuffix(k, "_enabled") || strings.HasSuffix(k, "_notifications") || k == "use_instance_email_settings":
+					rule = []any{"boolean"}
+				case strings.HasSuffix(k, "_address"):
+					rule = []any{"nullable", "email"}
+				case k == "smtp_recipients":
+					rule = []any{"nullable", "string", "max:1000"}
+				case k == "smtp_port":
+					rule = []any{"nullable", "integer", "min:1", "max:65535"}
+				case k == "smtp_timeout":
+					rule = []any{"nullable", "integer", "min:0"}
+				case k == "smtp_encryption":
+					rule = []any{"nullable", "string", "in:starttls,tls,none"}
+				case strings.HasSuffix(k, "webhook_url"):
+					rule = []any{"nullable", "string"}
+				}
+				if strings.HasSuffix(k, "webhook_url") || k == "smtp_ehlo_domain" || k == "smtp_host" && !instance {
+					rule = append(rule, valid.Func(func(v any) []string {
+						if s, ok := v.(string); ok {
+							if m := notify.Validate(c.App, k, s); m != "" {
+								return []string{m}
+							}
+						}
+						return nil
+					}))
+				}
+				rules[k] = rule
+			}
+			c.Check(allowed, rules)
+			c.Authorize("update", r)
+			c.DB.Update(r, c.Only(fields...))
+			event := "api.notifications." + channel + ".updated"
+			if instance {
+				event = "api.settings.email.updated"
+			}
+			var changed []string
+			for _, k := range fields {
+				if c.Has(k) {
+					changed = append(changed, k)
+				}
+			}
+			c.Audit(event, map[string]any{"team_id": c.Team, "changed_fields": changed})
+		}
+		out := c.Show(r)
+		if instance {
+			out.Only = map[string]bool{}
+			for _, k := range fields {
+				out.Only[k] = true
+			}
+		}
+		return 200, out
+	}
+}

@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,7 +19,7 @@ import (
 	"jangada/internal/valid"
 )
 
-var containerID = regexp.MustCompile("^[a-f0-9]{12,64}$")
+var containerID = regexp.MustCompile("^[a-f0-9]{6,64}$")
 
 func volumeSource(v *store.Row) (string, string, error) {
 	if v.T.Name == "local_file_volumes" {
@@ -51,7 +54,15 @@ func (w *backup) archiveVolume(x *store.Row, file string) (result error) {
 		return err
 	}
 	if w.schedule.Bool("stop_during_backup") {
-		out, err := remote.Run(w.ctx, w.Remote, w.server, "docker ps -q --no-trunc --filter "+q("volume="+source))
+		out, err := remote.Run(w.ctx, w.Remote, w.server, `containers=$(docker ps -q --no-trunc) || exit 1
+for id in $containers; do
+ mounts=$(docker inspect --format '{{if not .State.Paused}}{{range .Mounts}}{{println .Source}}{{println .Name}}{{end}}{{end}}' "$id") || {
+   remaining=$(docker ps -aq --filter "id=$id") || exit 1
+   [ -z "$remaining" ] && continue
+   exit 1
+ }
+ if printf '%s\n' "$mounts" | grep -Fqx -- `+q(source)+`; then echo "$id"; fi
+done`)
 		if err != nil {
 			return err
 		}
@@ -76,7 +87,26 @@ func (w *backup) archiveVolume(x *store.Row, file string) (result error) {
 			}
 		}
 	}
-	cmd := "docker run --rm --name " + q("volume-backup-"+x.UUID()) + " --mount " + q("type="+kind+",src="+source+",dst=/source,readonly") + " alpine:3.22 tar -C /source -czf - . > " + q(file)
+	mount := "type=" + kind + ",src=" + source + ",dst=/source,readonly"
+	if w.schedule.Bool("disable_local_backup") && w.schedule.Bool("save_s3") {
+		targets := Destinations(w.DB, w.schedule)
+		if len(targets) == 1 && targets[0].Str("type") == "s3" {
+			s := targets[0]
+			w.DB.Update(x, map[string]any{"s3_cleanup_pending": true, "local_storage_deleted": true})
+			rep := w.DB.Create(replicaTable(w.schedule), map[string]any{"execution_id": x.ID(), "s3_storage_id": s.ID()})
+			if err := transfer(w.ctx, w.App, w.server, s, "stream", mount, file); err != nil {
+				return err
+			}
+			size := ObjectSize(w.ctx, w.App, w.server, s, file)
+			if size <= 0 {
+				return errors.New("The storage backup archive is empty or was not created.")
+			}
+			w.DB.Update(rep, map[string]any{"s3_uploaded": true})
+			w.DB.Update(x, map[string]any{"s3_cleanup_pending": false, "s3_uploaded": true, "size": size})
+			return nil
+		}
+	}
+	cmd := "docker run --rm --name " + q("volume-backup-"+x.UUID()) + " --mount " + q(mount) + " alpine:3.22 tar -C /source -czf - . > " + q(file)
 	_, err = remote.Run(w.ctx, w.Remote, w.server, "sh -ec "+q("umask 077; "+cmd))
 	if err != nil {
 		remote.Try(w.ctx, w.Remote, w.server, "rm -f -- "+q(file))
@@ -96,6 +126,9 @@ func restartContainers(ctx context.Context, a *app.App, server, x *store.Row) er
 		}
 	}
 	update := map[string]any{"stop_recovery_pending": len(failures) > 0, "recovery_last_attempt_at": store.Now(), "recovery_error": nil, "recovery_needs_attention": false}
+	if len(failures) == 0 {
+		update["stop_container_ids"] = nil
+	}
 	if len(failures) > 0 {
 		update["recovery_error"] = "Could not restart all containers."
 		update["recovery_needs_attention"] = true
@@ -106,7 +139,7 @@ func restartContainers(ctx context.Context, a *app.App, server, x *store.Row) er
 
 func recoverVolumes(ctx context.Context, a *app.App, id int64) error {
 	var failures []error
-	for _, x := range a.DB.All("scheduled_volume_backup_executions", "stop_recovery_pending = 1 AND (? = 0 OR id = ?)", id, id) {
+	for _, x := range a.DB.All("scheduled_volume_backup_executions", "(stop_recovery_pending=1 OR s3_cleanup_pending=1) AND (?=0 OR id=?)", id, id) {
 		b := a.DB.Find(volumes, x.Int("scheduled_volume_backup_id"))
 		if b == nil {
 			continue
@@ -122,7 +155,14 @@ func recoverVolumes(ctx context.Context, a *app.App, id int64) error {
 		if server == nil || server.Int("team_id") != b.Int("team_id") {
 			continue
 		}
-		if err := restartContainers(ctx, a, server, x); err != nil {
+		var err error
+		if x.Bool("stop_recovery_pending") {
+			err = restartContainers(ctx, a, server, x)
+		}
+		if x.Bool("s3_cleanup_pending") {
+			err = errors.Join(err, cleanupPartial(ctx, a, server, b, x))
+		}
+		if err != nil {
 			failures = append(failures, err)
 			if a.Jobs.Has("notify") {
 				a.Jobs.Push("notify", map[string]any{"event": "recovery_failed", "team": b.Int("team_id"), "execution_id": x.ID()})
@@ -134,7 +174,18 @@ func recoverVolumes(ctx context.Context, a *app.App, id int64) error {
 	return errors.Join(failures...)
 }
 
-func cloneVolume(a *app.App, j app.Job) error {
+func hostVolume(driver string, options map[string]string) bool {
+	if driver != "local" || options["device"] == "" && options["type"] == "" {
+		return false
+	}
+	for _, opt := range strings.Split(options["o"], ",") {
+		if name := strings.TrimSpace(opt); name == "bind" || name == "rbind" {
+			return true
+		}
+	}
+	return !slices.Contains([]string{"nfs", "nfs4", "cifs", "smb3", "tmpfs"}, options["type"])
+}
+func cloneVolume(a *app.App, j app.Job) (failure error) {
 	src, dst := j.Str("source_volume"), j.Str("target_volume")
 	if !valid.VolumeNamePattern.MatchString(src) || !valid.VolumeNamePattern.MatchString(dst) {
 		return errors.New("Invalid volume name.")
@@ -167,16 +218,33 @@ func cloneVolume(a *app.App, j app.Job) error {
 		return nil
 	}
 	driver, options := info[0].Driver, info[0].Options
-	host := options["device"] != "" || options["type"] != ""
+	host := hostVolume(driver, options)
 	if host {
 		driver, options = "local", nil
 	}
 	create := "docker volume create --driver " + q(driver)
-	for k, v := range options {
+	for _, k := range slices.Sorted(maps.Keys(options)) {
+		v := options[k]
 		if !valid.VolumeNamePattern.MatchString(k) {
 			return errors.New("Invalid volume driver option.")
 		}
 		create += " --opt " + q(k+"="+v)
+	}
+	if v := a.DB.Find("local_persistent_volumes", j.Int("volume_id")); v != nil && v.Str("name") == dst {
+		owner := app.Morph(a.DB, v, "resource")
+		if owner != nil && (owner.T.Name == "service_applications" || owner.T.Name == "service_databases") {
+			owner = a.DB.Find("services", owner.Int("service_id"))
+		}
+		if owner != nil {
+			create += " --label " + q("com.docker.compose.project="+owner.UUID()) + " --label " + q("com.docker.compose.volume="+dst)
+		}
+		if driver == "local" && len(options) == 0 {
+			defer func() {
+				if failure == nil {
+					a.DB.Update(v, map[string]any{"ignores_compose_driver_options": true})
+				}
+			}()
+		}
 	}
 	if _, err := remote.Run(j.Context, a.Remote, to, create+" "+q(dst)); err != nil {
 		return err
@@ -209,4 +277,26 @@ func cloneVolume(a *app.App, j app.Job) error {
 	}
 	_, err = remote.Run(j.Context, a.Remote, to, fmt.Sprintf("docker run --rm -i -v %s:/target alpine:3.22 tar -C /target -xzf - < %s", q(dst), q(path)))
 	return err
+}
+
+func cleanupPartial(ctx context.Context, a *app.App, server, b, x *store.Row) error {
+	var failures []error
+	for _, rep := range a.DB.All(replicaTable(b), "execution_id=? AND COALESCE(s3_uploaded,0)=0 AND s3_storage_deleted=0", x.ID()) {
+		s := a.DB.One("s3_storages", "team_id=? AND id=?", b.Int("team_id"), rep.Get("s3_storage_id"))
+		if s != nil && !x.Blank("filename") {
+			file := x.Str("filename")
+			if filepath.Clean(file) != file || !strings.HasPrefix(file, filepath.Clean(a.BasePath)+"/backups/") {
+				return errors.New("Invalid backup file path.")
+			}
+			if err := transfer(ctx, a, server, s, "delete", "", file); err != nil {
+				failures = append(failures, err)
+				continue
+			}
+		}
+		a.DB.Update(rep, map[string]any{"s3_storage_deleted": true})
+	}
+	if len(failures) == 0 {
+		a.DB.Update(x, map[string]any{"s3_cleanup_pending": false})
+	}
+	return errors.Join(failures...)
 }

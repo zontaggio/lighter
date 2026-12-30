@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
-	"strconv"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"jangada/internal/app"
@@ -18,6 +19,7 @@ import (
 	"jangada/internal/valid"
 )
 
+const postgresUser = `"${POSTGRES_USER:-${PGUSER:-${POSTGRESQL_USERNAME:-postgres}}}"`
 const schedules = "scheduled_database_backups"
 const volumes = "scheduled_volume_backups"
 
@@ -32,17 +34,33 @@ func registerBackups(a *app.App) {
 		}})
 		a.Jobs.Register("check_missing_"+kind+"s", app.Kind{Run: func(j app.Job) error { checkMissing(a, table); return nil }})
 	}
-	a.Jobs.Register("revalidate_unusable_s3_storages", app.Kind{Run: func(j app.Job) error {
-		for _, s := range a.DB.All("s3_storages", "is_usable = 0") {
-			if j.Context.Err() != nil {
-				return j.Context.Err()
-			}
-			_ = ValidateStorage(j.Context, a, s)
-		}
-		return nil
+	var cursor atomic.Int64
+	a.Jobs.Register("revalidate_unusable_s3_storages", app.Kind{Timeout: 30 * time.Minute, Run: func(j app.Job) error {
+		return revalidate(j.Context, a, &cursor, time.Now().Add(20*time.Minute))
 	}})
 	a.Jobs.Register("volume_backup_recovery", app.Kind{Run: func(j app.Job) error { return recoverVolumes(j.Context, a, j.Int("id")) }})
 	a.Jobs.Register("volume_clone", app.Kind{Run: func(j app.Job) error { return cloneVolume(a, j) }})
+}
+
+// Resume with the next storage when slow endpoints exhaust the run budget.
+func revalidate(ctx context.Context, a *app.App, cursor *atomic.Int64, deadline time.Time) error {
+	for {
+		rows := a.DB.All("s3_storages", "is_usable=0 AND id>? ORDER BY id LIMIT 100", cursor.Load())
+		for _, s := range rows {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !time.Now().Before(deadline) {
+				return nil
+			}
+			_ = validateStorage(ctx, a, s, false)
+			cursor.Store(s.ID())
+		}
+		if len(rows) < 100 {
+			cursor.Store(0)
+			return nil
+		}
+	}
 }
 func executionTable(b *store.Row) string { return strings.TrimSuffix(b.T.Name, "s") + "_executions" }
 func scheduleKey(b *store.Row) string    { return strings.TrimSuffix(b.T.Name, "s") + "_id" }
@@ -61,12 +79,35 @@ func checkMissing(a *app.App, table string) {
 		if last.IsZero() || last.After(store.Now().AddDate(0, 0, -int(b.Int("missing_backup_notification_days")))) || !notify.Enabled(a.DB, b.Int("team_id"), "backup_failure") {
 			continue
 		}
-		if a.DB.Exists("notification_throttles", "notifiable_type = ? AND notifiable_id = ? AND notification = ? AND sent_at >= ?", table, b.ID(), event, last) {
+		r := backupResource(a.DB, b)
+		if r == nil || !a.Jobs.Has("notify") {
 			continue
 		}
-		a.DB.Exec("INSERT INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at) VALUES (?,?,?,?) ON CONFLICT(notifiable_type,notifiable_id,notification) DO UPDATE SET sent_at=excluded.sent_at", table, b.ID(), event, store.Now())
-		a.Jobs.Push("notify", map[string]any{"team": b.Int("team_id"), "event": event, "backup_id": b.ID(), "frequency": b.Str("frequency")})
+		if server := app.ServerOf(a.DB, r); server != nil && transferred(server) {
+			continue
+		}
+		if err := a.DB.Tx(func(d *store.DB) error {
+			if d.Exec("INSERT INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at) VALUES (?,?,?,?) ON CONFLICT(notifiable_type,notifiable_id,notification) DO UPDATE SET sent_at=excluded.sent_at WHERE sent_at < ?", table, b.ID(), event, store.Now(), last) > 0 {
+				a.Jobs.Enqueue(d, store.Now(), "", "notify", map[string]any{"team": b.Int("team_id"), "event": event, "backup_id": b.ID(), "frequency": b.Str("frequency"), "database_uuid": r.UUID(), "database_name": r.Str("name")})
+			}
+			return nil
+		}); err != nil {
+			panic(err)
+		}
+
 	}
+}
+
+func transferred(server *store.Row) bool {
+	transfer, _ := server.Map("server_metadata")["transfer"].(map[string]any)
+	return transfer["status"] == "transferred"
+}
+
+func backupResource(d *store.DB, b *store.Row) *store.Row {
+	if b.T.Name == volumes {
+		return app.Morph(d, app.Morph(d, b, "backupable"), "resource")
+	}
+	return app.Morph(d, b, "database")
 }
 
 type backup struct {
@@ -83,23 +124,21 @@ func Backup(ctx context.Context, a *app.App, b *store.Row, execution string) err
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(b.Int("timeout"))*time.Second)
 	defer cancel()
-	w := &backup{App: a, ctx: ctx, schedule: b}
+	w := &backup{App: a, ctx: ctx, schedule: b, resource: backupResource(a.DB, b)}
 	folder := fmt.Sprintf("%s-%d/", slug(team.Str("name")), team.ID())
 	if b.T.Name == volumes {
 		w.target = app.Morph(a.DB, b, "backupable")
-		w.resource = app.Morph(a.DB, w.target, "resource")
+
 		if w.target != nil {
 			w.dir = a.BasePath + "/backups/volumes/" + folder + w.target.UUID()
 		}
-	} else {
-		w.resource = app.Morph(a.DB, b, "database")
 	}
 	r := w.resource
 	if r == nil {
 		return errors.New("Backup resource no longer exists.")
 	}
 	w.server = app.ServerOf(a.DB, r)
-	if w.server == nil || w.server.Int("team_id") != team.ID() || !app.Functional(a.DB, w.server) {
+	if w.server == nil || transferred(w.server) || w.server.Int("team_id") != team.ID() || !app.Functional(a.DB, w.server) {
 		return errors.New("Server is not functional")
 	}
 	if b.T.Name == volumes {
@@ -123,7 +162,9 @@ func Backup(ctx context.Context, a *app.App, b *store.Row, execution string) err
 		w.dir = a.BasePath + "/backups/coolify/coolify-db-" + slug(w.server.Str("ip"))
 	}
 	names := b.Str("databases_to_backup")
-	if b.Bool("dump_all") {
+	if r.ID() == 0 {
+		names = "coolify"
+	} else if b.Bool("dump_all") && slices.Contains([]string{"postgresql", "mysql", "mariadb"}, w.kind) {
 		names = "all"
 	} else if names == "" {
 		field := map[string]string{"postgresql": "postgres_db", "mysql": "mysql_database", "mariadb": "mariadb_database", "sqlite": "sqlite_databases", "clickhouse": "clickhouse_db"}[w.kind]
@@ -134,7 +175,14 @@ func Backup(ctx context.Context, a *app.App, b *store.Row, execution string) err
 			names = "all"
 		}
 		if names == "" && r.T.Name == "service_databases" && field != "" {
-			names = remote.Try(ctx, a.Remote, w.server, "docker exec "+remote.Quote(w.container)+" printenv "+strings.ToUpper(field))
+			cmd := "printenv " + strings.ToUpper(field)
+			switch w.kind {
+			case "postgresql":
+				cmd = "sh -c " + remote.Quote(`printf %s "${POSTGRES_DB:-${POSTGRES_USER:-${PGUSER:-${POSTGRESQL_USERNAME:-postgres}}}}"`)
+			case "mariadb":
+				cmd = "sh -c " + remote.Quote(`printf %s "${MARIADB_DATABASE:-$MYSQL_DATABASE}"`)
+			}
+			names = remote.Try(ctx, a.Remote, w.server, "docker exec "+remote.Quote(w.container)+" "+cmd)
 		}
 	}
 	sep := ","
@@ -159,7 +207,14 @@ func (w *backup) run(name, id string) (failure error) {
 	}
 	fields := map[string]any{"uuid": id, scheduleKey(b): b.ID()}
 	if w.target == nil {
-		fields["database_name"] = name
+		label := name
+		if w.kind == "mongodb" {
+			label, _, _ = strings.Cut(name, ":")
+			if label == "*" {
+				label = "all"
+			}
+		}
+		fields["database_name"] = label
 		w.DB.Update(b, map[string]any{"last_execution_at": store.Now()})
 	} else {
 		fields["s3_storage_id"] = b.Get("s3_storage_id")
@@ -167,6 +222,14 @@ func (w *backup) run(name, id string) (failure error) {
 	x := w.DB.Create(executionTable(b), fields)
 	var warning string
 	defer func() {
+		if w.target != nil && x.Bool("s3_cleanup_pending") {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), 2*time.Minute)
+			defer cancel()
+			if err := cleanupPartial(ctx, w.App, w.server, b, x); err != nil {
+				warning += " Partial storage upload cleanup failed."
+				w.Jobs.PushAt(store.Now().Add(time.Minute), "volume-recovery:"+x.UUID(), "volume_backup_recovery", map[string]any{"id": x.ID()})
+			}
+		}
 		status, event, message := "success", "backup_success", warning
 		if failure != nil {
 			status, event, message = "failed", "backup_failed", failure.Error()
@@ -195,11 +258,11 @@ func (w *backup) run(name, id string) (failure error) {
 	if w.target != nil {
 		var kind, source string
 		if w.target.T.Name == "local_file_volumes" {
-			kind, source = "directory", w.target.Str("mount_path")
+			kind, source = "directory", w.target.Str("fs_path")
 		} else {
 			kind, source = "volume", w.target.Str("name")
 		}
-		filename = fmt.Sprintf("%s-%s-%d.tar.gz", kind, slug(source), store.Now().Unix())
+		filename = fmt.Sprintf("%s-%s-%d-%s.tar.gz", kind, slug(source), store.Now().Unix(), id)
 	} else {
 		if !strings.HasPrefix(r.Str("status"), "running") && r.ID() != 0 {
 			return errors.New("Database is not running.")
@@ -210,7 +273,7 @@ func (w *backup) run(name, id string) (failure error) {
 		if w.DB.Value("SELECT 1 FROM jobs WHERE key = ?", "database-operation:"+r.UUID()) != nil {
 			return errors.New("A database operation is in progress.")
 		}
-		part := invalidPart.ReplaceAllString(name, "-")
+		part := invalidPart.ReplaceAllString(x.Str("database_name"), "-")
 		prefix, ext := w.kind+"-dump-"+part, ".dmp"
 		switch w.kind {
 		case "postgresql":
@@ -235,6 +298,9 @@ func (w *backup) run(name, id string) (failure error) {
 	if w.target != nil {
 		if err := w.archiveVolume(x, file); err != nil {
 			return err
+		}
+		if x.Bool("s3_uploaded") {
+			return nil
 		}
 	} else {
 		var err error
@@ -261,7 +327,11 @@ func (w *backup) run(name, id string) (failure error) {
 	if b.Bool("save_s3") {
 		targets := Destinations(w.DB, b)
 		if len(targets) == 0 {
-			return errors.New("No backup storage selected.")
+			warning = "Storage upload failed: The selected backup storage no longer exists."
+			return nil
+		}
+		if w.target != nil {
+			w.DB.Update(x, map[string]any{"s3_cleanup_pending": true})
 		}
 		for _, s := range targets {
 			rep := w.DB.Create(replicaTable(b), map[string]any{"execution_id": x.ID(), "s3_storage_id": s.ID()})
@@ -274,11 +344,13 @@ func (w *backup) run(name, id string) (failure error) {
 			w.DB.Update(rep, update)
 		}
 		w.DB.Update(x, map[string]any{"s3_uploaded": warning == ""})
-		if b.Bool("disable_local_backup") {
-			if warning != "" {
-				return errors.New(warning)
+		if warning == "" && w.target != nil {
+			w.DB.Update(x, map[string]any{"s3_cleanup_pending": false})
+		}
+		if b.Bool("disable_local_backup") && warning == "" {
+			if err := removeArchive(w.ctx, w.App, w.server, x, false, b); err != nil {
+				warning = "Storage upload succeeded, but the local archive could not be deleted."
 			}
-			return removeArchive(w.ctx, w.App, w.server, x, false, b)
 		}
 	}
 	return nil
@@ -286,21 +358,28 @@ func (w *backup) run(name, id string) (failure error) {
 func (w *backup) dump(name, file string) (string, error) {
 	q := remote.Quote
 	exec := "docker exec " + q(w.container) + " "
-	all := w.schedule.Bool("dump_all")
+	all := w.schedule.Bool("dump_all") && slices.Contains([]string{"postgresql", "mysql", "mariadb"}, w.kind)
 	var cmd string
 	switch w.kind {
 	case "postgresql":
 		user := "postgres"
 		if w.resource.Has("postgres_user") {
-			user = w.resource.Str("postgres_user")
+			user = q(w.resource.Str("postgres_user"))
 		}
-		pg := "pg_dump --format=custom --username " + q(user) + " " + q(name)
-		if all {
-			pg = "pg_dumpall --username " + q(user)
-		}
+		prefix := ""
 		if w.resource.T.Name == "service_databases" {
-			pg = strings.Replace(pg, q(user), "\"${POSTGRES_USER:-postgres}\"", 1)
-			pg = "sh -c " + q(`export PGPASSWORD="$POSTGRES_PASSWORD"; exec `+pg)
+			user = postgresUser
+			prefix = `export PGPASSWORD="${POSTGRES_PASSWORD:-$PGPASSWORD}"; `
+		}
+		if supabase.MatchString(w.resource.Str("image")) {
+			prefix += "export PGHOST=127.0.0.1; "
+		}
+		pg := "pg_dump --format=custom --username " + user + " -- " + q(name)
+		if all {
+			pg = "pg_dumpall --username " + user
+		}
+		if prefix != "" {
+			pg = "sh -c " + q(prefix+"exec "+pg)
 		}
 		cmd = exec + pg
 	case "mysql", "mariadb":
@@ -308,14 +387,33 @@ func (w *backup) dump(name, file string) (string, error) {
 		if w.kind == "mariadb" {
 			bin, pass = "mariadb-dump", "${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}"
 		}
-		arg := q(name)
+		arg := "-- " + q(name)
 		if all {
 			arg = "--all-databases --single-transaction --quick --lock-tables=false"
 		}
-		cmd = exec + "sh -c " + q(`MYSQL_PWD="`+pass+`" `+bin+" -u root "+arg)
+		login := `export MYSQL_PWD="` + pass + `"
+set -- -u root
+`
+		if w.resource.T.Name == "service_databases" {
+			login += strings.ReplaceAll(`if ! CLIENT -u root -N -e 'SELECT 1' >/dev/null 2>&1; then
+  unset MYSQL_PWD
+  if ! CLIENT -u root -N -e 'SELECT 1' >/dev/null 2>&1; then
+    user=${MARIADB_USER:-$MYSQL_USER}
+    [ -n "$user" ] || exit 1
+    export MYSQL_PWD="${MARIADB_PASSWORD:-$MYSQL_PASSWORD}"
+    set -- -u "$user" --no-tablespaces
+  fi
+fi
+`, "CLIENT", w.kind)
+		}
+		cmd = exec + "sh -c " + q(login+"exec "+bin+` "$@" `+arg)
 	case "mongodb":
 		db, exclude, _ := strings.Cut(name, ":")
-		args := `mongodump --username="$MONGO_INITDB_ROOT_USERNAME" --password="$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase=admin --gzip --archive`
+		args := `set --
+if [ -n "$MONGO_INITDB_ROOT_USERNAME" ]; then
+  set -- --username="$MONGO_INITDB_ROOT_USERNAME" --password="$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase=admin
+fi
+exec mongodump "$@" --gzip --archive`
 		if db != "all" && db != "*" {
 			args += " --db " + q(db)
 		}
@@ -343,35 +441,4 @@ func (w *backup) dump(name, file string) (string, error) {
 		cmd += " | gzip -c"
 	}
 	return cmd + " > " + q(file), nil
-}
-
-func (w *backup) retention() error {
-	b := w.schedule
-	prefix := "retention_"
-	if b.T.Name == schedules {
-		prefix = "database_backup_" + prefix
-	}
-	for _, where := range []string{"locally", "s3"} {
-		amount, days := b.Int(prefix+"amount_"+where), b.Int(prefix+"days_"+where)
-		gb, _ := strconv.ParseFloat(b.Str(prefix+"max_storage_"+where), 64)
-		if amount == 0 && days == 0 && gb == 0 {
-			continue
-		}
-		s3 := where == "s3"
-		condition := "local_storage_deleted = 0"
-		if s3 {
-			condition = "s3_storage_deleted = 0 AND s3_uploaded = 1"
-		}
-		rows := w.DB.All(executionTable(b), scheduleKey(b)+" = ? AND status = 'success' AND "+condition+" ORDER BY created_at DESC, id DESC", b.ID())
-		var size int64
-		for i, x := range rows {
-			size += x.Int("size")
-			if amount > 0 && int64(i) >= amount || days > 0 && x.Time("created_at").Before(store.Now().AddDate(0, 0, -int(days))) || gb > 0 && i > 0 && float64(size) > gb*(1<<30) {
-				if err := removeArchive(w.ctx, w.App, w.server, x, s3, b); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
 }

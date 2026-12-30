@@ -45,7 +45,7 @@ func restoreScript(r *store.Row, kind, path string, j app.Job) (string, error) {
 	replace, all := j.Bool("replace_existing"), j.Bool("dump_all")
 	switch kind {
 	case "postgresql":
-		if strings.Contains(r.Str("image"), "supabase/postgres") {
+		if supabase.MatchString(r.Str("image")) {
 			script += "export PGHOST=127.0.0.1\n"
 		}
 		script += strings.ReplaceAll(fragment("scan"), "'/tmp/IMPORT_PATH'", "\"$backup\"") + fragment("pg")

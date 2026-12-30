@@ -1,0 +1,81 @@
+package database
+
+import (
+	"crypto/ed25519"
+	"net/url"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/ssh"
+
+	"jangada/internal/apptest"
+	"jangada/internal/remote"
+)
+
+func TestFileDownload(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	f := &apptest.Remote{}
+	a.Remote = f
+	s := a.DB.Create("s3_storages", map[string]any{"team_id": 0, "name": "Downloads", "endpoint": "https://s3.amazonaws.com", "region": "us-east-1", "bucket": "downloads", "key": "example", "secret": "hidden", "is_usable": true})
+	for _, fail := range []bool{false, true} {
+		id := "success"
+		if fail {
+			id = "failure"
+			f.Reply = func(script string) remote.Result { return remote.Result{Code: 1, Stderr: script} }
+		}
+		a.Jobs.Push("prepare_file_download", map[string]any{"download_id": id, "user_id": 12, "server_id": 0, "s3_storage_id": s.ID(), "path": "/backup/file", "download_name": "backup file.sql"})
+		a.Jobs.Drain()
+		d := FileDownload(a, 12, id)
+		if d == nil || FileDownload(a, 11, id) != nil {
+			t.Fatal(d)
+		}
+		if fail {
+			if d.Status != "failed" || strings.Contains(d.Message, "Signature") || d.URL != "" {
+				t.Fatal("exposed URL after failure")
+			}
+		} else {
+			u, err := url.Parse(d.URL)
+			if err != nil || u.Query().Get("X-Amz-Expires") != "900" || u.Query().Get("X-Amz-Signature") == "" || !strings.Contains(u.Path, downloadPrefix) || strings.Contains(d.URL, "hidden") {
+				t.Fatal("invalid download link")
+			}
+		}
+	}
+	if n := a.DB.Value("SELECT COUNT(*) FROM jobs WHERE kind='delete_file_download'"); n != int64(2) {
+		t.Fatalf("cleanup jobs %v", n)
+	}
+}
+
+func TestSFTPPinning(t *testing.T) {
+	a := apptest.New(t)
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+	var wrote, deleted bool
+	a.Remote = &apptest.Remote{Reply: func(script string) remote.Result {
+		if strings.Contains(script, "ssh-keyscan") {
+			return remote.Result{Stdout: "example " + want}
+		}
+		if strings.Contains(script, ".coolify-write-test-") {
+			wrote = wrote || strings.Contains(script, "rcat ")
+			deleted = deleted || strings.Contains(script, "deletefile ")
+		}
+		if !strings.Contains(script, "host_keys = "+want) {
+			t.Error("missing host key")
+		}
+		return remote.Result{}
+	}}
+	s := a.DB.Create("s3_storages", map[string]any{"name": "Remote", "type": "sftp", "endpoint": "sftp://8.8.8.8", "team_id": 0, "key": "example", "secret": "sample"})
+	if validateStorage(t.Context(), a, s, false) == nil || !s.Blank("sftp_host_key") {
+		t.Fatal("trusted without explicit validation")
+	}
+	if err := ValidateStorage(t.Context(), a, s); err != nil || s.Str("sftp_host_key") != want || !wrote || !deleted {
+		t.Fatal(err)
+	}
+}

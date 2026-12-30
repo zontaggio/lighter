@@ -1,0 +1,39 @@
+- do: POST /projects
+  body: {name: Imports}
+  save: {project: uuid}
+- do: POST /databases/postgresql
+  body: &base {name: Test, project_uuid: $project, environment_name: production, server_uuid: $localhost}
+  save: {pg: uuid}
+- do: POST /databases/redis
+  body: *base
+  save: {redis: uuid}
+- POST /databases/missing/imports/uploads
+- POST /databases/$pg/imports/uploads
+- do: POST /databases/$pg/imports/uploads
+  as: read
+- POST /databases/$pg/imports
+- do: POST /databases/$pg/imports
+  body: {source: invalid, extra: bad}
+- do: POST /databases/$pg/imports
+  body: {source: upload}
+- do: POST /databases/$pg/imports
+  body: {source: upload, upload_id: invalid, path: /tmp/file}
+- do: POST /databases/$pg/imports
+  body: {source: s3}
+- do: POST /databases/$pg/imports
+  body: {source: server, path: /tmp/example.sql}
+  as: write
+- do: POST /databases/$pg/imports
+  body: {source: server, path: /tmp/example.sql}
+- do: POST /databases/$redis/imports
+  body: {source: server, path: /tmp/example.sql}
+- do: POST /databases/$pg/imports
+  as: otherTeamRoot
+- GET /databases/$pg/imports/100
+- do: POST /databases/$pg/start
+  jobs: [database_start]
+- do: POST /databases/$redis/restart
+  jobs: [database_restart]
+- DELETE /databases/$pg
+- DELETE /databases/$redis
+- DELETE /projects/$project

@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"encoding/base64"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
@@ -55,6 +56,56 @@ func TestStopFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := Stop(t.Context(), a, r); err != nil || r.Str("status") != "exited" {
+		t.Fatal(err)
+	}
+}
+
+type chunkOutput struct{ remote.Runner }
+
+func (f chunkOutput) Do(ctx context.Context, c remote.Call) (remote.Result, error) {
+	if c.Output != nil {
+		c.Output(false, "begin\nprivate-")
+		c.Output(true, "warning\r")
+		c.Output(false, "password\nend")
+		return remote.Result{Code: 7, Stderr: "private-password"}, nil
+	}
+	return f.Runner.Do(ctx, c)
+}
+
+func TestQueuedStart(t *testing.T) {
+	a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "private-password"})
+	a.Remote = chunkOutput{f}
+	if err := QueueStart(a, a.DB, r, "start"); err != nil {
+		t.Fatal(err)
+	}
+	if QueueStart(a, a.DB, r, "restart") == nil {
+		t.Fatal("concurrent start")
+	}
+	x := a.DB.One("activity_log", "event='inline'")
+	if x == nil || x.Map("properties")["status"] != "queued" {
+		t.Fatal("not queued")
+	}
+	a.Jobs.Drain()
+	x = a.DB.Find("activity_log", x.ID())
+	p := x.Map("properties")
+	if p["status"] != "error" || store.ToInt(p["exitCode"]) != 7 {
+		t.Fatal(p)
+	}
+	out := x.Str("description")
+	for _, want := range []string{"begin", "warning", "end", "stderr", "stdout"} {
+		if !strings.Contains(out, want) {
+			t.Fatal(out)
+		}
+	}
+	if strings.Contains(out, "private-") || strings.Contains(out, "password") {
+		t.Fatal("leaked split credential")
+	}
+}
+
+func TestProxyPortInUse(t *testing.T) {
+	a, r, f := fixture(t, "standalone_redis", map[string]any{"is_public": true, "public_port": 16379})
+	f.Reply = func(s string) remote.Result { return remote.Result{Code: 1, Stderr: "port is already allocated"} }
+	if err := Proxy(t.Context(), a, r); err != nil || r.Bool("is_public") {
 		t.Fatal(err)
 	}
 }

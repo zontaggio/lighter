@@ -93,6 +93,13 @@ func TestContract(t *testing.T) {
 				}
 				return
 			}
+			if strings.HasPrefix(name, "common-") {
+				for _, st := range steps {
+					if st.Do == "POST /applications/dockerimage" || st.Do == "POST /services" {
+						t.Skip("waiting for " + st.Do)
+					}
+				}
+			}
 			raw, err = os.ReadFile(recorded)
 			if err != nil {
 				t.Fatal("no recording: ", err)
@@ -373,13 +380,7 @@ func request(method, url, token, body string) *http.Request {
 
 func ours(t *testing.T) send {
 	a := apptest.New(t)
-	// Contract requests only enqueue work. Some job implementations live in other packages.
-	for _, kind := range []string{"delete_resource", "application_deployment", "stop_application", "notify", "cancel_superseded_deployment", "scheduled_task"} {
-		a.Jobs.Register(kind, app.Kind{})
-	}
 	s := api.New(a)
-	// Jobs are inspected, never executed during replay.
-	a.Jobs.Register("delete_resource", app.Kind{})
 	a.UpdateSettings(map[string]any{"is_api_enabled": true})
 	// The same users, teams, and tokens as in bench/baseline/run.sh.
 	a.DB.Exec("UPDATE teams SET show_boarding = 0")

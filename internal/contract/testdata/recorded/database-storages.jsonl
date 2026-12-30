@@ -1,0 +1,24 @@
+{"do":"POST /s3-storages","status":422,"body":{"errors":{"endpoint":["This field is required."],"key":["This field is required."],"secret":["The secret field is required when private key uuid is not present."]},"message":"Validation failed."}}
+{"do":"POST /s3-storages","status":422,"body":{"errors":{"secret":["The secret field is required when private key uuid is not present."]},"message":"Validation failed."}}
+{"do":"POST /s3-storages","status":422,"body":{"errors":{"private_key_uuid":["The selected private key uuid is invalid."]},"message":"Validation failed."}}
+{"do":"POST /s3-storages","status":422,"body":{"errors":{"endpoint":["The endpoint must use the sftp scheme."]},"message":"Validation failed."}}
+{"do":"POST /s3-storages","status":422,"body":{"errors":{"endpoint":["The endpoint must not contain a username or password. Enter the credentials in their own fields."]},"message":"Validation failed."}}
+{"do":"POST /s3-storages","status":201,"body":{"uuid":"$sftp"}}
+{"do":"GET /s3-storages/$sftp","status":200,"body":{"bucket":null,"created_at":"\u003ctime\u003e","description":null,"endpoint":"sftp://example.com/archive","is_usable":false,"key":"example","name":"SSH","private_key_uuid":null,"region":"us-east-1","secret":"example","sftp_host_key":null,"skip_tls_verification":false,"team_id":0,"type":"sftp","unusable_email_sent":false,"updated_at":"\u003ctime\u003e","use_path_style_endpoint":true,"uuid":"$sftp"}}
+{"do":"GET /s3-storages/$sftp","status":200,"body":{"bucket":null,"created_at":"\u003ctime\u003e","description":null,"endpoint":"sftp://example.com/archive","is_usable":false,"name":"SSH","private_key_uuid":null,"region":"us-east-1","sftp_host_key":null,"skip_tls_verification":false,"team_id":0,"type":"sftp","unusable_email_sent":false,"updated_at":"\u003ctime\u003e","use_path_style_endpoint":true,"uuid":"$sftp"}}
+{"do":"PATCH /s3-storages/$sftp","status":422,"body":{"errors":{"bucket":["This field is not allowed."]},"message":"Validation failed."}}
+{"do":"PATCH /s3-storages/$sftp","status":200,"body":{"uuid":"$sftp"}}
+{"do":"POST /s3-storages","status":422,"body":{"errors":{"endpoint":["The endpoint must use the ftps scheme."],"key":["This field is required."],"secret":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /s3-storages","status":201,"body":{"uuid":"$ftp"}}
+{"do":"GET /s3-storages/$ftp","status":200,"body":{"bucket":null,"created_at":"\u003ctime\u003e","description":null,"endpoint":"ftps://example.com:21","is_usable":false,"key":"example","name":"FTP","region":"us-east-1","secret":"example","sftp_host_key":null,"skip_tls_verification":false,"team_id":0,"type":"ftps","unusable_email_sent":false,"updated_at":"\u003ctime\u003e","use_path_style_endpoint":true,"uuid":"$ftp"}}
+{"do":"POST /s3-storages","status":201,"body":{"uuid":"$web"}}
+{"do":"GET /s3-storages/$web","status":200,"body":{"bucket":null,"created_at":"\u003ctime\u003e","description":null,"endpoint":"https://example.com/files","is_usable":false,"key":"example","name":"Web","region":"us-east-1","secret":"example","sftp_host_key":null,"skip_tls_verification":false,"team_id":0,"type":"webdav","unusable_email_sent":false,"updated_at":"\u003ctime\u003e","use_path_style_endpoint":true,"uuid":"$web"}}
+{"do":"PATCH /s3-storages/$web","status":404,"body":{"message":"S3 storage not found."}}
+{"do":"PATCH /s3-storages/$web","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /s3-storages/$web/validate","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /s3-storages/$web/validate","status":404,"body":{"message":"S3 storage not found."}}
+{"do":"DELETE /s3-storages/$web","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /s3-storages/$web","status":404,"body":{"message":"S3 storage not found."}}
+{"do":"DELETE /s3-storages/$web","status":200,"body":{"message":"S3 storage deleted."}}
+{"do":"DELETE /s3-storages/$sftp","status":200,"body":{"message":"S3 storage deleted."}}
+{"do":"DELETE /s3-storages/$ftp","status":200,"body":{"message":"S3 storage deleted."}}

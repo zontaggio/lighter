@@ -1,0 +1,29 @@
+{"do":"POST /projects","status":201,"body":{"uuid":"$project"}}
+{"do":"POST /databases/postgresql","status":201,"body":{"internal_db_url":"postgres://postgres:\u003csecret\u003e@$db:5432/postgres","uuid":"$db"}}
+{"do":"PATCH /databases/$db","status":422,"body":{"errors":{"health_check_enabled":["The health check enabled field must be true or false."],"health_check_interval":["The health check interval field must be at least 1."],"health_check_retries":["The health check retries field must be at least 1."],"health_check_start_period":["The health check start period field must be at least 0."],"health_check_timeout":["The health check timeout field must be at least 1."]},"message":"Validation failed."}}
+{"do":"PATCH /databases/$db","status":200,"body":{"message":"Database updated."}}
+{"do":"GET /databases/$db","status":200,"body":{"config_hash":null,"created_at":"\u003ctime\u003e","database_type":"standalone-postgresql","deleted_at":null,"description":null,"destination":{"created_at":"\u003ctime\u003e","id":0,"name":"coolify","network":"coolify","server":"\u003cignored\u003e","server_id":0,"updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e"},"destination_id":0,"destination_type":"App\\Models\\StandaloneDocker","enable_ssl":false,"environment_id":"\u003cnumber\u003e","health_check_enabled":false,"health_check_interval":60,"health_check_retries":7,"health_check_start_period":0,"health_check_timeout":10,"image":"postgres:18-alpine","include_coolify_default_variables":true,"is_include_timestamps":false,"is_log_drain_enabled":false,"is_public":false,"last_online_at":"\u003ctime\u003e","last_restart_at":null,"last_restart_type":null,"limits_cpu_shares":1024,"limits_cpus":"0","limits_cpuset":null,"limits_memory":"0","limits_memory_reservation":"0","limits_memory_swap":"0","limits_memory_swappiness":60,"name":"Check","ports_mappings":null,"postgres_db":"postgres","postgres_host_auth_method":null,"postgres_initdb_args":null,"postgres_user":"postgres","public_port":null,"public_port_timeout":3600,"redact_all_env_values_in_logs":true,"restart_count":0,"server_status":true,"ssl_mode":"require","started_at":null,"status":"exited:unhealthy","updated_at":"\u003ctime\u003e","uuid":"$db"}}
+{"do":"PATCH /databases/$db","status":403,"body":{"message":"Missing required permissions: deploy. Making a database public or private starts or stops its proxy on the server, so it needs a token with the deploy permission."}}
+{"do":"PATCH /databases/$db","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"PATCH /databases/$db","status":422,"body":{"errors":{"is_log_drain_enabled":["Log drain is not enabled on the server. Enable it on the server first."]},"message":"Validation failed."}}
+{"do":"PATCH /databases/$db","status":404,"body":{"message":"Database not found."}}
+{"do":"PATCH /databases/$db","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"GET /databases/$db/logs","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$db/start","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$db/stop","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$db/restart","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$db/stop","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"POST /databases/$db/restart","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"POST /databases/$db/backups","status":403,"body":{"message":"Missing required permissions: deploy. A backup that runs now copies the database on the server, so it needs a token with the deploy permission."}}
+{"do":"POST /databases/$db/backups","status":201,"body":{"message":"Backup configuration created successfully.","uuid":"$schedule"}}
+{"do":"GET /databases/$db/backups/$schedule/executions","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/$db/backups/$schedule/executions","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"PATCH /databases/$db/backups/$schedule","status":404,"body":{"message":"Database not found."}}
+{"do":"PATCH /databases/$db/backups/$schedule","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"DELETE /databases/$db/backups/$schedule/executions/missing","status":404,"body":{"message":"Database not found."}}
+{"do":"DELETE /databases/$db/backups/$schedule/executions/missing","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /databases/$db/backups/$schedule","status":404,"body":{"message":"Database not found."}}
+{"do":"DELETE /databases/$db/backups/$schedule","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /databases/$db/backups/$schedule","status":200,"body":{"message":"Backup configuration and all executions deleted."}}
+{"do":"DELETE /databases/$db","status":200,"body":{"message":"Database deletion request queued."}}
+{"do":"DELETE /projects/$project","status":200,"body":{"message":"Project deleted."}}
