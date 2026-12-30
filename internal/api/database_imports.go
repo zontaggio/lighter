@@ -99,7 +99,7 @@ func DatabaseImport(c *Ctx, r *store.Row) (int, any) {
 	if settings.Bool("is_swarm_manager") || settings.Bool("is_swarm_worker") {
 		c.Fail(501, "Database imports are not supported for Swarm servers yet.")
 	}
-	if kind == "sqlite" && c.Has("sqlite_database") && !slices.Contains(strings.Split(r.Str("sqlite_databases"), ","), c.Str("sqlite_database")) {
+	if kind == "sqlite" && c.Filled("sqlite_database") && !slices.Contains(strings.Split(r.Str("sqlite_databases"), ","), c.Str("sqlite_database")) {
 		c.Fail(422, "The SQLite database file is not one of the files of this database.")
 	}
 	stagedKey := "import:" + r.UUID()

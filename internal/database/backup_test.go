@@ -913,14 +913,40 @@ func TestRevalidationRestart(t *testing.T) {
 
 func TestClickhouseVolume(t *testing.T) {
 	a, r, f := fixture(t, "standalone_clickhouses", map[string]any{"clickhouse_admin_password": "test"})
-	server := app.ServerOf(a.DB, r)
-	f.Reply = func(string) remote.Result { return remote.Result{Stdout: "volume orphan"} }
-	if err := Start(t.Context(), a, r); err == nil || !strings.Contains(err.Error(), "anonymous") {
+	mount := "volume 3f1c0ffee"
+	f.Reply = func(cmd string) remote.Result {
+		if strings.Contains(cmd, "docker inspect --format '{{range .Mounts}}") {
+			return remote.Result{Stdout: mount}
+		}
+		return remote.Result{}
+	}
+	if err := Start(t.Context(), a, r); err == nil || !strings.Contains(err.Error(), "unnamed Docker volume 3f1c0ffee") {
 		t.Fatal(err)
 	}
-	a.DB.Create("local_persistent_volumes", map[string]any{"resource_id": r.ID(), "resource_type": app.Class(r.T.Name), "mount_path": "/var/lib/clickhouse", "name": "orphan"})
-	if anonymous(t.Context(), a, r, server) {
-		t.Error("managed volume")
+	if calls := strings.Join(f.Calls(), "\n"); strings.Contains(calls, "docker rm") {
+		t.Error(calls)
+	}
+	for keep, removed := range map[any]bool{nil: false, false: true} {
+		if err := stop(t.Context(), a, r, app.Job{Args: map[string]any{"keep_anonymous_data_volume": keep}}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.Join(f.Calls(), "\n"), "docker rm -f") != removed {
+			t.Error("container removed", !removed)
+		}
+	}
+	for _, name := range []string{"x/../../../srv/other-app-data", "../etc", "/srv/data", ""} {
+		mount = "volume " + name
+		if KeepAnonymousVolume(t.Context(), a, a.DB, r) {
+			t.Error("accepted", name)
+		}
+	}
+	mount = "volume 3f1c0ffee"
+	where := "resource_id=? AND resource_type=? AND mount_path='/var/lib/clickhouse'"
+	if !KeepAnonymousVolume(t.Context(), a, a.DB, r) || a.DB.One("local_persistent_volumes", where, r.ID(), app.Class(r.T.Name)).Str("name") != "3f1c0ffee" || a.DB.Count("local_persistent_volumes", where, r.ID(), app.Class(r.T.Name)) != 1 {
+		t.Error("volume not kept")
+	}
+	if AnonymousVolume(t.Context(), a, r) != "" || StartBlocked(t.Context(), a, r) != nil {
+		t.Error("still blocked")
 	}
 }
 
@@ -1005,7 +1031,7 @@ func TestStorageCredentials(t *testing.T) {
 					t.Fatal(err)
 				}
 				c := runner.call
-				if strings.Contains(c.Command, "example-") || !strings.Contains(c.Command, "--retries 3") || strings.Contains(c.Command, base64.StdEncoding.EncodeToString([]byte(s.Str("secret")))) || strings.HasPrefix(c.Command, "sudo docker run") != (user != "root") || !strings.Contains(c.Command, "--mount ") || strings.Contains(c.Command, "--no-check-certificate") != flag {
+				if strings.Contains(c.Command, "example-") || !strings.Contains(c.Command, "--retries 3") || strings.Contains(c.Command, "--retries-sleep 10s") != (op == "upload") || strings.Contains(c.Command, base64.StdEncoding.EncodeToString([]byte(s.Str("secret")))) || strings.HasPrefix(c.Command, "sudo docker run") != (user != "root") || !strings.Contains(c.Command, "--mount ") || strings.Contains(c.Command, "--no-check-certificate") != flag {
 					t.Fatal("unsafe transfer command", op)
 				}
 				for _, part := range []string{"access_key_id = example-access", "secret_access_key = example-secret", "force_path_style = " + strconv.FormatBool(flag), "region = us-west-1", "max_upload_parts = 1000", "endpoint = https://s3.amazonaws.com/path"} {

@@ -114,8 +114,8 @@ func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startO
 			}
 		}
 	}
-	if s.kind == "clickhouse" && anonymous(ctx, a, r, server) {
-		return errors.New("ClickHouse is using an anonymous data volume.")
+	if err := StartBlocked(ctx, a, r); err != nil {
+		return err
 	}
 	if err := s.prepare(); err != nil {
 		return err

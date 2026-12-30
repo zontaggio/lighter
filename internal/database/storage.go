@@ -347,7 +347,8 @@ test ! -f /cfg/failed`
 		}
 		filter := "/" + strings.NewReplacer("\\", "\\\\", "*", "\\*", "?", "\\?", "[", "\\[", "]", "\\]", "{", "\\{", "}", "\\}").Replace(base) + "." + strings.Repeat("[0-9a-f]", 8) + ".partial"
 		command := strings.TrimPrefix(script, configure)
-		script += "copyto " + target + " " + remote.Quote(object) + " || { status=$?; " + command + "delete " + remote.Quote("storage:"+dir) + " --max-depth 1 --include " + remote.Quote(filter) + " >/dev/null 2>&1; exit \"$status\"; }"
+		// A provider that is down for a moment gets time to come back before the next try.
+		script += "--retries-sleep 10s copyto " + target + " " + remote.Quote(object) + " || { status=$?; " + command + "delete " + remote.Quote("storage:"+dir) + " --max-depth 1 --include " + remote.Quote(filter) + " >/dev/null 2>&1; exit \"$status\"; }"
 	case "download":
 		script += "copyto " + remote.Quote(object) + " " + target
 	case "delete":

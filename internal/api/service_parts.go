@@ -226,7 +226,9 @@ func updatePart(c *Ctx, kind string) (int, any) {
 			m, _ := doc.ParseMap(r.Str("docker_compose_raw"))
 			port := compose.ServicePort(m.Map("services").Map(part.Str("name")), r.Str("service_type"))
 			for _, u := range valid.DomainList(c.Str("url")) {
-				if port != "" && valid.SplitURL(u).Port != port {
+				domain, ports := valid.SplitPorts(u, nil)
+				own := store.String(ports[domain]) // a domain without a port routes to the required one
+				if port != "" && own != "" && own != port && own != store.String(part.Map("domain_port_overrides")[domain]) {
 					panic(app.Invalid("url", "Required port: "+port+". Confirm to use a different port."))
 				}
 			}

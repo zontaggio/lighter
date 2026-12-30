@@ -321,6 +321,22 @@ func anonymize(db *store.DB, user *store.Row) {
 	db.Exec("UPDATE audit_events SET actor_name = ?, actor_email = NULL, ip_address = NULL, user_agent = NULL WHERE actor_type = 'user' AND actor_id = ?", gone, id)
 }
 
+// OwnedAlone returns the teams that go away with this user, their servers, and the applications, databases, and services
+// in them. Deleted rows are included while their jobs run.
+func OwnedAlone(db *store.DB, user int64) (teams []int64, servers, resources []*store.Row) {
+	for _, team := range db.Ints("SELECT team_id FROM team_user WHERE user_id = ? AND role = 'owner' AND team_id != 0 ORDER BY team_id", user) {
+		if members(db, team) > 1 {
+			continue
+		}
+		teams = append(teams, team)
+		servers = append(servers, db.All("servers", "(deleted_at IS NULL OR deleted_at IS NOT NULL) AND team_id = ? ORDER BY id", team)...)
+		for _, t := range access.ResourceTables {
+			resources = append(resources, db.All(t, "(deleted_at IS NULL OR deleted_at IS NOT NULL) AND environment_id IN (SELECT e.id FROM environments e JOIN projects p ON p.id = e.project_id WHERE p.team_id = ?) ORDER BY id", team)...)
+		}
+	}
+	return teams, servers, resources
+}
+
 func emptyProjects(db *store.DB, team int64) bool {
 	for _, t := range access.ResourceTables {
 		if db.Exists(t, "environment_id IN (SELECT e.id FROM environments e JOIN projects p ON p.id = e.project_id WHERE p.team_id = ?)", team) {

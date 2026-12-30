@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"jangada/internal/store"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -13,7 +14,6 @@ import (
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
-
 	"jangada/internal/session"
 )
 
@@ -118,6 +118,61 @@ func TestAdminDeleteUser(t *testing.T) {
 	}
 	if err := adminDeleteUser([]string{user.Str("email"), "--auto-confirm"}); err != nil || d.Find("users", user.ID()) != nil {
 		t.Fatal("delete", err)
+	}
+}
+
+func TestDeleteOwnedResources(t *testing.T) {
+	a := apptest.New(t)
+	t.Setenv("DATA_DIR", a.DataDir)
+	t.Setenv("APP_KEY", a.AppKey)
+	d := a.DB
+	user := account.Create(a, d, "Jane", "jane@example.com", "password")
+	other := account.Create(a, d, "Kim", "kim@example.com", "password")
+	own := d.One("team_user", "user_id=?", user.ID()).Int("team_id")
+	shared := d.Create("teams", map[string]any{"name": "shared"}).ID()
+	member := d.Create("teams", map[string]any{"name": "member"}).ID()
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(?,?,'owner'),(?,?,'admin'),(?,?,'member'),(?,?,'owner')", shared, user.ID(), shared, other.ID(), member, user.ID(), member, other.ID())
+	var created []*store.Row
+	for _, team := range []int64{own, shared, member} {
+		host := d.Create("servers", map[string]any{"name": "host", "ip": fmt.Sprint("192.0.2.", team), "team_id": team, "private_key_id": 0})
+		place := d.One("standalone_dockers", "server_id=?", host.ID())
+		p := d.Create("projects", map[string]any{"name": "p", "team_id": team})
+		where := map[string]any{"name": "db", "environment_id": d.One("environments", "project_id=?", p.ID()).ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": place.ID()}
+		redis := d.Create("standalone_redis", where)
+		where["mariadb_password"], where["mariadb_root_password"] = "x", "x"
+		created = append(created, host, redis, d.Create("standalone_mariadbs", where))
+	}
+	d.Create("github_apps", map[string]any{"name": "source", "team_id": own, "api_url": "https://api.github.com", "html_url": "https://github.com"})
+	_, servers, resources := account.OwnedAlone(d, user.ID())
+	if len(servers) != 1 || len(resources) != 2 || resources[0].ID() != resources[1].ID() && resources[0].T == resources[1].T {
+		t.Fatal(servers, resources)
+	}
+	email := user.Str("email")
+	if err := adminDeleteUser([]string{email, "--dry-run", "--delete-resources"}); err != nil || d.Value("SELECT 1 FROM jobs WHERE kind='delete_resource'") != nil {
+		t.Fatal("preview", err)
+	}
+	if adminDeleteUser([]string{email, "--auto-confirm"}) == nil {
+		t.Fatal("deleted an account with resources")
+	}
+	if err := adminDeleteUser([]string{email, "--auto-confirm", "--delete-resources"}); err != nil || d.Find("users", user.ID()) == nil {
+		t.Fatal(err)
+	}
+	if n := len(d.Rows("SELECT 1 FROM jobs WHERE kind IN ('delete_resource','delete_server')")); n != 3 {
+		t.Fatal(n, "jobs")
+	}
+	for i, r := range created {
+		if gone := d.One(r.T.Name, "id=?", r.ID()) == nil; gone != (i < 3) {
+			t.Error(r.T.Name, i, gone)
+		}
+	}
+	for _, r := range created[:3] { // what the jobs do
+		d.Purge(r)
+	}
+	if err := adminDeleteUser([]string{email, "--auto-confirm", "--delete-resources"}); err != nil || d.Find("users", user.ID()) != nil || d.Find("teams", own) != nil {
+		t.Fatal(err)
+	}
+	if d.Find("teams", shared) == nil || d.One("team_user", "team_id=? AND user_id=?", shared, other.ID()).Str("role") != "owner" {
+		t.Error("the other member did not get the shared team")
 	}
 }
 

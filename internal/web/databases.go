@@ -92,6 +92,19 @@ func dbFields(r *store.Row, names string) []any {
 	return fields
 }
 func databaseGeneral(x *place) []any {
+	fields := databaseFields(x)
+	name := database.AnonymousVolume(x.R.Context(), x.App, x.Row)
+	if name == "" {
+		return fields
+	}
+	out := []any{Alert{"bad", "The current data is not in the data volume. In older versions a file mount removed the data volume, so this database keeps its data in the unnamed Docker volume " + name + ". A start or restart is blocked, because it would use the data volume and the current data would seem lost."}}
+	if x.can("update") {
+		out = append(out, Button{Label: "Keep current data", Action: "POST /ui/databases/" + x.Row.UUID() + "/operation/keep-data", Confirm: &Confirm{Title: "Keep current data?", Points: []string{"The unnamed volume " + name + " becomes the data volume of this database.", "Starts and restarts are allowed again and keep the current data.", "The previous data volume stays on the server and is not used any more."}, Button: "Keep current data"}})
+	}
+	return append(out, fields...)
+}
+
+func databaseFields(x *place) []any {
 	r := x.Row
 	k := database.Type(r)
 	main := "name description image"
@@ -314,6 +327,12 @@ func dbSettings(c *api.Ctx) (int, any) {
 func dbOperation(c *api.Ctx) (int, any) {
 	r := c.Database(c.Param("uuid"))
 	c.Authorize("update", r)
+	if c.Param("operation") == "keep-data" {
+		if !database.KeepAnonymousVolume(c.R.Context(), c.App, c.DB, r) {
+			return 200, body{"toast": "This database already uses its data volume."}
+		}
+		return 200, body{"toast": "The current data volume is now the data volume of this database. You can restart it safely."}
+	}
 	c.Authorize("deploy", r)
 	c.Authorize("viewSensitive", r)
 	c.NeedPassword()
@@ -378,12 +397,12 @@ func importTab(x *place) []any {
 			f.Fields = append(f.Fields, Field{Name: "replace_existing", Type: "check", Label: "Replace collections that already exist"})
 		}
 		if kind == "sqlite" && x.Row.Has("sqlite_databases") {
-			var options []Option
+			options := []Option{{Value: "", Label: "The file that the backup is named after, or the first one"}}
 			for _, name := range strings.Split(x.Row.Str("sqlite_databases"), ",") {
 				name = strings.TrimSpace(name)
 				options = append(options, Option{Value: name, Label: name})
 			}
-			f.Fields = append(f.Fields, Field{Name: "sqlite_database", Label: "SQLite database", Type: "select", Options: options, Value: options[0].Value})
+			f.Fields = append(f.Fields, Field{Name: "sqlite_database", Label: "SQLite database", Type: "select", Options: options})
 		}
 		parts = append(parts, f)
 	}

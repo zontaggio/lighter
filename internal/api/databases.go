@@ -82,9 +82,15 @@ func (c *Ctx) queueDatabase(r *store.Row, action string) {
 		c.Jobs.Push("database_stop", args)
 		return
 	}
-	if err := database.QueueStart(c.App, c.DB, r, action); err != nil {
+	if err := c.startDatabase(r, action); err != nil {
 		panic(err)
 	}
+}
+func (c *Ctx) startDatabase(r *store.Row, action string) error {
+	if err := database.StartBlocked(c.R.Context(), c.App, r); err != nil {
+		return err
+	}
+	return database.QueueStart(c.App, c.DB, r, action)
 }
 func (c *Ctx) databaseResource(r, server *store.Row, vars database.URLVariables) store.Show {
 	r.With("database_type", "standalone-"+database.Type(r))
@@ -150,6 +156,13 @@ func databaseInput(c *Ctx, k string, create bool) map[string]any {
 			}
 		}
 	} else {
+		if c.Session != nil && k == "sqlite" && c.Filled("sqlite_databases") {
+			names := strings.Split(c.Str("sqlite_databases"), ",")
+			for i := range names {
+				names[i] = strings.TrimSpace(names[i])
+			}
+			c.In["sqlite_databases"] = strings.Join(names, ",")
+		}
 		if c.Session != nil && c.Has("custom_docker_run_options") {
 			allowed = append(allowed, "custom_docker_run_options")
 			rules["custom_docker_run_options"] = []any{"nullable|string|max:2000", valid.ShellSafePattern}

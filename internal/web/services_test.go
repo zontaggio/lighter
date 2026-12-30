@@ -69,7 +69,8 @@ func TestServicePages(t *testing.T) {
 	for _, key := range []string{"domainRows", "dnsValidationEnabled"} {
 		b.refused(422, key, "PATCH", edit, body{key: false})
 	}
-	b.refused(422, "Required port", "PATCH", edit, body{"url": "https://blog.example.org"})
+	b.refused(422, "Required port", "PATCH", edit, body{"url": "https://blog.example.org:9000"})
+	b.must("PATCH", edit, body{"url": "https://blog.example.org"})
 	b.refused(409, "conflicts", "PATCH", edit, body{"url": "http://web.example.com:8080"})
 	b.must("PATCH", edit, body{"url": "https://blog.example.org:8080", "human_name": "Reader"})
 	b.sees(url+"/domains", "https://blog.example.org:8080")
@@ -497,6 +498,7 @@ func TestServiceDomainEdits(t *testing.T) {
 	if saved() != host+":8888" || jobs() != 1 {
 		t.Fatal(saved(), jobs())
 	}
+	b.must("PATCH", edit, body{"url": host + ":8888"})
 	b.sees(page, "checking", "Internal port 8888", "Check DNS", "is_force_https_enabled", "is_permanent_redirect_enabled", host+":8888")
 	b.must("PATCH", edit, body{"redirect": "www"})
 	if saved() != host+":8888,"+www+":8888" || jobs() != 2 {

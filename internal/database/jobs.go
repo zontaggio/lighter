@@ -14,10 +14,44 @@ import (
 	"strings"
 )
 
-func anonymous(ctx context.Context, a *app.App, r, server *store.Row) bool {
-	out := remote.Try(ctx, a.Remote, server, `docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/clickhouse"}}{{.Type}} {{.Name}}{{end}}{{end}}' `+remote.Quote(r.UUID())+" 2>/dev/null || true")
+const clickhouseData = "/var/lib/clickhouse"
+
+// AnonymousVolume names the unnamed volume with the data of a ClickHouse database, or returns "". Before Coolify 4.4 a
+// file mount removed the data volume from the container, which then wrote to an unnamed one. A new container would
+// start on the empty data volume.
+func AnonymousVolume(ctx context.Context, a *app.App, r *store.Row) string {
+	server := app.ServerOf(a.DB, r)
+	if Type(r) != "clickhouse" || server == nil || !app.Functional(a.DB, server) {
+		return ""
+	}
+	out := remote.Try(ctx, a.Remote, server, `docker inspect --format '{{range .Mounts}}{{if eq .Destination "`+clickhouseData+`"}}{{.Type}} {{.Name}}{{end}}{{end}}' `+remote.Quote(r.UUID())+" 2>/dev/null || true")
 	name, ok := strings.CutPrefix(out, "volume ")
-	return ok && name != "" && !a.DB.Exists("local_persistent_volumes", "resource_type = ? AND resource_id = ? AND name = ?", app.Class(r.T.Name), r.ID(), name)
+	if !ok || !valid.VolumeNamePattern.MatchString(name) || a.DB.Exists("local_persistent_volumes", "resource_type = ? AND resource_id = ? AND name = ?", app.Class(r.T.Name), r.ID(), name) {
+		return ""
+	}
+	return name
+}
+
+// StartBlocked tells why the database cannot start now.
+func StartBlocked(ctx context.Context, a *app.App, r *store.Row) error {
+	if name := AnonymousVolume(ctx, a, r); name != "" {
+		return app.Fail(422, "This database keeps its current data in the unnamed Docker volume "+name+". A start would use the data volume instead, and the current data would seem lost. Open the database in Jangada and click \"Keep current data\" first.")
+	}
+	return nil
+}
+
+// KeepAnonymousVolume makes the unnamed volume the data volume of the database.
+func KeepAnonymousVolume(ctx context.Context, a *app.App, d *store.DB, r *store.Row) bool {
+	name := AnonymousVolume(ctx, a, r)
+	if name == "" {
+		return false
+	}
+	if v := d.One("local_persistent_volumes", "resource_type = ? AND resource_id = ? AND mount_path = ?", app.Class(r.T.Name), r.ID(), clickhouseData); v != nil {
+		d.Update(v, map[string]any{"name": name})
+	} else {
+		d.Create("local_persistent_volumes", map[string]any{"resource_type": app.Class(r.T.Name), "resource_id": r.ID(), "mount_path": clickhouseData, "name": name})
+	}
+	return true
 }
 
 func Proxy(ctx context.Context, a *app.App, r *store.Row) error {
@@ -100,7 +134,7 @@ func stop(ctx context.Context, a *app.App, r *store.Row, j app.Job) error {
 	a.ExpectStop(r, 30)
 	defer a.Events.Send(app.Message{Team: server.Int("team_id"), Type: "service_status_changed", UUID: r.UUID()})
 	enabled := func(key string) bool { return j.Args[key] == nil || j.Bool(key) }
-	remove := enabled("remove_container") && enabled("remove_containers") && (Type(r) != "clickhouse" || !enabled("keep_anonymous_data_volume") || !anonymous(ctx, a, r, server))
+	remove := enabled("remove_container") && enabled("remove_containers") && (!enabled("keep_anonymous_data_volume") || AnonymousVolume(ctx, a, r) == "")
 	if _, err := remote.Run(ctx, a.Remote, server, remote.IgnoreMissingContainer(app.DockerStop(a.DB, server, 30, remote.Quote(r.UUID())))); err != nil {
 		return err
 	}

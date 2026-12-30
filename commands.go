@@ -58,7 +58,7 @@ Without a command it runs the server. The other commands:
                             keeps the linked accounts when a sign-in provider gets a new address
   user:allow-sso-link EMAIL [--force]
                             lets the next SSO sign-in take over an invited account
-  admin:delete-user EMAIL [--dry-run | --auto-confirm]
+  admin:delete-user EMAIL [--dry-run] [--delete-resources] [--auto-confirm]
                             deletes a user and the teams that only this user has
   services:delete           asks which resources to delete
   running-deployments [--all] show active counts, with optional deployment details
@@ -297,36 +297,60 @@ func adminDeleteUser(args []string) (err error) {
 		return errors.New("give an email address")
 	}
 	for _, v := range args[1:] {
-		if v != "--dry-run" && v != "--auto-confirm" {
+		if !slices.Contains([]string{"--dry-run", "--auto-confirm", "--delete-resources"}, v) {
 			return errors.New("unknown option " + v)
 		}
 	}
-	c := app.ConfigFromEnv()
-	db, err := store.Open(c.Database(), c.AppKey)
+	a, err := app.New(app.ConfigFromEnv())
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer a.Close()
+	api.New(a)
+	db := a.DB
 	u := db.One("users", "lower(email)=?", strings.ToLower(args[0]))
 	if u == nil {
 		return errors.New("user not found")
-	}
-	if why := account.AccountBlockers(db, u); len(why) > 0 {
-		return errors.New(strings.Join(why, " "))
 	}
 	fmt.Println("Account:", u.Str("email"))
 	for _, r := range db.Rows("SELECT t.name,m.role FROM teams t JOIN team_user m ON m.team_id=t.id WHERE m.user_id=?", u.ID()) {
 		fmt.Println(r[0], r[1])
 	}
-	if slices.Contains(args, "--dry-run") {
-		return nil
-	}
-	if !slices.Contains(args, "--auto-confirm") {
-		fmt.Println("Permanently delete this account, its sessions, tokens and unshared teams? [y/N]")
+	confirmed := func(question string) bool {
+		if slices.Contains(args, "--auto-confirm") {
+			return true
+		}
+		fmt.Println(question, "[y/N]")
 		var answer string
-		if fmt.Scanln(&answer); answer != "y" && answer != "yes" {
+		fmt.Scanln(&answer)
+		return answer == "y" || answer == "yes"
+	}
+	teams, servers, resources := account.OwnedAlone(db, u.ID())
+	for _, r := range slices.Concat(resources, servers) {
+		fmt.Printf("Only this user can reach: %s (%s, %s)\n", r.Str("name"), r.T.Name, r.UUID())
+	}
+	dry := slices.Contains(args, "--dry-run")
+	if slices.Contains(args, "--delete-resources") && !dry && len(teams) > 0 {
+		if !confirmed("Permanently delete these resources with their containers and volumes, and remove the servers?") {
 			return errors.New("cancelled")
 		}
+		if n := deleteOwned(a, teams, servers, resources); n > 0 {
+			fmt.Printf("The running instance now deletes %d resources and servers. Run this command again when it is done.\n", n)
+			return nil
+		}
+	}
+	why := account.AccountBlockers(db, u)
+	if dry {
+		if len(why) > 0 {
+			fmt.Println("Before the deletion:", strings.Join(why, " "))
+		}
+		return nil
+	}
+	if len(why) > 0 {
+		return errors.New(strings.Join(why, " "))
+	}
+	if !confirmed("Permanently delete this account, its sessions, tokens and unshared teams?") {
+		return errors.New("cancelled")
 	}
 	defer func() {
 		if e := recover(); e != nil {
@@ -337,10 +361,39 @@ func adminDeleteUser(args []string) (err error) {
 			panic(e)
 		}
 	}()
-	a := &app.App{DB: db}
-	session.New(a)
 	account.DeleteUser(a, db, u)
 	return nil
+}
+
+// deleteOwned lets the running instance delete everything in these teams. It returns what is not gone yet, and removes
+// the empty projects and the Git sources when nothing is left.
+func deleteOwned(a *app.App, teams []int64, servers, resources []*store.Row) int {
+	db := a.DB
+	for _, r := range resources {
+		if r.Null("deleted_at") {
+			db.Delete(r)
+			a.Jobs.PushOnce(fmt.Sprintf("cleanup:%s:%d", r.T.Name, r.ID()), "delete_resource", map[string]any{"table": r.T.Name, "id": r.ID()})
+		}
+	}
+	for _, r := range servers {
+		if r.Null("deleted_at") {
+			db.Delete(r)
+			a.Jobs.Push("delete_server", map[string]any{"server": r.ID()})
+		}
+	}
+	if n := len(servers) + len(resources); n > 0 {
+		return n
+	}
+	for _, team := range teams {
+		for _, table := range []string{"projects", "github_apps", "gitlab_apps", "gitea_apps"} {
+			for _, r := range db.All(table, "team_id=?", team) {
+				if table == "projects" || !r.Bool("is_system_wide") {
+					db.Delete(r)
+				}
+			}
+		}
+	}
+	return 0
 }
 
 func deleteServices(args []string) error {

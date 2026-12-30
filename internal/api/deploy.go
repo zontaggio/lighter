@@ -8,7 +8,6 @@ import (
 
 	"jangada/internal/access"
 	"jangada/internal/app"
-	"jangada/internal/database"
 	"jangada/internal/deploy"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -304,7 +303,7 @@ func deployResource(c *Ctx, r *store.Row, o deploy.Options) (text, id string) {
 		if !allowed {
 			return "Unauthorized to start this database.", ""
 		}
-		if err := database.QueueStart(c.App, c.DB, r, "start"); err != nil {
+		if err := c.startDatabase(r, "start"); err != nil {
 			return err.Error(), ""
 		}
 		if r.Null("started_at") {

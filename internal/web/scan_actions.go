@@ -77,6 +77,7 @@ func updateImage(c *api.Ctx) (int, any) {
 	if x == nil {
 		c.Fail(409, "This update is no longer offered. Reload the page.")
 	}
+	must(database.StartBlocked(c.R.Context(), c.App, r))
 	must(imagescan.Update(c.App, r, x, func(d *store.DB) error {
 		switch r.T.Name {
 		case "applications":

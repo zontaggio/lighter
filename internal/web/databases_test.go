@@ -206,6 +206,44 @@ func TestServiceBackupPage(t *testing.T) {
 	}
 }
 
+func TestClickhouseDataVolume(t *testing.T) {
+	x := start(t)
+	x.resources()
+	b, db := x.root(), x.app.DB
+	project := db.One("projects", "name='sea'")
+	env := db.One("environments", "project_id=?", project.ID())
+	id := b.must("POST", "/v1/databases/clickhouse", body{"project_uuid": project.UUID(), "environment_name": env.Str("name"), "server_uuid": db.Find("servers", 0).UUID(), "name": "events"})["uuid"].(string)
+	page := environmentURL(project, env) + "/database/" + id
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "range .Mounts") {
+			return remote.Result{Stdout: "volume 3f1c0ffee"}
+		}
+		return remote.Result{Stdout: "OK"}
+	}}
+	const blocked = "unnamed Docker volume 3f1c0ffee"
+	b.sees(page, blocked, "Keep current data")
+	for _, action := range []string{"start", "restart"} {
+		b.refused(422, blocked, "POST", "/v1/databases/"+id+"/"+action, nil)
+	}
+	if got := b.must("POST", "/v1/deploy", body{"uuid": id}); !strings.Contains(text(got["deployments"].([]any)[0].(map[string]any)["message"]), blocked) {
+		t.Error(got)
+	}
+	if db.Value("SELECT 1 FROM jobs WHERE kind LIKE 'database_%start'") != nil {
+		t.Error("a start is queued")
+	}
+	member := x.member("volumes@example.org", nil)
+	member.sees(page, blocked)
+	if _, html := member.open(page); strings.Contains(html, "Keep current data") {
+		t.Error("a member sees the action")
+	}
+	member.refused(403, "", "POST", "/ui/databases/"+id+"/operation/keep-data", nil)
+	b.must("POST", "/ui/databases/"+id+"/operation/keep-data", nil)
+	if _, html := b.open(page); strings.Contains(html, blocked) {
+		t.Error("still blocked")
+	}
+	b.must("POST", "/v1/databases/"+id+"/start", nil)
+}
+
 func TestEnginePages(t *testing.T) {
 	x := start(t)
 	x.resources()
@@ -279,6 +317,16 @@ func TestEnginePages(t *testing.T) {
 			}
 		}
 		if kind == "sqlite" {
+			for names, saved := range map[string]string{"app.db, cache.db": "app.db,cache.db", "jobs.sqlite": "jobs.sqlite"} {
+				b.must("PATCH", "/v1/databases/"+id, body{"sqlite_databases": names})
+				if got := db.ByUUID("standalone_sqlites", id).Str("sqlite_databases"); got != saved {
+					t.Error(got, saved)
+				}
+			}
+			for _, names := range []string{"app.db cache.db", "../escape.db", ".app.db", "app.db;id", "app.db,"} {
+				b.refused(422, "sqlite_databases", "PATCH", "/v1/databases/"+id, body{"sqlite_databases": names})
+			}
+			b.refused(422, "is_public", "PATCH", "/v1/databases/"+id, body{"is_public": true, "public_port": 5432})
 			a := db.One("applications", "name='web'")
 			path := "/ui/databases/" + id + "/connections"
 			b.sees(p+"/connections", "Connect Application")
