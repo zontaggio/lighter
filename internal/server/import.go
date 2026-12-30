@@ -229,6 +229,9 @@ func (i *importer) resource(table string, parent *store.Row, m payload) error {
 			}
 		}
 	}
+	if err := i.secretLink(r, m); err != nil {
+		return err
+	}
 	return i.attachments(r, m)
 }
 func (i *importer) dns(b payload) error {
@@ -241,7 +244,7 @@ func (i *importer) dns(b payload) error {
 		}
 		row := i.db.New("managed_dns_records")
 		fillPortable(row, m)
-		row.Fill(payload{"team_id": i.host.Int("team_id"), "integration_token_id": token.ID(), "dns_provider_zone_id": zone.ID()})
+		row.Fill(payload{"owned": false, "team_id": i.host.Int("team_id"), "integration_token_id": token.ID(), "dns_provider_zone_id": zone.ID()})
 		if err := i.save(row, m); err != nil {
 			return err
 		}

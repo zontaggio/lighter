@@ -370,6 +370,9 @@ func deleteServer(c *Ctx) (int, any) {
 	r := c.Server(c.Param("uuid"))
 	c.Authorize("delete", r)
 	for _, k := range []string{"remove_ssh_key", "delete_from_provider", "remove_resources_from_server"} {
+		if _, ok := c.In[k].(bool); ok {
+			continue
+		}
 		if c.Has(k) && !slices.Contains([]string{"true", "false", "0", "1"}, c.Str(k)) {
 			c.Fail(422, k+" must be a boolean.")
 		}
@@ -379,7 +382,13 @@ func deleteServer(c *Ctx) (int, any) {
 	if archive && (cloud || remove) {
 		c.Fail(422, "This server is managed by another Coolify instance. Delete its cloud server or SSH key from that instance.")
 	}
-	hasResources := len(serverResources(c, r)) > 0
+	hasResources := false
+	for _, table := range access.ResourceTables {
+		if len(server.Resources(c.DB, r, table)) > 0 {
+			hasResources = true
+			break
+		}
+	}
 	if hasResources && !force && !archive {
 		c.Fail(400, "Server has resources. Use ?force=true to delete all resources and the server, or delete resources manually first.")
 	}

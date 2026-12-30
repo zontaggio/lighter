@@ -59,7 +59,7 @@ func supportedOS(release string) string {
 	return ""
 }
 func checkConnection(ctx context.Context, a *app.App, s *store.Row) error {
-	if s.Str("ip") == "1.2.3.4" || Transferred(s) {
+	if pendingAddress(s.Str("ip")) || Transferred(s) {
 		return errors.New("Server skipped.")
 	}
 	uptime, e := remote.RunRaw(ctx, a.Remote, s, "uptime")
@@ -150,13 +150,7 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 		if !install || attempt >= 3 {
 			return errors.New(`Docker Engine is not installed. Please install Docker manually before continuing: <a target="_blank" class="text-black underline dark:text-white" href="https://docs.docker.com/engine/install/#server">documentation</a>.`)
 		}
-		cmd := "curl -fsSL https://get.docker.com | sh"
-		if os == "alpine" {
-			cmd = "apk add --no-cache docker docker-cli-buildx docker-cli-compose && rc-update add docker default && rc-service docker restart"
-		} else if os == "arch" {
-			cmd = "pacman -Sy --noconfirm docker docker-compose && systemctl enable --now docker"
-		}
-		return installAndRetry(cmd)
+		return installAndRetry(dockerInstall(os))
 	}
 	step(5)
 	var version struct{ Server struct{ Version string } }
@@ -175,7 +169,7 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 	if install {
 		db.Update(s, map[string]any{"is_validating": false})
 		gatherMetadata(ctx, a, s)
-		if st.Bool("is_sentinel_enabled") {
+		if SentinelEnabled(s, st) {
 			queueCheck(a, s, "check_and_start_sentinel")
 		}
 		if !proxyDisabled(s, st) {

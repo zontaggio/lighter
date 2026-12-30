@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/sshkey"
+	"jangada/internal/store"
 )
 
 func TestImportHost(t *testing.T) {
@@ -44,6 +46,10 @@ func TestImportHost(t *testing.T) {
 	if !released(a, h, `{"claim_id":"new","claimed_at":"2099-01-01T00:00:00Z","instance_url":"https://other.test"}`) || !app.SettingsOf(a.DB, h).Bool("force_disabled") {
 		t.Fatal("new marker")
 	}
+	h = a.DB.Find("servers", h.ID())
+	if Validate(t.Context(), a, h, true, 0) == nil {
+		t.Error("validated transferred host")
+	}
 	if _, err := ImportHost(t.Context(), a, 0, b, true); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +77,7 @@ func TestMigrateHost(t *testing.T) {
 			if len(BundleErrors(b)) != 0 || object(b["server"])["uuid"] != h.UUID() {
 				t.Error("bundle")
 			}
-			return 201, fmt.Sprintf(`{"claimed":%t,"server_uuid":%q,"export_id":%q}`, claimed, h.UUID(), b["export_id"])
+			return 201, fmt.Sprintf(`{"claimed":%t,"server_uuid":%q,"export_id":%q,"warnings":[%q]}`, claimed, h.UUID(), b["export_id"], strings.Repeat("x", 100000))
 		})
 		if _, e := StartMigration(t.Context(), a, h, "https://target.test", "simulated-token"); e != nil {
 			t.Fatal(e)
@@ -82,6 +88,9 @@ func TestMigrateHost(t *testing.T) {
 		}
 		a.Jobs.Drain()
 		current := a.DB.Find("servers", h.ID())
+		if meta, _ := json.Marshal(current.Map("server_metadata")); len(meta) > 65536 {
+			t.Fatal("unbounded migration state")
+		}
 		status := object(current.Map("server_metadata")["migration"])["status"]
 		if Transferred(current) != claimed || claimed != (status == "succeeded") {
 			t.Fatal("handoff", claimed, status)
@@ -147,6 +156,14 @@ func TestTransferWorkloads(t *testing.T) {
 	svc := db.Create("services", payload{"name": "web", "environment_id": env.ID(), "server_id": h.ID(), "destination_id": dest.ID(), "destination_type": app.Class("standalone_dockers"), "docker_compose_raw": "services: {}"})
 	db.Create("service_applications", payload{"name": "front", "service_id": svc.ID()})
 	dns := db.Create("integration_tokens", payload{"name": "dns", "provider": "cloudflare", "team_id": 0, "token": "dummy", "capabilities": []any{}})
+	if _, err := app.CreateCA(db, h.ID()); err != nil {
+		t.Fatal(err)
+	}
+	db.Create("image_scan_policies", payload{"scope_type": app.Class("teams"), "scope_id": 0, "gate_mode": "strict"})
+	db.Create("image_scan_policies", payload{"scope_type": app.Class("applications"), "scope_id": appRow.ID(), "count_medium": true})
+	db.Create("image_scan_ignores", payload{"team_id": 0, "resource_type": app.Class(pg.T.Name), "resource_id": pg.ID(), "package": "test", "reason": "fixture"})
+	secret := db.Create("integration_tokens", payload{"name": "secret", "provider": "infisical", "team_id": 0, "token": "example", "capabilities": []any{}})
+	db.Create("secret_manager_links", payload{"integration_token_id": secret.ID(), "resourceable_type": app.Class("applications"), "resourceable_id": appRow.ID(), "settings": payload{"path": "test"}})
 	zone := db.Create("dns_provider_zones", payload{"integration_token_id": dns.ID(), "name": "example.test", "provider_zone_id": "test"})
 	record := db.Create("managed_dns_records", payload{"team_id": 0, "integration_token_id": dns.ID(), "dns_provider_zone_id": zone.ID(), "provider_record_id": "record", "type": "A", "name": "web.example.test", "content": "192.0.2.61", "owned": true})
 	db.Create("managed_dns_record_references", payload{"managed_dns_record_id": record.ID(), "resource_type": app.Class("applications"), "resource_id": appRow.ID()})
@@ -177,6 +194,20 @@ func TestTransferWorkloads(t *testing.T) {
 	}
 	moved := d.ByUUID("servers", h.UUID())
 	newApp := d.ByUUID("applications", appRow.UUID())
+	if app.CA(d, moved.ID()) == nil || app.CA(d, moved.ID()).Str("ssl_certificate") != app.CA(db, h.ID()).Str("ssl_certificate") {
+		t.Fatal("CA not restored")
+	}
+	if !d.Exists("image_scan_policies", "scope_type=? AND scope_id=? AND gate_mode='strict'", app.Class("servers"), moved.ID()) || !d.Exists("image_scan_policies", "scope_type=? AND scope_id=? AND count_medium=1", app.Class("applications"), newApp.ID()) || !d.Exists("image_scan_ignores", "resource_type=? AND resource_id=?", app.Class(pg.T.Name), d.ByUUID(pg.T.Name, pg.UUID()).ID()) {
+		t.Fatal("scan settings not restored")
+	}
+	if !d.Exists("secret_manager_links", "resourceable_id=? AND integration_token_id=?", newApp.ID(), d.ByUUID("integration_tokens", secret.UUID()).ID()) {
+		t.Fatal("secret link not restored")
+	}
+	checks := map[string]bool{}
+	backupChecks(d, moved, func(kind, id, label string) { checks[id] = true })
+	if len(checks) != 2 || !checks[storage.UUID()] || !checks[replica.UUID()] {
+		t.Fatal("backup checklist", checks)
+	}
 	if moved.ID() == h.ID() || newApp.Int("environment_id") == env.ID() || app.ServerOf(d, newApp).ID() != moved.ID() || d.Find("cloud_provider_tokens", moved.Int("cloud_provider_token_id")).UUID() != token.UUID() {
 		t.Fatal("source identifiers were not remapped")
 	}
@@ -207,5 +238,103 @@ func TestTransferWorkloads(t *testing.T) {
 	}
 	if !d.Exists("shared_environment_variables", "server_id=? AND key='COLOR'", moved.ID()) {
 		t.Fatal("server variable")
+	}
+}
+
+func TestTransferWebhook(t *testing.T) {
+	a := apptest.New(t)
+	a.URL = "https://instance.test"
+	h := a.DB.Find("servers", 0)
+	material, _, err := sshkey.Generate(2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := a.DB.Create("private_keys", payload{"team_id": 0, "name": "App signing key", "private_key": material})
+	src := a.DB.Create("github_apps", payload{"name": "example", "team_id": 0, "api_url": "https://api.github.com", "html_url": "https://github.com", "app_id": 2, "private_key_id": key.ID(), "is_public": false})
+	target := "https://previous.test"
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.URL.Path != "/app/hook/config" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			t.Error("unexpected request")
+		}
+		if r.Method == "PATCH" {
+			var data payload
+			json.NewDecoder(r.Body).Decode(&data)
+			target, _ = data["url"].(string)
+		}
+		return 200, fmt.Sprintf(`{"url":%q}`, target)
+	})
+	item := payload{"type": "github_app_webhook", "key": "hook", "subject": src.UUID()}
+	a.DB.Update(h, payload{"server_metadata": payload{"transfer": payload{"finish": payload{"started_at": time.Now().UTC().Format(time.RFC3339), "items": []any{item}}}}})
+	if status, _ := checkItem(t.Context(), a, h, item); status != "action" {
+		t.Fatal(status)
+	}
+	if err := FinishStep(t.Context(), a, h, "hook", "fix", 0); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := checkItem(t.Context(), a, h, item); status != "ok" || target != "https://instance.test/webhooks/source/github/events" {
+		t.Fatal(status, target)
+	}
+
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 503, "{}" })
+	for typ, kind := range map[string]string{"github_app_webhook": "github_app", "gitlab_webhook": "gitlab_app", "manual_webhook": "application"} {
+		item["type"] = typ
+		for _, delta := range []int64{-10, 10} {
+			a.DB.Exec("INSERT OR REPLACE INTO transfer_webhooks(kind,uuid,seen_at) VALUES(?,?,?)", kind, src.UUID(), time.Now().Unix()+delta)
+			if status, _ := checkItem(t.Context(), a, h, item); (status == "ok") != (delta > 0) {
+				t.Error(typ, status, delta)
+			}
+		}
+	}
+}
+
+func TestBundleErrors(t *testing.T) {
+	if len(BundleErrors(payload{})) != 7 {
+		t.Error("missing fields")
+	}
+	for _, v := range []payload{{"schema_version": 2}, {"coolify_version": "99.0.0"}, {"private_key": payload{}}, {"server": payload{}}} {
+		if len(BundleErrors(v)) < 7 {
+			t.Error(v)
+		}
+	}
+}
+
+func TestPreviewOwnership(t *testing.T) {
+	a := apptest.New(t)
+	db := a.DB
+	h := db.Find("servers", 0)
+	project := db.Create("projects", payload{"team_id": 0, "name": "preview"})
+	env := db.One("environments", "project_id=?", project.ID())
+	create := func(name string) *store.Row {
+		return db.Create("applications", payload{"name": name, "build_pack": "nixpacks", "git_repository": "repo", "git_branch": "main", "environment_id": env.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0})
+	}
+	old, next := create("old"), create("next")
+	const domain = "https://pr.example.test"
+	preview := db.Create("application_previews", payload{"application_id": old.ID(), "fqdn": domain, "pull_request_id": 42, "pull_request_html_url": "https://example.test/42"})
+	volume := db.Create("local_persistent_volumes", payload{"name": "data", "mount_path": "/data", "resource_type": app.Class("application_previews"), "resource_id": preview.ID()})
+	data := payload{"uuid": preview.UUID(), "fqdn": domain, "pull_request_id": 42, "pull_request_html_url": "https://example.test/42"}
+	imp := importer{db, h, true, map[string]*store.Row{}}
+	other := db.Create("teams", payload{"name": "other"})
+	db.Update(project, payload{"team_id": other.ID()})
+	for _, archived := range []bool{false, true} {
+		if archived {
+			db.Exec("UPDATE application_previews SET deleted_at=CURRENT_TIMESTAMP WHERE id=?", preview.ID())
+		}
+		for _, preserve := range []bool{true, false} {
+			imp.preserve = preserve
+			if _, err := imp.preview(next, data); err == nil {
+				t.Fatal("foreign preview accepted", archived, preserve)
+			}
+		}
+	}
+	db.Update(project, payload{"team_id": 0})
+	imp.preserve = true
+	moved, err := imp.preview(next, data)
+	if err != nil || moved.ID() != preview.ID() || moved.Int("application_id") != next.ID() || !moved.Null("deleted_at") || db.Find("local_persistent_volumes", volume.ID()).Int("resource_id") != moved.ID() {
+		t.Fatal("handoff", err)
+	}
+	data["uuid"] = store.NewID()
+	data["pull_request_id"] = 43
+	if _, err := imp.preview(old, data); err != nil || !db.Find("application_previews", moved.ID()).Null("fqdn") {
+		t.Fatal("same-team domain", err)
 	}
 }

@@ -10,8 +10,10 @@ import (
 	"jangada/internal/sshkey"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConnectServer(t *testing.T) {
@@ -28,6 +30,9 @@ func TestConnectServer(t *testing.T) {
 		t.Error("scan preference lost")
 	}
 	b.sees("/servers", "My server")
+	if _, html := b.open("/servers"); strings.Contains(html, "sample.invalid") {
+		t.Error("server address in index")
+	}
 	b.sees(path+"/destinations", "New destination")
 	b.must("PATCH", "/servers/"+host["uuid"].(string), body{"ip": "1.2.3.4"})
 	b.sees(path, "Restore previous IP")
@@ -109,6 +114,9 @@ func TestFleetCharts(t *testing.T) {
 	x := start(t)
 	id, _ := x.shells("running false")
 	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "/containers/current") {
+			return remote.Result{Stdout: `[{"id":"low-load","cpu":{"percent":2},"status":{"state":"running"}},{"id":"high-load","cpu":{"percent":90},"status":{"state":"running"}}]`}
+		}
 		if strings.Contains(cmd, "/container/") {
 			return remote.Result{Stdout: `[{"time":1000,"percent":12}]` + "\x1e" + `[{"time":1000,"used":84996096}]`}
 		}
@@ -125,6 +133,14 @@ func TestFleetCharts(t *testing.T) {
 		}
 	}
 	b.sees("/fleet", "42%", "50%")
+	for _, sort := range []string{"cpu_desc", "cpu_asc"} {
+		_, html := b.open("/fleet?tab=containers&sort=" + sort)
+		high, low := strings.Index(html, "high-load"), strings.Index(html, "low-load")
+		if high < 0 || low < 0 || (high < low) != (sort == "cpu_desc") {
+			t.Error(sort, high, low)
+		}
+	}
+	b.sees("/", "72.00 %", "Memory")
 	b.sees("/metrics", "42%", "50%")
 	b.sees("/server/"+id+"/metrics?span=24h", "72.00 %", "0.0,46.0 600.0,4.0")
 }
@@ -368,17 +384,318 @@ func TestHostFindings(t *testing.T) {
 	}
 }
 
-func TestProxyFilesAndPressure(t *testing.T) {
-	for _, name := range []string{"my-service.yaml", "app.yml", "router_config.yaml", "my-service.caddy", "app_config.caddy"} {
+func TestPackageUpdates(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	fake := &apptest.Remote{}
+	id, _ := x.shells("running false")
+	x.app.Remote = fake
+	st := app.SettingsOf(x.app.DB, x.app.DB.Find("servers", 0))
+	x.app.DB.Update(st, body{"is_metrics_enabled": true, "patch_check_result": body{"package_manager": "apt", "updates": []any{body{"package": "curl"}}}})
+	b.sees("/server/"+id+"/patches", "Install update", "curl")
+	path := "/ui/server/" + id + "/jobs/update_packages"
+	b.refused(422, "No packages selected", "POST", path, body{"package": "not-in-list"})
+	b.must("POST", path, body{"package": "curl"})
+	if !strings.Contains(strings.Join(fake.Calls(), " "), "install --only-upgrade 'curl'") {
+		t.Error("wrong package command")
+	}
+}
+
+func TestDynamicNames(t *testing.T) {
+	for _, name := range []string{"service_name.yaml", "router-1.yml", "my.service.caddy", strings.Repeat("a", 255)} {
 		if !validDynamicName(name) {
 			t.Error(name)
 		}
 	}
-	for _, name := range []string{"config..yaml", "../app.yml", "dir/app.yml", "dir\\app.yml", "x$(id).yaml", "x;id.yaml", "a|b.yml", "a&b.yml", "a>b.yml", "x\x00.yml", "x\x60id\x60.yml"} {
+	for _, name := range []string{"config..yaml", "", "../x.yaml", "a\\x", ".hidden", "coolify.yaml", "coolify.yml", "Caddyfile", "a;id", "a|x", "a\n", "file name", "$(id)", strings.Repeat("a", 256)} {
 		if validDynamicName(name) {
 			t.Error(name)
 		}
 	}
+}
+
+func TestServerEdits(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	db := x.app.DB
+	k := b.must("POST", "/ui/server-key", body{"generate": true})
+	created := b.must("POST", "/servers", body{"name": "Builder", "ip": "192.0.2.56", "user": "dev.ops", "private_key_uuid": k["uuid"], "is_build_server": true})
+	path := "/servers/" + created["uuid"].(string)
+	h := db.ByUUID("servers", created["uuid"])
+	if h.Str("user") != "dev.ops" || app.SettingsOf(db, h).Str("server_role") != "build" {
+		t.Error("legacy build selection")
+	}
+	for field, value := range (body{"name": "bad\nname", "user": "a b", "connection_timeout": -1}) {
+		b.refused(422, field, "PATCH", path, body{field: value})
+	}
+	b.refused(422, "is_build_server", "PATCH", path, body{"server_role": "deployment", "is_build_server": true})
+	b.must("PATCH", path, body{"is_build_server": false, "connection_timeout": 24, "private_key_uuid": db.Find("private_keys", 0).UUID()})
+	h = db.ByUUID("servers", created["uuid"])
+	st := app.SettingsOf(db, h)
+	if h.Int("private_key_id") != 0 || st.Str("server_role") != "both" || st.Int("connection_timeout") != 24 {
+		t.Error("updated settings", h.Int("private_key_id"), st.Str("server_role"), st.Int("connection_timeout"))
+	}
+}
+
+func TestDockerImages(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	id, _ := x.shells("running false")
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "docker image ls"):
+			return remote.Result{Stdout: `{"Repository":"nginx","Tag":"stable","ID":"sha256:aaaaaaaaaaaa1234","Size":"52.5MB"}
+{"Repository":"<none>","Tag":"<none>","ID":"sha256:bbbbbbbbbbbb4567","Size":"11MB"}`}
+		case strings.Contains(cmd, "docker container inspect"):
+			return remote.Result{Stdout: "sha256:aaaaaaaaaaaa1234#/web-in-use"}
+		case strings.Contains(cmd, "docker system df"):
+			return remote.Result{Stdout: `{"Type":"Images","Size":"63.5MB","Reclaimable":"11MB (17%)"}`}
+		}
+		return remote.Result{}
+	}}
+	x.app.Remote = fake
+	path := "/server/" + id + "/images"
+	b.sees(path, "nginx", "web-in-use", "52.5MB", "63.5MB", "11MB (17%)", "aaaaaaaaaaaa")
+	if _, html := b.open(path + "?search=nginx"); strings.Contains(html, "bbbbbbbbbbbb") {
+		t.Error("image search")
+	}
+	b.refused(422, "used by", "DELETE", "/ui"+path, body{"reference": "nginx:stable"})
+	b.refused(422, "Unknown image", "DELETE", "/ui"+path, body{"reference": "unlisted"})
+	if strings.Contains(strings.Join(fake.Calls(), " "), "docker image rm") {
+		t.Error("deleted an unknown or used image")
+	}
+	b.must("DELETE", "/ui"+path, body{"reference": "sha256:bbbbbbbbbbbb4567"})
+	if !strings.Contains(strings.Join(fake.Calls(), " "), "docker image rm --") {
+		t.Error("missing removal")
+	}
+}
+
+func TestInventory(t *testing.T) {
+	table := Table{Head: []string{"Name", "Image", "Status"}}
+	entries := [][]string{{"a", "x", "running"}, {"c", "x", "stopped"}, {"b", "z", "running"}}
+	for _, v := range entries {
+		table.Rows = append(table.Rows, Row{Cells: []any{v[0]}})
+	}
+	for q, want := range map[string]string{"sort=name_desc": "cba", "sort=status_asc": "abc", "sort=image_desc": "bac", "sort=bad": "acb", "sort=name_asc&per_page=2&page=2": "c", "search=B&per_page=1&page=10": "b", "search=missing": "", "per_page=0": "a", "per_page=1000": "acb", "per_page=1&page=10": "b"} {
+		values, _ := url.ParseQuery(q)
+		got := ""
+		for _, row := range inventory(values, table, []string{"name", "image", "status"}, entries)[1].(Table).Rows {
+			got += row.Cells[0].(string)
+		}
+		if got != want {
+			t.Error(q, got, want)
+		}
+	}
+	if imageSize("52.5MB") >= imageSize("1GB") || imageSize("50kB") != imageSize("50000B") {
+		t.Error("size ordering")
+	}
+}
+
+func TestHostSettings(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	id, _ := x.shells("running false")
+	db := x.app.DB
+	h := db.ByUUID("servers", id)
+	st := app.SettingsOf(db, h)
+	path := "/ui/server/" + id + "/settings"
+	if st.Int("backup_compression_cpu_percentage") != 25 {
+		t.Error("backup compression default", st.Int("backup_compression_cpu_percentage"))
+	}
+	for field, val := range (body{"backup_compression_cpu_percentage": 30, "server_disk_usage_check_frequency": "*/-1 * * * *", "server_timezone": "Invalid/Zone", "server_role": "build"}) {
+		b.refused(422, field, "PATCH", path, body{field: val})
+	}
+	db.Update(h, body{"description": "preserve: value"})
+	for range 2 {
+		b.must("PATCH", path, body{"server_timezone": "America/Sao_Paulo", "backup_compression_cpu_percentage": 75, "server_disk_usage_check_frequency": "0 23 * * *", "is_terminal_enabled": false})
+	}
+	st = app.SettingsOf(db, h)
+	if st.Int("backup_compression_cpu_percentage") != 75 || st.Str("server_disk_usage_check_frequency") != "0 23 * * *" || st.Str("server_timezone") != "America/Sao_Paulo" || db.ByUUID("servers", id).Str("description") != "preserve: value" {
+		t.Error("advanced settings")
+	}
+	if db.Count("audit_events", "event='ui.server.terminal_access.disabled'") != 1 {
+		t.Error("terminal audit count")
+	}
+	db.Update(st, body{"is_sentinel_enabled": true, "is_traffic_analytics_enabled": true})
+	b.must("PATCH", "/servers/"+id+"/sentinel", body{"is_sentinel_debug_enabled": !st.Bool("is_sentinel_debug_enabled")})
+	if db.Value("SELECT 1 FROM jobs WHERE kind='start_sentinel'") == nil {
+		t.Error("missing settings restart")
+	}
+	db.Exec("DELETE FROM jobs WHERE kind='start_sentinel'")
+	b.must("PATCH", "/servers/"+id+"/proxy", body{"proxy_type": "CADDY"})
+	if db.Value("SELECT 1 FROM jobs WHERE kind='start_sentinel'") == nil {
+		t.Error("missing proxy restart")
+	}
+}
+
+func TestAdditionalServerDeletion(t *testing.T) {
+	x := start(t)
+	x.resources()
+	b := x.root()
+	db := x.app.DB
+	r := db.One("applications", "1")
+	h := db.Create("servers", body{"name": "replica", "team_id": 0, "private_key_id": 0, "ip": "192.0.2.141"})
+	dest := db.One("standalone_dockers", "server_id=?", h.ID())
+	db.Create("additional_destinations", body{"application_id": r.ID(), "server_id": h.ID(), "standalone_docker_id": dest.ID()})
+	q := db.Create("application_deployment_queues", body{"application_id": r.ID(), "deployment_uuid": "example-queued", "server_id": h.ID(), "status": "queued"})
+	b.must("DELETE", "/servers/"+h.UUID(), body{})
+	if db.Find("application_deployment_queues", q.ID()).Str("status") != "failed" {
+		t.Error("queued deployment")
+	}
+	x.app.Jobs.Drain()
+	if db.Find("applications", r.ID()) == nil || db.Exists("additional_destinations", "server_id=?", h.ID()) {
+		t.Error("additional destination")
+	}
+}
+
+func TestRestoreSentinel(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	id, _ := x.shells("running false")
+	db := x.app.DB
+	h := db.ByUUID("servers", id)
+	st := app.SettingsOf(db, h)
+	token := st.Str("sentinel_token")
+	db.Update(st, body{"is_metrics_enabled": true, "sentinel_push_interval_seconds": 30, "sentinel_metrics_history_days": 12, "is_sentinel_debug_enabled": true})
+	b.must("POST", "/ui/server/"+id+"/jobs/restore_sentinel", body{})
+	st = app.SettingsOf(db, h)
+	if st.Str("sentinel_token") != token || !st.Bool("is_metrics_enabled") || st.Bool("is_sentinel_debug_enabled") || st.Int("sentinel_push_interval_seconds") != 60 || st.Int("sentinel_metrics_history_days") != 7 || st.Int("sentinel_metrics_refresh_rate_seconds") != 10 || db.Value("SELECT count(*) FROM jobs WHERE kind='start_sentinel'") != int64(1) {
+		t.Error("incorrect restore")
+	}
+}
+
+func TestLogDrainSettings(t *testing.T) {
+	x := start(t)
+	x.resources()
+	b := x.root()
+	db := x.app.DB
+	h := db.Find("servers", 0)
+	svc := db.One("services", "1")
+	db.Update(svc, body{"connect_to_docker_network": true})
+	fail := true
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if fail && strings.Contains(cmd, "pull --quiet") {
+			return remote.Result{Code: 1, Stderr: "failed"}
+		}
+		return remote.Result{}
+	}}
+	x.app.Remote = fake
+	path := "/servers/" + h.UUID() + "/log-drains"
+	data := body{"is_logdrain_custom_enabled": true, "logdrain_custom_config": "[INPUT]\n Name forward"}
+	b.refused(422, "Could not apply", "PATCH", path, data)
+	if app.SettingsOf(db, h).Bool("is_logdrain_custom_enabled") {
+		t.Error("failed toggle persisted")
+	}
+	fail = false
+	b.must("PATCH", path, data)
+	if !app.SettingsOf(db, h).Bool("is_logdrain_custom_enabled") || !strings.Contains(strings.Join(fake.Calls(), " "), "docker network connect") {
+		t.Error("successful toggle did not connect")
+	}
+}
+
+func TestArchiveEdits(t *testing.T) {
+	x := start(t)
+	x.app.URL = "https://instance.example.test"
+	b := x.root()
+	db := x.app.DB
+	h := db.Create("servers", body{"name": "Archive", "team_id": 0, "private_key_id": 0, "ip": "192.0.2.155", "user": "root", "port": 22, "server_metadata": body{"transfer": body{"status": "transferred", "target_instance_url": "https://target.example.test"}}})
+	path := "/servers/" + h.UUID()
+	for field, v := range (body{"ip": "192.0.2.23", "port": 2200, "user": "deploy", "private_key_uuid": "unknown"}) {
+		b.refused(422, field, "PATCH", path, body{field: v})
+	}
+	b.must("PATCH", path, body{"name": "Historical server"})
+	if db.Find("servers", h.ID()).Str("name") != "Historical server" {
+		t.Error("archive rename")
+	}
+	b.sees("/server/"+h.UUID(), "Take management", "https://target.example.test")
+	b.must("POST", "/ui/server/"+h.UUID()+"/claim", body{})
+	b.refused(422, "already managed", "POST", "/ui/server/"+h.UUID()+"/claim", body{})
+}
+
+func TestHostIndicators(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	db := x.app.DB
+	h := db.Find("servers", 0)
+	st := app.SettingsOf(db, h)
+	path := "/server/" + h.UUID()
+	db.Update(st, body{"patch_check_result": body{"total_updates": 3, "security_updates": 1, "reboot_required": true}})
+	b.sees("/servers", "3 updates, 1 security", "Reboot required")
+	db.Update(st, body{"patch_check_error": "unavailable"})
+	b.sees("/servers", "Patch check failed")
+	db.Update(h, body{"sentinel_updated_at": time.Now()})
+	b.sees(path, "Sentinel in sync")
+	db.Update(h, body{"sentinel_updated_at": time.Now().Add(-time.Hour), "sentinel_waiting_since": time.Now()})
+	b.sees(path, "Waiting for first report")
+	db.Update(h, body{"sentinel_waiting_since": nil})
+	b.sees(path, "Sentinel out of sync")
+	db.Update(st, body{"is_usable": false})
+	if _, page := b.open(path); strings.Contains(page, "Sentinel out of sync") {
+		t.Error("unvalidated server")
+	}
+}
+
+func TestDestinationScope(t *testing.T) {
+	x := start(t)
+	x.resources()
+	b := x.root()
+	db := x.app.DB
+	team := db.Create("teams", body{"name": "other"})
+	h := db.Create("servers", body{"team_id": team.ID(), "name": "Other team", "ip": "192.0.2.80", "private_key_id": 0})
+	swarm := db.Create("swarm_dockers", body{"server_id": h.ID(), "network": "overlay", "name": "example"})
+	standalone := db.One("standalone_dockers", "server_id=?", h.ID())
+	for _, uuid := range []string{swarm.UUID(), standalone.UUID()} {
+		b.refused(404, "No query results", "GET", "/destinations/"+uuid, nil)
+		b.refused(404, "Destination not found", "POST", "/applications/"+db.One("applications", "1").UUID()+"/destinations", body{"destination_uuid": uuid})
+	}
+	if db.Exists("additional_destinations", "server_id=?", h.ID()) {
+		t.Error("cross-team attachment")
+	}
+}
+
+func TestDefinedResources(t *testing.T) {
+	x := start(t)
+	x.resources()
+	db := x.app.DB
+	h := db.Create("servers", body{"name": "replica", "team_id": 0, "private_key_id": 0, "ip": "192.0.2.144"})
+	r := db.One("applications", "1")
+	dest := db.One("standalone_dockers", "server_id=?", h.ID())
+	db.Create("additional_destinations", body{"application_id": r.ID(), "server_id": h.ID(), "standalone_docker_id": dest.ID()})
+	b := x.root()
+	b.sees("/servers", "Resources: 3", "Resources: 1")
+	db.Delete(r)
+	b.sees("/servers", "Resources: 2", "Resources: 0")
+}
+
+func TestDeleteHostResources(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		x := start(t)
+		x.resources()
+		db := x.app.DB
+		h := db.Create("servers", body{"name": "host", "team_id": 0, "private_key_id": 0, "ip": "192.0.2.145"})
+		svc := db.One("services", "1")
+		db.Update(svc, body{"server_id": h.ID(), "destination_id": db.One("standalone_dockers", "server_id=?", h.ID()).ID()})
+		b := x.root()
+		b.sees("/server/"+h.UUID()+"/delete", "remove_resources_from_server", "force=true")
+		jobs := make(chan app.Job, 1)
+		x.app.Jobs.Register("delete_resource", app.Kind{Run: func(j app.Job) error { jobs <- j; return nil }})
+		b.must("DELETE", "/servers/"+h.UUID()+"?force=true", body{"remove_resources_from_server": remove})
+		x.app.Jobs.Drain()
+		select {
+		case j := <-jobs:
+			if j.Str("table") != "services" || j.Int("id") != svc.ID() || j.Bool("delete_from_coolify_only") == remove {
+				t.Error(j.Args)
+			}
+		default:
+			t.Error("no resource deletion")
+		}
+		if db.One("servers", "id=? AND deleted_at IS NOT NULL", h.ID()) == nil {
+			t.Error("purged before resource deletion")
+		}
+	}
+}
+
+func TestPressure(t *testing.T) {
 	for _, tc := range []struct {
 		metric string
 		value  float64

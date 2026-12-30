@@ -41,9 +41,11 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 			p.Body = append(p.Body, Section{Title: "Traffic", Body: summary})
 		}
 		servers := Cards{Empty: "No servers yet."}
-		for _, r := range s.DB.All("servers", "team_id = ? ORDER BY name COLLATE NOCASE", c.Team) {
+		hosts := s.DB.All("servers", "team_id = ? ORDER BY name COLLATE NOCASE", c.Team)
+		for _, r := range hosts {
 			servers.Items = append(servers.Items, Card{Title: r.Str("name"), URL: "/server/" + r.UUID(), Note: r.Str("description"), Badges: []any{serverBadge(s.DB, r)}})
 		}
+		dashboardCharts(c, hosts, servers.Items)
 		section := Section{Title: "Servers", Body: []any{servers}}
 		if c.Actor.DenyCreate("servers", c.Team, nil) == "" {
 			section.Body = append(section.Body, Button{Label: "Add server", URL: "/servers/new/manual"})

@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -18,6 +19,14 @@ func TestCredentialPages(t *testing.T) {
 	id := b.must("POST", "/v1/security/keys", body{"name": "Deploy", "private_key": key})["uuid"].(string)
 	path := "/v1/security/keys/" + id
 	b.must("PATCH", path, body{"name": "Deploy SSH"})
+	b.must("PATCH", path, body{"name": "Deploy SSH"})
+	if x.app.DB.Count("audit_events", "event='ui.private_key.updated'") != 1 || x.app.DB.Count("audit_events", "event='ui.private_key.created'") != 1 {
+		t.Error("duplicate update audit")
+	}
+	stored, err := os.ReadFile(x.app.KeyPath(id))
+	if err != nil || string(stored) != sshkey.Format(key) {
+		t.Error("key storage")
+	}
 	b.sees("/security/private-key", "Deploy SSH", "Edit Private Key")
 	if _, html := b.open("/security/private-key"); strings.Contains(html, "BEGIN OPENSSH") {
 		t.Fatal("private key in markup")
@@ -32,6 +41,10 @@ func TestCredentialPages(t *testing.T) {
 		t.Fatal("wrong key")
 	}
 	b.must("DELETE", path, nil)
+	if _, err := os.Stat(x.app.KeyPath(id)); !os.IsNotExist(err) {
+		t.Error("deleted key still exists")
+	}
+
 	rsa := b.must("POST", "/ui/security/generate-key", body{"name": "Runner", "type": "rsa"})
 	raw := x.app.DB.ByUUID("private_keys", rsa["uuid"]).Str("private_key")
 	if kind, bits := sshkey.Info(raw); kind != "rsa" || bits < 3072 || strings.TrimSpace(sshkey.Public(raw)) != strings.TrimSpace(rsa["show"].(map[string]any)["value"].(string)) {
@@ -47,6 +60,7 @@ func TestCredentialPages(t *testing.T) {
 		t.Fatal("rotation not queued")
 	}
 	b.sees("/security/private-key", "(rotated")
+	b.sees("/security/private-key/"+old.UUID()+"/details", "Key rotation", "Queued")
 	x.app.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 200, "{}" })
 	id = b.must("POST", "/v1/cloud-tokens", body{"name": "VPS", "provider": "hetzner", "token": "fixture-hidden"})["uuid"].(string)
 	path = "/v1/cloud-tokens/" + id

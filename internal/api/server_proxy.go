@@ -90,6 +90,9 @@ func proxySettings(c *Ctx) (int, any) {
 		}
 		if change && app.Functional(c.DB, host) {
 			c.Jobs.Push("restart_proxy", map[string]any{"server": host.ID()})
+			if st.Bool("is_sentinel_enabled") && st.Bool("is_traffic_analytics_enabled") {
+				c.Jobs.PushOnce("start_sentinel:"+host.UUID(), "start_sentinel", map[string]any{"server": host.ID()})
+			}
 		}
 	}
 	p := host.Map("proxy")

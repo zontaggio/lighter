@@ -8,12 +8,14 @@ import (
 
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/dns"
 	"jangada/internal/remote"
 	"jangada/internal/server"
 	"jangada/internal/store"
 )
 
 func (s *Server) serverFiles() {
+	s.api.UI("POST /server/{uuid}/tunnel", api.Ready, s.changeTunnel)
 	s.tab("server", "Proxy", "Proxy certificates", "proxy/certificates", func(x *place) bool { return serverAdmin(x) && server.ProxyType(x.Row) == "TRAEFIK" }, s.proxyCertificates)
 	s.api.UI("POST /server/{uuid}/certificates", api.Ready, func(c *api.Ctx) (int, any) {
 		h := s.placeOf(c, "server").Row
@@ -86,10 +88,10 @@ func (s *Server) saveCA(c *api.Ctx) (int, any) {
 	return 200, map[string]string{"toast": "CA certificate saved."}
 }
 
-var dynamicName = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,240}\.(yml|yaml|toml|caddy|conf)$`)
+var dynamicName = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,254}$`)
 
 func validDynamicName(name string) bool {
-	return dynamicName.MatchString(name) && !strings.Contains(name, "..")
+	return dynamicName.MatchString(name) && !strings.Contains(name, "..") && name != "coolify.yaml" && name != "coolify.yml" && name != "Caddyfile"
 }
 
 func dynamicDir(a *app.App, h *store.Row) string {
@@ -120,7 +122,7 @@ func (s *Server) dynamicProxy(x *place) []any {
 		}
 		total += len(content)
 		body := map[string]any{"name": name}
-		out = append(out, Fold{Label: name, Fields: []any{Form{Action: "POST " + action, Extra: body, Fields: []any{Field{Name: "content", Label: "Configuration", Value: content, Type: "code"}}, Submit: "Save"}, Button{Label: "Delete", Action: "DELETE " + action, Body: body, Confirm: &Confirm{Title: "Delete " + name + "?"}}}})
+		out = append(out, Fold{Label: name, Fields: []any{Form{Action: "POST " + action, Extra: map[string]any{"name": name, "edit": true}, Fields: []any{Field{Name: "content", Label: "Configuration", Value: content, Type: "code"}}, Submit: "Save"}, Button{Label: "Delete", Action: "DELETE " + action, Body: body, Confirm: &Confirm{Title: "Delete " + name + "?"}}}})
 	}
 	if x.can("update") {
 		out = append(out, Form{Title: "New configuration", Action: "POST " + action, Fields: []any{Field{Name: "name", Label: "File name", Placeholder: "routes.yaml", Required: true}, Field{Name: "content", Label: "Configuration", Type: "code", Required: true}}, Submit: "Save"})
@@ -138,19 +140,30 @@ func (s *Server) saveDynamic(c *api.Ctx) (int, any) {
 		c.Fail(422, "Invalid configuration file name.")
 	}
 	dir := dynamicDir(c.App, h)
-	path := remote.Quote(dir + "/" + name)
-	var err error
+	content := c.Str("content")
+	op := "create"
 	if c.R.Method == "DELETE" {
-		_, err = remote.Run(c.R.Context(), c.Remote, h, "rm -f "+path)
+		op = "delete"
 	} else {
-		content := c.Str("content")
 		if len(content) == 0 || len(content) > 1<<20 {
 			c.Fail(422, "Configuration must contain between 1 byte and 1 MiB.")
 		}
-		cmd := "mkdir -p " + remote.Quote(dir) + " && test ! -L " + path + " && cat > " + path
-		err = remote.Input(c.R.Context(), c.Remote, h, cmd, content)
+		if c.Bool("edit", false) {
+			op = "edit"
+		}
 	}
-	if err != nil {
+	reload := server.ProxyType(h) == "CADDY" && h.Map("proxy")["status"] == "running"
+	cmd := "sh -c " + remote.Quote(dynamicWrite) + " sh " + remote.Quote(dir) + " " + remote.Quote(name) + " " + op
+	if reload {
+		cmd += " reload"
+	}
+	if h.Str("user") != "" && h.Str("user") != "root" {
+		cmd = "sudo " + cmd
+	}
+	if err := remote.Input(c.R.Context(), c.Remote, h, cmd, content); err != nil {
+		if reload {
+			c.Fail(422, "Could not save or reload the Caddy configuration. Put global options in the base Caddyfile.")
+		}
 		c.Fail(422, "Could not update dynamic configuration.")
 	}
 	return 200, map[string]string{"toast": "Configuration updated."}
@@ -178,3 +191,85 @@ func (s *Server) proxyCertificates(x *place) []any {
 	}
 	return append(out, table, saved)
 }
+
+func tunnelControls(x *place) []any {
+	action := "POST /ui" + x.URL + "/tunnel"
+	tokens := Field{Name: "integration_token_uuid", Type: "select", Label: "Cloudflare token", Required: true}
+	for _, token := range x.DB.All("integration_tokens", "team_id=? AND provider='cloudflare' ORDER BY name", x.Team) {
+		if contains(token.List("capabilities"), "tunnel") {
+			tokens.Options = append(tokens.Options, Option{Value: token.UUID(), Label: token.Str("name")})
+		}
+	}
+	host := Field{Name: "hostname", Label: "SSH hostname", Required: true}
+	out := []any{Button{Label: "Update cloudflared", Action: action, Body: body{"operation": "update"}, Confirm: &Confirm{Title: "Pull the latest connector and restart it?"}}}
+	if st := app.SettingsOf(x.DB, x.Row); st.Bool("is_cloudflare_tunnel") || !st.Blank("cloudflare_tunnel_id") {
+		return append(out, Button{Label: "Disable tunnel", Action: action, Body: body{"operation": "disable"}, Confirm: &Confirm{Title: "Disable the SSH tunnel?", Text: "This removes the connector and managed tunnel, then restores the previous SSH address."}})
+	}
+	if len(tokens.Options) > 0 {
+		if len(tokens.Options) == 1 {
+			tokens.Value = tokens.Options[0].Value
+		}
+		out = append(out, Form{Title: "Set up with Cloudflare", Action: action, Fields: []any{tokens, host}, All: true, Submit: "Create tunnel"})
+	}
+	if v, ok := x.ServerProgress.Load("tunnel-conflict:" + x.Row.UUID()); ok {
+		data := v.(body)
+		out = append(out, Button{Label: "Replace conflicting DNS record", Action: action, Body: data, Confirm: &Confirm{Title: "Replace the DNS record for " + store.String(data["hostname"]) + "?", Text: "Currently points to " + store.String(data["current"]) + ". This will route the hostname to the SSH tunnel."}})
+	}
+	return append(out, Form{Title: "Install an existing tunnel", Action: action, Fields: []any{host, Field{Name: "tunnel_token", Type: "password", Required: true}}, Submit: "Install connector"})
+}
+
+func (s *Server) changeTunnel(c *api.Ctx) (int, any) {
+	h := s.placeOf(c, "server").Row
+	c.Authorize("update", h)
+	if c.Str("operation") == "disable" {
+		warning, err := server.DisableTunnel(c.R.Context(), c.App, h)
+		if err != nil {
+			c.Fail(422, err.Error())
+		}
+		c.Audit("ui.server.cloudflare_tunnel.disabled", body{"team_id": c.Team, "server_uuid": h.UUID()})
+		return 200, body{"toast": "Tunnel disabled. " + warning}
+	}
+	if c.Str("operation") == "update" {
+		if err := server.UpdateTunnel(c.R.Context(), c.App, h); err != nil {
+			c.Fail(422, err.Error())
+		}
+		return 200, body{"toast": "Cloudflared update started."}
+	}
+	req := dns.Request{Host: c.Str("hostname"), Token: c.Str("integration_token_uuid"), RecordID: c.Str("record_id"), Current: c.Str("current")}
+	key := "tunnel-conflict:" + h.UUID()
+	if err := server.InstallTunnel(c.R.Context(), c.App, h, req, c.Str("tunnel_token")); err != nil {
+		if p, ok := err.(*app.Problem); ok {
+			if conflict, ok := p.Body["conflict"].(map[string]any); ok {
+				c.ServerProgress.Store(key, body{"hostname": req.Host, "integration_token_uuid": req.Token, "record_id": conflict["record_id"], "current": conflict["current"]})
+				return 200, body{"toast": "This hostname already has a DNS record. Review it before replacing it."}
+			}
+		}
+		c.Fail(422, err.Error())
+	}
+	c.ServerProgress.Delete(key)
+	c.Audit("ui.server.cloudflare_tunnel.configuration_started", body{"team_id": c.Team, "server_uuid": h.UUID()})
+	return 200, body{"toast": "Cloudflare tunnel connected."}
+}
+
+// Keep backups outside the glob imported by Caddy. A hard link creates the
+// new name only if it is still free when the upload is complete.
+const dynamicWrite = `set -eu
+mkdir -p "$1"
+file="$1/$2"
+test ! -L "$file"
+tmp=$(mktemp -d "$1/.save.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+if [ "$3" != create ]; then
+  test -f "$file"
+  cp -p "$file" "$tmp/previous"
+fi
+if [ "$3" = delete ]; then
+  rm "$file"
+else
+  cat > "$tmp/content"
+  if [ "$3" = create ]; then ln "$tmp/content" "$file"; else mv "$tmp/content" "$file"; fi
+fi
+if [ "${4:-}" = reload ] && ! docker exec coolify-proxy caddy reload --config /config/caddy/Caddyfile.autosave; then
+  if [ "$3" = create ]; then rm -f "$file"; else mv "$tmp/previous" "$file"; fi
+  exit 1
+fi`

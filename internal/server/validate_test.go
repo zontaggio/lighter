@@ -5,6 +5,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -98,5 +99,41 @@ func TestMetadata(t *testing.T) {
 	h.Set("hetzner_server_status", "running")
 	if providerReady(h) != nil {
 		t.Error("running")
+	}
+}
+
+func TestDockerInstallFamilies(t *testing.T) {
+	for release, fragment := range map[string]string{
+		"ID=rocky\nID_LIKE=\"rhel centos fedora\"": "dnf config-manager",
+		"ID=amzn\nVERSION_ID=2023":                 "cli-plugins",
+		"ID=ubuntu":                                "apt/keyrings",
+		"ID=raspbian":                              "raspbian:trixie",
+		"ID=omarchy\nID_LIKE=arch":                 "pacman -Syu",
+		"ID=zorin\nID_LIKE='ubuntu debian'":        "UBUNTU_CODENAME",
+		"ID=opensuse-leap":                         "zypper",
+		"ID=alpine":                                "rc-service docker restart",
+	} {
+		script := dockerInstall(supportedOS(release))
+		if !strings.Contains(script, fragment) {
+			t.Error(release, fragment)
+		}
+		if result, err := exec.Command("sh", "-n", "-c", script).CombinedOutput(); err != nil {
+			t.Fatal(release, string(result))
+		}
+	}
+}
+
+func TestValidationMarkup(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	a.Remote = &apptest.Remote{Reply: func(string) remote.Result {
+		return remote.Result{Code: 1, Stderr: `<script>alert(1)</script><img src=x onerror="alert(2)">`}
+	}}
+	if Validate(t.Context(), a, h, false, 0) == nil {
+		t.Fatal("failed connection accepted")
+	}
+	log := a.DB.Find("servers", 0).Str("validation_logs")
+	if !strings.Contains(log, "<a ") || !strings.Contains(log, "&lt;script&gt;") || strings.Contains(log, "<img") || strings.Contains(log, "<script") {
+		t.Error(log)
 	}
 }

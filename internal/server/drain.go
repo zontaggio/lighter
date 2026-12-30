@@ -90,7 +90,10 @@ func syncDrain(ctx context.Context, a *app.App, h *store.Row) error {
 	if !app.Functional(a.DB, h) || Transferred(h) {
 		return nil
 	}
-	st := app.SettingsOf(a.DB, h)
+	return ApplyDrain(ctx, a, h, app.SettingsOf(a.DB, h))
+}
+
+func ApplyDrain(ctx context.Context, a *app.App, h, st *store.Row) error {
 	config, parsers, env := "", drainParsers, ""
 	switch DrainType(st) {
 	case "cloudwatch", "":

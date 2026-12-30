@@ -35,6 +35,7 @@ func TestDeploymentIndicator(t *testing.T) {
 	d := x.app.DB
 	r := d.One("applications", "name='web'")
 	q := d.Create("application_deployment_queues", body{"application_id": r.ID(), "application_name": "web", "deployment_uuid": "build-example"})
+	b.sees("/", "Deployments in progress", path+"/deployment/build-example")
 	b.sees("/projects", "Deployments (1)", path+"/deployment/build-example")
 	_, page := b.open(path)
 	if strings.Contains(page, "Deployments (1)") {

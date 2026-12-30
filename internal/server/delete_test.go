@@ -83,6 +83,66 @@ func TestWaitForCloudIP(t *testing.T) {
 	}
 }
 
+func TestProviderLifecycle(t *testing.T) {
+	a := apptest.New(t)
+	db := a.DB
+	for _, tc := range []struct{ name, reply, ip, blocked string }{
+		{"digitalocean", `{"droplet":{"status":"off","networks":{"v4":[{"type":"private","ip_address":"10.0.0.2"},{"type":"public","ip_address":"192.0.2.10"}]}}}`, "192.0.2.10", "off"},
+		{"hetzner", `{"server":{"status":"initializing","public_net":{"ipv6":{"ip":"2001:db8::/64"}}}}`, "2001:db8::1", "initializing"},
+		{"vultr", `{"instance":{"status":"stopped","main_ip":"0.0.0.0","v6_main_ip":"2001:db8::2"}}`, "2001:db8::2", "stopped"},
+		{"hostinger", `{"state":"stopped","subscription_id":"example","ipv4":[{"address":"192.0.2.11"}]}`, "192.0.2.11", "stopped"},
+	} {
+		p := providers[tc.name]
+		token := db.Create("cloud_provider_tokens", payload{"team_id": 0, "name": tc.name, "provider": tc.name, "token": "example"})
+		h := db.Create("servers", payload{"user": "root", "private_key_id": 0, "team_id": 0, "name": tc.name, "ip": "1.2.3.4", "port": 22, "cloud_provider_token_id": token.ID(), p.field + "_id": 42})
+		deleted := ""
+		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+			if r.Method == "DELETE" {
+				deleted = r.URL.String()
+				return 204, ""
+			}
+			if r.URL.String() != p.base+p.machines+"/42" {
+				t.Error(r.URL)
+			}
+			return 200, tc.reply
+		})
+		if err := cloudStatus(t.Context(), a, h); err != nil || h.Str("ip") != tc.ip || h.Str(p.field+"_status") != tc.blocked || providerReady(h) == nil {
+			t.Error(tc.name, err, h.Str("ip"), h.Str(p.field+"_status"))
+		}
+		db.Delete(h)
+		if err := deleteHost(a, app.Job{Context: t.Context(), Args: payload{"server": h.ID(), "delete_from_provider": true}}); err != nil {
+			t.Fatal(err)
+		}
+		want := p.base + p.machines + "/42"
+		if tc.name == "hostinger" {
+			want = p.base + "/api/billing/v1/subscriptions/example/auto-renewal/disable"
+		}
+		if deleted != want {
+			t.Error(deleted, want)
+		}
+	}
+}
+
+func TestCloudErrors(t *testing.T) {
+	a := apptest.New(t)
+	for _, p := range []string{"vultr", "digitalocean"} {
+		for _, code := range []int{401, 422, 429} {
+			a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return code, `{"message":"fixture","error":"fixture"}` })
+			_, status, err := cloudRequest(t.Context(), a, p, "example", "GET", "/regions", nil)
+			if status != code || err == nil {
+				t.Fatal(status, err)
+			}
+			if code == 429 {
+				if _, ok := err.(*RateLimitError); !ok {
+					t.Error(err)
+				}
+			} else if err.Error() != map[string]string{"vultr": "Vultr", "digitalocean": "DigitalOcean"}[p]+" API error: fixture" {
+				t.Error(err)
+			}
+		}
+	}
+}
+
 func TestHetznerAddress(t *testing.T) {
 	for network, want := range map[string]string{"2a01:4f8::/64": "2a01:4f8::1", "2a01:4f8::1": "2a01:4f8::1", "192.0.2.5": "", "": ""} {
 		if got := hetznerIPv6(network); got != want {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"jangada/internal/app"
+	"jangada/internal/server"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -42,19 +43,24 @@ func (s *Server) sentinelRoutes() {
 			c.W.Header().Set("Retry-After", "86400")
 			c.Fail(410, "Server not found")
 		}
+		problem := "sentinel-problem:" + host.UUID()
 		if !app.Functional(c.DB, host) {
+			c.ServerProgress.Store(problem, "This server is marked unreachable or unusable.")
 			c.W.Header().Set("Retry-After", "300")
 			c.Fail(401, "Server is not functional")
 		}
 		if subtle.ConstantTimeCompare([]byte(app.SettingsOf(c.DB, host).Str("sentinel_token")), []byte(token)) != 1 {
+			c.ServerProgress.Store(problem, "The Sentinel token does not match this server.")
 			c.Fail(401, "Unauthorized")
 		}
 		c.Check(nil, valid.Rules{"containers": {"present", "array"}})
+		c.ServerProgress.Delete(problem)
 		containers, _ := c.In["containers"].([]any)
 		snapshot, _ := c.In["snapshot"].(map[string]any)
 		complete := snapshot["complete"] != false
 		now := store.Now()
 		c.DB.Update(host, map[string]any{"sentinel_updated_at": now, "sentinel_waiting_since": nil})
+		server.ReportSentinelVersion(c.App, host, c.R.Header.Get("X-Sentinel-Version"))
 		var summary []string
 		for _, item := range containers {
 			v, _ := item.(map[string]any)

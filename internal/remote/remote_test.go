@@ -80,6 +80,18 @@ func TestSSH(t *testing.T) {
 	server := db.Create("servers", map[string]any{"name": "s", "ip": "127.0.0.1", "port": serve(t), "user": "root", "team_id": team.ID(), "private_key_id": k.ID()})
 	db.Create("server_settings", map[string]any{"server_id": server.ID()})
 	r := &SSH{DB: db, HostKeys: "enforce"}
+	settings := db.One("server_settings", "1")
+	for _, tc := range []struct {
+		mode               string
+		disabled, enforced bool
+		want               string
+	}{{"off", false, true, "off"}, {"warn", false, true, "enforce"}, {"enforce", true, false, "off"}, {"invalid", false, false, "warn"}} {
+		settings.Set("is_ssh_host_key_check_disabled", tc.disabled)
+		settings.Set("is_ssh_host_key_check_enforced", tc.enforced)
+		if got := (&SSH{HostKeys: tc.mode}).mode(settings); got != tc.want {
+			t.Error(tc, got)
+		}
+	}
 	ctx := context.Background()
 
 	if out, err := Run(ctx, r, server, "a=1", `echo "$a 'two'"`); err != nil || out != "1 'two'" {

@@ -36,13 +36,16 @@ func comment(id string) string {
 }
 
 func (z Zone) call(ctx context.Context, a *app.App, method, path string, body, result any) (int, error) {
+	return z.cloudflare(ctx, a, method, "/zones"+path, body, result)
+}
+func (z Zone) cloudflare(ctx context.Context, a *app.App, method, path string, body, result any) (int, error) {
 	var buf bytes.Buffer
 	if body != nil {
 		if err := json.NewEncoder(&buf).Encode(body); err != nil {
 			return 0, err
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "https://api.cloudflare.com/client/v4/zones"+path, &buf)
+	req, err := http.NewRequestWithContext(ctx, method, "https://api.cloudflare.com/client/v4"+path, &buf)
 	if err != nil {
 		return 0, unavailable
 	}
@@ -147,13 +150,33 @@ func Change(ctx context.Context, a *app.App, r *store.Row, team int64, req Reque
 	if strings.Contains(content, ":") {
 		kind = "AAAA"
 	}
-	remote, err := z.records(ctx, a, host, kind)
+	return z.changeRecord(ctx, a, req, users, kind, content)
+}
+
+// TunnelRecord points the SSH hostname at a Cloudflare tunnel. Unlike a
+// resource address, it must be proxied and is not an IP of the server.
+func (z Zone) TunnelRecord(ctx context.Context, a *app.App, h *store.Row, req Request, id string) error {
+	unlock, err := lock(h.Int("team_id"), req.Host)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = z.changeRecord(ctx, a, req, []*store.Row{h}, "CNAME", id+".cfargotunnel.com")
+	return err
+}
+func (z Zone) changeRecord(ctx context.Context, a *app.App, req Request, users []*store.Row, kind, content string) (*store.Row, error) {
+	d, team, host := a.DB, z.Token.Int("team_id"), Normalize(req.Host)
+	filter := kind
+	if kind == "CNAME" {
+		filter = ""
+	}
+	remote, err := z.records(ctx, a, host, filter)
 	if err != nil {
 		return nil, err
 	}
 	var current remoteRecord
 	for _, entry := range remote {
-		if entry.ID == "" || Normalize(entry.Name) != host || entry.Type != kind {
+		if entry.ID == "" || Normalize(entry.Name) != host || entry.Type != kind && kind != "CNAME" {
 			return nil, unavailable
 		}
 		current = entry
@@ -179,13 +202,18 @@ func Change(ctx context.Context, a *app.App, r *store.Row, team int64, req Reque
 		if (req.Restricted || req.Automatic) && (!owned || len(otherUsers(d, host, users)) > 0 || hasOtherRefs(d, record, users)) {
 			return nil, app.Fail(403, teamAccess)
 		}
-		_, err = z.call(ctx, a, "PATCH", z.path()+"/"+url.PathEscape(current.ID), map[string]any{"content": content}, nil)
+		patch := map[string]any{"content": content}
+		if kind == "CNAME" {
+			patch["type"] = "CNAME"
+			patch["proxied"] = true
+		}
+		_, err = z.call(ctx, a, "PATCH", z.path()+"/"+url.PathEscape(current.ID), patch, nil)
 		if err != nil {
 			return nil, err
 		}
 	case current.ID == "":
 		var reply struct{ Result remoteRecord }
-		body := map[string]any{"name": host, "type": kind, "content": content, "ttl": 1, "proxied": z.Proxied(), "comment": comment(uuid)}
+		body := map[string]any{"name": host, "type": kind, "content": content, "ttl": 1, "proxied": kind == "CNAME" || z.Proxied(), "comment": comment(uuid)}
 		_, err = z.call(ctx, a, "POST", z.path(), body, &reply)
 		if err != nil {
 			return nil, err
@@ -330,4 +358,26 @@ func Referenced(d *store.DB, r, record *store.Row) bool {
 		}
 	}
 	return false
+}
+
+func (z Zone) Tunnel(ctx context.Context, a *app.App, method, path string, body any) (any, error) {
+	var reply struct {
+		Result  any
+		Success *bool
+	}
+	account := z.Zone.Str("account_id")
+	if account == "" {
+		return nil, errors.New("Missing Cloudflare account.")
+	}
+	status, err := z.cloudflare(ctx, a, method, "/accounts/"+url.PathEscape(account)+"/cfd_tunnel"+path, body, &reply)
+	if status == 403 {
+		return nil, errors.New("Cloudflare Tunnel Edit permission is required.")
+	}
+	if status == 404 && method == "DELETE" {
+		return nil, nil
+	}
+	if err != nil || reply.Success != nil && !*reply.Success {
+		return nil, errors.New("Cloudflare tunnel request failed.")
+	}
+	return reply.Result, nil
 }

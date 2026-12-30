@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/remote"
 	"jangada/internal/schedule"
 	"jangada/internal/store"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,7 +84,7 @@ func registerChecks(a *app.App) {
 			if err = applyContainers(j.Context, a, s, cs, len(cs) > 0); err != nil {
 				return err
 			}
-			if st.Bool("is_sentinel_enabled") {
+			if SentinelEnabled(s, st) {
 				queueCheck(a, s, "check_and_start_sentinel")
 			}
 			if proxyDisabled(s, st) {
@@ -101,13 +103,7 @@ func registerChecks(a *app.App) {
 			return err
 		},
 		"check_and_start_sentinel": func(j app.Job, s *store.Row) error {
-			if !app.Functional(a.DB, s) || !app.SettingsOf(a.DB, s).Bool("is_sentinel_enabled") {
-				return nil
-			}
-			if remote.Try(j.Context, a.Remote, s, "docker inspect --format '{{.State.Status}}' coolify-sentinel") == "running" {
-				return nil
-			}
-			return StartSentinel(j.Context, a, s, j.Str("version"))
+			return checkSentinel(j.Context, a, s)
 		},
 		"server_storage_check": func(j app.Job, s *store.Row) error {
 			if !app.Functional(a.DB, s) {
@@ -187,14 +183,37 @@ func backoff(count int64) int {
 	return 12
 }
 
-func cronDue(expr string, t time.Time) bool {
+func pendingAddress(ip string) bool {
+	addr, err := netip.ParseAddr(strings.Trim(ip, "[]"))
+	return ip == "" || ip == "1.2.3.4" || err == nil && addr.Unmap().IsUnspecified()
+}
+
+// Seed the cursor on the first evaluation, then catch up one missed run
+// even when the scheduler resumes after midnight.
+func cronDue(a *app.App, key, expr string, now time.Time) bool {
 	cron, err := schedule.Parse(expr)
-	return err == nil && cron.Due(t)
+	if err != nil {
+		return false
+	}
+	now = now.Truncate(time.Minute)
+	previous, loaded := a.ServerProgress.Swap(key, now)
+	if !loaded {
+		return cron.Due(now)
+	}
+	last := previous.(time.Time)
+	if !last.Before(now) {
+		return false
+	}
+	if now.Sub(last) == time.Minute {
+		return cron.Due(now)
+	}
+	next := cron.Next(last.In(now.Location()))
+	return !next.IsZero() && !next.After(now)
 }
 
 func scheduleServer(a *app.App, s *store.Row, now time.Time) {
 	st := app.SettingsOf(a.DB, s)
-	if st == nil || st.Bool("force_disabled") || s.Str("ip") == "1.2.3.4" {
+	if st == nil || st.Bool("force_disabled") || pendingAddress(s.Str("ip")) {
 		return
 	}
 	zone := st.Str("server_timezone")
@@ -206,24 +225,29 @@ func scheduleServer(a *app.App, s *store.Row, now time.Time) {
 	}
 	stale := s.Time("sentinel_updated_at").Before(now.Add(-time.Duration(max(120, 3*st.Int("sentinel_push_interval_seconds"))) * time.Second))
 	if (now.Minute()+int(crc32.ChecksumIEEE([]byte(s.Str("id")))))%backoff(s.Int("unreachable_count")) == 0 {
-		if stale || !st.Bool("is_sentinel_enabled") || !app.Functional(a.DB, s) {
+		if stale || !SentinelEnabled(s, st) || !app.Functional(a.DB, s) {
 			queueCheck(a, s, "server_connection_check")
 		}
 		if stale && !buildOnly(st) && !st.Bool("is_swarm_worker") {
 			queueCheck(a, s, "server_check")
 		}
 	}
-	if stale && cronDue(st.Str("server_disk_usage_check_frequency"), now) {
+	due := func(name, expr string) bool { return cronDue(a, "schedule:"+name+":"+s.UUID(), expr, now) }
+	if due("storage", st.Str("server_disk_usage_check_frequency")) && stale {
 		queueCheck(a, s, "server_storage_check")
 	}
-	if a.Jobs.Has("image_rescan") && st.Bool("is_image_scan_enabled") && app.Functional(a.DB, s) && now.Hour() == 2+int(s.ID()%180)/60 && now.Minute() == int(s.ID()%60) {
+	if a.Jobs.Has("image_rescan") && st.Bool("is_image_scan_enabled") && app.Functional(a.DB, s) && due("scan", fmt.Sprintf("%d %d * * *", s.ID()%60, 2+s.ID()%180/60)) {
 		queueCheck(a, s, "image_rescan")
 	}
 	slot := int(s.ID() % 1200)
-	if st.Bool("is_sentinel_enabled") && app.Functional(a.DB, s) && now.Minute() == slot%60 {
+	if SentinelEnabled(s, st) && app.Functional(a.DB, s) && due("sentinel", fmt.Sprintf("%d * * * *", slot%60)) {
 		queueCheck(a, s, "check_and_start_sentinel")
 	}
-	if freq := st.Str("patch_check_frequency"); freq != "" && cronDue(freq, now) || freq == "" && now.Weekday() == time.Sunday && now.Hour() == 4+slot/60 && now.Minute() == slot%60 {
+	freq := st.Str("patch_check_frequency")
+	if freq == "" {
+		freq = fmt.Sprintf("%d %d * * 0", slot%60, 4+slot/60)
+	}
+	if due("patch", freq) {
 		queueCheck(a, s, "server_patch_check")
 	}
 }
@@ -240,7 +264,7 @@ func storageCheck(a *app.App, s *store.Row, percent int64) {
 }
 func probe(ctx context.Context, a *app.App, s *store.Row) error {
 	st := app.SettingsOf(a.DB, s)
-	if Transferred(s) || st.Bool("force_disabled") || s.Str("ip") == "1.2.3.4" {
+	if Transferred(s) || st.Bool("force_disabled") || pendingAddress(s.Str("ip")) {
 		return nil
 	}
 	marker, e := remote.RunRaw(ctx, a.Remote, s, "cat /data/coolify/transfer/owner.json 2>/dev/null || true; ls -la / > /dev/null")

@@ -1,9 +1,11 @@
 package web
 
 import (
+	"fmt"
 	"html"
 	"regexp"
 	"strings"
+	"time"
 
 	"jangada/internal/api"
 	"jangada/internal/app"
@@ -53,6 +55,19 @@ func (s *Server) serverPages() {
 		return page
 	})
 	s.page("/fleet", s.fleet)
+	s.api.UI("POST /server/{uuid}/claim", api.Ready, func(c *api.Ctx) (int, any) {
+		h := s.placeOf(c, "server").Row
+		c.Authorize("transfer", h)
+		if !server.Transferred(h) {
+			c.Fail(422, "This server is already managed here.")
+		}
+		result, err := server.Claim(c.R.Context(), c.App, h)
+		if err != nil {
+			c.Fail(422, err.Error())
+		}
+		c.Audit("ui.server.claimed", body{"team_id": c.Team, "server_uuid": h.UUID()})
+		return 200, result
+	})
 	s.page("/metrics", s.fleet)
 	s.tab("server", config, "General", "", nil, s.serverGeneral)
 	s.tab("server", config, "Destinations", "destinations", nil, func(x *place) []any { return s.serverDestinations(x.Ctx, x.Row) })
@@ -145,9 +160,22 @@ func (s *Server) serversPage(c *api.Ctx) *Page {
 		page.Actions = append(page.Actions, Button{Label: "Add server", Kind: "primary", URL: "/servers/new"})
 	}
 	cards := Cards{Empty: "No servers yet."}
+	counts := server.ResourceCounts(c.DB, c.Team)
 	for _, h := range c.DB.All("servers", "team_id=? ORDER BY name COLLATE NOCASE", c.Team) {
 		if c.Actor.Allow("view", h) {
-			cards.Items = append(cards.Items, Card{Title: h.Str("name"), Note: h.Str("description"), URL: "/server/" + h.UUID(), Badges: []any{serverBadge(c.DB, h)}})
+			badges := []any{serverBadge(c.DB, h), Badge{fmt.Sprintf("Resources: %d", counts[h.ID()]), ""}}
+			if c.Actor.Allow("update", h) {
+				st := app.SettingsOf(c.DB, h)
+				if !st.Blank("patch_check_error") {
+					badges = append(badges, Badge{"Patch check failed", "warn"})
+				} else if m := st.Map("patch_check_result"); m != nil {
+					badges = append(badges, Badge{fmt.Sprintf("%d updates, %d security", store.ToInt(m["total_updates"]), store.ToInt(m["security_updates"])), ""})
+					if store.ToBool(m["reboot_required"]) {
+						badges = append(badges, Badge{"Reboot required", "warn"})
+					}
+				}
+			}
+			cards.Items = append(cards.Items, Card{Title: h.Str("name"), Note: h.Str("description"), URL: "/server/" + h.UUID(), Badges: badges})
 		}
 	}
 	page.Body = []any{cards}
@@ -196,7 +224,12 @@ func (s *Server) serverGeneral(x *place) []any {
 		return []any{Text(h.Str("description")), serverBadge(x.DB, h)}
 	}
 	if server.Transferred(h) {
-		return []any{Alert{"warn", "This server is managed by another instance."}}
+		transfer, _ := h.Map("server_metadata")["transfer"].(map[string]any)
+		out := []any{Alert{"warn", "This server is managed by another instance. " + store.String(transfer["target_instance_url"])}}
+		if x.can("transfer") {
+			out = append(out, Button{Label: "Take management", Action: "POST /ui" + x.URL + "/claim", Confirm: &Confirm{Title: "Take management of this server?", Text: "The previous instance will stop managing it when it reads the ownership marker."}})
+		}
+		return out
 	}
 	validate := Button{Label: "Validate connection", Kind: "primary", Action: "POST /ui/server/" + h.UUID() + "/validate"}
 	if app.Functional(x.DB, h) {
@@ -239,4 +272,20 @@ func (s *Server) serverDestinations(c *api.Ctx, h *store.Row) []any {
 		out = append(out, Form{Title: "New destination", Action: "POST /servers/" + h.UUID() + "/destinations", Fields: []any{Field{Name: "network", Label: "Network"}, Field{Name: "name", Label: "Name"}}, Submit: "Create"})
 	}
 	return out
+}
+
+func serverNote(db *store.DB, h *store.Row) any {
+	badge := serverBadge(db, h)
+	st := app.SettingsOf(db, h)
+	if !app.Functional(db, h) || !server.SentinelEnabled(h, st) {
+		return badge
+	}
+	now := store.Now()
+	sync := Badge{"Sentinel out of sync", "warn"}
+	if h.Time("sentinel_updated_at").After(now.Add(-time.Duration(max(120, 3*st.Int("sentinel_push_interval_seconds"))) * time.Second)) {
+		sync = Badge{"Sentinel in sync", "ok"}
+	} else if h.Time("sentinel_waiting_since").After(now.Add(-10 * time.Minute)) {
+		sync = Badge{"Waiting for first report", "busy"}
+	}
+	return []any{badge, sync}
 }

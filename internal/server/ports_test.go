@@ -93,7 +93,7 @@ func TestProxyPortChecks(t *testing.T) {
 		start  bool
 		checks int
 	}{
-		{"['${P}:80']", true, 0}, {"['${P:-8080}:80','${Q}:90']", true, 1}, {"null", false, 0}, {"[]", false, 0},
+		{"['${P}:80']", true, 0}, {"['${P:-8080}:80','${Q}:90']", true, 1}, {"null", false, 0}, {"[]", false, 0}, {"['8000-8100:80']", true, 0},
 	} {
 		raw := "services:\n  traefik:\n    image: traefik\n    container_name: coolify-proxy\n    ports: " + tc.spec
 		SetProxy(a.DB, s, map[string]any{"type": "TRAEFIK", "last_saved_proxy_configuration": raw})

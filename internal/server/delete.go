@@ -33,7 +33,7 @@ mv -f "$tmp" "$f"`)
 	return err
 }
 func CloudDeletionToken(db *store.DB, h *store.Row) (*store.Row, error) {
-	for _, p := range []string{"hetzner", "vultr", "digitalocean"} {
+	for _, p := range []string{"hetzner", "vultr", "digitalocean", "hostinger"} {
 		if h.Blank(providers[p].field + "_id") {
 			continue
 		}
@@ -84,8 +84,20 @@ func deleteHost(a *app.App, j app.Job) error {
 		if strings.ContainsAny(id, "./") || id == "" {
 			return errors.New("Invalid provider server ID.")
 		}
-		_, status, err := cloudRequest(j.Context, a, p, token.Str("token"), "DELETE", api.machines+"/"+url.PathEscape(id), nil)
-		if err != nil && status != 404 {
+		path := api.machines + "/" + url.PathEscape(id)
+		if p == "hostinger" {
+			machine, _, err := cloudRequest(j.Context, a, p, token.Str("token"), "GET", path, nil)
+			if err != nil {
+				return err
+			}
+			subscription := store.String(object(machine)["subscription_id"])
+			if !networkName.MatchString(subscription) {
+				return errors.New("Hostinger subscription not found.")
+			}
+			path = "/api/billing/v1/subscriptions/" + subscription + "/auto-renewal/disable"
+		}
+		_, status, err := cloudRequest(j.Context, a, p, token.Str("token"), "DELETE", path, nil)
+		if err != nil && (status != 404 || p == "hostinger") {
 			if p == "hetzner" && a.Jobs.Has("notify") {
 				a.Jobs.Push("notify", payload{"team": h.Int("team_id"), "event": "hetzner_deletion_failed", "server": h.ID()})
 			}

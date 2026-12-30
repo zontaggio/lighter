@@ -10,6 +10,9 @@ import (
 	"jangada/internal/remote"
 	"jangada/internal/store"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -44,17 +47,76 @@ func pushServerUpdate(a *app.App, j app.Job, s *store.Row) error {
 	}
 	return applyContainers(j.Context, a, s, containers, j.Bool("complete"))
 }
+
+var sentinelRelease = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+$`)
+
+func sentinelVersion(a *app.App) string {
+	raw, _ := os.ReadFile(filepath.Join(a.DataDir, "versions.json"))
+	var channels map[string]struct{ Sentinel struct{ Version string } }
+	if json.Unmarshal(raw, &channels) == nil {
+		for _, channel := range []string{a.Settings().Str("update_channel"), "stable"} {
+			if v := channels[channel].Sentinel.Version; sentinelRelease.MatchString(v) {
+				return v
+			}
+		}
+	}
+	return "1.1.5"
+}
+
+func ReportSentinelVersion(a *app.App, s *store.Row, v string) {
+	if !sentinelRelease.MatchString(v) {
+		return
+	}
+	if newerVersion(sentinelVersion(a), v) && a.Limits.Once("sentinel-update:"+s.UUID(), time.Hour) {
+		queueCheck(a, s, "check_and_start_sentinel")
+	}
+}
+
+func SentinelEnabled(s, st *store.Row) bool {
+	return !buildOnly(st) && !swarm(st) && !st.Bool("force_disabled") && !Transferred(s)
+}
+
+func checkSentinel(ctx context.Context, a *app.App, s *store.Row) error {
+	st := app.SettingsOf(a.DB, s)
+	if !app.Functional(a.DB, s) || !SentinelEnabled(s, st) {
+		return nil
+	}
+	latest := sentinelVersion(a)
+	status := remote.Try(ctx, a.Remote, s, "docker ps -a --filter 'name=^coolify-sentinel$' --format '{{.State}} {{.Status}}'")
+	if strings.HasPrefix(status, "running") && !strings.Contains(status, "unhealthy") {
+		current := strings.TrimSpace(remote.Try(ctx, a.Remote, s, "docker exec coolify-sentinel curl -sf --max-time 5 http://127.0.0.1:8888/api/version"))
+		last := s.Time("sentinel_waiting_since")
+		if last.IsZero() {
+			last = s.Time("sentinel_updated_at")
+		}
+		stalled := !last.IsZero() && store.Now().Sub(last) > time.Duration(max(600, 3*st.Int("sentinel_push_interval_seconds")))*time.Second
+		if !(sentinelRelease.MatchString(current) && newerVersion(latest, current)) && !(stalled && a.Limits.Once("sentinel-stall:"+s.UUID(), time.Hour)) {
+			return nil
+		}
+	}
+	return StartSentinel(ctx, a, s, latest)
+}
+
+func lockSentinel(a *app.App, h *store.Row) func() {
+	v, _ := a.ServerProgress.LoadOrStore("sentinel-lock:"+h.UUID(), new(sync.Mutex))
+	lock := v.(*sync.Mutex)
+	lock.Lock()
+	return lock.Unlock
+}
+
 func StopSentinel(ctx context.Context, a *app.App, s *store.Row) {
+	defer lockSentinel(a, s)()
 	remote.Try(ctx, a.Remote, s, "docker rm -f coolify-sentinel")
 	a.DB.Update(s, map[string]any{"sentinel_updated_at": store.Now().Add(-6000 * time.Minute)})
 }
 func StartSentinel(ctx context.Context, a *app.App, s *store.Row, version string) error {
+	defer lockSentinel(a, s)()
 	st := app.SettingsOf(a.DB, s)
-	if swarm(st) || buildOnly(st) || !app.Functional(a.DB, s) || Transferred(s) {
+	if !SentinelEnabled(s, st) || !app.Functional(a.DB, s) {
 		return nil
 	}
 	if version == "" {
-		version = "1.1.5"
+		version = sentinelVersion(a)
 	}
 	endpoint := st.Str("sentinel_custom_url")
 	if s.ID() == 0 && (endpoint == "" || strings.Contains(endpoint, "host.docker.internal")) {
@@ -120,6 +182,9 @@ func (c SentinelClient) cache() *sentinelCache {
 // Fetch the page in a single SSH round trip. Each curl reads its header from
 // standard input. JSON cannot contain an unescaped record separator.
 func (c SentinelClient) fetch(ctx context.Context, urls []string) (map[string]string, error) {
+	if !app.Functional(c.App.DB, c.Server) || Transferred(c.Server) {
+		return nil, errors.New("Sentinel is unavailable on this server.")
+	}
 	cache := c.cache()
 	cache.mu.Lock()
 	defer cache.mu.Unlock()

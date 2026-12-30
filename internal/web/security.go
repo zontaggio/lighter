@@ -187,6 +187,20 @@ func (s *Server) keyPage(c *api.Ctx) *Page {
 	p.Body = []any{Facts{{"Name", k.Str("name")}, {"Fingerprint", k.Str("fingerprint")}, {"Public key", sshkey.Public(k.Str("private_key"))}},
 		Form{Action: "PATCH " + path, Fields: []any{Field{Name: "name", Label: "Name", Value: k.Str("name")}, Field{Name: "description", Label: "Description", Value: k.Str("description")}, Field{Name: "private_key", Type: "code", Label: "Replace private key"}}, Submit: "Save", Done: "Private key updated."},
 		Form{Action: "POST /ui" + path + "/reveal", Fields: []any{Field{Name: "password", Label: "Password", Type: "password", Required: true, Complete: "current-password"}}, Submit: "Reveal private key"}}
+	var progress Facts
+	queued := c.DB.Value("SELECT 1 FROM jobs WHERE key=?", "rotate-key:"+k.UUID()) != nil
+	for _, h := range c.DB.All("servers", "team_id=? ORDER BY name", c.Team) {
+		old, _ := c.ServerProgress.Load("rotation-key:" + h.UUID())
+		status, ok := c.ServerProgress.Load("rotation:" + h.UUID())
+		if old == k.UUID() && ok {
+			progress = append(progress, Fact{h.Str("name"), status})
+		} else if queued && h.Int("private_key_id") == k.ID() {
+			progress = append(progress, Fact{h.Str("name"), "Queued"})
+		}
+	}
+	if len(progress) > 0 {
+		p.Body = append(p.Body, Text("Key rotation"), progress)
+	}
 	if !server.KeyInUse(c.DB, k) {
 		p.Body = append(p.Body, Button{Label: "Delete", Action: "DELETE " + path, Then: "/security/private-key", Kind: "danger", Confirm: &Confirm{Title: "Delete private key?", Text: k.Str("name"), Password: true}})
 	}

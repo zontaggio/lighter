@@ -57,15 +57,31 @@ func (s *Server) serverSettingsRoutes() {
 				if name == "log-drains" {
 					checkDrains(st)
 				}
+				var changed []string
+				for _, field := range fields {
+					if st.Dirty(field) {
+						changed = append(changed, field)
+					}
+				}
+				if c.Session != nil && name == "log-drains" && len(changed) > 0 && app.Functional(c.DB, host) && !server.Transferred(host) {
+					if err := server.ApplyDrain(c.R.Context(), c.App, host, st); err != nil {
+						c.Fail(422, "Could not apply log drain settings.")
+					}
+				}
 				c.DB.Save(st)
-				if name == "log-drains" && app.Functional(c.DB, host) && !server.Transferred(host) {
+				if len(changed) > 0 && name == "sentinel" && st.Bool("is_sentinel_enabled") && app.Functional(c.DB, host) && !server.Transferred(host) {
+					c.Jobs.PushOnce("start_sentinel:"+host.UUID(), "start_sentinel", map[string]any{"server": host.ID()})
+				}
+				if c.Session == nil && name == "log-drains" && app.Functional(c.DB, host) && !server.Transferred(host) {
 					kind := "start_log_drain"
 					if server.DrainType(st) == "" {
 						kind = "stop_log_drain"
 					}
 					c.Jobs.Push(kind, map[string]any{"server": host.ID()})
 				}
-				c.Audit("api.server."+strings.ReplaceAll(name, "-", "_")+".updated", map[string]any{"server_uuid": host.UUID(), "team_id": c.Team})
+				if len(changed) > 0 {
+					c.Audit("api.server."+strings.ReplaceAll(name, "-", "_")+".updated", map[string]any{"server_uuid": host.UUID(), "team_id": c.Team, "changed_fields": changed})
+				}
 			}
 			shown := pick([]*store.Row{st}, fields...)[0]
 			shown.Secrets = c.ServerSensitive

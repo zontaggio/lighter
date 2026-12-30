@@ -56,7 +56,7 @@ var tabOrder = strings.Split("General|Compose|Domains|Environment Variables|Pers
 	"Backups|Import|Database Backups|Volume Backups|Scheduled Tasks|Git Source|Git host keys|Webhooks|Preview Deployments|Rollback|"+
 	"Deployments|Logs|Terminal|Files|Analytics|"+
 	"Destinations|Private key|Proxy|Dynamic configurations|Proxy certificates|Proxy logs|Sentinel|Metrics|Sentinel logs|Resources|Security|SSH host key|Security patches|Vulnerabilities|Host vulnerabilities|CA certificate|"+
-	"Terminal access|Cloud provider|Cloudflare tunnel|Docker cleanup|Images|Log drains|Registries|GitHub Runners|Sysbox|"+
+	"Terminal access|Cloud provider|Cloudflare tunnel|Docker cleanup|Docker images|Images|Log drains|Registries|GitHub Runners|Sysbox|"+
 	"Servers|DNS Records|Resource Limits|Swarm|Advanced|Maintenance|Tags|Resource Operations|Transfer|Delete|Danger zone", "|")
 
 func (s *Server) sortTabs() {
@@ -131,7 +131,7 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 	page.Actions = []any{starButton(x)}
 	if kind == "server" {
 		page.Crumbs = []Link{{Label: "Servers", URL: "/servers"}, {Label: page.Heading, URL: x.URL}}
-		page.Note = serverBadge(s.DB, x.Row)
+		page.Note = serverNote(s.DB, x.Row)
 		return page
 	}
 	page.Crumbs = append(projectCrumbs(x.P, x.E), Link{Label: page.Heading, URL: x.URL})

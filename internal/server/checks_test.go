@@ -201,6 +201,161 @@ func TestUnreachableCleanup(t *testing.T) {
 	}
 }
 
+func TestHostDefaults(t *testing.T) {
+	a := apptest.New(t)
+	db := a.DB
+	h := db.Create("servers", payload{"team_id": 0, "ip": "[2001:DB8:0::1]", "name": "IPv6", "private_key_id": 0, "user": "  root ", "port": 22})
+	if h.Str("ip") != "2001:db8::1" || h.Str("user") != "root" {
+		t.Error(h.Str("ip"), h.Str("user"))
+	}
+	for _, id := range []int64{0, h.ID()} {
+		d := db.One("standalone_dockers", "server_id=?", id)
+		if d == nil || d.UUID() == "" || d.Str("network") != "coolify" {
+			t.Error(id)
+		}
+	}
+	st := app.SettingsOf(db, h)
+	if st.Int("connection_timeout") != 10 {
+		t.Error(st.Int("connection_timeout"))
+	}
+	db.Update(st, payload{"is_build_server": true, "server_role": "build", "is_metrics_enabled": true, "is_sentinel_enabled": true, "is_sentinel_debug_enabled": true, "connection_timeout": 42, "ssh_host_key": "fixture"})
+	st = app.SettingsOf(db, h)
+	if st.Bool("is_metrics_enabled") || st.Bool("is_sentinel_enabled") || st.Bool("is_sentinel_debug_enabled") || st.Int("connection_timeout") != 42 {
+		t.Error("build-only settings")
+	}
+	db.Update(h, payload{"ip": "[2001:db8::2]"})
+	if h.Str("ip_previous") != "2001:db8::1" || !app.SettingsOf(db, h).Blank("ssh_host_key") {
+		t.Error("previous address or host key")
+	}
+	key := db.Find("private_keys", 0)
+	if !KeyInUse(db, key) {
+		t.Fatal("id 0")
+	}
+	db.Delete(h)
+	if !KeyInUse(db, key) {
+		t.Fatal("localhost still uses key")
+	}
+	db.Delete(db.Find("servers", 0))
+	if KeyInUse(db, key) {
+		t.Error("deleted server counted")
+	}
+}
+
+func TestCheckSchedule(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	db := a.DB
+	s := db.Find("servers", 0)
+	st := app.SettingsOf(db, s)
+	db.Update(st, payload{"is_sentinel_enabled": true, "server_disk_usage_check_frequency": "* * * * *", "server_timezone": "UTC"})
+	now := time.Date(2026, 12, 27, 4, 0, 0, 0, time.UTC)
+	db.Update(s, payload{"sentinel_updated_at": now})
+	scheduleServer(a, s, now)
+	has := func(k string) bool { return db.Value("SELECT 1 FROM jobs WHERE kind=?", k) != nil }
+	if !has("check_and_start_sentinel") || has("server_storage_check") || has("server_check") || has("server_connection_check") {
+		t.Error("fresh sentinel")
+	}
+	db.Exec("DELETE FROM jobs")
+	scheduleServer(a, s, now.Add(15*time.Minute))
+	if !has("server_storage_check") || !has("server_check") || !has("server_connection_check") || has("check_and_start_sentinel") {
+		t.Error("stale sentinel")
+	}
+	db.Exec("DELETE FROM jobs")
+	db.Update(st, payload{"force_disabled": true})
+	scheduleServer(a, s, now.Add(time.Hour))
+	if db.Value("SELECT 1 FROM jobs") != nil {
+		t.Error("disabled server")
+	}
+}
+
+func TestSentinelUpdates(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	h := a.DB.Find("servers", 0)
+	for _, v := range []string{"", "next", "1.1.5", "1.2.0"} {
+		ReportSentinelVersion(a, h, v)
+	}
+	if a.DB.Value("SELECT 1 FROM jobs WHERE kind='check_and_start_sentinel'") != nil {
+		t.Error("unnecessary update")
+	}
+	current := "1.0.1"
+	f := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "/api/version") {
+			return remote.Result{Stdout: current}
+		}
+		return remote.Result{Stdout: "running"}
+	}}
+	a.Remote = f
+	a.DB.Update(app.SettingsOf(a.DB, h), payload{"is_sentinel_enabled": true, "is_traffic_analytics_enabled": true, "is_geoip_enabled": true})
+	SetProxy(a.DB, h, payload{"type": "TRAEFIK"})
+	ReportSentinelVersion(a, h, current)
+	a.Jobs.Drain()
+	calls := strings.Join(f.Calls(), " ")
+	if !strings.Contains(calls, "sentinel:1.1.5") || !strings.Contains(calls, ":ro") {
+		t.Fatal("missing update or traffic mount")
+	}
+	ReportSentinelVersion(a, h, current)
+	if a.DB.Value("SELECT 1 FROM jobs WHERE kind='check_and_start_sentinel'") != nil {
+		t.Error("hourly limit")
+	}
+	current = "1.1.5"
+	a.DB.Update(h, payload{"sentinel_updated_at": store.Now(), "sentinel_waiting_since": nil})
+	if err := checkSentinel(t.Context(), a, h); err != nil || strings.Contains(strings.Join(f.Calls(), " "), "docker run") {
+		t.Error("current agent restarted")
+	}
+}
+
+func TestMissedSchedule(t *testing.T) {
+	a := apptest.New(t)
+	now := time.Date(2026, 12, 26, 23, 59, 0, 0, time.UTC)
+	for _, expr := range []string{"0 0 * * *", "0 0 * * 0", "0 * * * *"} {
+		if cronDue(a, expr, expr, now) || !cronDue(a, expr, expr, now.Add(3*time.Minute)) || cronDue(a, expr, expr, now.Add(4*time.Minute)) {
+			t.Error(expr)
+		}
+	}
+	Register(a)
+	h := a.DB.Create("servers", payload{"name": "remote", "team_id": 0, "private_key_id": 0, "ip": "192.0.2.99", "user": "deploy", "port": 22})
+	a.DB.Update(app.SettingsOf(a.DB, h), payload{"is_reachable": true, "is_usable": true, "is_sentinel_enabled": true, "server_timezone": "UTC"})
+	scheduleServer(a, h, now)
+	scheduleServer(a, h, now.Add(2*time.Minute))
+	if a.DB.Value("SELECT 1 FROM jobs WHERE kind='check_and_start_sentinel'") == nil {
+		t.Error("server minute missed")
+	}
+}
+func TestPlaceholderAddresses(t *testing.T) {
+	a := apptest.New(t)
+	f := &apptest.Remote{}
+	a.Remote = f
+	h := a.DB.Find("servers", 0)
+	for _, ip := range []string{"1.2.3.4", "0.0.0.0", "::", "[::]"} {
+		h.Set("ip", ip)
+		if probe(t.Context(), a, h) != nil || checkConnection(t.Context(), a, h) == nil || len(f.Calls()) != 0 {
+			t.Error(ip)
+		}
+	}
+}
+
+func TestSentinelEligibility(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	st := app.SettingsOf(a.DB, h)
+	st.Fill(payload{"is_metrics_enabled": false, "is_sentinel_enabled": false})
+	if !SentinelEnabled(h, st) {
+		t.Error("legacy flag")
+	}
+	for _, field := range []string{"force_disabled", "is_swarm_manager", "is_swarm_worker"} {
+		st.Set(field, true)
+		if SentinelEnabled(h, st) {
+			t.Error(field)
+		}
+		st.Set(field, false)
+	}
+	st.Set("server_role", "build")
+	if SentinelEnabled(h, st) {
+		t.Error("builder")
+	}
+}
+
 func TestKeyServers(t *testing.T) {
 	a := apptest.New(t)
 	db := a.DB

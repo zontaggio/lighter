@@ -15,12 +15,22 @@ import (
 
 func Register(a *app.App) {
 	a.DB.On("servers", func(db *store.DB, event store.Event, h *store.Row) {
+		if event == store.Purging {
+			db.Exec("DELETE FROM additional_destinations WHERE server_id=?", h.ID())
+		}
 		if event == store.Deleting || event == store.Updated && h.Dirty("ip", "private_key_id", "port", "user") {
 			id := h.UUID()
 			db.AfterCommit(func() {
 				a.SentinelCache.Delete(id)
 				if event == store.Deleting {
 					a.ServerProgress.Delete("rotation:" + id)
+					a.ServerProgress.Delete("rotation-key:" + id)
+					a.ServerProgress.Delete("sentinel-lock:" + id)
+					a.ServerProgress.Delete("sentinel-problem:" + id)
+					a.ServerProgress.Delete("tunnel-conflict:" + id)
+					for _, kind := range []string{"storage", "scan", "sentinel", "patch"} {
+						a.ServerProgress.Delete("schedule:" + kind + ":" + id)
+					}
 					a.ServerProgress.Delete("validation:" + id)
 				}
 			})
@@ -334,6 +344,11 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 	}
 	for _, c := range cs {
 		l := c.Config.Labels
+		if strings.TrimPrefix(c.Name, "/") == "coolify-log-drain" && c.State.Status == "running" && l["coolify.logDrainConfigVersion"] != "4" {
+			if drain := DrainType(app.SettingsOf(db, s)); drain != "" && drain != "cloudwatch" && a.Limits.Once("refresh-log-drain:"+s.UUID(), time.Hour) {
+				queueCheck(a, s, "start_log_drain")
+			}
+		}
 		if store.ToBool(l["com.docker.compose.oneoff"]) {
 			continue
 		}
@@ -478,4 +493,34 @@ func updateStatus(a *app.App, s, r *store.Row, group []Container, status string)
 	if claimed {
 		a.Jobs.Push("notify", map[string]any{"team": s.Int("team_id"), "event": "application_restart_limit_reached", key: r.ID()})
 	}
+}
+
+// ResourceCounts includes additional placements, which are detached when a host is deleted.
+func ResourceCounts(db *store.DB, team int64) map[int64]int64 {
+	var resources []string
+	for _, table := range access.ResourceTables {
+		if table == "services" {
+			continue
+		}
+		q := "SELECT destination_type,destination_id FROM " + table + " WHERE deleted_at IS NULL"
+		if table == "standalone_postgresqls" {
+			q += " AND id<>0"
+		}
+		resources = append(resources, q)
+	}
+	rows := db.Rows(`WITH destinations AS (
+ SELECT server_id, ? AS kind, id FROM standalone_dockers
+ UNION ALL SELECT server_id, ?, id FROM swarm_dockers
+ ), placements AS (
+ SELECT d.server_id FROM destinations d JOIN (`+strings.Join(resources, " UNION ALL ")+`) r ON r.destination_type=d.kind AND r.destination_id=d.id
+ UNION ALL SELECT server_id FROM services WHERE deleted_at IS NULL
+ UNION ALL SELECT d.server_id FROM additional_destinations d JOIN applications a ON a.id=d.application_id WHERE a.deleted_at IS NULL
+ )
+ SELECT s.id,count(p.server_id) FROM servers s LEFT JOIN placements p ON p.server_id=s.id
+ WHERE s.team_id=? AND s.deleted_at IS NULL GROUP BY s.id`, app.Class("standalone_dockers"), app.Class("swarm_dockers"), team)
+	counts := map[int64]int64{}
+	for _, row := range rows {
+		counts[store.ToInt(row[0])] = store.ToInt(row[1])
+	}
+	return counts
 }

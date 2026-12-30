@@ -98,3 +98,30 @@ func TestServerMaintenance(t *testing.T) {
 		t.Error("changed permissions for a non-root account")
 	}
 }
+
+func TestServerTransitions(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	db := a.DB
+	h := db.Find("servers", 0)
+	SetProxy(db, h, payload{"type": "TRAEFIK", "force_stop": true, "last_saved_proxy_configuration": DefaultProxy(a, h)})
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "uptime") {
+			return remote.Result{Stdout: "up"}
+		}
+		return remote.Result{}
+	}}
+	a.Remote = fake
+	db.Update(h, payload{"server_metadata": payload{"transfer": payload{"finish": newChecklist(db, h)}}})
+	a.Jobs.Push("check_transfer_finish_steps", payload{"server": 0})
+	a.Jobs.Push("restart_proxy", payload{"server": 0})
+	a.Jobs.Drain()
+	calls := strings.Join(fake.Calls(), "\n")
+	if strings.Index(calls, " pull") < 0 || strings.Index(calls, "docker stop") < strings.Index(calls, " pull") {
+		t.Error("must pull before stopping")
+	}
+	items := list(FinishState(db.Find("servers", 0))["items"])
+	if object(items[0])["status"] != "ok" || object(items[2])["status"] != "pending" {
+		t.Error(items)
+	}
+}

@@ -58,6 +58,9 @@ func TestProxy(t *testing.T) {
 		if ok, _ := CheckProxy(ctx, a, s, false); ok {
 			t.Fatal("force stop ignored")
 		}
+		if !strings.Contains(strings.Join(fake.Calls(), " "), "docker rm -f coolify-proxy-logrotate") {
+			t.Error("logrotate sidecar not removed")
+		}
 	}
 	fake.Reply = func(string) remote.Result { return remote.Result{Stdout: "port_conflict|listener"} }
 	if ok, e := CheckProxy(ctx, a, s, true); ok || e == nil {
@@ -208,6 +211,30 @@ func TestLegacyDashboard(t *testing.T) {
 	custom := strings.Replace(config, "coolify.managed=true", "traefik.http.routers.custom.rule=Host(example.org)", 1)
 	if LegacyDashboard(custom) != custom || LegacyDashboard(fixed) != fixed {
 		t.Fatal("rewrote custom dashboard")
+	}
+}
+
+func TestCaddyImage(t *testing.T) {
+	for image, want := range map[string]bool{"lucaslorentz/caddy-docker-proxy:2.8-alpine": true, "docker.io/lucaslorentz/caddy-docker-proxy:2.7.1": true, "lucaslorentz/caddy-docker-proxy:2.9": false, "caddy:2.7": false, "example/my-caddy-docker-proxy:2.8": false, "caddy-docker-proxy:latest": false} {
+		if OutdatedCaddy("services: {caddy: {image: '"+image+"'}}") != want {
+			t.Error(image)
+		}
+	}
+}
+
+func TestNonRootProxy(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	f := &apptest.Remote{}
+	a.Remote = f
+	a.DB.Update(h, payload{"user": "deploy"})
+	SetProxy(a.DB, h, payload{"type": "CADDY", "last_saved_proxy_configuration": ""})
+	if err := StartProxy(t.Context(), a, h, true); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(f.Calls(), " ")
+	if !strings.Contains(calls, "sudo tee") || !strings.Contains(calls, "sudo docker compose") {
+		t.Error("non-root proxy commands")
 	}
 }
 

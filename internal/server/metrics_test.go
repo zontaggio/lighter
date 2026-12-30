@@ -72,6 +72,26 @@ func TestSentinelBatch(t *testing.T) {
 	}
 }
 
+func TestFleetTotals(t *testing.T) {
+	rows := []map[string]any{
+		{"name": "a", "online": true, "cpu": 20, "memUsed": 10, "memTotal": 10, "diskUsed": 0, "diskTotal": 90, "netRx": 10, "netTx": 1, "load1": 0.5},
+		{"name": "b", "online": true, "cpu": 80, "memUsed": 0, "memTotal": 90, "diskUsed": 10, "diskTotal": 10, "netRx": 20, "netTx": 2, "load1": 2.5},
+		{"online": true, "reporting": false, "cpu": 100}, {"online": false, "cpu": 100},
+	}
+	f := FleetSummary(rows)
+	if f.Online != 3 || f.Reporting != 2 || f.CPU != 50 || f.Memory != 10 || f.Disk != 10 || f.RX != 30 || f.TX != 3 || f.Load != 1.5 || f.PeakLoad != 2.5 || f.Busiest != "b" || f.Attention != 1 {
+		t.Error(f)
+	}
+	if FleetSummary(nil) != (Fleet{}) {
+		t.Error("empty fleet")
+	}
+	series := [][][2]float64{{{2000, 5}, {1000, 1}}, {{1000, 2}, {3000, 9}}}
+	sum, mean := MergeSeries(series, false), MergeSeries(series, true)
+	if len(sum) != 3 || sum[0] != [2]float64{1000, 3} || sum[2][1] != 9 || mean[0][1] != 1.5 || mean[1][1] != 5 {
+		t.Error(sum, mean)
+	}
+}
+
 func TestChartSeries(t *testing.T) {
 	a := apptest.New(t)
 	c := SentinelClient{a, a.DB.Find("servers", 0)}

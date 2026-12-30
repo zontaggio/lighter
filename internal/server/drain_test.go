@@ -39,3 +39,27 @@ func TestFluentBit(t *testing.T) {
 		t.Fatal("Axiom region", e)
 	}
 }
+
+func TestDrainRefresh(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	db := a.DB
+	h := db.Find("servers", 0)
+	db.Update(app.SettingsOf(db, h), map[string]any{"is_logdrain_axiom_enabled": true, "logdrain_axiom_dataset_name": "test", "logdrain_axiom_api_key": "sample"})
+	db.Update(h, map[string]any{"name": "test\n[OUTPUT]"})
+	f := &apptest.Remote{}
+	a.Remote = f
+	c := Container{Name: "/coolify-log-drain"}
+	c.State.Status = "running"
+	for i, version := range []string{"4", "0", ""} {
+		c.Config.Labels = map[string]string{"coolify.logDrainConfigVersion": version}
+		if err := applyContainers(t.Context(), a, h, []Container{c}, false); err != nil {
+			t.Fatal(err)
+		}
+		a.Jobs.Drain()
+		calls := strings.Join(f.Calls(), " ")
+		if strings.Contains(calls, "pull --quiet") != (i == 1) || strings.Contains(calls, "test\n[OUTPUT]") {
+			t.Error(version)
+		}
+	}
+}

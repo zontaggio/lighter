@@ -178,7 +178,7 @@ func replaceArchive(db *store.DB, h *store.Row) {
 func ImportHost(ctx context.Context, a *app.App, team int64, b map[string]any, preserve bool) (map[string]any, error) {
 	result := PreviewBundle(a.DB, b, preserve)
 	h, k := object(b["server"]), object(b["private_key"])
-	for _, section := range strings.Fields("ssl_certificates image_scan_policies image_scan_ignores team_shared_environment_variables") {
+	for _, section := range strings.Fields("team_shared_environment_variables") {
 		if len(list(b[section])) > 0 || len(object(b[section])) > 0 {
 			return nil, fmt.Errorf("Import of %s is not supported. No records were created.", section)
 		}
@@ -292,6 +292,7 @@ func ImportHost(ctx context.Context, a *app.App, team int64, b map[string]any, p
 		if e := imp.workloads(b); e != nil {
 			return e
 		}
+		imp.security(b, result)
 		result["server_uuid"] = host.UUID()
 		result["private_key_uuid"] = key.UUID()
 		result["dry_run"] = false

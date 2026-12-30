@@ -1,21 +1,27 @@
 package web
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"jangada/internal/access"
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/remote"
+	"jangada/internal/schedule"
 	"jangada/internal/server"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
 
 func (s *Server) serverTabs() {
+
 	s.tab("server", "Security", "Host vulnerabilities", "security/host-vulnerabilities", serverAdmin, hostFindings)
 	s.api.UI("PATCH /server/{uuid}/cloud-token", api.Ready, s.assignCloudToken)
 	s.api.UI("PATCH /server/{uuid}/traffic", api.Ready, s.changeTraffic)
@@ -39,6 +45,8 @@ func (s *Server) serverTabs() {
 	s.tab("server", "Proxy", "Proxy", "proxy", serverAdmin, s.proxyPage)
 	s.tab("server", config, "Private key", "private-key", serverAdmin, s.serverKey)
 	s.tab("server", "", "Resources", "resources", nil, s.serverResources)
+	s.tab("server", config, "Docker images", "images", serverAdmin, hostImages)
+	s.api.UI("DELETE /server/{uuid}/images", api.Ready, s.deleteHostImage)
 	s.tab("server", "Sentinel", "Metrics", "metrics", nil, s.metrics)
 	for _, page := range []struct{ title, path, fields string }{
 		{"Docker cleanup", "docker-cleanup", "docker_cleanup_frequency #docker_cleanup_threshold ?force_docker_cleanup ?delete_unused_volumes ?delete_unused_networks ?disable_application_image_retention"},
@@ -56,6 +64,13 @@ func (s *Server) serverTabs() {
 			path := x.API + "/" + page.path
 			out := []any{Form{Action: "PATCH " + path, Fields: hostFields(st, page.fields), Submit: "Save"}}
 			switch page.path {
+			case "cloudflare-tunnel":
+				if x.Row.ID() != 0 {
+					out = tunnelControls(x)
+					if !st.Bool("is_cloudflare_tunnel") && st.Blank("cloudflare_tunnel_id") {
+						out = append(out, Form{Action: "PATCH " + path, Fields: hostFields(st, page.fields)})
+					}
+				}
 			case "docker-cleanup":
 				table := Table{Head: []string{"Started", "Finished", "Status", "Message"}, Empty: "No cleanup runs."}
 				for _, r := range s.DB.All("docker_cleanup_executions", "server_id=? ORDER BY created_at DESC LIMIT 100", x.Row.ID()) {
@@ -63,7 +78,10 @@ func (s *Server) serverTabs() {
 				}
 				out = append(out, Button{Label: "Run cleanup", Action: "POST " + path + "/run", Confirm: &Confirm{Title: "Remove unused Docker data?", Checks: []Field{{Name: "delete_unused_volumes", Label: "Delete unused volumes"}, {Name: "delete_unused_networks", Label: "Delete unused networks"}}}}, table)
 			case "sentinel":
-				out = append(out, hostButton(x, "Start Sentinel", "start_sentinel"), hostButton(x, "Stop Sentinel", "stop_sentinel"))
+				if problem, ok := x.ServerProgress.Load("sentinel-problem:" + x.Row.UUID()); ok {
+					out = append(out, Alert{"warn", store.String(problem)})
+				}
+				out = append(out, hostButton(x, "Restore Sentinel defaults", "restore_sentinel"), hostButton(x, "Start Sentinel", "start_sentinel"), hostButton(x, "Stop Sentinel", "stop_sentinel"))
 			}
 			return out
 		})
@@ -84,7 +102,19 @@ func (s *Server) serverTabs() {
 		return []any{Text("Install the Sysbox runtime for isolated containers."), hostButton(x, "Install Sysbox", "install_sysbox")}
 	})
 	s.tab("server", config, "Delete", "delete", func(x *place) bool { return x.Row.ID() != 0 && x.can("delete") }, func(x *place) []any {
-		return []any{Button{Kind: "danger", Label: "Delete server", Action: "DELETE " + x.API, Then: "/servers", Confirm: &Confirm{Title: "Delete server?", Password: true, Label: "Server name", Value: x.Row.Str("name")}}}
+		confirm := &Confirm{Title: "Delete server?", Password: true, Label: "Server name", Value: x.Row.Str("name")}
+		action := "DELETE " + x.API
+		if !server.Transferred(x.Row) {
+			for _, table := range access.ResourceTables {
+				if len(server.Resources(x.DB, x.Row, table)) > 0 {
+					action += "?force=true"
+					confirm.Text = "All resources on this server will be deleted from Coolify."
+					confirm.Checks = []Field{{Name: "remove_resources_from_server", Label: "Also remove the resources from the server.", Value: true}}
+					break
+				}
+			}
+		}
+		return []any{Button{Kind: "danger", Label: "Delete server", Action: action, Then: "/servers", Confirm: confirm}}
 	})
 	s.api.UI("POST /server/{uuid}/finish", api.Ready, s.finishTransfer)
 	s.api.UI("POST /server/{uuid}/jobs/{kind}", api.Ready, s.hostJob)
@@ -125,6 +155,13 @@ func (s *Server) hostJob(c *api.Ctx) (int, any) {
 		args["force"] = kind == "start_proxy"
 		c.Authorize("manageProxy", h)
 	case "server_connection_check", "start_sentinel", "server_patch_check", "server_cloud_provider_status_check", "install_sysbox", "get_containers_status":
+	case "restore_sentinel":
+		endpoint := app.SentinelURL(c.Settings())
+		if h.ID() == 0 {
+			endpoint = "http://coolify:8080"
+		}
+		c.DB.Update(st, body{"sentinel_custom_url": endpoint, "sentinel_metrics_refresh_rate_seconds": 10, "sentinel_metrics_history_days": 7, "sentinel_push_interval_seconds": 60, "is_sentinel_debug_enabled": false, "is_sentinel_enabled": true})
+		kind = "start_sentinel"
 	case "stop_sentinel":
 		s.DB.Update(st, map[string]any{"is_sentinel_enabled": false})
 	case "reboot_server":
@@ -144,7 +181,17 @@ func (s *Server) hostJob(c *api.Ctx) (int, any) {
 		args["new_private_key_id"] = next.ID()
 	case "update_packages":
 		manager := store.String(st.Map("patch_check_result")["package_manager"])
-		if err := server.UpdatePackage(c.R.Context(), c.App, h, manager, nil, true); err != nil {
+		var selected []string
+		if c.Has("package") {
+			updates, _ := st.Map("patch_check_result")["updates"].([]any)
+			for _, raw := range updates {
+				if m, ok := raw.(map[string]any); ok && m["package"] == c.Str("package") {
+					selected = []string{c.Str("package")}
+					break
+				}
+			}
+		}
+		if err := server.UpdatePackage(c.R.Context(), c.App, h, manager, selected, !c.Has("package")); err != nil {
 			c.Fail(422, err.Error())
 		}
 		kind = "server_patch_check"
@@ -166,7 +213,7 @@ func (s *Server) changeHostSettings(c *api.Ctx) (int, any) {
 	if (c.Has("is_swarm_manager") || c.Has("is_swarm_worker")) && !usesSwarm(c) {
 		c.Fail(422, "Docker Swarm is deprecated and cannot be enabled for new teams.")
 	}
-	fields := strings.Fields("is_swarm_manager is_swarm_worker is_terminal_enabled force_disabled concurrent_builds deployment_queue_limit connection_timeout dynamic_timeout server_disk_usage_notification_threshold wildcard_domain server_timezone is_auto_security_updates_enabled auto_security_updates_time")
+	fields := strings.Fields("is_swarm_manager is_swarm_worker is_terminal_enabled force_disabled concurrent_builds deployment_queue_limit connection_timeout dynamic_timeout server_disk_usage_notification_threshold server_disk_usage_check_frequency server_disk_usage_notification_interval_hours backup_compression_cpu_percentage wildcard_domain server_timezone is_auto_security_updates_enabled auto_security_updates_time")
 	rules := valid.Rules{}
 	for _, name := range fields {
 		rules[name] = []any{"integer", "min:1", "max:86400"}
@@ -175,10 +222,23 @@ func (s *Server) changeHostSettings(c *api.Ctx) (int, any) {
 		rules[name] = []any{"boolean"}
 	}
 	rules["server_disk_usage_notification_threshold"] = []any{"integer", "between:1,100"}
+	rules["backup_compression_cpu_percentage"] = []any{"integer", "in:25,50,75,100"}
+	rules["server_disk_usage_notification_interval_hours"] = []any{"integer", "between:1,720"}
+	rules["server_disk_usage_check_frequency"] = []any{"string", "max:128"}
 	rules["server_timezone"] = []any{"string", "max:128", regexp.MustCompile("^[A-Za-z0-9_+/-]+$")}
 	rules["wildcard_domain"] = []any{"nullable", "string", "url"}
 	rules["auto_security_updates_time"] = []any{"string", regexp.MustCompile("^([01][0-9]|2[0-3]):[0-5][0-9]$")}
 	c.Check(fields, rules)
+	if c.Has("server_disk_usage_check_frequency") {
+		if _, err := schedule.Parse(c.Str("server_disk_usage_check_frequency")); err != nil {
+			panic(app.Invalid("server_disk_usage_check_frequency", "Invalid disk usage check frequency."))
+		}
+	}
+	if c.Has("server_timezone") {
+		if _, err := time.LoadLocation(c.Str("server_timezone")); err != nil {
+			panic(app.Invalid("server_timezone", "Invalid timezone."))
+		}
+	}
 	st := app.SettingsOf(c.DB, h)
 	st.Fill(c.Only(fields...))
 	if c.Has("is_auto_security_updates_enabled") || c.Has("auto_security_updates_time") {
@@ -186,13 +246,30 @@ func (s *Server) changeHostSettings(c *api.Ctx) (int, any) {
 			c.Fail(422, err.Error())
 		}
 	}
+	var changed []string
+	for _, field := range fields {
+		if st.Dirty(field) {
+			changed = append(changed, field)
+		}
+	}
+	terminal := st.Dirty("is_terminal_enabled")
 	c.DB.Save(st)
+	if len(changed) > 0 {
+		c.Audit("ui.server.settings_updated", body{"team_id": c.Team, "server_uuid": h.UUID(), "changed_fields": changed})
+	}
+	if terminal {
+		state := "disabled"
+		if st.Bool("is_terminal_enabled") {
+			state = "enabled"
+		}
+		c.Audit("ui.server.terminal_access."+state, body{"team_id": c.Team, "server_uuid": h.UUID()})
+	}
 	return 200, map[string]string{"toast": "Saved."}
 }
 func (s *Server) hostAdvanced(x *place) []any {
 	st := app.SettingsOf(x.DB, x.Row)
 	role := Field{Name: "server_role", Label: "Server role", Type: "select", Value: st.Str("server_role"), Options: []Option{{Value: "deployment", Label: "Deployment"}, {Value: "build", Label: "Build"}, {Value: "both", Label: "Both"}}}
-	return []any{Form{Action: "PATCH " + x.API, Fields: []any{role}, Submit: "Save role"}, hostSettings(x, "wildcard_domain server_timezone #concurrent_builds #deployment_queue_limit #connection_timeout #dynamic_timeout #server_disk_usage_notification_threshold ?force_disabled"), Button{Label: "Reset SSH host key", Action: "POST " + x.API + "/host-key/reset", Confirm: &Confirm{Title: "Forget the trusted SSH host key?", Password: true}}}
+	return []any{Form{Action: "PATCH " + x.API, Fields: []any{role}, Submit: "Save role"}, hostSettings(x, "wildcard_domain server_timezone #concurrent_builds #deployment_queue_limit #connection_timeout #dynamic_timeout #server_disk_usage_notification_threshold server_disk_usage_check_frequency #server_disk_usage_notification_interval_hours #backup_compression_cpu_percentage ?force_disabled"), Button{Label: "Reset SSH host key", Action: "POST " + x.API + "/host-key/reset", Confirm: &Confirm{Title: "Forget the trusted SSH host key?", Password: true}}}
 }
 func (s *Server) serverKey(x *place) []any {
 	k := x.DB.Find("private_keys", x.Row.Get("private_key_id"))
@@ -229,19 +306,29 @@ func (s *Server) managedResources(x *place, d *store.Row) Table {
 	return managed
 }
 func (s *Server) serverResources(x *place) []any {
-	out := []any{s.managedResources(x, nil)}
-	if !x.can("update") {
-		return out
+	q := x.R.URL.Query()
+	var out []any
+	var values [][]string
+	if x.can("update") {
+		out = append(out, Link{Label: "Managed", URL: x.URL + "/resources"}, Link{Label: "Unmanaged", URL: x.URL + "/resources?tab=unmanaged"}, hostButton(x, "Refresh status", "get_containers_status"))
+		if q.Get("tab") == "unmanaged" {
+			other := Table{Head: []string{"Unmanaged container", "Image", "Status"}, Empty: "No unmanaged containers."}
+			rows, err := server.Unmanaged(x.R.Context(), x.App, x.Row)
+			if err != nil {
+				return append(out, Alert{"warn", "Could not list unmanaged containers."})
+			}
+			for _, r := range rows {
+				other.Rows = append(other.Rows, Row{Cells: []any{r.Names, r.Image, statusBadge(r.State)}})
+				values = append(values, []string{r.Names, r.Image, r.State})
+			}
+			return append(out, inventory(q, other, strings.Fields("name image status"), values)...)
+		}
 	}
-	other := Table{Head: []string{"Unmanaged container", "Image", "Status"}, Empty: "No unmanaged containers."}
-	rows, err := server.Unmanaged(x.R.Context(), x.App, x.Row)
-	if err != nil {
-		return append(out, Alert{"warn", "Could not list unmanaged containers."})
+	managed := s.managedResources(x, nil)
+	for _, r := range managed.Rows {
+		values = append(values, []string{r.Cells[0].(Link).Label, r.Cells[1].(string), r.Cells[2].(Badge).Label})
 	}
-	for _, r := range rows {
-		other.Rows = append(other.Rows, Row{Cells: []any{r.Names, r.Image, statusBadge(r.State)}})
-	}
-	return append(out, hostButton(x, "Refresh status", "get_containers_status"), other)
+	return append(out, inventory(q, managed, strings.Fields("name type status"), values)...)
 }
 
 func (s *Server) hostPatches(x *place) []any {
@@ -254,11 +341,13 @@ func (s *Server) hostPatches(x *place) []any {
 	if len(data) == 0 {
 		return out
 	}
-	table := Table{Head: []string{"Package", "Installed", "Available", "Security"}, Empty: "No updates."}
+	table := Table{Head: []string{"Package", "Installed", "Available", "Security", "Action"}, Empty: "No updates."}
 	updates, _ := data["updates"].([]any)
 	for _, v := range updates {
 		m, _ := v.(map[string]any)
-		table.Rows = append(table.Rows, Row{Cells: []any{m["package"], m["current_version"], m["new_version"], m["security"]}})
+		install := hostButton(x, "Install update", "update_packages")
+		install.Body = body{"package": m["package"]}
+		table.Rows = append(table.Rows, Row{Cells: []any{m["package"], m["current_version"], m["new_version"], m["security"], install}})
 	}
 	out = append(out, Facts{{"Last checked", st.Str("patch_checked_at")}, {"Reboot required", data["reboot_required"]}}, table, hostSettings(x, "?is_auto_security_updates_enabled auto_security_updates_time"))
 	if len(updates) > 0 {
@@ -341,6 +430,9 @@ func (s *Server) proxyPage(x *place) []any {
 		out = append(out, Alert{"warn", "A newer version of Traefik is available."})
 	}
 	config := store.String(proxy["last_saved_proxy_configuration"])
+	if kind.Value == "CADDY" && server.OutdatedCaddy(config) {
+		out = append(out, Alert{"warn", "Update caddy-docker-proxy to version 2.9 or later."})
+	}
 	if kind.Value == "TRAEFIK" && strings.Contains(config, "--api.insecure=true") && strings.Contains(config, "--api.dashboard=true") {
 		out = append(out, Button{Label: "Traefik dashboard", URL: "http://" + net.JoinHostPort(h.Str("ip"), "8080") + "/dashboard/"})
 	}
@@ -411,17 +503,49 @@ func (s *Server) fleet(c *api.Ctx) *Page {
 	if !c.Actor.WholeTeam(c.Team) {
 		c.Fail(403, "Access denied.")
 	}
+	q := c.R.URL.Query()
+	containers := q.Get("tab") == "containers"
 	table := Table{Head: []string{"Server", "CPU", "Used memory", "Disk", "Load"}, Empty: "No servers with Sentinel metrics enabled."}
+	columns := strings.Fields("name cpu memory disk load")
+	if containers {
+		table = Table{Head: []string{"Container", "Server", "CPU", "Memory", "Disk", "Network"}, Empty: "No running containers."}
+		columns = strings.Fields("name server cpu memory disk network")
+		if q.Get("sort") == "" {
+			q.Set("sort", "cpu_desc")
+		}
+	}
+	var summaries []map[string]any
+	var values [][]string
+	var cpus, memories [][][2]float64
+	numeric := func(v any) string { n, _ := strconv.ParseFloat(store.String(v), 64); return fmt.Sprintf("%025.5f", n) }
 	for _, h := range c.DB.All("servers", "team_id=? ORDER BY name", c.Team) {
 		if !c.Actor.Allow("view", h) || !app.SettingsOf(c.DB, h).Bool("is_metrics_enabled") {
 			continue
 		}
 		client := server.SentinelClient{App: c.App, Server: h}
+		name := h.Str("name")
+		link := Link{Label: name, URL: "/server/" + h.UUID() + "/metrics"}
+		if containers {
+			rows, _ := client.Containers(c.R.Context())
+			for _, r := range rows {
+				id := store.String(r["id"])
+				table.Rows = append(table.Rows, Row{Cells: []any{id, link, r["cpu"], r["memUsed"], r["diskBytes"], r["net"]}})
+				values = append(values, []string{id, name, numeric(r["cpu"]), numeric(r["memUsed"]), numeric(r["diskBytes"]), numeric(r["net"])})
+			}
+			continue
+		}
+		client.Prefetch(c.R.Context(), "24h")
 		m, err := client.Summary(c.R.Context())
-		cells := []any{Link{Label: h.Str("name"), URL: "/server/" + h.UUID() + "/metrics"}}
+		cells := []any{link}
 		if err != nil {
 			cells = append(cells, Badge{"Offline", "warn"}, "", "", "")
 		} else {
+			m["name"] = name
+			summaries = append(summaries, m)
+			cpu, _ := client.History(c.R.Context(), "cpu", "24h")
+			memSeries, _ := client.History(c.R.Context(), "memory", "24h")
+			cpus = append(cpus, cpu["cpu"])
+			memories = append(memories, memSeries["memory"])
 			memory := float64(0)
 			if total := store.ToInt(m["memTotal"]); total > 0 {
 				memory = 100 * float64(store.ToInt(m["memUsed"])) / float64(total)
@@ -429,8 +553,17 @@ func (s *Server) fleet(c *api.Ctx) *Page {
 			cells = append(cells, Badge{fmt.Sprint(m["cpu"], "%"), pressure("cpu", float64(store.ToInt(m["cpu"])))}, Badge{store.String(m["memUsed"]), pressure("memory", memory)}, Badge{fmt.Sprint(m["diskPercent"], "%"), pressure("disk", float64(store.ToInt(m["diskPercent"])))}, m["load1"])
 		}
 		table.Rows = append(table.Rows, Row{Cells: cells})
+		values = append(values, []string{name, numeric(m["cpu"]), numeric(m["memUsed"]), numeric(m["diskPercent"]), numeric(m["load1"])})
 	}
-	return &Page{Title: "Fleet", Live: true, Body: []any{table}}
+	out := []any{Link{Label: "Servers", URL: "/fleet"}, Link{Label: "Containers", URL: "/fleet?tab=containers"}}
+	if !containers && len(values) > 0 {
+		f := server.FleetSummary(summaries)
+		out = append(out, Facts{{"Online", fmt.Sprintf("%d / %d", f.Online, len(values))}, {"Needs attention", f.Attention}, {"Busiest server", f.Busiest}, {"Average CPU", fmt.Sprintf("%.1f%%", f.CPU)}, {"Memory", fmt.Sprintf("%.1f%%", f.Memory)}, {"Disk", fmt.Sprintf("%.1f%%", f.Disk)}, {"Average load", f.Load}, {"Peak load", f.PeakLoad}, {"Received (B/s)", f.RX}, {"Sent (B/s)", f.TX}})
+		if cpu := server.MergeSeries(cpus, true); len(cpu) > 0 {
+			out = append(out, Chart{"Average CPU", "%", cpu}, Chart{"Used memory", "B", server.MergeSeries(memories, false)})
+		}
+	}
+	return &Page{Title: "Fleet", Live: true, Body: append(out, inventory(q, table, columns, values)...)}
 }
 
 func (s *Server) finishTransfer(c *api.Ctx) (int, any) {
@@ -463,7 +596,7 @@ func transferSteps(x *place) []any {
 			if typ != "previous_ssh_key" && typ != "github_app_urls" {
 				buttons = append(buttons, action("Check", "check", key))
 			}
-			if typ == "server_connection" || typ == "sentinel" {
+			if typ == "server_connection" || typ == "sentinel" || typ == "github_app_webhook" || typ == "dns_record" {
 				buttons = append(buttons, action("Fix", "fix", key))
 			}
 			buttons = append(buttons, action("Mark done", "done", key))
@@ -476,6 +609,34 @@ func transferSteps(x *place) []any {
 	done := action("Finish transfer", "finish", "")
 	done.Confirm = &Confirm{Title: "Finish transfer?", Text: "Open steps will be recorded as skipped."}
 	return []any{table, action("Check all", "check_all", ""), done}
+}
+
+func dashboardCharts(c *api.Ctx, hosts []*store.Row, cards []Card) {
+	ctx, cancel := context.WithTimeout(c.R.Context(), 2*time.Second)
+	defer cancel()
+	var group sync.WaitGroup
+	workers := make(chan struct{}, 8)
+	for index, h := range hosts {
+		if !app.Functional(c.DB, h) || server.Transferred(h) || !app.SettingsOf(c.DB, h).Bool("is_metrics_enabled") {
+			continue
+		}
+		select {
+		case workers <- struct{}{}:
+		case <-ctx.Done():
+			group.Wait()
+			return
+		}
+		group.Go(func() {
+			defer func() { <-workers }()
+			client := server.SentinelClient{App: c.App, Server: h}
+			series, err := client.Charts(ctx, "", 10)
+			cpu, memory := series["cpu"], series["memory"]
+			if err == nil && len(cpu) > 0 {
+				cards[index].Badges = append(cards[index].Badges, Chart{"CPU", "%", cpu}, Chart{"Memory", "%", memory})
+			}
+		})
+	}
+	group.Wait()
 }
 
 func registryLogin(path string, extra ...any) Form {

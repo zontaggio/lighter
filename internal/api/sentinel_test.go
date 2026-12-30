@@ -32,6 +32,13 @@ func TestSentinelPush(t *testing.T) {
 	push("", "{}", 401, 0)
 	push("invalid", "{}", 401, 0)
 	push(token, "{}", 422, 0)
+	a.DB.Update(st, map[string]any{"is_reachable": false})
+	push(token, `{"containers":[]}`, 401, 0)
+	key := "sentinel-problem:" + s.UUID()
+	if _, ok := a.ServerProgress.Load(key); !ok {
+		t.Error("missing failure")
+	}
+	a.DB.Update(st, map[string]any{"is_reachable": true})
 	push(token, `{"containers":[]}`, 200, 1)
 	push(token, `{"containers":[],"cpu":2}`, 200, 1)
 	push(token, `{"containers":[],"snapshot":{"complete":false}}`, 200, 2)
@@ -41,6 +48,12 @@ func TestSentinelPush(t *testing.T) {
 	if a.DB.Find("servers", 0).Map("proxy")["status"] != "running" {
 		t.Fatal("proxy status not updated")
 	}
+	if _, ok := a.ServerProgress.Load(key); ok {
+		t.Error("stale failure")
+	}
 	a.DB.Update(st, map[string]any{"sentinel_token": "rotated"})
 	push(token, `{"containers":[]}`, 401, 0)
+	if _, ok := a.ServerProgress.Load(key); !ok {
+		t.Error("missing token failure")
+	}
 }

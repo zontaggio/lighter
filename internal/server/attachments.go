@@ -70,10 +70,12 @@ func (i *importer) attachments(r *store.Row, m payload) error {
 	if table == "applications" {
 		for _, v := range list(m["previews"]) {
 			data := object(v)
-			preview := db.New("application_previews", payload{"application_id": r.ID()})
-			copyFields(preview, data, previewFields)
-			if err := i.save(preview, data); err != nil {
+			preview, err := i.preview(r, data)
+			if err != nil {
 				return err
+			}
+			if db.Exists("local_persistent_volumes", "resource_type=? AND resource_id=?", app.Class("application_previews"), preview.ID()) {
+				continue
 			}
 			for _, v := range list(data["persistent_storages"]) {
 				vol := db.New("local_persistent_volumes")
@@ -180,4 +182,41 @@ func (i *importer) backup(r *store.Row, data payload, volume bool) error {
 		i.db.Exec("INSERT OR IGNORE INTO "+base+"_s3_storage ("+base+"_id,s3_storage_id) VALUES (?,?)", b.ID(), id)
 	}
 	return nil
+}
+
+// A preview may have moved with its pull request. Resolve ownership before
+// releasing any globally unique domain, including those held by archived rows.
+func (i *importer) preview(r *store.Row, data payload) (*store.Row, error) {
+	db := i.db
+	const all = "(deleted_at IS NULL OR deleted_at IS NOT NULL) AND "
+	owned := func(row *store.Row) bool {
+		return db.Value("SELECT 1 FROM applications a JOIN environments e ON e.id=a.environment_id JOIN projects p ON p.id=e.project_id WHERE a.id=? AND p.team_id=?", row.Int("application_id"), i.host.Int("team_id")) != nil
+	}
+	var preview *store.Row
+	if i.preserve && store.String(data["uuid"]) != "" {
+		preview = db.One("application_previews", all+"uuid=?", data["uuid"])
+		if preview != nil && !owned(preview) {
+			return nil, app.Invalid("previews", "An imported preview UUID cannot be used on this instance.")
+		}
+	}
+	if preview == nil && data["pull_request_id"] != nil {
+		preview = db.One("application_previews", all+"application_id=? AND pull_request_id=?", r.ID(), data["pull_request_id"])
+	}
+	if preview == nil {
+		preview = db.New("application_previews")
+	}
+	if fqdn := store.String(data["fqdn"]); fqdn != "" {
+		for _, conflict := range db.All("application_previews", all+"fqdn=? AND id<>?", fqdn, preview.ID()) {
+			if !owned(conflict) {
+				return nil, app.Invalid("previews", "An imported preview domain conflicts with a preview outside the target team.")
+			}
+			db.Update(conflict, payload{"fqdn": nil})
+		}
+	}
+	copyFields(preview, data, previewFields)
+	preview.Fill(payload{"application_id": r.ID(), "deleted_at": nil})
+	if preview.Blank("status") {
+		preview.Set("status", "exited")
+	}
+	return preview, i.save(preview, data)
 }

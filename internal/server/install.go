@@ -130,3 +130,44 @@ func InstallSysbox(ctx context.Context, a *app.App, h *store.Row) error {
 	_, e = remote.Run(ctx, a.Remote, h, "sh -c "+remote.Quote(script))
 	return e
 }
+
+// dockerInstall uses Docker's repository for distributions the convenience
+// installer cannot identify. Amazon Linux ships its own engine.
+func dockerInstall(family string) string {
+	const packages = "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
+	const generic = "script=$(curl -fsSL https://get.docker.com) && sh -c \"$script\""
+	const start = " && systemctl enable --now docker"
+	switch family {
+	case "arch":
+		return "pacman -Syu --noconfirm --needed docker docker-compose" + start
+	case "alpine":
+		return "apk update && apk add docker docker-cli-buildx docker-cli-compose && mkdir -p /etc/docker && rc-update add docker default && rc-service docker restart"
+	case "sles":
+		return "(" + generic + " || (zypper addrepo https://download.docker.com/linux/sles/docker-ce.repo && zypper --non-interactive refresh && zypper --non-interactive install " + packages + "))" + start
+	case "rhel":
+		return `. /etc/os-release
+if [ "$ID" = amzn ]; then
+  plugin=/usr/local/lib/docker/cli-plugins
+  dnf install -y docker && mkdir -p "$plugin" &&
+  curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$(uname -m)" -o "$plugin/docker-compose" && chmod 755 "$plugin/docker-compose"
+else
+  ` + generic + ` || (dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo && dnf install -y ` + packages + `)
+fi` + start
+	case "debian":
+		return "(" + generic + ` || (
+set -e
+. /etc/os-release
+codename="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
+case "$ID:$codename: $ID_LIKE " in
+  raspbian:trixie:*) repo=debian ;;
+  *" ubuntu "*) repo=ubuntu ;;
+  *) repo="$ID" ;;
+esac
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL "https://download.docker.com/linux/$repo/gpg" -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$repo $codename stable" > /etc/apt/sources.list.d/docker.list
+apt-get update && apt-get install -y ` + packages + "))" + start
+	}
+	return generic
+}

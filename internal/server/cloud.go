@@ -30,6 +30,10 @@ var providers = map[string]provider{
 	"hostinger":    {"https://developers.hostinger.com", "/api/vps/v1/virtual-machines", "/api/vps/v1/virtual-machines", "virtual_machine", "hostinger_virtual_machine"},
 }
 
+type RateLimitError struct{ RetryAfter int }
+
+func (*RateLimitError) Error() string { return "Rate limit exceeded. Please try again later." }
+
 func cloudRequest(ctx context.Context, a *app.App, p, token, method, path string, body any) (any, int, error) {
 	api, ok := providers[p]
 	if !ok {
@@ -58,6 +62,22 @@ func cloudRequest(ctx context.Context, a *app.App, p, token, method, path string
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if p == "digitalocean" || p == "vultr" {
+			if resp.StatusCode == 429 {
+				seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+				return nil, 429, &RateLimitError{max(0, seconds)}
+			}
+			var failure struct{ Message, Error string }
+			if json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&failure) == nil {
+				name, text := "DigitalOcean", failure.Message
+				if p == "vultr" {
+					name, text = "Vultr", failure.Error
+				}
+				if text != "" && !strings.Contains(text, token) {
+					return nil, resp.StatusCode, fmt.Errorf("%s API error: %s", name, text)
+				}
+			}
+		}
 		return nil, resp.StatusCode, fmt.Errorf("provider returned HTTP %d", resp.StatusCode)
 	}
 	var result any

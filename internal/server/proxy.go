@@ -175,6 +175,17 @@ func logRotation(path string) *doc.Map {
 	return doc.New("container_name", "coolify-proxy-logrotate", "image", "alpine:3.24", "restart", "unless-stopped", "network_mode", "none", "volumes", []string{path + ":/traefik"}, "labels", []string{"coolify.managed=true"}, "entrypoint", []string{"/bin/sh", "-c", strings.ReplaceAll(rotate, "$", "$$")})
 }
 
+var caddyImage = regexp.MustCompile(`(?:^|/)caddy-docker-proxy:([0-9]+)\.([0-9]+)(?:[.-]|$)`)
+
+func OutdatedCaddy(raw string) bool {
+	cfg, err := doc.ParseMap(raw)
+	if err != nil {
+		return false
+	}
+	match := caddyImage.FindStringSubmatch(cfg.Map("services").Map("caddy").Str("image"))
+	return match != nil && (store.ToInt(match[1]) < 2 || store.ToInt(match[1]) == 2 && store.ToInt(match[2]) < 9)
+}
+
 func customProxyCommands(s *store.Row) []string {
 	if ProxyType(s) != "TRAEFIK" {
 		return nil

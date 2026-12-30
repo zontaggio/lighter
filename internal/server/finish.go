@@ -11,7 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"jangada/internal/access"
 	"jangada/internal/app"
+	"jangada/internal/dns"
+	"jangada/internal/git"
 	"jangada/internal/store"
 )
 
@@ -68,12 +71,45 @@ func newChecklist(db *store.DB, h *store.Row) payload {
 			add("dns_record", record.UUID(), "Managed record for "+record.Str("name"))
 		}
 	}
+	backupChecks(db, h, add)
 	return payload{"started_at": store.Now().UTC().Format(time.RFC3339Nano), "finished_at": nil, "finished_by": nil, "skipped": []any{}, "items": items}
 }
 
 func checkItem(ctx context.Context, a *app.App, h *store.Row, item payload) (string, string) {
 	typ, subject := store.String(item["type"]), store.String(item["subject"])
+	receipt := func(kind string) (string, string) {
+		started := store.ParseTime(store.String(FinishState(h)["started_at"]))
+		if !started.IsZero() && a.DB.Value("SELECT 1 FROM transfer_webhooks WHERE kind=? AND uuid=? AND seen_at>?", kind, subject, started.Unix()) != nil {
+			return "ok", "A webhook arrived after the transfer."
+		}
+		return "action", "No webhook arrived since the transfer."
+	}
 	switch typ {
+	case "manual_webhook":
+		return receipt("application")
+	case "gitlab_webhook":
+		return receipt("gitlab_app")
+	case "github_app_webhook":
+		ok, err := githubWebhook(ctx, a, h, subject, false)
+		if err != nil {
+			if !a.DB.Exists("github_apps", "uuid=? AND team_id=?", subject, h.Int("team_id")) {
+				return "unchecked", "The GitHub App no longer exists."
+			}
+			return receipt("github_app")
+		}
+		if ok {
+			return "ok", "GitHub sends webhooks to this instance."
+		}
+		return "action", "GitHub sends webhooks to another URL."
+	case "s3_storage":
+		storage := a.DB.One("s3_storages", "team_id=? AND uuid=?", h.Int("team_id"), subject)
+		if storage == nil || a.ValidateStorage == nil {
+			return "unchecked", "Backup storage unavailable."
+		}
+		if err := a.ValidateStorage(ctx, a, storage); err != nil {
+			return "action", "Cannot use the backup storage."
+		}
+		return "ok", "Backup storage verified."
 	case "server_connection":
 		if err := checkConnection(ctx, a, h); err != nil {
 			return "action", "SSH connection failed."
@@ -91,6 +127,9 @@ func checkItem(ctx context.Context, a *app.App, h *store.Row, item payload) (str
 			if record == nil {
 				return "action", "DNS record not found."
 			}
+			if !record.Bool("owned") {
+				return "action", "Verify and claim this managed DNS record."
+			}
 			subject, address = record.Str("name"), record.Str("content")
 		}
 		ips, err := net.DefaultResolver.LookupHost(ctx, subject)
@@ -106,7 +145,16 @@ func checkItem(ctx context.Context, a *app.App, h *store.Row, item payload) (str
 		for _, r := range Resources(a.DB, h, "applications") {
 			if r.UUID() == subject {
 				table := app.TableOf(r.Str("source_type"))
-				if (table == "github_apps" || table == "gitlab_apps" || table == "gitea_apps") && a.DB.Exists(table, "id=? AND (team_id=? OR is_system_wide=1)", r.Int("source_id"), h.Int("team_id")) {
+				if table == "github_apps" || table == "gitlab_apps" {
+					src := a.DB.One(table, "id=? AND (team_id=? OR is_system_wide=1)", r.Int("source_id"), h.Int("team_id"))
+					if src == nil {
+						break
+					}
+					if table == "github_apps" && !src.Bool("is_public") {
+						if _, err := git.Token(ctx, a, src, false); err != nil {
+							return "action", "GitHub cannot access the repository."
+						}
+					}
 					return "ok", "Source configured."
 				}
 			}
@@ -139,6 +187,29 @@ func FinishStep(ctx context.Context, a *app.App, h *store.Row, key, operation st
 		case "check":
 			status, message = checkItem(ctx, a, h, item)
 		case "fix":
+			id := store.String(item["subject"])
+			if item["type"] == "github_app_webhook" {
+				ok, err := githubWebhook(ctx, a, h, id, true)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errors.New("GitHub did not confirm the new URL.")
+				}
+				status, message = "ok", "Webhook URL updated."
+				break
+			}
+			if item["type"] == "dns_record" {
+				record := a.DB.One("managed_dns_records", "team_id=? AND uuid=?", h.Int("team_id"), id)
+				if record == nil {
+					return errors.New("DNS record not found.")
+				}
+				if err := dns.AdoptRecord(ctx, a, record, ""); err != nil {
+					return err
+				}
+				status, message = "ok", "Record ownership verified."
+				break
+			}
 			kind := map[string]string{"server_connection": "validate_and_install_server", "sentinel": "start_sentinel"}[store.String(item["type"])]
 			if kind == "" {
 				return errors.New("This step requires manual configuration.")
@@ -185,6 +256,75 @@ func FinishStep(ctx context.Context, a *app.App, h *store.Row, key, operation st
 		meta["transfer"] = maps.Clone(object(meta["transfer"]))
 		object(meta["transfer"])["finish"] = finish
 		db.Update(current, payload{"server_metadata": meta})
+		db.AfterCommit(func() {
+			a.Events.Send(app.Message{Team: h.Int("team_id"), Type: "server_transfer_updated", UUID: h.UUID()})
+		})
 		return nil
 	})
+}
+
+func githubWebhook(ctx context.Context, a *app.App, h *store.Row, id string, fix bool) (bool, error) {
+	src := a.DB.One("github_apps", "team_id=? AND uuid=? AND is_system_wide=0 AND is_public=0", h.Int("team_id"), id)
+	if src == nil {
+		return false, errors.New("GitHub App not found.")
+	}
+	k := a.DB.One("private_keys", "team_id=? AND id=?", h.Int("team_id"), src.Get("private_key_id"))
+	if k == nil {
+		return false, errors.New("GitHub App key not found.")
+	}
+	token, err := git.JWT(k.Str("private_key"), src.Str("app_id"))
+	if err != nil {
+		return false, errors.New("Cannot sign requests with this GitHub App key.")
+	}
+	target := strings.TrimRight(a.URL, "/") + "/webhooks/source/github/events"
+	method := "GET"
+	var data any
+	if fix {
+		method = "PATCH"
+		data = payload{"url": target}
+	}
+	res, err := git.Request(ctx, a, method, git.Base(src)+"/app/hook/config", token, data)
+	if err != nil || res.Status/100 != 2 {
+		return false, errors.New("Cannot verify the GitHub App webhook.")
+	}
+	return strings.TrimRight(store.String(res.Get("url")), "/") == target, nil
+}
+
+func backupChecks(db *store.DB, h *store.Row, add func(string, string, string)) {
+	for _, kind := range []string{"database", "volume"} {
+		base, link := backupTables(kind == "volume")
+		for _, schedule := range db.All(base+"s", "team_id=? AND save_s3=1", h.Int("team_id")) {
+			resource := schedule
+			field := link
+			table := app.TableOf(schedule.Str(link + "_type"))
+			if kind == "volume" {
+				if table != "local_file_volumes" && table != "local_persistent_volumes" {
+					continue
+				}
+				volume := db.Find(table, schedule.Get(link+"_id"))
+				if volume == nil {
+					continue
+				}
+				table = app.TableOf(volume.Str("resource_type"))
+				if !slices.Contains(access.ResourceTables, table) && table != "service_applications" && table != "service_databases" {
+					continue
+				}
+				resource = volume
+				field = "resource"
+			} else if !slices.Contains(access.DatabaseTables, table) && table != "service_databases" {
+				continue
+			}
+			r := db.Find(table, resource.Get(field+"_id"))
+			if r == nil {
+				continue
+			}
+			owner := app.ServerOf(db, r)
+			if owner == nil || owner.ID() != h.ID() {
+				continue
+			}
+			for _, storage := range db.All("s3_storages", "team_id=? AND (id=? OR id IN (SELECT s3_storage_id FROM "+base+"_s3_storage WHERE "+base+"_id=?))", h.Int("team_id"), schedule.Get("s3_storage_id"), schedule.ID()) {
+				add("s3_storage", storage.UUID(), "Backup storage "+storage.Str("name"))
+			}
+		}
+	}
 }

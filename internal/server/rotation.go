@@ -69,6 +69,7 @@ func registerRotation(a *app.App) {
 		}
 		var failures []error
 		for _, h := range a.DB.All("servers", "team_id=? AND private_key_id=?", old.Int("team_id"), old.ID()) {
+			a.ServerProgress.Store("rotation-key:"+h.UUID(), old.UUID())
 			if !canEditKeys(a, h) {
 				a.ServerProgress.Store("rotation:"+h.UUID(), "Skipped")
 				continue
@@ -87,11 +88,12 @@ func registerRotation(a *app.App) {
 	}})
 	a.Jobs.Register("remove_rotated_authorized_key", app.Kind{Run: func(j app.Job) error {
 		h := a.DB.Find("servers", j.Int("server"))
-		if h == nil || !canEditKeys(a, h) {
+		if h == nil {
 			return nil
 		}
 		body := j.Str("old_public_key_body")
-		if len(strings.Fields(body)) != 2 || strings.ContainsAny(body, "\r\n") || h.Int("private_key_id") == j.Int("old_private_key_id") || keyShared(j.Context, a, h, body) {
+		if !canEditKeys(a, h) || len(strings.Fields(body)) != 2 || strings.ContainsAny(body, "\r\n") || h.Int("private_key_id") == j.Int("old_private_key_id") || keyShared(j.Context, a, h, body) {
+			a.ServerProgress.Store("rotation:"+h.UUID(), "Old key retained")
 			return nil
 		}
 		_, err := remote.RunRaw(j.Context, a.Remote, h, lockKeys+"rc=0\ngrep -vF -- "+remote.Quote(body)+` "$f" > "$tmp" || rc=$?
@@ -99,6 +101,8 @@ test "$rc" -le 1
 mv -f "$tmp" "$f"`)
 		if err == nil {
 			a.ServerProgress.Store("rotation:"+h.UUID(), "Old key removed")
+		} else {
+			a.ServerProgress.Store("rotation:"+h.UUID(), "Old key removal failed")
 		}
 		return err
 	}})

@@ -178,6 +178,9 @@ func (e *exporter) resource(r *store.Row) (payload, error) {
 			addItem(m, name, data)
 		}
 	}
+	if err := e.security(r, m); err != nil {
+		return nil, err
+	}
 	return m, e.attachments(r, m)
 }
 
@@ -286,5 +289,5 @@ func exportWorkloads(db *store.DB, h *store.Row, b payload) error {
 		m["dns_provider_zone_uuid"] = zone
 		addItem(b, "managed_dns_records", m)
 	}
-	return nil
+	return e.security(h, host)
 }
