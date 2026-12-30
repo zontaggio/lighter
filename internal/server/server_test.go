@@ -653,7 +653,7 @@ func TestDashboardRedirect(t *testing.T) {
 				if !strings.Contains(out, tc.address) || strings.Contains(out, "http://example.org,") == tc.force {
 					t.Error(out)
 				}
-			} else if strings.Contains(out, "redirectScheme") != (tc.force && strings.HasPrefix(tc.url, "https:")) || !strings.Contains(out, "jangada-http") {
+			} else if strings.Count(out, "- jangada-gzip") != map[bool]int{true: 2, false: 1}[tc.url == "https://example.org" && !tc.force] || !strings.Contains(out, "compress:") || strings.Contains(out, "redirectScheme") != (tc.force && strings.HasPrefix(tc.url, "https:")) || !strings.Contains(out, "jangada-http") {
 				t.Error(out)
 			}
 		}

@@ -51,6 +51,7 @@ func TestImageParser(t *testing.T) {
 	}{
 		{"nginx", "", "nginx", "latest", false},
 		{"owner/repo:1.2", "", "owner/repo", "1.2", false},
+		{"nginx:${TAG:-latest}", "", "nginx", "${TAG:-latest}", false},
 		{"mirror:5000/team/app:${TAG:-latest}", "mirror:5000", "team/app", "${TAG:-latest}", false},
 		{"ghcr.io/team/app@sha256:" + hash, "ghcr.io", "team/app", hash, true},
 		{"nginx:" + hash, "", "nginx", hash, true},

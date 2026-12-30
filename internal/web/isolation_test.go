@@ -115,7 +115,6 @@ func (x *site) estate(team, user int64) map[string]string {
 	}
 	for owner, r := range map[string]*store.Row{"databases": database, "services": partDB} {
 		backup := add("scheduled_database_backups", body{"database_type": app.Class(r.T.Name), "database_id": r.ID(), "frequency": "daily", "s3_storage_id": s3.ID()})
-		out["history/{filter}"] = "deleted"
 		out[owner+"{scheduled_backup_uuid}"] = backup.UUID()
 		out[owner+"{execution_uuid}"] = add("scheduled_database_backup_executions", body{"scheduled_database_backup_id": backup.ID()}).UUID()
 		out[owner+"{activity}"] = add("activity_log", body{"description": "Database import", "subject_type": app.Class(r.T.Name), "subject_id": r.ID(), "properties": body{"operation": "database_import", "type_uuid": r.UUID(), "team_id": team}}).Str("id")
@@ -142,7 +141,7 @@ func (x *site) estate(team, user int64) map[string]string {
 }
 
 // constants are parameters that name no row.
-var constants = map[string]string{"{kind}": "application", "{scope}": "application", "{provider}": "github", "{op}": "list", "{action}": "refresh",
+var constants = map[string]string{"{filter}": "deleted", "{kind}": "application", "{scope}": "application", "{provider}": "github", "{op}": "list", "{action}": "refresh",
 	"{operation}": "restart", "{key}": "sponsor", "{registry}": "ghcr.io", "{owner}": "a", "{repo}": "b", "{format}": "spdx", "{as}": "csv", "{service}": "web"}
 
 // fill puts rows into a path. The first parameter that names a row comes from parent, the others from child.

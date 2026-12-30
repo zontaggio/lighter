@@ -448,7 +448,11 @@ func sendArchive(c *api.Ctx, server *store.Row, id, p string, dir bool) *Page {
 		h.Set("Content-Length", strconv.FormatInt(expected, 10))
 	}
 	h.Set("Cache-Control", "private, no-store")
-	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+	if id == "" && disposition == "attachment; filename="+name {
+		disposition = "attachment; filename=" + strconv.Quote(name)
+	}
+	h.Set("Content-Disposition", disposition)
 	sent := int64(0)
 	idle := time.AfterFunc(time.Minute, cancel)
 	defer idle.Stop()
@@ -474,7 +478,11 @@ func sendArchive(c *api.Ctx, server *store.Row, id, p string, dir bool) *Page {
 			h.Del("Content-Type")
 			c.Fail(404, "Cannot download file.")
 		}
-		slog.Error("download interrupted", "server", server.ID(), "sent", sent, "expected", expected, "exit", res.Code)
+		reason := strings.TrimSpace(res.Stderr)
+		if err != nil {
+			reason = err.Error()
+		}
+		slog.Error("download interrupted", "server", server.ID(), "sent", sent, "expected", expected, "exit", res.Code, "reason", app.RedactText(reason, nil, nil))
 		panic(http.ErrAbortHandler)
 	}
 	return nil

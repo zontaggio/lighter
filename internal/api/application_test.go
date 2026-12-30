@@ -364,6 +364,11 @@ func TestApplicationTransitions(t *testing.T) {
 	if f.DB.Find("application_previews", pr.ID()).Bool("is_same_repository") {
 		t.Error("trust persisted")
 	}
+	f.DB.Update(f.row, card{"build_pack": "nixpacks"})
+	f.DB.Update(f.row, card{"build_pack": "static"})
+	if f.row.Str("build_pack") != "static" || !f.row.Null("dockerfile") {
+		t.Fatal("unexpected Dockerfile")
+	}
 	for _, pack := range []string{"nixpacks", "static", "railpack", "dockercompose", "dockerfile"} {
 		for from, fields := range map[string]map[string]any{
 			"dockerfile":    {"dockerfile": "FROM scratch", "dockerfile_location": "/other", "dockerfile_target_build": "stage", "custom_healthcheck_found": true},
@@ -376,6 +381,9 @@ func TestApplicationTransitions(t *testing.T) {
 			f.DB.Update(f.row, fields)
 			delete(fields, "build_pack")
 			f.DB.Update(f.row, map[string]any{"build_pack": pack})
+			if f.row.Str("build_pack") != pack {
+				t.Fatal(pack)
+			}
 			for k := range fields {
 				if !f.row.Null(k) && !(k == "custom_healthcheck_found" && !f.row.Bool(k)) {
 					t.Error(from, pack, k)

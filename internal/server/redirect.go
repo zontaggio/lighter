@@ -167,8 +167,10 @@ func DashboardRoutes(ctx context.Context, a *app.App, h *store.Row) error {
 		}
 		return remote.Write(ctx, a.Remote, h, file, address+" {\n    reverse_proxy jangada:8080\n}\n")
 	}
+	middlewares := doc.New("jangada-gzip", doc.New("compress", doc.New()))
+	http.Set("middlewares", middlewares)
 	if force {
-		http.Set("middlewares", doc.New("jangada-https", doc.New("redirectScheme", doc.New("scheme", "https", "permanent", true))))
+		middlewares.Set("jangada-https", doc.New("redirectScheme", doc.New("scheme", "https", "permanent", true)))
 	}
 	for _, path := range []struct{ name, prefix string }{{"jangada-http", ""}, {"jangada-reverb-ws", "/app/"}, {"jangada-terminal-ws", "/terminal/ws"}} {
 		rule := "Host(`" + u.Hostname() + "`)"
@@ -176,6 +178,9 @@ func DashboardRoutes(ctx context.Context, a *app.App, h *store.Row) error {
 			rule += " && PathPrefix(`" + path.prefix + "`)"
 		}
 		router := doc.New("rule", rule, "service", "jangada", "entryPoints", []string{"http"})
+		if path.prefix == "" {
+			router.Set("middlewares", []string{"jangada-gzip"})
+		}
 		routes.Set(path.name, router)
 		if u.Scheme == "https" {
 			secure := router.Clone().Set("entryPoints", []string{"https"}).Set("tls", []any{})

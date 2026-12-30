@@ -56,10 +56,21 @@ func registerBackups(a *app.App) {
 	for kind, table := range map[string]string{"database_backup": schedules, "volume_backup": volumes} {
 		a.Jobs.Register(kind, app.Kind{Timeout: 11 * time.Hour, Run: func(j app.Job) error {
 			b := a.DB.Find(table, j.Int("id"))
-			if b == nil || j.Bool("scheduled") && !b.Bool("enabled") {
+			if b == nil || (j.Bool("scheduled") || j.Str("occurrence") != "") && !b.Bool("enabled") {
+				if j.Str("occurrence") != "" {
+					j.Args["task_result"] = "skipped"
+				}
 				return nil
 			}
-			return Backup(j.Context, a, b, j.Str("execution_uuid"))
+			release := ClaimBackup(a, b)
+			if release == nil {
+				if j.Str("occurrence") != "" {
+					j.Args["task_result"] = "skipped"
+				}
+				return nil
+			}
+			defer release()
+			return runBackup(j.Context, a, b, j.Str("execution_uuid"))
 		}})
 		a.Jobs.Register("check_missing_"+kind+"s", app.Kind{Run: func(j app.Job) error { checkMissing(a, table); return nil }})
 	}
@@ -209,6 +220,12 @@ func Backup(ctx context.Context, a *app.App, b *store.Row, execution string) err
 		return nil
 	}
 	defer release()
+	return runBackup(ctx, a, b, execution)
+}
+
+var errBackupBusy = errors.New("Skipped: a database operation is in progress.")
+
+func runBackup(ctx context.Context, a *app.App, b *store.Row, execution string) error {
 	if b.T.Name == volumes && a.DB.Exists(executionTable(b), scheduleKey(b)+"=? AND stop_recovery_pending=1", b.ID()) {
 		return errors.New("Stopped containers still await recovery.")
 	}
@@ -349,7 +366,7 @@ func (w *backup) run(name, id string) (failure error) {
 		message = env.RedactText(message, known, locked)
 		w.DB.Update(x, map[string]any{"status": status, "finished_at": store.Now(), "message": message})
 		w.Events.Send(app.Message{Team: b.Int("team_id"), Type: x.T.Name, UUID: x.UUID()})
-		if w.Jobs.Has("notify") {
+		if failure != errBackupBusy && w.Jobs.Has("notify") {
 			w.Jobs.Push("notify", map[string]any{"team": b.Int("team_id"), "event": event, "upload_failed": w.target != nil && warning != "" && !x.Bool("s3_uploaded"), "backup_id": b.ID(), "execution_id": x.ID(), "database_name": name, "database_uuid": r.UUID(), "database_type": w.kind, "frequency": b.Str("frequency"), "output": message})
 		}
 		if failure != nil {
@@ -378,10 +395,22 @@ func (w *backup) run(name, id string) (failure error) {
 			return errors.New("Database is not running.")
 		}
 		if name == "" {
-			return errors.New("Could not determine databases to back up.")
+			return errors.New("No database to back up. Select a database in the backup settings.")
 		}
 		if OperationBusy(w.DB, "database-operation:"+r.UUID()) {
-			return errors.New("A database operation is in progress.")
+			return errBackupBusy
+		}
+		if activity := w.DB.One("activity_log", `subject_type=? AND subject_id=? AND json_extract(properties,'$.operation') IN ('database-start','database_import') ORDER BY id DESC LIMIT 1`, app.Class(r.T.Name), r.ID()); activity != nil && ActivityOf(activity, r, b.Int("team_id")) {
+			p := activity.Map("properties")
+			age := 15 * time.Minute
+			if p["operation"] == "database_import" {
+				age = max(2*time.Hour, w.Jobs.Kind("database_import").Timeout+30*time.Minute)
+			} else if p["status"] == "queued" {
+				age = 10 * time.Minute
+			}
+			if (p["status"] == "queued" || p["status"] == "in_progress") && activity.Time("updated_at").After(store.Now().Add(-age)) {
+				return errBackupBusy
+			}
 		}
 		part := invalidPart.ReplaceAllString(x.Str("database_name"), "-")
 		prefix, ext := w.kind+"-dump-"+part, ".dmp"
@@ -446,7 +475,9 @@ func (w *backup) run(name, id string) (failure error) {
 		if err != nil {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), time.Minute)
 			defer cancel()
-			remote.Try(cleanup, w.Remote, w.server, "rm -f -- "+remote.Quote(file))
+			if _, removeErr := remote.Run(cleanup, w.Remote, w.server, "rm -f -- "+remote.Quote(file)); removeErr == nil {
+				w.DB.Update(x, map[string]any{"filename": nil})
+			}
 			return w.dumpFailure(err)
 		}
 	}
@@ -476,14 +507,19 @@ func (w *backup) run(name, id string) (failure error) {
 			w.DB.Update(x, map[string]any{"s3_cleanup_pending": true})
 		}
 		for _, s := range targets {
-			rep := w.DB.Create(replicaTable(b), map[string]any{"execution_id": x.ID(), "s3_storage_id": s.ID()})
+			rep := w.DB.New(replicaTable(b), map[string]any{"execution_id": x.ID(), "s3_storage_id": s.ID()})
+			if w.target != nil {
+				w.DB.Save(rep)
+			}
 			err := transfer(w.ctx, w.App, w.server, s, "upload", file, file)
 			update := map[string]any{"s3_uploaded": err == nil}
 			if err != nil {
 				update["message"] = err.Error()
 				warning += "Upload failed for " + s.Str("name") + ". " + err.Error() + " "
 			}
-			w.DB.Update(rep, update)
+			if !saveReplica(w.DB, rep, update) {
+				warning += s.Str("name") + ": replica persistence failed. "
+			}
 		}
 		w.DB.Update(x, map[string]any{"s3_uploaded": warning == ""})
 		if warning == "" && w.target != nil {
@@ -497,6 +533,21 @@ func (w *backup) run(name, id string) (failure error) {
 	}
 	return nil
 }
+
+// A failed replica write must not prevent uploads to the remaining destinations.
+func saveReplica(d *store.DB, rep *store.Row, values map[string]any) (ok bool) {
+	defer func() {
+		if cause := recover(); cause != nil {
+			if err, isError := cause.(error); !isError || !strings.HasPrefix(err.Error(), "store: ") {
+				panic(cause)
+			}
+			ok = false
+		}
+	}()
+	d.Update(rep, values)
+	return true
+}
+
 func (w *backup) dumpFailure(err error) error {
 	var exit *remote.Error
 	var lost *remote.Lost

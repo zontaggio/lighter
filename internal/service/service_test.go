@@ -150,6 +150,16 @@ func TestJobs(t *testing.T) {
 	if strings.Contains(latest, "docker stop ") || !strings.Contains(latest, " pull < /dev/null") || strings.Index(latest, " pull ") > strings.Index(latest, " up -d ") {
 		t.Fatal("pull latest restart")
 	}
+	for _, child := range Parts(db, r) {
+		name := child.Str("name")
+		db.Update(child, map[string]any{"name": name + "$(id)"})
+		a.Jobs.Push("restart_service_application", map[string]any{"table": child.T.Name, "id": child.ID()})
+		a.Jobs.Drain()
+		if !strings.Contains(strings.Join(fake.Calls(), " "), "docker restart '"+name+"$(id)-"+r.UUID()+"'") {
+			t.Fatal(child.T.Name)
+		}
+		db.Update(child, map[string]any{"name": name})
+	}
 	db.Update(part, map[string]any{"restart_count": 4})
 	a.Jobs.Push("stop_service_application", map[string]any{"table": part.T.Name, "id": part.ID(), "remove_container": true, "reset_restart_count": false})
 	a.Jobs.Drain()

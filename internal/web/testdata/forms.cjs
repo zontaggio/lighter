@@ -11,13 +11,15 @@ const context = {
   document: { dispatchEvent() {}, createElement: () => ({ remove() {} }) },
   CustomEvent: class {}, FormData, crypto: { randomUUID: () => 'id' }
 }
-for (const name of ['submit', 'after']) {
+for (const name of ['submit', 'after', 'showConfirm']) {
   const from = js.indexOf('async function ' + name + '(')
   vm.runInNewContext(js.slice(from, js.indexOf('\n}', from) + 2), context)
 }
+const start = js.indexOf('function conditions(')
+vm.runInNewContext(js.slice(start, js.indexOf('\n}', start) + 2), context)
 async function test() {
   const form = { dataset: { method: 'PATCH', action: '/envs' }, fields: { comment: 'edited' },
-    getAttribute() {}, setAttribute() {}, removeAttribute() {}, append() {} }
+    getAttribute(k) { return this[k] }, setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] }, append() {} }
   await context.submit(form)
   assert.equal(closed, 0)
   assert.equal(errors, 1)
@@ -37,6 +39,12 @@ async function test() {
   assert.equal(requests[2].url, '/uploads')
   assert.equal(requests[2].data.get('upload_id'), 'id')
   assert.equal(requests[3].data.upload_id, 'id')
+  ok = false
+  await context.submit(form)
+  assert.equal(requests.length, 5)
+  assert.equal(requests.at(-1).url, '/uploads')
+  assert.equal(form.getAttribute('aria-busy'), undefined)
+  ok = true
   for (const source of ['server', 's3']) {
     const other = { ...form, files: null, fields: { path: 'current.sql' },
       dataset: { method: 'POST', action: '/imports', body: JSON.stringify({source}) } }
@@ -47,11 +55,37 @@ async function test() {
   context.$$ = selector => selector === 'form[data-body]' ? [server] : []
   await context.submit({...server, fields:{path:'/tmp/checked.sql'}, dataset:{method:'POST', action:'/api/ui/databases/test/check-file'}})
   assert.equal(server.elements.path.value,'/tmp/checked.sql')
+  const note = {}
+  server.querySelector = () => note
+  server.elements.sqlite_database = {value:'app.db', options:[{value:'app.db'},{value:'cache.db'}]}
+  context.conditions(server)
+  assert.match(note.textContent, /sqlite\/app.db/)
+  await context.submit({...server, fields:{path:'/tmp/sqlite-backup-cache.db-123.gz'}, dataset:{method:'POST', action:'/api/ui/databases/test/check-file'}})
+  assert.equal(server.elements.sqlite_database.value, 'cache.db')
+  assert.match(note.textContent, /sqlite\/cache.db/)
+  server.elements.sqlite_database.value = '/etc/passwd'
+  context.conditions(server)
+  assert.equal(note.hidden,true)
+  delete server.elements.sqlite_database
+  server.elements.keep_owners = {}
+  context.conditions(server)
+  assert.match(note.textContent, /--no-owner --no-acl/)
+  server.fields.keep_owners = true
+  context.conditions(server)
+  assert.doesNotMatch(note.textContent, /--no-owner/)
+  delete server.elements.keep_owners
+  server.elements.restore_mysql_users = {}
+  server.fields.dump_all = true
+  context.conditions(server)
+  assert.match(note.textContent, /awk/)
+  server.fields.restore_mysql_users = true
+  context.conditions(server)
+  assert.equal(note.hidden,true)
   const count = requests.length
   server.fields.path = '/tmp/changed.sql'
   await context.submit(server)
   assert.equal(requests.length,count)
-  server.fields.path = '/tmp/checked.sql'
+  server.fields.path = '/tmp/sqlite-backup-cache.db-123.gz'
   await context.submit(server)
   assert.equal(requests.length,count+1)
   ok = false
@@ -96,6 +130,28 @@ async function test() {
   endpoint.value = 'https://bucket.myqcloud.com'
   change({target: endpoint})
   assert.equal(style.checked, true)
+
+  let focused, submitted = 0
+  const inputs = [], steps = []
+  context.document.body = { dataset: {}, append() {} }
+  context.el = (tag, props) => {
+    const node = { ...props, setAttribute() {}, append() {}, showModal() {}, close() {}, replaceWith() {}, focus() { focused = this } }
+    if (tag === 'input') inputs.push(node)
+    if (tag === 'form') steps.push(node)
+    return node
+  }
+  ok = true
+  const event = { preventDefault() {}, stopPropagation() {} }
+  await context.showConfirm({}, { Label: 'Email', Value: 'user@example.test', Password: true }, () => submitted++)
+  assert.deepEqual(inputs.map(i => i.type), ['text'])
+  inputs[0].value = 'user@example.test'
+  await steps[0].onsubmit(event)
+  assert.equal(focused.type, 'password')
+  assert.equal(submitted, 0)
+  focused.value = 'test'
+  await steps[1].onsubmit(event)
+  assert.equal(requests.at(-1).url, '/api/ui/confirm-password')
+  assert.equal(submitted, 1)
 }
 test().catch(e => { console.error(e); process.exitCode = 1 })
 

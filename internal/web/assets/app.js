@@ -436,8 +436,8 @@ async function submit(form, approved = false, automatic = false) {
     }
     if (form.dataset.body) Object.assign(body, JSON.parse(form.dataset.body))
   }
-  if (body.source === 'server' && form.dataset.checkedPath && form.dataset.checkedPath !== body.path) {
-    return toast('The server path changed. Check the file again before importing.', true)
+  if (form.dataset.checkedPath && (form.dataset.checkedPath !== body.path || form.dataset.checkedStorage !== body.s3_storage_uuid)) {
+    return toast('The backup location changed. Check the file again before importing.', true)
   }
   form.setAttribute('aria-busy', 'true')
   const res = await send(form.dataset.method, form.dataset.action, body)
@@ -461,8 +461,17 @@ async function submit(form, approved = false, automatic = false) {
   if (form.dataset.action.endsWith('/check-file')) {
     const target = form.dataset.action.replace('/api/ui/', '/api/v1/').replace(/check-file$/, 'imports')
     for (const other of $$('form[data-body]')) {
-      if (other.dataset.action === target && JSON.parse(other.dataset.body).source === 'server') {
+      if (other.dataset.action === target && JSON.parse(other.dataset.body).source === (body.source || 'server')) {
         other.dataset.checkedPath = other.elements.path.value = body.path
+        if (body.source === 's3') other.dataset.checkedStorage = other.elements.s3_storage_uuid.value = body.s3_storage_uuid
+        const sqlite = other.elements.sqlite_database
+        if (sqlite) {
+          const base = body.path.split('/').pop()
+          const match = [...sqlite.options].map(o => o.value).sort((a,b) => b.length - a.length)
+            .find(name => base === name || base.startsWith(name + '.') || base.startsWith('sqlite-backup-' + name + '-'))
+          if (match) sqlite.value = match
+          conditions(other)
+        }
       }
     }
   }
@@ -605,6 +614,27 @@ function repositoryPaths(form) {
 // Show the fields that depend on the value of another one.
 function conditions(form) {
   const now = values(form)
+  if (form.dataset.action?.endsWith('/imports')) {
+    const fields = form.elements
+    let preview = ''
+    if (fields.sqlite_database && [...fields.sqlite_database.options].some(o => o.value === fields.sqlite_database.value)) {
+      preview = "sqlite3 -bail '/var/lib/sqlite/" + fields.sqlite_database.value + "'"
+    } else if (fields.keep_owners && !now.dump_all) {
+      preview = 'pg_restore' + (now.keep_owners ? '' : ' --no-owner --no-acl') + (now.replace_existing ? ' --clean --if-exists' : '')
+    } else if (fields.restore_mysql_users && now.dump_all && !now.restore_mysql_users) {
+      preview = 'awk · Skip system databases and privileges'
+    }
+    let note = form.querySelector('[data-restore-preview]')
+    if (!note && preview) {
+      note = el('code', {})
+      note.dataset.restorePreview = ''
+      form.append(note)
+    }
+    if (note) {
+      note.hidden = !preview
+      note.textContent = preview
+    }
+  }
   for (const box of $$('[data-when]', form)) {
     const [name, wanted] = box.dataset.when.split('=')
     box.hidden = !wanted.split('|').includes(String(now[name]))

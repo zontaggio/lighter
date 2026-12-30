@@ -235,7 +235,12 @@ func TestRegenerateCertificate(t *testing.T) {
 			}
 		}
 		script = strings.ReplaceAll(script, "'", "")
+		dir := a.BasePath + "/databases/" + r.UUID()
+		before("mkdir -p "+dir, "docker-compose.yml up -d")
 		for _, file := range a.DB.All("local_file_volumes", "resource_id=?", r.ID()) {
+			if !strings.HasPrefix(file.Str("fs_path"), dir+"/ssl/") {
+				t.Fatal(kind, "certificate outside database directory", file.Str("fs_path"))
+			}
 			before("tee "+file.Str("fs_path"), "docker-compose.yml up -d")
 			if kind == "mongodb" {
 				before("tee "+file.Str("fs_path"), "--entrypoint chown")

@@ -216,11 +216,14 @@ func Clone(a *app.App, db *store.DB, r, dest *store.Row, environment int64, name
 					}
 				}
 			}
-			for _, b := range d.All("scheduled_database_backups", "database_type = ? AND database_id = ?", typ, source.ID()) {
+			for _, b := range d.All("scheduled_database_backups", "database_type = ? AND database_id = ? AND team_id = ?", typ, source.ID(), team) {
 				fields := copyFields(b)
 				fields["database_id"] = target.ID()
+				if !b.Null("s3_storage_id") && !d.Exists("s3_storages", "id=? AND team_id=?", b.Int("s3_storage_id"), team) {
+					fields["s3_storage_id"] = nil
+				}
 				next := d.Create("scheduled_database_backups", fields)
-				d.Exec("INSERT INTO scheduled_database_backup_s3_storage (scheduled_database_backup_id,s3_storage_id) SELECT ?,s3_storage_id FROM scheduled_database_backup_s3_storage WHERE scheduled_database_backup_id = ?", next.ID(), b.ID())
+				d.Exec("INSERT INTO scheduled_database_backup_s3_storage (scheduled_database_backup_id,s3_storage_id) SELECT ?,s3_storage_id FROM scheduled_database_backup_s3_storage WHERE scheduled_database_backup_id = ? AND s3_storage_id IN (SELECT id FROM s3_storages WHERE team_id=?)", next.ID(), b.ID(), team)
 			}
 		}
 		copyStorage(r, result)

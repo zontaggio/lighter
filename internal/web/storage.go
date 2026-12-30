@@ -115,6 +115,8 @@ func mountPanel(x *place, owner, v *store.Row) Section {
 				if write {
 					s.Body = append(s.Body, Button{Label: "Load from server", Action: path + "/load", Then: x.R.URL.Path + "?file=" + v.UUID()})
 				}
+			} else if !v.Bool("is_directory") {
+				s.Body = append(s.Body, Text("File content is hidden."))
 			}
 			if edit {
 				label := "Convert to directory"

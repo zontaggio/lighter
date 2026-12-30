@@ -327,9 +327,9 @@ func (v variableSet) panel(preview bool, rows []*store.Row) Section {
 		}
 	}
 	var lines []string
-	var defaults map[string]string
-	if !shared && v.read {
-		defaults = composeDefaults(v.owner)
+	var inputs map[string]compose.Input
+	if !shared {
+		_, inputs = composeVariables(v.owner)
 	}
 	form := func(r *store.Row) Form {
 		f := Form{Action: "POST " + v.endpoint, Submit: "Add", Extra: body{}}
@@ -374,7 +374,7 @@ func (v variableSet) panel(preview bool, rows []*store.Row) Section {
 			if api.ServerBuiltin(v.kind, r.Str("key")) || !shared && protectedKey(r.Str("key")) {
 				continue
 			}
-			if fallback := defaults[r.Str("key")]; fallback != "" && !r.Bool("is_shown_once") && r.Str("value") == "" {
+			if fallback := inputs[r.Str("key")].Default; fallback != "" && !r.Bool("is_shown_once") && r.Str("value") == "" {
 				lines = append(lines, "# Compose default: "+fallback)
 			}
 			lines = append(lines, developerLine(r))
@@ -421,8 +421,12 @@ func (v variableSet) panel(preview bool, rows []*store.Row) Section {
 				}
 			}
 		}
-		fallback := defaults[key]
-		if r.Bool("is_shown_once") || managed {
+		input := inputs[key]
+		if len(input.Services) > 0 {
+			cells = append(cells, Text("Used by: "+strings.Join(input.Services, ", ")))
+		}
+		fallback := input.Default
+		if !v.read || r.Bool("is_shown_once") || managed {
 			fallback = ""
 		}
 		if fallback != "" {
@@ -676,15 +680,6 @@ func composeVariables(r *store.Row) ([]compose.Assignment, map[string]compose.In
 	return compose.Environment(r.Str("docker_compose_raw"))
 }
 
-func composeDefaults(r *store.Row) map[string]string {
-	_, inputs := composeVariables(r)
-	out := map[string]string{}
-	for k, input := range inputs {
-		out[k] = input.Default
-	}
-	return out
-}
-
 func applyComposeDefault(c *api.Ctx) (int, any) {
 	v := variableScope(c, c.Param("kind"))
 	if !v.read || !v.write || v.table != "environment_variables" {
@@ -694,7 +689,8 @@ func applyComposeDefault(c *api.Ctx) (int, any) {
 	if r == nil || r.Bool("is_shown_once") || protectedKey(r.Str("key")) {
 		c.Fail(404, "Variable not found.")
 	}
-	value := composeDefaults(v.owner)[r.Str("key")]
+	_, inputs := composeVariables(v.owner)
+	value := inputs[r.Str("key")].Default
 	if value == "" {
 		c.Fail(422, "No Compose default.")
 	}

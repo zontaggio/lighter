@@ -1,16 +1,23 @@
 command -v awk >/dev/null 2>&1 || { echo 'Blocked PostgreSQL restore: awk is required to scan the backup.'; exit 1; }
-header=$({ gunzip -cf '/tmp/IMPORT_PATH' 2>/dev/null || cat '/tmp/IMPORT_PATH'; } | head -c 5)
-tar_magic=$({ gunzip -cf '/tmp/IMPORT_PATH' 2>/dev/null || cat '/tmp/IMPORT_PATH'; } | head -c 262 | tail -c 5)
+scan_input() {
+  if [ "$(od -An -tx1 -N2 '/tmp/IMPORT_PATH' | tr -d ' \n')" = 1f8b ]; then
+    gunzip -c '/tmp/IMPORT_PATH'
+  else
+    cat '/tmp/IMPORT_PATH'
+  fi
+}
+header=$(scan_input | head -c 5)
+tar_magic=$(scan_input | head -c 262 | tail -c 5)
 if [ "$header" = 'PGDMP' ] || [ "$tar_magic" = 'ustar' ]; then
   inspect=$(mktemp)
   trap 'rm -f "$inspect"' EXIT
-  if ! { gunzip -cf '/tmp/IMPORT_PATH' 2>/dev/null || cat '/tmp/IMPORT_PATH'; } > "$inspect"; then
+  if ! scan_input > "$inspect"; then
     echo 'Blocked PostgreSQL restore: unable to inspect custom archive.'; exit 1
   fi
   if ! pg_restore -l "$inspect" >/dev/null 2>&1; then
     echo 'Blocked PostgreSQL restore: unable to inspect custom archive.'; exit 1
   fi
-  if { pg_restore -f - "$inspect" 2>/dev/null | LC_ALL=C awk 'data { if ($0 == "\\." || $0 == "\\.\r") data = 0; next }
+  if { { pg_restore -f - "$inspect" 2>/dev/null || rm -f "$inspect"; } | LC_ALL=C awk 'data { if ($0 == "\\." || $0 == "\\.\r") data = 0; next }
 { print }
 unsure { next }
 /[\200-\377][\\'\''"$*\/:-]/ { unsure = 1; next }
@@ -55,7 +62,7 @@ function lex(line,   i, tok) {
       } else if (tolower(tok) == "copy") copies++
     }
   }
-}' || echo '\! from program'; } | LC_ALL=C grep -Eiq '(^|[^\\])(\\\\)*\\(!|(o|out|gx?|w|write)[[:space:]][^\\]*\||copy[[:space:]].*program|(setenv|e|edit|ef|ev|i|ir|include|include_relative)([[:space:]]|$)|([^nbv[:space:]\\]|[nbv][^[:space:]\\])[^[:space:]\\]*[[:space:]][^\\]*`)' || { pg_restore -f - "$inspect" 2>/dev/null | LC_ALL=C awk 'data { if ($0 == "\\." || $0 == "\\.\r") data = 0; next }
+}' || echo '\! from program'; } | LC_ALL=C grep -Eiq '(^|[^\\])(\\\\)*\\(!|(o|out|gx?|w|write)[[:space:]][^\\]*\||copy[[:space:]].*program|(setenv|e|edit|ef|ev|i|ir|include|include_relative)([[:space:]]|$)|([^nbv[:space:]\\]|[nbv][^[:space:]\\])[^[:space:]\\]*[[:space:]][^\\]*`)' || { { pg_restore -f - "$inspect" 2>/dev/null || rm -f "$inspect"; } | LC_ALL=C awk 'data { if ($0 == "\\." || $0 == "\\.\r") data = 0; next }
 { print }
 unsure { next }
 /[\200-\377][\\'\''"$*\/:-]/ { unsure = 1; next }
@@ -100,10 +107,13 @@ function lex(line,   i, tok) {
       } else if (tolower(tok) == "copy") copies++
     }
   }
-}' || echo '\! from program'; } | tr -d '~' | tr '\n\r' '~~' | LC_ALL=C grep -Eiq '(from|to)([[:space:]]|~|/\*.*\*/|--[^~]*~)+program|lo_(import|export)([[:space:]]|~|/\*.*\*/|--[^~]*~)*\(|alter([[:space:]]|~|/\*.*\*/|--[^~]*~)+system([[:space:]]|~|/\*.*\*/|--[^~]*~)+(set|reset)'; then
+}' || echo '\! from program'; } | LC_ALL=C tr -d '~' | LC_ALL=C tr '\n\r' '~~' | LC_ALL=C grep -Eiq '(from|to)([[:space:]]|~|/\*.*\*/|--[^~]*~)+program|lo_(import|export)([[:space:]]|~|/\*.*\*/|--[^~]*~)*\(|alter([[:space:]]|~|/\*.*\*/|--[^~]*~)+system([[:space:]]|~|/\*.*\*/|--[^~]*~)+(set|reset)'; then
     echo 'Blocked PostgreSQL restore: the backup contains a COPY ... PROGRAM, psql shell command, lo_import/lo_export, or ALTER SYSTEM pattern. If you trust this dump, restore it from the database container terminal.'; exit 1
   fi
-elif { { gunzip -cf '/tmp/IMPORT_PATH' 2>/dev/null || cat '/tmp/IMPORT_PATH'; } | LC_ALL=C awk 'data { if ($0 == "\\." || $0 == "\\.\r") data = 0; next }
+  if [ ! -f "$inspect" ]; then
+    echo 'Blocked PostgreSQL restore: unable to inspect custom archive.'; exit 1
+  fi
+elif { scan_input | LC_ALL=C awk 'data { if ($0 == "\\." || $0 == "\\.\r") data = 0; next }
 { print }
 unsure { next }
 /[\200-\377][\\'\''"$*\/:-]/ { unsure = 1; next }
@@ -148,7 +158,7 @@ function lex(line,   i, tok) {
       } else if (tolower(tok) == "copy") copies++
     }
   }
-}' || echo '\! from program'; } | LC_ALL=C grep -Eiq '(^|[^\\])(\\\\)*\\(!|(o|out|gx?|w|write)[[:space:]][^\\]*\||copy[[:space:]].*program|(setenv|e|edit|ef|ev|i|ir|include|include_relative)([[:space:]]|$)|([^nbv[:space:]\\]|[nbv][^[:space:]\\])[^[:space:]\\]*[[:space:]][^\\]*`)' || { { gunzip -cf '/tmp/IMPORT_PATH' 2>/dev/null || cat '/tmp/IMPORT_PATH'; } | LC_ALL=C awk 'data { if ($0 == "\\." || $0 == "\\.\r") data = 0; next }
+}' || echo '\! from program'; } | LC_ALL=C grep -Eiq '(^|[^\\])(\\\\)*\\(!|(o|out|gx?|w|write)[[:space:]][^\\]*\||copy[[:space:]].*program|(setenv|e|edit|ef|ev|i|ir|include|include_relative)([[:space:]]|$)|([^nbv[:space:]\\]|[nbv][^[:space:]\\])[^[:space:]\\]*[[:space:]][^\\]*`)' || { scan_input | LC_ALL=C awk 'data { if ($0 == "\\." || $0 == "\\.\r") data = 0; next }
 { print }
 unsure { next }
 /[\200-\377][\\'\''"$*\/:-]/ { unsure = 1; next }
@@ -193,6 +203,6 @@ function lex(line,   i, tok) {
       } else if (tolower(tok) == "copy") copies++
     }
   }
-}' || echo '\! from program'; } | tr -d '~' | tr '\n\r' '~~' | LC_ALL=C grep -Eiq '(from|to)([[:space:]]|~|/\*.*\*/|--[^~]*~)+program|lo_(import|export)([[:space:]]|~|/\*.*\*/|--[^~]*~)*\(|alter([[:space:]]|~|/\*.*\*/|--[^~]*~)+system([[:space:]]|~|/\*.*\*/|--[^~]*~)+(set|reset)'; then
+}' || echo '\! from program'; } | LC_ALL=C tr -d '~' | LC_ALL=C tr '\n\r' '~~' | LC_ALL=C grep -Eiq '(from|to)([[:space:]]|~|/\*.*\*/|--[^~]*~)+program|lo_(import|export)([[:space:]]|~|/\*.*\*/|--[^~]*~)*\(|alter([[:space:]]|~|/\*.*\*/|--[^~]*~)+system([[:space:]]|~|/\*.*\*/|--[^~]*~)+(set|reset)'; then
   echo 'Blocked PostgreSQL restore: the backup contains a COPY ... PROGRAM, psql shell command, lo_import/lo_export, or ALTER SYSTEM pattern. If you trust this dump, restore it from the database container terminal.'; exit 1
 fi

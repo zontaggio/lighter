@@ -37,11 +37,14 @@ func TestDeployTargets(t *testing.T) {
 			foreign := f.DB.Create("applications", card{"environment_id": f.DB.One("environments", "project_id=?", project.ID()).ID(), "name": "foreign", "build_pack": "dockerimage", "git_repository": "", "git_branch": "", "destination_id": 0, "destination_type": app.Class("standalone_dockers")})
 			f.DB.Create("taggables", card{"tag_id": tag.ID(), "taggable_id": foreign.ID(), "taggable_type": app.Class("applications")})
 			for _, name := range []string{"1.0", "1.00"} {
-				f.DB.Create("tags", map[string]any{"team_id": 0, "name": name})
+				numeric := f.DB.Create("tags", card{"team_id": 0, "name": name})
+				r := f.DB.Create("applications", card{"name": name, "environment_id": f.row.Get("environment_id"), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "build_pack": "dockerimage", "git_repository": "", "git_branch": ""})
+				f.DB.Create("taggables", card{"tag_id": numeric.ID(), "taggable_id": r.ID(), "taggable_type": app.Class("applications")})
 			}
-			if len(call([]string{"1.0", "1.00"}, 200)[key].([]any)) != 2 {
+			if len(call([]string{"1.0", "1.00"}, 200)[key].([]any)) != 2 || f.DB.Count(deploymentTable, "1=1") != 2 {
 				t.Fatal("numeric tags collapsed")
 			}
+			f.DB.Exec("DELETE FROM " + deploymentTable)
 		}
 		for i := range ids {
 			ids[i] = target
@@ -69,9 +72,17 @@ func TestDeploymentScope(t *testing.T) {
 		}{{"", path, 401}, {foreign, path, 404}, {root, "/missing", 404}} {
 			f.token = tc.token
 			f.call("GET", tc.path, "", tc.code)
-			f.call("POST", tc.path+"/cancel", "{}", tc.code)
+			reply := f.call("POST", tc.path+"/cancel", "{}", tc.code).(card)
+			if tc.code == 404 && reply["message"] != "Deployment not found." || f.DB.Find(deploymentTable, q.ID()).Str("status") != state {
+				t.Fatal(reply)
+			}
 		}
 		f.token = foreign
+		f.DB.Exec("UPDATE servers SET team_id=? WHERE id=0", team.ID())
+		if reply := f.call("POST", path+"/cancel", "{}", 404).(card); reply["message"] != "Deployment not found." || f.DB.Find(deploymentTable, q.ID()).Str("status") != state {
+			t.Fatal(reply)
+		}
+		f.DB.Exec("UPDATE servers SET team_id=0 WHERE id=0")
 		if len(f.call("GET", "", "", 200).([]any)) != 0 {
 			t.Fatal("another team's deployments")
 		}
@@ -82,13 +93,18 @@ func TestDeploymentScope(t *testing.T) {
 		}
 		if state == "queued" || state == "in_progress" {
 			list := f.call("GET", "", "", 200).([]any)
-			if len(list) != 1 || list[0].(card)["application"] != nil {
+			if len(list) != 1 || list[0].(card)["deployment_uuid"] != q.Str("deployment_uuid") || list[0].(card)["application"] != nil {
 				t.Error(list)
 			}
-			f.call("POST", path+"/cancel", "{}", 200)
+			reply := f.call("POST", path+"/cancel", "{}", 200).(card)
+			if reply["message"] != "Deployment cancelled successfully." || reply["deployment_uuid"] != q.Str("deployment_uuid") || reply["status"] != "cancelled-by-user" {
+				t.Fatal(reply)
+			}
 			state = "cancelled-by-user"
 		}
-		f.call("POST", path+"/cancel", "{}", 400)
+		if reply := f.call("POST", path+"/cancel", "{}", 400).(card); !strings.Contains(reply["message"].(string), "Deployment cannot be cancelled") {
+			t.Fatal(reply)
+		}
 		if f.DB.Find(deploymentTable, q.ID()).Str("status") != state {
 			t.Error(state)
 		}
@@ -105,17 +121,18 @@ func TestDeleteAbility(t *testing.T) {
 			name = "applications"
 		}
 		f := commonFixture(t, name)
+		target := f.row
 		if table == "application_previews" {
-			f.DB.Create(table, card{"application_id": f.row.ID(), "pull_request_id": 42, "pull_request_html_url": "https://example.test"})
+			target = f.DB.Create(table, card{"application_id": f.row.ID(), "pull_request_id": 42, "pull_request_html_url": "https://example.test"})
 			f.path += "/previews/42"
 		}
 		f.token, _ = CreateToken(f.DB, 0, 0, "deploy", []string{"write", "deploy"}, nil)
-		if f.call("DELETE", "", "", 403).(card)["message"] != "Missing required permissions: delete" || len(f.DB.Rows("SELECT id FROM jobs WHERE kind='delete_resource'")) != 0 {
+		if f.call("DELETE", "", "", 403).(card)["message"] != "Missing required permissions: delete" || f.DB.Find(table, target.ID()) == nil || len(f.DB.Rows("SELECT id FROM jobs WHERE kind='delete_resource'")) != 0 {
 			t.Fatal(table)
 		}
 		f.token, _ = CreateToken(f.DB, 0, 0, "delete", []string{"delete"}, nil)
 		f.call("DELETE", "", "", 200)
-		if len(f.DB.Rows("SELECT id FROM jobs WHERE kind='delete_resource' AND json_extract(args,'$.table')=?", table)) != 1 {
+		if f.DB.Find(table, target.ID()) != nil || len(f.DB.Rows("SELECT id FROM jobs WHERE kind='delete_resource' AND json_extract(args,'$.table')=?", table)) != 1 {
 			t.Fatal(table)
 		}
 	}
@@ -133,6 +150,9 @@ func TestCancellationAdvancesQueue(t *testing.T) {
 	}
 	if f.DB.Find(deploymentTable, first.ID()).Str("status") != "cancelled-by-user" || f.DB.Find(deploymentTable, next.ID()).Str("status") != "in_progress" {
 		t.Fatal(f.DB.Find(deploymentTable, next.ID()).Str("status"))
+	}
+	if f.DB.Value("SELECT 1 FROM jobs WHERE kind='application_deployment' AND json_extract(args,'$.id')=?", next.ID()) == nil {
+		t.Fatal("next deployment not dispatched")
 	}
 	if k := f.Jobs.Kind("remove_container"); k.Tries < 2 || k.Timeout <= 60*time.Second {
 		t.Fatal("cleanup can time out before docker")

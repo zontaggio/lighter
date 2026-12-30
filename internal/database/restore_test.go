@@ -78,8 +78,112 @@ func TestPostgresPreflight(t *testing.T) {
 		sql     string
 		blocked bool
 	}{
-		{"SELECT 1;", false}, {"COPY public.example (field) FROM stdin;\nfrom program\n\\.\n", false},
-		{"COPY t FROM PROGRAM 'example';", true}, {"ALTER /* comment */ SYSTEM RESET ALL;", true}, {"SELECT lo_import('example');", true}, {"\\! example", true},
+		{"COPY public.notes (id, body) FROM stdin;\n1\thow to program\n2\timported from program files\n3\tcopy files to program storage\n\\.\n", false},
+		{"COPY public.notes (id, body) FROM stdin;\n1\tcall lo_import(path) on the server\n\\.\n", false},
+		{"COPY public.notes (id, body) FROM stdin;\n1\trun ALTER SYSTEM SET work_mem then reload\n\\.\n", false},
+		{"COPY public.notes (id, body) FROM stdin;\n1\ttab\\t `backticks` here\n\\.\n", false},
+		{"COPY a (x) FROM stdin;\n\\N\nfrom program\n\\.\n", false},
+		{"COPY a (x) FROM stdin;\nfrom program\n\\.\n\nCOPY b (y) FROM stdin;\n\\.\nCOPY c (z) FROM stdin;\nto program\n\\.\nSELECT 1;\n", false},
+		{"COMMENT ON TABLE t IS 'Données cafés';\nCOPY t (x) FROM stdin;\nto program\n\\.\n", false},
+		{"COPY notes FROM stdin;\n1\tC:\\\\! dir\n\\.\n", false},
+		{"COPY notes FROM stdin;\n1\tline\\n `code` \\b `x` \\v `y`\t\\N\n\\.\n", false},
+		{"COPY notes FROM stdin;\n1\t\\x41 \\101 |pipe\n\\.\n", false},
+		{"\\connect app\nSELECT 1;\n", false},
+		{"\\restrict abc123\nSELECT 1;\n\\unrestrict abc123\n", false},
+		{"COPY t TO /*/ PROGRAM 'id';", false},
+		{"COPY t TO /* PROGRAM 'id';", false},
+		{"COPY t TO -- PROGRAM 'id'", false},
+		{"ALTER SYSTEMSET x = 1; ALTERSYSTEM SET x = 1;", false},
+		{"ALTER TABLE system SET (fillfactor = 70);", false},
+		{"\\copy a from 'x'\nSELECT 'program';\n", false},
+		{"COPY users FROM stdin;\n1\tTaylor\n\\.\n", false},
+		{"SELECT * FROM users;\n", false},
+		{"CREATE TABLE users (id int);\n", false},
+		{"COPY users (id, name) FROM stdin;\n1\tTaylor\n\\.\n", false},
+		{"COPY notes FROM stdin;\n1\tfinished the program today\n\\.\n", false},
+		{"SELECT a FROM /* x */ t -- note\nWHERE b ~ 'program';\n", false},
+		{"SET standard_conforming_strings = on;\nSELECT pg_catalog.set_config('search_path', '', false);\n\\connect -reuse-previous=on \"dbname='app'\"\n\\restrict k3y\nCREATE FUNCTION public.f() RETURNS trigger LANGUAGE plpgsql AS $_$\nBEGIN\n  -- it's /* no comment\n  RETURN NEW;\nEND;\n$_$;\nCOMMENT ON TABLE public.notes IS 'Notes -- with ''quotes'', /* and \\d+';\nCREATE TABLE public.\"odd\"\"name\" (id integer DEFAULT nextval('public.s'::regclass), body text CHECK (body ~ '^\\d+$'));\n/* a /* nested */ comment */\nCOPY public.\"odd\"\"name\" (id, body) FROM stdin;\n1\thow to program\n\\.\n\\unrestrict k3y", false},
+		{"COPY notes FROM stdin;\n1\tok\n\\.\nCOPY x FROM PROGRAM 'id';\n", true},
+		{"COPY notes FROM stdin;\n1\tok\n\\.\n\\! id\n", true},
+		{"SELECT 1; COPY notes FROM stdin;\nCOPY x FROM PROGRAM 'id';\n\\.\n", true},
+		{"COPY x TO PROGRAM 'id';\nCOPY notes FROM stdin;\n1\tok\n\\.\n", true},
+		{"/*\nCOPY public.demo FROM stdin;\n*/\nCOPY x TO PROGRAM 'id';\n", true},
+		{"/*\nCOPY public.demo FROM stdin;\n*/\n\\! id\n/*\n\\.\n*/\n", true},
+		{"/* /* */\nCOPY t FROM stdin;\n*/\nCOPY x TO PROGRAM 'id';\n\\.\n", true},
+		{"SELECT '\nCOPY public.demo FROM stdin;\n';\nCOPY x TO PROGRAM 'id';\n", true},
+		{"SELECT 1 AS \"\nCOPY t FROM stdin;\n\";\nALTER SYSTEM SET work_mem = '1MB';\n", true},
+		{"SELECT $q$\nCOPY public.demo FROM stdin;\n$q$;\n\\! id\n", true},
+		{"COPY t FROM stdin;\n\\.\r\nCOPY x TO PROGRAM 'id';\n/*\n\\.\n*/\n", true},
+		{"copy t from stdin;\n'\n\\.\nSELECT 1;\n'\nCOPY t FROM stdin;\n' \\! id\n\\.\n", true},
+		{"SELECT '/*' AS c \\gset\n:c\nCOPY t FROM stdin;\n*/ COPY x TO PROGRAM 'id';\n\\.\n", true},
+		{"SET standard_conforming_strings = off;\nSELECT 'a\\';\nCOPY t FROM stdin;\n';\nCOPY x TO PROGRAM 'id';\n\\.\n", true},
+		{"SET client_encoding = 'SJIS';\nSELECT 1 AS x\x95\\connect /*\nCOPY t FROM stdin;\n*/ COPY x TO PROGRAM 'id';\n\\.\n", true},
+		{"-- COPY x FROM PROGRAM 'id'\nSELECT 1;\n", true},
+		{"/* COPY x TO PROGRAM 'id' */\nSELECT 1;\n", true},
+		{"SELECT 1 \\! id\n", true},
+		{"\\out |id\nSELECT 1;\n", true},
+		{"SELECT 1 \\o |id\n", true},
+		{"SELECT 1 \\g (format=csv) |id\n", true},
+		{"SELECT 1 \\gx |id\n", true},
+		{"\\write |id\n", true},
+		{"SELECT 1 \\copy t from program 'id'\n", true},
+		{"\\set x `id`\n", true},
+		{"SELECT 1 \\t `id`\n", true},
+		{"\\i /tmp/generated.sql\n", true},
+		{"\\include_relative generated.sql\n", true},
+		{"\\setenv PSQL_EDITOR id\n", true},
+		{"\\e\n", true},
+		{"SELECT 1 \\\\\\! id\n", true},
+		{"COPY pwned FROM PROGRAM 'id';", true},
+		{"COPY pwned TO PROGRAM 'cat > /tmp/out';", true},
+		{"COPY pwned FROM/**/PROGRAM 'id';", true},
+		{"COPY pwned FROM/*a*b*/PROGRAM 'id';", true},
+		{"COPY pwned FROM /* a /* b */ c */ PROGRAM 'id';", true},
+		{"COPY pwned FROM--note\nPROGRAM 'id';", true},
+		{"COPY pwned FROM /* -- */\n-- c\r\nPROGRAM 'id';", true},
+		{"\\! id\n", true},
+		{"\\copy pwned from program 'id'\n", true},
+		{"SELECT 1; \\! id\n", true},
+		{"\\w |id\n", true},
+		{"DO $$ BEGIN COPY t TO PROGRAM 'id'; END $$;", true},
+		{"DO $$ BEGIN EXECUTE 'COPY t TO PROGRAM ''id'''; END $$;", true},
+		{"CREATE FUNCTION f() RETURNS void AS 'COPY t TO PROGRAM ''id''' LANGUAGE sql;", true},
+		{"COPY (SELECT ';') TO PROGRAM 'id';", true},
+		{"SELECT '--'; COPY t TO PROGRAM 'id';", true},
+		{"SELECT lo_import('/etc/passwd');", true},
+		{"ALTER SYSTEM SET archive_command = 'id';", true},
+		{"COPY t TO /* a */ x /* b */ PROGRAM 'id';", true},
+		{"COPY t TO /* a */ COPY t TO /*/ PROGRAM 'id';", true},
+		{"COPY t TO -- a\n  -- b\r\n\n PROGRAM 'id';", true},
+		{"SELECT 1 FROM -- COPY t TO PROGRAM 'id'\nt;", true},
+		{"SELECT 1 FROM -- a TO -- b\nPROGRAM;", true},
+		{"SELECT 1 FROM -- a TO\nPROGRAM;", true},
+		{"COPY t TO /* a -- b */\nPROGRAM 'id';", true},
+		{"SELECT lo_export /* a */ -- b\n (1, '/tmp/x');", true},
+		{"ALTER /* a */ SYSTEM -- b\nRESET ALL;", true},
+		{"\\copy a from 'x'\n\\copy b from program 'id'\n", true},
+		{"\\copy a from 'x' \\copy b from program 'id'\n", true},
+		{"\\copy a from 'x\\\\copy b' program 'id'\n", true},
+		{"\\copy public.pets (paws) from program 'id'\n", true},
+		{"COPY x FROM PROGRAM 'id';\n", true},
+		{"COPY x FROM/**/PROGRAM 'id';\n", true},
+		{"COPY x FROM/*a*b*/PROGRAM 'id';\n", true},
+		{"COPY x FROM /* a /* b */ c */ PROGRAM 'id';\n", true},
+		{"COPY x FROM--note\nPROGRAM 'id';\n", true},
+		{"COPY x FROM -- a~b\nPROGRAM 'id';\n", true},
+		{"COPY x FROM /* -- */\n-- c\r\nPROGRAM 'id';\n", true},
+		{"COPY x FROM /* a\n-- */ PROGRAM 'id';\n", true},
+		{"COPY x FROM\nPROGRAM 'id';\n", true},
+		{"COPY x TO PROGRAM 'cat > /tmp/x';\n", true},
+		{"\\o | id\n", true},
+		{"\\g | id\n", true},
+		{"DO $$ BEGIN COPY t TO PROGRAM 'id'; END $$;\n", true},
+		{"DO $$ BEGIN EXECUTE 'COPY t TO PROGRAM ''id'''; END $$;\n", true},
+		{"CREATE FUNCTION f() RETURNS void AS 'COPY t TO PROGRAM ''id''' LANGUAGE sql;\n", true},
+		{"COPY (SELECT ';') TO PROGRAM 'id';\n", true},
+		{"SELECT '--'; COPY t TO PROGRAM 'id';\n", true},
+		{"SELECT lo_import('/etc/passwd');\n", true},
+		{"ALTER SYSTEM SET archive_command = 'id';\n", true},
 	} {
 		if err := os.WriteFile(file, []byte(tc.sql), 0600); err != nil {
 			t.Fatal(err)
@@ -106,12 +210,26 @@ func gzipUpload(t *testing.T, text string) string {
 	return b.String()
 }
 func TestBackupFileValidation(t *testing.T) {
+	if MaxImportBytes != 10<<30 || BackupExtension("") != "" {
+		t.Fatal("invalid upload limits")
+	}
+	for _, ext := range strings.Fields("sql SQL sql.gz tar.gz tgz zip tar gz dump bak bson bson.gz archive archive.gz bz2 xz db sqlite sqlite3 db.gz sqlite.gz sqlite3.gz") {
+		if BackupExtension("dump."+ext) != strings.ToLower(ext) {
+			t.Error(ext)
+		}
+	}
+	for _, name := range strings.Fields("shell.php shell.phtml run.sh malware.exe payload index.html .sql.gz .sql shell.php.sql-evil evil.php.sql evil.php.gz evil.sh.tar shell.php.tar.gz cmd.exe.zip evil.jsp.sql") {
+		if BackupExtension(name) != "" {
+			t.Error(name)
+		}
+	}
 	compressed := func(s string) string { return gzipUpload(t, s) }
 	file := t.TempDir() + "/upload"
 	for _, tc := range []struct {
 		name, content string
 		ok            bool
 	}{
+		{"app.db", "CREATE TABLE t(a int);", false}, {"app.sqlite", "#!/bin/sh", false}, {"app.sqlite.gz", "SQLite format 3\x00", false}, {"app.sqlite", "SQLite format 3\x00", true}, {"app.sqlite3", "SQLite format 3\x00", true}, {"app.sql.gz", compressed("SELECT 1;"), true}, {"app.sql", "COPY x TO PROGRAM 'example';", true},
 		{"data.db.gz", compressed("SQLite format 3\x00"), true},
 		{"data.sqlite3.gz", compressed("not a SQLite database"), false},
 		{"data.sqlite.gz", "\x1f\x8b", false},
@@ -251,7 +369,7 @@ case "$name $*" in
  *"SELECT rolsuper"*) test "$FAIL" = role || echo t;exit 0;;
  "psql "*" -At "*) test "$FAIL" != collision || echo 1;exit 0;;
  "psql "*"--single-transaction"*) test "$FAIL" != restore || exit 1;;
- "pg_restore -f "*) if test "$FAIL" = blocked; then echo "COPY t FROM PROGRAM 'example';";else echo "SELECT 1;";fi;exit 0;;
+ "pg_restore -f "*) test "$FAIL" != unreadable || exit 1; if test "$FAIL" = blocked; then echo "COPY t FROM PROGRAM 'example';";else echo "SELECT 1;";fi;exit 0;;
  "pg_restore -l "*) exit 0;;
  "mysql --help"|"mariadb --help") echo --commands;exit 0;;
 esac
@@ -328,6 +446,7 @@ cat >> "$LOG"
 	run("postgresql", "PGDMPexample", "replace_existing", "", true, "--no-owner --no-acl --clean --if-exists", "createdb")
 	run("postgresql", "PGDMPexample", "keep_owners", "", true, "--exit-on-error --single-transaction", "--no-owner")
 	run("postgresql", "PGDMPexample", "replace_existing", "blocked", false, "pg_restore -f", "createdb")
+	run("postgresql", "PGDMPexample", "replace_existing", "unreadable", false, "pg_restore -f", "createdb")
 	run("postgresql", gzipUpload(t, "COPY t FROM PROGRAM 'example';"), "replace_existing", "", false, "", "createdb")
 	const all = "USE \x60mysql\x60;\nSELECT 'system-only';\nUSE \x60main\x60;\n" + sql
 	for _, kind := range []string{"mysql", "mariadb"} {
@@ -404,6 +523,10 @@ func TestInterruptedImport(t *testing.T) {
 	if run(j) == nil || runs != 1 || stops != 2 || a.DB.Find("activity_log", x.ID()).Map("properties")["status"] != "error" {
 		t.Fatal(runs, stops)
 	}
+	p := a.DB.Find("activity_log", x.ID()).Map("properties")
+	if store.ToInt(p["exitCode"]) != 255 || !strings.Contains(store.String(p["output"]), "connection to the server was lost") || !strings.Contains(store.String(p["output"]), "The import was stopped. The database may be partly restored.") || p["stop_requested_at"] == nil || p["failed_at"] == nil {
+		t.Error("lost stop reason", p)
+	}
 	if run(j) != nil || stops != 2 || runs != 1 {
 		t.Fatal("finished operation replayed")
 	}
@@ -424,20 +547,24 @@ func TestCompressedPreflight(t *testing.T) {
 		blocked := strings.HasPrefix(sql, "COPY")
 		check(sql, blocked)
 		check(gzipUpload(t, sql), blocked)
-		for n := 1; n <= 2; n++ {
+		for _, n := range []int{0, 1, 2} {
 			var z bytes.Buffer
 			w := zip.NewWriter(&z)
-			for _, name := range []string{"one.sql", "two.sql"}[:n] {
+			for _, name := range []string{"one.sql", "two.sql"}[:max(1, n)] {
 				f, err := w.Create(name)
 				if err != nil {
 					t.Fatal(err)
 				}
-				f.Write([]byte(sql))
+				if n == 0 {
+					f.Write([]byte(gzipUpload(t, sql)))
+				} else {
+					f.Write([]byte(sql))
+				}
 			}
 			if err := w.Close(); err != nil {
 				t.Fatal(err)
 			}
-			check(z.String(), n == 1 && blocked)
+			check(z.String(), n <= 1 && blocked)
 		}
 		if path, err := exec.LookPath("bzip2"); err == nil {
 			cmd := exec.Command(path, "-c")
@@ -496,7 +623,7 @@ func TestRecoveredImport(t *testing.T) {
 	a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "test"})
 	h := app.ServerOf(a.DB, r)
 	key := "database-operation:" + r.UUID()
-	for _, mode := range []string{"restart", "stale", "invalid", "missing", "other server", "finished", "panic", "client failure"} {
+	for _, mode := range []string{"restart", "stale", "invalid", "missing", "other server", "finished", "panic", "timeout", "client failure"} {
 		p := map[string]any{"operation": "database_import", "type_uuid": r.UUID(), "team_id": 0, "status": "in_progress", "container": r.UUID(), "server_uuid": h.UUID(), "operation_id": strings.Repeat("a", 26)}
 		switch mode {
 		case "invalid":
@@ -507,7 +634,7 @@ func TestRecoveredImport(t *testing.T) {
 			p["server_uuid"] = "different"
 		case "finished":
 			p["status"] = "finished"
-		case "panic", "client failure":
+		case "timeout", "panic", "client failure":
 			p["status"] = "queued"
 		}
 		x := a.DB.Create("activity_log", map[string]any{"description": "Database import", "subject_id": r.ID(), "subject_type": app.Class(r.T.Name), "properties": p})
@@ -521,6 +648,9 @@ func TestRecoveredImport(t *testing.T) {
 			}
 			if strings.Contains(cmd, "bash -o pipefail") {
 				attempts++
+				if mode == "timeout" {
+					return remote.Result{Code: 124}
+				}
 				if mode == "panic" {
 					panic("private detail")
 				}
@@ -534,7 +664,13 @@ func TestRecoveredImport(t *testing.T) {
 		a.Jobs.PushOnce(key, "database_import", args)
 		a.Jobs.Drain()
 		result := a.DB.Find("activity_log", x.ID()).Map("properties")
-		if (stops == 1) != (mode == "restart" || mode == "stale" || mode == "panic") || stops > 1 || (attempts == 1) != (mode == "panic" || mode == "client failure") || attempts > 1 || strings.Contains(store.String(result["output"]), "private detail") || result["status"] != "error" && mode != "finished" {
+		if mode == "timeout" && (store.ToInt(result["exitCode"]) != 124 || !strings.Contains(store.String(result["output"]), "The import timed out.")) {
+			t.Error("missing timeout", result)
+		}
+		if mode == "missing" && !strings.Contains(store.String(result["output"]), "partly restored") {
+			t.Error("missing warning")
+		}
+		if (stops == 1) != (mode == "timeout" || mode == "restart" || mode == "stale" || mode == "panic") || stops > 1 || (attempts == 1) != (mode == "timeout" || mode == "panic" || mode == "client failure") || attempts > 1 || strings.Contains(store.String(result["output"]), "private detail") || result["status"] != "error" && mode != "finished" {
 			t.Error(mode, attempts, stops, result["status"])
 		}
 	}
@@ -582,5 +718,31 @@ func TestImportSignals(t *testing.T) {
 	}
 	if !stopImport(t.Context(), a, app.ServerOf(a.DB, r).Set("user", "operator"), r.UUID(), op) || len(f.Calls()) != 2 {
 		t.Fatal("incomplete import cleanup")
+	}
+}
+
+func TestPreflightRepetition(t *testing.T) {
+	file := t.TempDir() + "/dump"
+	for _, text := range []string{"to/*\n", "to/**/\n", "from--", "--to--\n", "lo_import/*", "alter system/*", "\\copy x "} {
+		if err := os.WriteFile(file, []byte(strings.Repeat(text, 320000/len(text))), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if BlockedUpload(file) {
+			t.Error(text)
+		}
+	}
+}
+
+func TestImportCommandTimeout(t *testing.T) {
+	r := &storageCall{}
+	o := startOutput{Runner: r, progress: func(string) {}}
+	o.Do(t.Context(), remote.Call{})
+	if r.call.Timeout <= remote.DefaultTimeout || r.call.Timeout >= importTimeout {
+		t.Error(r.call.Timeout)
+	}
+	o.progress = nil
+	o.Do(t.Context(), remote.Call{})
+	if r.call.Timeout != 0 {
+		t.Fatal("changed unrelated timeout")
 	}
 }

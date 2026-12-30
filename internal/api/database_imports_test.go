@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
+
 	"jangada/internal/database"
 	"jangada/internal/doc"
 	"mime/multipart"
@@ -49,14 +51,14 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 		return w
 	}
 	b := a.DB.Create("scheduled_database_backups", map[string]any{"team_id": 0, "database_type": app.Class(r.T.Name), "database_id": r.ID(), "frequency": "daily"})
-	x := a.DB.Create("scheduled_database_backup_executions", map[string]any{"scheduled_database_backup_id": b.ID(), "message": "result " + r.Str("postgres_password"), "status": "success"})
+	x := a.DB.Create("scheduled_database_backup_executions", map[string]any{"scheduled_database_backup_id": b.ID(), "message": "result " + r.Str("postgres_password") + " rejected", "status": "success"})
 	executions := "/backups/" + b.UUID() + "/executions"
 	original := base
 	base = "/api/v1/databases"
 	for _, token := range []string{read, root} {
 		for _, path := range []string{"", "/" + r.UUID() + "/backups"} {
 			got := call("GET", path, token, "", "", 200).Body.String()
-			if strings.Contains(got, r.Str("postgres_password")) && token == read || strings.Contains(got, "result "+r.Str("postgres_password")) || strings.Contains(got, "result") != (token == root) {
+			if strings.Contains(got, r.Str("postgres_password")) && token == read || strings.Contains(got, "result "+r.Str("postgres_password")) || strings.Contains(got, "result") != (token == root) || token == root && !strings.Contains(got, "result "+app.Redacted+" rejected") {
 				t.Fatal("backup message visibility", path)
 			}
 		}
@@ -64,7 +66,7 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	base = original
 	for _, token := range []string{read, root} {
 		got := call("GET", executions, token, "", "", 200).Body.String()
-		if strings.Contains(got, r.Str("postgres_password")) || strings.Contains(got, "result") != (token == root) {
+		if strings.Contains(got, r.Str("postgres_password")) || strings.Contains(got, "result") != (token == root) || token == root && !strings.Contains(got, "result "+app.Redacted+" rejected") {
 			t.Fatal("invalid execution message visibility")
 		}
 	}
@@ -89,7 +91,7 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	call("POST", uploads, root, writer.FormDataContentType(), bad.String(), 422)
 	const second = "11111111-2222-4333-8444-555555555556"
 	deploy, _ := CreateToken(a.DB, 0, 0, "writer", []string{"read", "write", "deploy"}, nil)
-	chunk := func(id, name, index, total, count, data string, want int) {
+	chunk := func(id, name, index, total, count, data string, want int) string {
 		t.Helper()
 		var buf bytes.Buffer
 		w := multipart.NewWriter(&buf)
@@ -107,7 +109,7 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 		}
 		part.Write([]byte(data))
 		w.Close()
-		call("POST", "/imports/uploads", root, w.FormDataContentType(), buf.String(), want)
+		return call("POST", "/imports/uploads", root, w.FormDataContentType(), buf.String(), want).Body.String()
 	}
 	file := database.UploadPath(a, 0, r, upload)
 	dir := filepath.Dir(filepath.Dir(file))
@@ -142,12 +144,21 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 		if team == "0" {
 			chunk(upload, "test.sql", "0", "10", "2", "SELECT ", 507)
 		} else {
-			chunk(second, "test.sql", "", "", "", "SELECT 1;", 201)
+			chunk(second, "test.sql", "0", "0", "1", "SELECT 1;", 201)
+			if _, err := os.Stat(filepath.Dir(database.UploadPath(a, 0, r, second)) + ".chunks"); !os.IsNotExist(err) {
+				t.Fatal("finished upload retained reservation")
+			}
 		}
 		if err := os.RemoveAll(full); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// A fresh upload reusing a completed ID needs its own reservation.
+	chunk(second, "test.sql", "0", "10", "2", "SELECT ", 200)
+	if raw, err := os.ReadFile(filepath.Join(dir, second+".chunks", ".size")); err != nil || string(raw) != "10" {
+		t.Fatal("missing reservation", err)
+	}
+	chunk(second, "test.sql", "1", "10", "2", "1;\n", 201)
 	if err := os.RemoveAll(filepath.Dir(database.UploadPath(a, 0, r, second))); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +181,10 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 		{upload, "test.sql", "1", "10", "2", "1234", 422},
 		{upload, "test.sql", "1", "10", "2", "1;\n", 201},
 	} {
-		chunk(tc.id, tc.name, tc.index, tc.size, tc.count, tc.data, tc.want)
+		result := chunk(tc.id, tc.name, tc.index, tc.size, tc.count, tc.data, tc.want)
+		if tc.size == "10737418241" && !strings.Contains(result, "The backup exceeds the 10 GiB limit.") || tc.size == "" && !strings.Contains(result, "The total file size is required for an upload in more than one chunk.") || tc.want == 201 && !strings.Contains(result, `"size":10`) || tc.want == 200 && strings.Contains(result, "filename") {
+			t.Fatal(result)
+		}
 	}
 	for _, path := range []string{file, filepath.Join(other, "restore"), filepath.Join(dir, "new", "restore"), filepath.Join(dir, "future", "restore")} {
 		if _, err := os.Stat(path); err != nil {
@@ -183,12 +197,21 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	if _, err := os.Stat(database.UploadPath(a, 0, r, second)); !os.IsNotExist(err) {
 		t.Error("mixed upload identifiers")
 	}
-	for _, bad := range []string{`{"source":"invalid"}`, `{"source":"server","path":"/tmp/a.sql","replace_existing":"yes"}`, `{"source":"server","path":"/tmp/a.sql","extra":true}`} {
-		call("POST", "/imports", root, "application/json", bad, 422)
+	call("POST", "/imports", read, "application/json", `{"source":"server","path":"/tmp/a.sql"}`, 403)
+	for _, bad := range []string{`{"source":"upload","path":"../bad"}`, `{"source":"invalid"}`, `{"source":"server","path":"/tmp/a.sql","replace_existing":"yes"}`, `{"source":"server","path":"/tmp/a.sql","extra":true}`} {
+		reply := call("POST", "/imports", root, "application/json", bad, 422).Body.String()
+		if strings.Contains(bad, "../bad") && (!strings.Contains(reply, `"upload_id":`) || !strings.Contains(reply, `"path":`)) || strings.Contains(bad, "extra") && !strings.Contains(reply, `"extra":["This field is not allowed."]`) || strings.Contains(bad, "replace_existing") && !strings.Contains(reply, `"replace_existing":`) {
+			t.Fatal(reply)
+		}
 	}
 	body := `{"source":"upload","upload_id":"` + upload + `"}`
 	call("POST", "/imports", outside, "application/json", body, 404)
-	call("POST", "/imports", root, "application/json", `{"source":"server","path":"/tmp/dump.sql","container":"other","server_id":0}`, 422)
+	for _, field := range []string{"container", "server_id", "resource_id", "resource_type", "resource_uuid", "resource_db_type"} {
+		reply := call("POST", "/imports", root, "application/json", `{"source":"server","path":"/tmp/dump.sql","`+field+`":"other"}`, 422)
+		if !strings.Contains(reply.Body.String(), `"`+field+`":`) {
+			t.Fatal(field)
+		}
+	}
 	server := a.DB.Find("servers", 0)
 	a.DB.Update(server, card{"team_id": outsideTeam.ID()})
 	before := len(a.Remote.(*apptest.Remote).Calls())
@@ -201,7 +224,8 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	if a.DB.Value("SELECT json_extract(args,'$.replace_existing') FROM jobs WHERE kind='database_import'") != int64(1) {
 		t.Error("replacement flag missing")
 	}
-	if !a.DB.Exists("audit_events", "event='api.database.import_started'") {
+	if !a.DB.Exists("audit_events", `event='api.database.import_started' AND team_id=0 AND resource_uuid=? AND resource_name=?
+		AND json_extract(metadata,'$.source')='upload' AND json_extract(metadata,'$.activity_id')=(SELECT id FROM activity_log WHERE description='Database import')`, r.UUID(), r.Str("name")) {
 		t.Error("missing audit")
 	}
 	chunk(upload, "test.sql", "", "", "", "SELECT 2;", 409)
@@ -218,6 +242,7 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	if got := call("GET", path, read, "", "", 200).Body.String(); strings.Contains(got, "private result") {
 		t.Fatal(got)
 	}
+	checkImportOutput(t, a, call, path)
 	a.DB.Exec("UPDATE activity_log SET properties=json_remove(properties,'$.team_id') WHERE description='Database import'")
 	call("GET", path, root, "", "", 404)
 	call("POST", "/imports", root, "application/json", body, 422)
@@ -277,8 +302,47 @@ func TestServerIPBrackets(t *testing.T) {
 	}
 }
 
+func checkImportOutput(t *testing.T, a *app.App, call func(string, string, string, string, string, int) *httptest.ResponseRecorder, path string) {
+	t.Helper()
+	x := a.DB.One("activity_log", "description='Database import'")
+	u := a.DB.Create("users", card{"name": "reader", "email": "reader@example.com", "password": "x"})
+	membership := a.DB.Create("team_user", card{"user_id": u.ID(), "team_id": 0, "role": "admin"})
+	read, _ := CreateToken(a.DB, u.ID(), 0, "read", []string{"read"}, nil)
+	sensitive, _ := CreateToken(a.DB, u.ID(), 0, "sensitive", []string{"read", "read:sensitive"}, nil)
+	check := func(token string, status string, exit float64, visible bool) {
+		t.Helper()
+		raw := call("GET", path, token, "", "", 200).Body.Bytes()
+		var result card
+		if json.Unmarshal(raw, &result) != nil {
+			t.Fatal(string(raw))
+		}
+		_, command := result["command"]
+		output, present := result["output"]
+		if command || !present || result["id"] != float64(x.ID()) || result["status"] != status || result["exit_code"] != exit || visible != strings.Contains(string(raw), "private result") || !visible && output != nil {
+			t.Fatal(string(raw))
+		}
+	}
+	check(sensitive, "finished", 0, true)
+	p := a.DB.Find(x.T.Name, x.ID()).Map("properties")
+	p["status"], p["exitCode"] = "error", 1
+	a.DB.Update(x, card{"properties": p})
+	check(sensitive, "error", 1, true)
+	check(read, "error", 1, false)
+	a.DB.Update(membership, card{"role": "member"})
+	check(read, "error", 1, false)
+	call("GET", path, sensitive, "", "", 403)
+	p = a.DB.Find(x.T.Name, x.ID()).Map("properties")
+	p["team_id"] = 42
+	a.DB.Update(x, card{"properties": p})
+	if w := call("GET", path, read, "", "", 404); strings.Contains(w.Body.String(), "private result") {
+		t.Fatal(w.Body)
+	}
+}
+
 func checkImportAbilities(t *testing.T, a *app.App, call func(string, string, string, string, string, int) *httptest.ResponseRecorder) {
 	t.Helper()
+	write, _ := CreateToken(a.DB, 0, 0, "only-write", []string{"write"}, nil)
+	call("GET", "/imports/1", write, "", "", 403)
 	for _, abilities := range []string{"read deploy", "read write", "root"} {
 		token, _ := CreateToken(a.DB, 0, 0, "access", strings.Fields(abilities), nil)
 		status := 422
@@ -292,7 +356,7 @@ func checkImportAbilities(t *testing.T, a *app.App, call func(string, string, st
 		if abilities == "read write" {
 			for _, payload := range []string{`{"source":"server","path":"/tmp/a.sql"}`, `{"source":"s3","path":"a.sql","s3_storage_uuid":"test"}`, `{"source":"upload","upload_id":"11111111-2222-4333-8444-555555555555"}`} {
 				w := call("POST", "/imports", token, "application/json", payload, 403)
-				if !strings.Contains(w.Body.String(), "deploy") {
+				if !strings.Contains(w.Body.String(), "Missing required permissions: deploy. An import runs the dump in the database container, so it needs a token with the deploy permission.") || a.DB.Exists("activity_log", "description='Database import'") {
 					t.Fatal("missing deploy check")
 				}
 			}

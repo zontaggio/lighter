@@ -515,8 +515,8 @@ func TestBitbucketRedeploy(t *testing.T) {
 	d := deployment{a: a, r: r, server: s, builder: s, pr: 42, id: "deploy", q: q, ctx: t.Context(), commit: "HEAD"}
 	func() {
 		defer func() {
-			if _, ok := recover().(abort); !ok {
-				t.Fatal("missing bitbucket commit")
+			if reason, ok := recover().(abort); !ok || !strings.Contains(string(reason), "Bitbucket pull request #42") || db.Find(queues, q.ID()).Str("commit") != "HEAD" {
+				t.Fatal("missing bitbucket commit", reason)
 			}
 		}()
 		d.resolve()

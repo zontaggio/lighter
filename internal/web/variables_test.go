@@ -55,11 +55,22 @@ func TestDeveloperVariables(t *testing.T) {
 		t.Errorf("reader got status %d or sensitive data", status)
 	}
 	reader.refused(403, "", "POST", path, body{"variables": "SECOND=new"})
+	if !strings.Contains(html, "Used by: web") {
+		t.Error("missing Compose services")
+	}
 	if strings.Contains(html, "Compose default") {
 		t.Error("disclosed default")
 	}
 	use := path + "/compose-default"
+	d.Update(backup, body{"value": "stored-value"})
 	reader.refused(403, "", "POST", use, body{"variable": backup.UUID()})
+	if d.Find(backup.T.Name, backup.ID()).Str("value") != "stored-value" {
+		t.Fatal("reader reset value")
+	}
+	reader.must("POST", "/ui/team/switch", body{"team": d.Ints("SELECT team_id FROM team_user WHERE user_id=? AND team_id<>0", u.ID())[0]})
+	if status, html := reader.open(page); status != 200 || strings.Contains(html, "Compose default") || strings.Contains(html, "stored-value") {
+		t.Fatal("team switch exposed default")
+	}
 	b.must("POST", use, body{"variable": backup.UUID()})
 	if !d.Find(backup.T.Name, backup.ID()).Null("value") {
 		t.Error("default ignored")
@@ -225,8 +236,8 @@ func TestStorageEdits(t *testing.T) {
 	reader := x.login(u.Str("email"), rootPassword)
 	reader.must("POST", "/ui/team/switch", body{"team": 0})
 	path := pages["database"] + "/persistent-storage"
-	owner.sees(path, "Add Volume")
-	if code, page := reader.open(path); code != 200 || strings.Contains(page, "Add Volume") {
+	owner.sees(path, "Add Volume", "Configure backup")
+	if code, page := reader.open(path); code != 200 || strings.Contains(page, "Add Volume") || strings.Contains(page, "Configure backup") {
 		t.Error("storage write permission", code)
 	}
 	r := d.One("applications", "name='web'")

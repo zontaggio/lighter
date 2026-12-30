@@ -100,8 +100,10 @@ func InspectUpload(file, ext string, size int64) (string, bool) {
 	}
 }
 
+const importTimeout = 10 * time.Hour
+
 func registerImports(a *app.App) {
-	a.Jobs.Register("database_import", app.Kind{Timeout: 10 * time.Hour, Run: func(j app.Job) error {
+	a.Jobs.Register("database_import", app.Kind{Timeout: importTimeout, Run: func(j app.Job) error {
 		act := a.DB.Find("activity_log", j.Int("activity_id"))
 		if act == nil {
 			return nil
@@ -114,7 +116,13 @@ func registerImports(a *app.App) {
 		server := app.ServerOf(a.DB, r)
 		_, container := Target(a.DB, r)
 		if server == nil || server.Int("team_id") != j.Int("team") || !valid.ContainerPattern.MatchString(container) {
-			return errors.New("Invalid database server or container.")
+			err := errors.New("Invalid database server or container.")
+			if p["status"] == "queued" {
+				p["status"], p["exitCode"], p["output"] = "error", 1, err.Error()
+				a.DB.Update(act, map[string]any{"properties": p})
+				a.Events.Send(app.Message{Team: j.Int("team"), Type: "database_import"})
+			}
+			return err
 		}
 		var out string
 		var err error
@@ -134,21 +142,48 @@ func registerImports(a *app.App) {
 		var exit *remote.Error
 		var lost *remote.Lost
 		if err != nil && (j.Context.Err() != nil || errors.As(err, &lost) || errors.As(err, &exit) && (exit.Code == 255 || exit.Code == 124) || interrupted) {
+			code := store.ToInt(p["exitCode"])
+			if exit != nil {
+				code = int64(exit.Code)
+			}
+			if errors.Is(j.Context.Err(), context.DeadlineExceeded) {
+				code = 124
+			}
+			reason := "The database import was interrupted."
+			switch code {
+			case 124:
+				reason = "The import timed out."
+			case 255:
+				reason = "The connection to the server was lost."
+			}
+			p["exitCode"] = max(code, 1)
 			op := store.String(p["operation_id"])
 			if len(op) == 26 && safeID.MatchString(op) && p["server_uuid"] == server.UUID() && p["container"] == container {
+				if p["stop_requested_at"] == nil {
+					p["stop_requested_at"] = store.Now()
+				}
 				p["stopping"] = true
-				p["output"] = "The import was interrupted. Waiting for the remote restore to stop."
+				p["output"] = reason + " Waiting for the remote restore to stop."
 				a.DB.Update(act, map[string]any{"properties": p})
 				if !stopImport(j.Context, a, server, container, op) {
 					return app.Later{After: time.Minute, Args: j.Args}
 				}
 				p = maps.Clone(p)
 				delete(p, "stopping")
+				reason += " The import was stopped."
 			}
+			err = errors.New(reason + " The database may be partly restored.")
 		}
-		p["status"], p["exitCode"] = "finished", 0
-		if err != nil {
-			p["status"], p["exitCode"], out = "error", 1, err.Error()
+		if err == nil {
+			p["status"], p["exitCode"] = "finished", 0
+		} else {
+			p["status"], p["failed_at"], out = "error", store.Now(), err.Error()
+			if p["exitCode"] == nil {
+				p["exitCode"] = 1
+				if exit != nil {
+					p["exitCode"] = exit.Code
+				}
+			}
 		}
 		if r != nil {
 			known, locked := env.New(a.DB, r).LogSecrets(a.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=?", app.Class(r.T.Name), r.ID()), true)

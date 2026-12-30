@@ -532,7 +532,12 @@ func TestVariableComments(t *testing.T) {
 		if len(rows) != 1 || rows[0].Str("value") != "three" || rows[0].Str("comment") != "updated" {
 			t.Fatal(table)
 		}
+		limit := strings.Repeat("é", 256)
+		bulk(`{"key":"DB_HOST","value":"boundary","comment":"`+limit+`"}`, 201)
 		bulk(`{"key":"DB_HOST","value":"other","comment":"`+strings.Repeat("x", 257)+`"}`, 422)
+		if saved := f.DB.Find("environment_variables", rows[0].ID()); saved.Str("comment") != limit || saved.Str("value") != "boundary" {
+			t.Fatal(table, "comment length boundary or failed update changed the row")
+		}
 		if table == "applications" {
 			bulk(`{"key":"DB_HOST","value":"preview","is_preview":true}`, 201)
 			if f.DB.Count("environment_variables", "key='DB_HOST'") != 2 || f.DB.One("environment_variables", "key='DB_HOST' AND is_preview=1").Str("value") != "preview" {

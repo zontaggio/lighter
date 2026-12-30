@@ -168,7 +168,8 @@ func TestDeploymentHistory(t *testing.T) {
 	}
 	for _, tc := range []struct{ query, want, absent string }{
 		{"take=1", "record-gamma", "record-beta"}, {"take=1&page=2", "record-beta", "record-gamma"}, {"take=1&sort=oldest", "record-alpha", "record-gamma"},
-		{"server_name=beta", "record-beta", "record-alpha"}, {"pull_request_id=43", "No deployments found", "record-gamma"},
+		{"take=1&sort=oldest&page=2", "record-beta", "record-alpha"}, {"take=1&sort=oldest&page=3", "record-gamma", "record-beta"},
+		{"take=1&page=3", "record-alpha", "record-beta"}, {"server_name=beta", "record-beta", "record-alpha"}, {"pull_request_id=43", "No deployments found", "record-gamma"},
 	} {
 		code, html := b.open(list + "?" + tc.query)
 		if code != 200 || !strings.Contains(html, tc.want) || strings.Contains(html, tc.absent) || strings.Contains(html, "history-canary") {
@@ -225,7 +226,8 @@ func TestDashboardLists(t *testing.T) {
 	check("/", "sort-project-09", "sort-project-01", "sort-project-08", "alpha-host", "bravo-host", "charlie-host")
 	check("/?projects_view=grid&projects_sort=name-desc&servers_sort=name-desc", "sort-project-01", "sort-project-09", "sort-project-08", "sort-project-02", "charlie-host", "bravo-host", "alpha-host")
 	b.sees("/", `name="projects_view" value="grid"`, `name="servers_view" value="table"`)
-	for _, path := range []string{"/?servers_sort=status-asc", "/?servers_sort=status&projects_sort=bad", "/"} {
+	db.Exec("UPDATE projects SET description=CASE name WHEN 'sort-project-08' THEN 'b' WHEN 'sort-project-09' THEN 'a' WHEN 'sort-project-01' THEN 'z' ELSE 'c' END")
+	for _, path := range []string{"/?servers_sort=status-asc&projects_sort=description-asc", "/?servers_sort=status&projects_sort=environments-desc", "/"} {
 		check(path, "sort-project-01", "sort-project-09", "sort-project-08", "charlie-host", "bravo-host", "alpha-host")
 	}
 }

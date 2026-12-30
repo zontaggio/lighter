@@ -60,7 +60,12 @@ func TestStartSettings(t *testing.T) {
 		}
 		variable(tc.key+"_FILE", "/run/secrets/x")
 		variable("NOTE", "uses POSTGRES_DB and POSTGRES_USER")
+		a.DB.Update(r, values{"health_check_interval": 30, "health_check_timeout": 7, "health_check_retries": 4, "health_check_start_period": 12})
 		service, _ := generatedService(t, a, r, f)
+		health := service.Map("healthcheck")
+		if health.Str("interval") != "30s" || health.Str("timeout") != "7s" || health.Str("retries") != "4" || health.Str("start_period") != "12s" {
+			t.Error("invalid health timings", health)
+		}
 		if tc.check != nil && !slices.Equal(service.Map("healthcheck").List("test"), tc.check) {
 			t.Error(tc.table, service.Map("healthcheck").List("test"))
 		}
@@ -85,7 +90,7 @@ func TestStartSettings(t *testing.T) {
 				literal bool
 				want    string
 			}{
-				{"CSP", "array:'self' $HOME", true, "array:'self' $$HOME"}, {"QUOTED", `say "hi" C:\path`, false, `say "hi" C:\path`}, {"URL", "postgres://$USER@db", false, "postgres://$USER@db"}, {"CERT", "line 'one'\nline $two", false, "line 'one'\nline $$two"}, {"CONFIG", `{"price":"$5"}`, false, `{"price":"$$5"}`}, {"EMPTY", nil, false, ""},
+				{"SECRET", "p4$$w\"ord$X `id` C:\\path", true, "p4$$$$w\"ord$$X `id` C:\\path"}, {"PLAIN_CSP", "array:'self',blob:,https://*", false, "array:'self',blob:,https://*"}, {"CSP", "array:'self' $HOME", true, "array:'self' $$HOME"}, {"QUOTED", `say "hi" C:\path`, false, `say "hi" C:\path`}, {"URL", "postgres://$USER@db", false, "postgres://$USER@db"}, {"CERT", "line 'one'\nline $two", false, "line 'one'\nline $$two"}, {"CONFIG", `{"price":"$5"}`, false, `{"price":"$$5"}`}, {"EMPTY", nil, false, ""},
 			} {
 				a.DB.Create("environment_variables", values{"resourceable_id": r.ID(), "resourceable_type": app.Class(tc.table), "key": v.key, "value": v.value, "is_multiline": v.key == "CERT", "is_literal": v.literal})
 				service, _ = generatedService(t, a, r, f)

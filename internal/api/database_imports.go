@@ -102,7 +102,12 @@ func DatabaseImport(c *Ctx, r *store.Row) (int, any) {
 	if kind == "sqlite" && c.Has("sqlite_database") && !slices.Contains(strings.Split(r.Str("sqlite_databases"), ","), c.Str("sqlite_database")) {
 		c.Fail(422, "The SQLite database file is not one of the files of this database.")
 	}
-	if source == "upload" {
+	stagedKey := "import:" + r.UUID()
+	var staged string
+	if c.Session != nil {
+		staged = c.Session.Data[stagedKey]
+	}
+	if source == "upload" || staged != "" {
 		unlock := lockStaging(r)
 		defer unlock()
 	}
@@ -122,6 +127,15 @@ func DatabaseImport(c *Ctx, r *store.Row) (int, any) {
 	})
 	if err != nil {
 		panic(err)
+	}
+	if staged != "" {
+		if source != "upload" {
+			if file := database.UploadPath(c.App, c.Team, r, staged); file != "" {
+				os.Remove(file)
+			}
+		}
+		delete(c.Session.Data, stagedKey)
+		c.API.Sessions.Save(c.Session)
 	}
 	c.Audit("api.database.import_started", map[string]any{"team_id": c.Team, "database_uuid": r.UUID(), "database_name": r.Str("name"), "source": source, "activity_id": x.ID()})
 	url := fmt.Sprintf("%s/%d", strings.TrimSuffix(c.R.URL.Path, "/"), x.ID())
@@ -223,7 +237,7 @@ func uploadImport(c *Ctx, r *store.Row) (int, any) {
 			c.In["file"] = true
 		}
 	}
-	c.Check(nil, valid.Rules{"upload_id": {"required", "uuid"}, "file": {"required"}, "dzchunkindex": {"integer", "min:0"}, "dztotalchunkcount": {"integer", "min:1", "max:10000"}, "dztotalfilesize": {"integer", "min:1"}})
+	c.Check(nil, valid.Rules{"upload_id": {"required", "uuid"}, "file": {"required"}, "dzchunkindex": {"integer", "min:0"}, "dztotalchunkcount": {"integer", "min:1", "max:10000"}, "dztotalfilesize": {"integer", "min:0"}})
 	h := c.R.MultipartForm.File["file"][0]
 	ext := database.BackupExtension(h.Filename)
 	if ext == "" {
@@ -326,6 +340,13 @@ func uploadImport(c *Ctx, r *store.Row) (int, any) {
 	os.Remove(filepath.Join(dir, ".size"))
 	if !busy {
 		pruneUploads(filepath.Dir(file))
+	}
+	if c.Session != nil {
+		if c.Session.Data == nil {
+			c.Session.Data = map[string]string{}
+		}
+		c.Session.Data["import:"+r.UUID()] = id
+		c.API.Sessions.Save(c.Session)
 	}
 	return 201, map[string]any{"upload_id": id, "filename": h.Filename, "mime_type": mime, "size": size}
 }

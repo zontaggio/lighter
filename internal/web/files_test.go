@@ -89,29 +89,45 @@ func TestFileBrowser(t *testing.T) {
 	for _, op := range []string{"save", "chmod", "rename", "delete", "file", "directory"} {
 		b.must("POST", base+op, v)
 	}
-	var buf bytes.Buffer
-	m := multipart.NewWriter(&buf)
-	for key, value := range map[string]string{"path": "/", "container": "web-1", "server": server, "ticket": ticket("load=1")} {
-		if err := m.WriteField(key, value); err != nil {
+	if !strings.Contains(strings.Join(fake.Calls(), "\n"), "<<< updated") {
+		t.Fatal("file body missing")
+	}
+	upload := func(name string, want int) {
+		t.Helper()
+		var buf bytes.Buffer
+		m := multipart.NewWriter(&buf)
+		for key, value := range map[string]string{"path": "/", "container": "web-1", "server": server, "ticket": ticket("load=1")} {
+			if err := m.WriteField(key, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		part, err := m.CreateFormFile("file", name)
+		if err != nil {
 			t.Fatal(err)
 		}
+		part.Write([]byte("sample file"))
+		m.Close()
+		req, _ := http.NewRequest("POST", b.url+"/api"+base+"upload", &buf)
+		req.Header.Set("Content-Type", m.FormDataContentType())
+		req.Header.Set("X-Requested-With", "Jangada")
+		res, err := b.http.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatal(name, res.StatusCode)
+		}
 	}
-	part, err := m.CreateFormFile("file", "example.txt")
-	if err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"", ".", "..", "...", "../..", `..\..`} {
+		upload(name, 422)
 	}
-	part.Write([]byte("sample file"))
-	m.Close()
-	req, _ := http.NewRequest("POST", b.url+"/api"+base+"upload", &buf)
-	req.Header.Set("Content-Type", m.FormDataContentType())
-	req.Header.Set("X-Requested-With", "Jangada")
-	res, err := b.http.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != 200 {
-		t.Fatal(res.StatusCode)
+	for _, name := range []string{"../../nested/example.txt", `..\nested\example.txt`, "example.txt", "my file.txt", ".env", "it's.txt"} {
+		upload(name, 200)
+		calls := strings.Join(fake.Calls(), "\n")
+		if strings.Contains(calls, "nested") || !strings.Contains(calls, "set -C; cat >") || strings.Contains(name, "nested") && !strings.Contains(calls, "/example.txt") {
+			t.Fatal(name, calls)
+		}
 	}
 	storage := db.Create("s3_storages", body{"name": "backup", "team_id": 0, "bucket": "files", "endpoint": "https://s3.amazonaws.com", "key": "test", "secret": "sample", "is_usable": true})
 	x.app.UpdateSettings(body{"file_download_s3_storage_id": storage.ID()})
@@ -127,9 +143,6 @@ func TestFileBrowser(t *testing.T) {
 	v["ticket"] = ticket(edit)
 	v["container"] = "different"
 	b.refused(422, "selection", "POST", base+"save", v)
-	if !strings.Contains(strings.Join(fake.Calls(), "\n"), "<<< updated") {
-		t.Fatal("file body missing")
-	}
 }
 
 func TestContainerListing(t *testing.T) {

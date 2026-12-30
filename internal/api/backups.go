@@ -21,6 +21,7 @@ func (s *Server) backupRoutes() {
 	for _, base := range []string{servicePath, "/databases/{uuid}/backups"} {
 		s.UI("DELETE "+base+"/{scheduled_backup_uuid}/history/{filter}", Ready, cleanupHistory)
 	}
+	s.UI("DELETE /databases/{uuid}/backups/history/{filter}", Ready, cleanupHistory)
 	s.UI("POST "+servicePath, Ready, saveBackup)
 	s.UI("PATCH "+servicePath+"/{scheduled_backup_uuid}", Ready, saveBackup)
 	s.UI("DELETE "+servicePath+"/{scheduled_backup_uuid}", Ready, deleteBackup)
@@ -294,7 +295,6 @@ func (c *Ctx) backupOwner() *store.Row {
 func cleanupHistory(c *Ctx) (int, any) {
 	r := c.backupOwner()
 	c.Authorize("delete", r)
-	b := c.backupConfig(r)
 	var where string
 	switch c.Param("filter") {
 	case "failed":
@@ -306,7 +306,12 @@ func cleanupHistory(c *Ctx) (int, any) {
 	default:
 		c.Fail(404, "Unknown history filter.")
 	}
-	c.DB.Exec("DELETE FROM scheduled_database_backup_executions AS x WHERE scheduled_database_backup_id=? AND "+where, b.ID())
+	const prefix = "DELETE FROM scheduled_database_backup_executions AS x WHERE scheduled_database_backup_id"
+	if c.Param("scheduled_backup_uuid") != "" {
+		c.DB.Exec(prefix+"=? AND "+where, c.backupConfig(r).ID())
+	} else {
+		c.DB.Exec(prefix+" IN (SELECT id FROM scheduled_database_backups WHERE team_id=? AND database_type=? AND database_id=?) AND "+where, c.Team, app.Class(r.T.Name), r.ID())
+	}
 	return 200, msg("Backup history cleaned up.")
 }
 func deleteBackup(c *Ctx) (int, any) {
@@ -381,6 +386,9 @@ func (c *Ctx) browserDestinations(v map[string]any) {
 		return
 	}
 	ids, _ := c.In["s3_storage_uuids"].([]any)
+	if c.Has("s3_storage_uuids") && len(ids) == 0 && c.Bool("save_s3", false) {
+		panic(app.Invalid("s3_storage_uuids", "Choose at least one backup destination."))
+	}
 	if c.Bool("save_s3", false) && len(ids) == 0 && !c.Filled("s3_storage_uuid") {
 		for _, s := range c.DB.All("s3_storages", "team_id=? AND is_usable=1 ORDER BY name,id", c.Team) {
 			if c.Actor.Allow("view", s) {
@@ -391,7 +399,7 @@ func (c *Ctx) browserDestinations(v map[string]any) {
 		c.In["save_s3"] = false
 		v["save_s3"] = false
 	}
-	if c.Has("save_s3") && !c.Bool("save_s3", false) || c.Has("s3_storage_uuids") && len(ids) == 0 && !c.Filled("s3_storage_uuid") {
+	if c.Has("save_s3") && !c.Bool("save_s3", false) {
 		for _, k := range []string{"save_s3", "disable_local_backup"} {
 			c.In[k] = false
 			v[k] = false
@@ -420,12 +428,12 @@ func (c *Ctx) destinations(volume bool, current *store.Row) []*store.Row {
 		}
 		return nil
 	}
-	if primary == "" {
-		primary = store.String(input[0])
-	}
 	out := []*store.Row{}
 	for _, uuid := range input {
 		v := c.DB.One("s3_storages", "team_id = ? AND uuid = ?", c.Team, uuid)
+		if c.Session != nil && list && v == nil && uuid != primary {
+			continue
+		}
 		if volume && (v == nil || !v.Bool("is_usable")) {
 			// The browser submits the complete form even for an unrelated edit.
 			if c.Session == nil || current == nil || !slices.ContainsFunc(database.Destinations(c.DB, current), func(old *store.Row) bool { return old.UUID() == uuid }) {
@@ -440,6 +448,9 @@ func (c *Ctx) destinations(volume bool, current *store.Row) []*store.Row {
 		} else {
 			out = append(out, v)
 		}
+	}
+	if len(out) == 0 {
+		panic(app.Invalid(key, "Choose a backup destination owned by your team."))
 	}
 	return out
 }

@@ -22,6 +22,9 @@ func TestServiceDatabaseImport(t *testing.T) {
 	root, _ := CreateToken(a.DB, 0, 0, "test", []string{"root"}, nil)
 	read, _ := CreateToken(a.DB, 0, 0, "read", []string{"read"}, nil)
 	a.Remote = &apptest.Remote{Reply: func(script string) remote.Result {
+		if strings.Contains(script, "lsjson --stat") {
+			return remote.Result{Stdout: `{"Size":10,"IsDir":false}`}
+		}
 		if strings.HasPrefix(script, "stat") {
 			return remote.Result{Stdout: "10"}
 		}
@@ -45,25 +48,28 @@ func TestServiceDatabaseImport(t *testing.T) {
 	}
 	checkImportAbilities(t, a, call)
 	const upload = "11111111-2222-4333-8444-555555555555"
-	for _, tc := range []struct {
-		name, index, data string
-		want              int
-	}{{"test.php.sql", "0", "test", 422}, {"test.sql", "0", "SELECT ", 200}, {"test.sql", "1", "1;\n", 201}} {
-		var buf bytes.Buffer
-		w := multipart.NewWriter(&buf)
-		for k, v := range map[string]string{"upload_id": upload, "dztotalfilesize": "10", "dztotalchunkcount": "2", "dzchunkindex": tc.index} {
-			if err := w.WriteField(k, v); err != nil {
+	stage := func(token string) {
+		for _, tc := range []struct {
+			name, index, data string
+			want              int
+		}{{"test.php.sql", "0", "test", 422}, {"test.sql", "0", "SELECT ", 200}, {"test.sql", "1", "1;\n", 201}} {
+			var buf bytes.Buffer
+			w := multipart.NewWriter(&buf)
+			for k, v := range map[string]string{"upload_id": upload, "dztotalfilesize": "10", "dztotalchunkcount": "2", "dzchunkindex": tc.index} {
+				if err := w.WriteField(k, v); err != nil {
+					t.Fatal(err)
+				}
+			}
+			part, err := w.CreateFormFile("file", tc.name)
+			if err != nil {
 				t.Fatal(err)
 			}
+			part.Write([]byte(tc.data))
+			w.Close()
+			call("POST", "/imports/uploads", token, w.FormDataContentType(), buf.String(), tc.want)
 		}
-		part, err := w.CreateFormFile("file", tc.name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		part.Write([]byte(tc.data))
-		w.Close()
-		call("POST", "/imports/uploads", root, w.FormDataContentType(), buf.String(), tc.want)
 	}
+	stage(root)
 	body := `{"source":"upload","upload_id":"` + upload + `"}`
 	w := call("POST", "/imports", root, "application/json", body, 202)
 	call("POST", "/imports", root, "application/json", body, 409)
@@ -75,6 +81,7 @@ func TestServiceDatabaseImport(t *testing.T) {
 	if got := call("GET", path, read, "", "", 200).Body.String(); strings.Contains(got, "private result") {
 		t.Fatal(got)
 	}
+	checkImportOutput(t, a, call, path)
 	call("POST", "/imports", root, "application/json", body, 422)
 	call("POST", "/imports", root, "application/json", `{"source":"server","path":"/tmp/../test.sql"}`, 422)
 	call("PATCH", "", root, "application/json", `{"is_public":true}`, 422)
@@ -83,6 +90,16 @@ func TestServiceDatabaseImport(t *testing.T) {
 	a.DB.Update(r, card{"is_public": false})
 	write, _ := CreateToken(a.DB, 0, 0, "writer", []string{"write"}, nil)
 	deploy, _ := CreateToken(a.DB, 0, 0, "deployer", []string{"write", "deploy"}, nil)
+	stage(deploy)
+	call("POST", "/imports", deploy, "application/json", body, 202)
+	a.Jobs.Drain()
+	storage := a.DB.Create("s3_storages", card{"team_id": 0, "name": "source", "key": "example", "secret": "secret", "bucket": "archive", "region": "us-east-1", "endpoint": "https://s3.amazonaws.com", "is_usable": true})
+	for _, token := range []string{deploy, root} {
+		for _, source := range []string{`{"source":"server","path":"/tmp/backup.sql"}`, `{"source":"s3","path":"backup.sql","s3_storage_uuid":"` + storage.UUID() + `"}`} {
+			call("POST", "/imports", token, "application/json", source, 202)
+			a.Jobs.Drain()
+		}
+	}
 	call("PATCH", "", write, "application/json", `{"is_public":true,"public_port":45432}`, 403)
 	call("PATCH", "", deploy, "application/json", `{"is_public":"1","public_port":45432}`, 200)
 	a.Jobs.Drain()

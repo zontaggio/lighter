@@ -617,16 +617,21 @@ func StreamReplica(ctx context.Context, a *app.App, server, b, x *store.Row, beg
 		stream, cancel := context.WithCancel(ctx)
 		var sent int64
 		var writeErr error
-		_, _ = runRclone(stream, a, server, s, "cat", "", file, func(stderr bool, chunk string) {
-			if stderr || writeErr != nil || sent >= size || chunk == "" {
+		ftps := s.Str("type") == "ftps"
+		_, readErr := runRclone(stream, a, server, s, "cat", "", file, func(stderr bool, chunk string) {
+			if stderr || writeErr != nil || chunk == "" || !ftps && sent >= size {
 				return
 			}
 			if sent == 0 {
 				begin(size)
 			}
-			n, e := io.WriteString(out, chunk[:min(int64(len(chunk)), size-sent)])
+			remaining := size - sent
+			n, e := io.WriteString(out, chunk[:min(int64(len(chunk)), remaining)])
 			sent += int64(n)
-			if sent == size {
+			if ftps && int64(len(chunk)) > remaining && e == nil {
+				e = errors.New("The FTPS download exceeded the expected size.")
+			}
+			if sent == size && !ftps {
 				cancel()
 			}
 			if e != nil {
@@ -639,6 +644,9 @@ func StreamReplica(ctx context.Context, a *app.App, server, b, x *store.Row, beg
 			return true, writeErr
 		}
 		if sent == size {
+			if ftps {
+				return true, readErr
+			}
 			return true, nil
 		}
 		if sent > 0 {

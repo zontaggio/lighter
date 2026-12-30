@@ -68,6 +68,9 @@ type startOutput struct {
 
 func (o *startOutput) Do(ctx context.Context, c remote.Call) (remote.Result, error) {
 	c.Output = o.write
+	if o.progress != nil {
+		c.Timeout = importTimeout - 10*time.Minute
+	}
 	res, err := o.Runner.Do(ctx, c)
 	for i := range o.pending {
 		o.append(i, o.pending[i])

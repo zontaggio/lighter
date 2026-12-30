@@ -648,7 +648,12 @@ func TestDeleteAccounts(t *testing.T) {
 	other.redirects("/profile", "/login")
 	root.sees("/profile", "root@example.com")
 	root.must("DELETE", "/ui/users/"+member.Str("id"), nil)
+	e.sees("/profile", "Delete account", "Confirm Account Deletion?")
 	e.must("DELETE", "/ui/profile", nil)
+	e.redirects("/profile", "/login")
+	if x.app.DB.Find("users", eva.ID()) != nil {
+		t.Error("deleted account retained")
+	}
 	if x.app.DB.Exists("teams", "id != 0") {
 		t.Error("the teams of deleted users are still there")
 	}
@@ -1195,9 +1200,11 @@ func TestPasswordSessions(t *testing.T) {
 	}
 	sessions := x.web.api.Sessions
 	stale := sessions.Get(req)
+	second := x.login(email, rootPassword)
 	d.Update(u, body{"name": "Updated", "password": u.Str("password")})
 	sessions.Save(stale)
 	b.sees("/profile", "Updated")
+	second.sees("/profile", "Updated")
 	d.Update(u, body{"force_password_reset": true, "created_by_invitation": true})
 	token := account.ResetToken(d, email)
 	if !account.Reset(x.app, d, email, token, "Own-Passw0rd!") {
@@ -1205,6 +1212,7 @@ func TestPasswordSessions(t *testing.T) {
 	}
 	sessions.Save(stale)
 	b.redirects("/profile", "/login")
+	second.redirects("/profile", "/login")
 	root.sees("/profile", "root@example.com")
 	u = d.Find("users", u.ID())
 	if u.Bool("force_password_reset") || u.Bool("created_by_invitation") || u.Null("email_verified_at") {

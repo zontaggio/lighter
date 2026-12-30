@@ -78,7 +78,11 @@ func TestProviderProvisioning(t *testing.T) {
 			for _, tc := range []struct {
 				before, want string
 				edit         bool
-			}{{"1.2.3.4", "203.0.113.10", false}, {"192.0.2.9", "192.0.2.9", false}, {"1.2.3.4", "admin.example.test", true}} {
+			}{
+				{"1.2.3.4", "203.0.113.10", false}, {"192.0.2.9", "192.0.2.9", false},
+				{"10.10.0.12", "10.10.0.12", false}, {"2001:db8::10", "2001:db8::10", false},
+				{"server.internal.example.com", "server.internal.example.com", false}, {"1.2.3.4", "admin.example.test", true},
+			} {
 				d.Update(host, payload{"ip": tc.before})
 				change = tc.edit
 				if err := cloudStatus(ctx, a, host); err != nil || d.Find("servers", host.ID()).Str("ip") != tc.want || host.Str(api.field+"_status") != "active" {

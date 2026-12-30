@@ -95,6 +95,11 @@ func TestDatabaseCredentials(t *testing.T) {
 }
 
 func TestDomainParts(t *testing.T) {
+	for _, url := range []string{"https://app.example.com:443", "https://app.example.com"} {
+		if got := SplitURL(url).String(); got != url {
+			t.Error(url, got)
+		}
+	}
 	if (URLParts{"https", "app.example.com", "3000", "api/v3"}).String() != "https://app.example.com:3000/api/v3" || SplitURL("http://app.example.com:8080/api?v=1#docs") != (URLParts{"http", "app.example.com", "8080", "/api?v=1#docs"}) || SplitURL("") != (URLParts{Scheme: "https"}) {
 		t.Error("segmented domain")
 	}

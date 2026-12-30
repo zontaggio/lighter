@@ -28,15 +28,23 @@ func TestEnvironmentAccess(t *testing.T) {
 	for token, status := range map[string]int{read: 403, member: 403, outside: 404} {
 		f.token = token
 		f.call("PATCH", e.UUID(), `{"name":"rename"}`, status)
+		if d.Find("environments", e.ID()).Str("name") != e.Str("name") {
+			t.Fatal("unauthorized rename")
+		}
 	}
 	f.token = root
 	d.Create("environments", data{"project_id": p.ID(), "name": "existing"})
-	f.call("PATCH", e.UUID(), `{"name":"existing"}`, 409)
+	if v := f.call("PATCH", e.UUID(), `{"name":"existing"}`, 409).(data); v["message"] != "Environment with this name already exists." {
+		t.Fatal(v)
+	}
 	f.call("PATCH", "missing", `{"name":"next"}`, 404)
-	f.call("PATCH", e.UUID(), `{"unexpected":"value"}`, 422)
+	if v := f.call("PATCH", e.UUID(), `{"unexpected":"value"}`, 422).(data); v["errors"].(data)["unexpected"] == nil {
+		t.Fatal(v)
+	}
 	for _, id := range []string{e.Str("name"), e.UUID()} {
 		got := f.call("PATCH", id, `{"name":"new","description":"test"}`, 200).(data)
-		if got["uuid"] != e.UUID() || got["description"] != "test" || got["name"] != "new" {
+		saved := d.Find("environments", e.ID())
+		if saved.Str("name") != "new" || saved.Str("description") != "test" || got["uuid"] != e.UUID() || got["description"] != "test" || got["name"] != "new" {
 			t.Fatal(got)
 		}
 	}
@@ -45,6 +53,28 @@ func TestEnvironmentAccess(t *testing.T) {
 		t.Fatal("nonempty database")
 	}
 	id := f.call("POST", "/envs", `{"key":"SECRET","value":"original","comment":"example"}`, 201).(data)["uuid"].(string)
+	if v := d.ByUUID("environment_variables", id); v.Str("comment") != "example" || v.Str("value") != "original" {
+		t.Fatal("variable creation")
+	}
+	if got := f.call("POST", "/envs", `{"key":"SECRET","value":"ignored"}`, 409).(data); got["message"] != "Environment variable already exists. Use PATCH request to update it." {
+		t.Error(got)
+	}
+	if got := f.call("PATCH", "/envs/bulk", `{}`, 400).(data); got["message"] != "Bulk data is required." {
+		t.Error(got)
+	}
+	for _, op := range []struct{ method, path, body, field string }{{"POST", "/envs", `{"value":"missing"}`, "key"}, {"PATCH", "/envs/bulk", `{"data":[{"key":"LONG","comment":"` + strings.Repeat("x", 257) + `"}]}`, "comment"}} {
+		if got := f.call(op.method, op.path, op.body, 422).(data); got["message"] != "Validation failed." || got["errors"].(data)[op.field] == nil {
+			t.Error(got)
+		}
+	}
+	if got := f.call("DELETE", "/envs/missing", "", 404).(data); got["message"] != "Environment variable not found." {
+		t.Error(got)
+	}
+	list := f.call("GET", "/envs", "", 200).([]any)
+	if len(list) != 1 || list[0].(data)["key"] != "SECRET" {
+		t.Fatal(list)
+	}
+	own := f.token
 	f.token = outside
 	for _, op := range []struct{ method, path, body string }{{"GET", "/envs", ""}, {"POST", "/envs", `{"key":"OTHER"}`}, {"PATCH", "/envs", `{"key":"SECRET","value":"edited"}`}, {"PATCH", "/envs/bulk", `{"data":[{"key":"SECRET","value":"edited"}]}`}, {"DELETE", "/envs/" + id, ""}} {
 		if msg := f.call(op.method, op.path, op.body, 404).(data)["message"]; msg != "Database not found." {
@@ -53,6 +83,10 @@ func TestEnvironmentAccess(t *testing.T) {
 	}
 	if d.Count("environment_variables", "1") != 1 || d.ByUUID("environment_variables", id).Str("value") != "original" {
 		t.Fatal("cross-team change")
+	}
+	f.token = own
+	if got := f.call("DELETE", "/envs/"+id, "", 200).(data); got["message"] != "Environment variable deleted." || d.ByUUID("environment_variables", id) != nil {
+		t.Error(got)
 	}
 }
 
@@ -67,7 +101,9 @@ func TestVariablePatches(t *testing.T) {
 		f.path = base
 		f.call("POST", "/envs", `{"value":"missing key"}`, 422)
 		f.call("PATCH", "/envs", `{"value":"missing key"}`, 422)
-		f.call("PATCH", "/envs", `{"key":"MISSING"}`, 404)
+		if v := f.call("PATCH", "/envs", `{"key":"MISSING"}`, 404).(card); v["message"] != "Environment variable not found." {
+			t.Fatal(v)
+		}
 		f.call("DELETE", "/envs/missing", "", 404)
 		f.call("PATCH", "/envs/bulk", `{}`, 400)
 		for _, key := range []string{"A=B", "A B", "A-B", "1KEY", "A;B"} {
@@ -78,7 +114,13 @@ func TestVariablePatches(t *testing.T) {
 		}
 		f.call("POST", "/envs", `{"key":"V","value":"key\nbody\n","is_multiline":true,"is_literal":true,"comment":"note"}`, 201)
 		if table == "applications" {
-			f.call("PATCH", "/envs", `{"key":"V","unknown":1}`, 422)
+			if v := f.call("PATCH", "/envs", `{"key":"V","uuid":"ignored"}`, 422).(card); v["errors"].(card)["uuid"].([]any)[0] != "This field is not allowed." {
+				t.Fatal(v)
+			}
+			f.call("PATCH", "/envs/bulk", `{"data":[{"key":"PLAIN","value":"  plain "}]}`, 201)
+			if d.One("environment_variables", "key='PLAIN'").Str("value") != "  plain " {
+				t.Fatal("spaces trimmed")
+			}
 		}
 		for _, row := range d.All("environment_variables", "key='V'") {
 			if row.Str("value") != "key\nbody\n" || row.Str("comment") != "note" {
@@ -97,9 +139,13 @@ func TestVariablePatches(t *testing.T) {
 			for _, bulk := range []bool{false, true} {
 				patch := func(fields string) {
 					item := `{"key":"V",` + fields + flags + `}`
+					var got card
 					if bulk {
-						f.call("PATCH", "/envs/bulk", `{"data":[`+item+`]}`, 201)
-					} else if got := f.call("PATCH", "/envs", item, 201).(map[string]any); got["uuid"] != row.UUID() {
+						got = f.call("PATCH", "/envs/bulk", `{"data":[`+item+`]}`, 201).([]any)[0].(card)
+					} else {
+						got = f.call("PATCH", "/envs", item, 201).(card)
+					}
+					if got["key"] != "V" || got["uuid"] != row.UUID() || got["message"] != nil || got["is_literal"] == nil || got["is_multiline"] == nil || got["is_shown_once"] == nil || got["created_at"] == nil || got["updated_at"] == nil || got["is_shown_once"] == true && (got["value"] != nil || got["real_value"] != nil) {
 						t.Fatal(got)
 					}
 					row = d.Find(row.T.Name, row.ID())
@@ -121,9 +167,9 @@ func TestVariablePatches(t *testing.T) {
 			}
 		}
 		if table != "applications" {
-			f.call("PATCH", "/envs/bulk", `{"data":[{"key":"V","resourceable_id":9999,"resourceable_type":"other"}]}`, 201)
+			f.call("PATCH", "/envs/bulk", `{"data":[{"key":"V","value":"new-value","resourceable_id":9999,"resourceable_type":"other"},{"key":"CREATED","resourceable_id":9999,"resourceable_type":"other"}]}`, 201)
 			row := d.One("environment_variables", "key='V'")
-			if row.Int("resourceable_id") != f.row.ID() || row.Str("resourceable_type") != app.Class(table) {
+			if !d.Exists("environment_variables", "key='CREATED' AND resourceable_id=? AND resourceable_type=?", f.row.ID(), app.Class(table)) || row.Str("value") != "new-value" || row.Int("resourceable_id") != f.row.ID() || row.Str("resourceable_type") != app.Class(table) {
 				t.Fatal("moved by bulk update")
 			}
 		}
@@ -132,15 +178,23 @@ func TestVariablePatches(t *testing.T) {
 
 func TestConcurrentVariableWrites(t *testing.T) {
 	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
-		f := commonFixture(t, table)
-		for _, bulk := range []bool{false, true} {
-			if bulk && table != "applications" {
+		for _, mode := range []string{"create", "bulk", "create-preview", "bulk-preview"} {
+			f := commonFixture(t, table)
+			bulk, preview := strings.HasPrefix(mode, "bulk"), strings.HasSuffix(mode, "preview")
+			if (bulk || preview) && table != "applications" {
 				continue
 			}
-			results := make(chan int, 2)
+			type response struct {
+				code        int
+				body, value string
+			}
+			results := make(chan response, 2)
 			for _, value := range []string{"first", "last"} {
 				go func() {
 					method, path, raw := "POST", "/envs", `{"key":"RACE","value":"`+value+`"}`
+					if preview {
+						raw = strings.TrimSuffix(raw, "}") + `,"is_preview":true}`
+					}
 					if bulk {
 						method, path, raw = "PATCH", "/envs/bulk", `{"data":[`+strings.Replace(raw, "RACE", "BULK", 1)+`]}`
 					}
@@ -149,7 +203,7 @@ func TestConcurrentVariableWrites(t *testing.T) {
 					req.Header.Set("Authorization", "Bearer "+f.token)
 					w := httptest.NewRecorder()
 					f.ServeHTTP(w, req)
-					results <- w.Code
+					results <- response{w.Code, w.Body.String(), value}
 				}()
 			}
 			x, y := <-results, <-results
@@ -157,10 +211,11 @@ func TestConcurrentVariableWrites(t *testing.T) {
 			if bulk {
 				key = "BULK"
 			}
-			if x > y {
+			if x.code > y.code {
 				x, y = y, x
 			}
-			if x != 201 || bulk && y != 201 || !bulk && y != 409 || f.DB.Count("environment_variables", "key=? AND is_preview=0", key) != 1 {
+			rows := f.DB.All("environment_variables", "key=? AND is_preview=?", key, preview)
+			if len(rows) != 1 || x.code != 201 || bulk && (y.code != 201 || !strings.Contains(y.body, `"key":"BULK"`)) || !bulk && (y.code != 409 || !strings.Contains(y.body, variableExists) || rows[0].Str("value") != x.value) {
 				t.Error(table, x, y)
 			}
 		}

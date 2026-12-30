@@ -63,7 +63,7 @@ func installDeliveries(a *app.App) {
 			err = run(j)
 			if err == nil {
 				status = "completed"
-				if name == "scheduled_task" {
+				if name == "scheduled_task" || name == "database_backup" || name == "volume_backup" {
 					switch j.Str("task_result") {
 					case "failed", "skipped":
 						status = j.Str("task_result")

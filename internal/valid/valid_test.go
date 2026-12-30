@@ -87,12 +87,12 @@ func TestDomainURLs(t *testing.T) {
 }
 
 func TestContainerID(t *testing.T) {
-	for _, v := range []string{"x; id", "x | cat", "x`id`", "x$(id)", "x & id", "x && id", "x\nid", "x id", "x > y", "x < y", "-x"} {
+	for _, v := range []string{"x; id", "x | cat", "x`id`", "x$(id)", "x & id", "x && id", "x\nid", "x id", "x > y", "x < y", "-x", ".x", "_x"} {
 		if ContainerPattern.MatchString(v) {
 			t.Error(v)
 		}
 	}
-	for _, v := range []string{"abc123def456", "my-container", "my.container_name", "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"} {
+	for _, v := range []string{"a", "abc-def_ghi.jkl", "abc123def456", "my-container", "my.container_name", "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"} {
 		if !ContainerPattern.MatchString(v) {
 			t.Error(v)
 		}

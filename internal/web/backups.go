@@ -181,13 +181,25 @@ func storagePage(c *api.Ctx) *Page {
 }
 func backupForm(x *place, b *store.Row, action string, volume bool) Form {
 	prefix := "database_backup_"
-	extra := "dump_all:check databases_to_backup"
+	extra := "dump_all:check"
 	if volume {
 		prefix = ""
 		extra = "stop_during_backup:check"
 	}
 	fields := dbFields(b, "enabled:check frequency timeout:number missing_backup_notification_days:number "+extra+" save_s3:check disable_local_backup:check")
+	done := ""
+	if !volume {
+		if kind, _ := database.Target(x.DB, x.Row); x.Kind != "service" || kind != "mongodb" {
+			fields = append(fields, Field{Name: "databases_to_backup", Label: "Databases to back up", Value: b.Get("databases_to_backup")})
+		}
+		if b.ID() > 0 {
+			done = "Backup updated successfully."
+		}
+	}
 	options := storageOptions(x.Ctx)
+	if len(options) == 0 && b.Bool("save_s3") {
+		fields = append(fields, Alert{"warn", "No validated S3 storage is available."})
+	}
 	var selected []string
 	if b.ID() > 0 {
 		for _, d := range database.Destinations(x.DB, b) {
@@ -197,8 +209,11 @@ func backupForm(x *place, b *store.Row, action string, volume bool) Form {
 			}
 		}
 	}
+	if (volume || b.ID() > 0) && len(selected) == 0 && len(options) > 0 {
+		selected = append(selected, options[0].Value)
+	}
 	fields = append(fields, Field{Name: "s3_storage_uuids", Label: "Backup destinations", Type: "many", Options: options, Value: selected})
-	return Form{Action: action, Submit: "Save", Auto: b.ID() > 0, All: volume, Fields: retentionFields(fields, b, prefix)}
+	return Form{Action: action, Submit: "Save", Done: done, Auto: b.ID() > 0, All: volume, Fields: retentionFields(fields, b, prefix)}
 }
 func retentionFields(fields []any, b *store.Row, prefix string) []any {
 	for _, dest := range []string{"locally", "s3"} {
@@ -226,6 +241,12 @@ func backupTab(x *place) []any {
  FROM scheduled_database_backups b JOIN scheduled_database_backup_executions e ON e.scheduled_database_backup_id=b.id
  WHERE b.database_type=? AND b.database_id=? AND b.team_id=? GROUP BY b.id`, app.Class(x.Row.T.Name), x.Row.ID(), x.Team) {
 		summaries[store.ToInt(row[0])] = Text(fmt.Sprintf("Executions: %v · Latest: %v", row[1], row[2]))
+	}
+	if x.Kind == "database" && len(summaries) > 1 && x.R.URL.Query().Get("schedule") == "" && x.can("delete") {
+		for _, filter := range []string{"failed", "deleted"} {
+			label := "Clear " + filter + " entries across all schedules"
+			parts = append(parts, Button{Label: label, Action: "DELETE /ui" + path + "/history/" + filter, Confirm: &Confirm{Title: label + "?"}})
+		}
 	}
 	for _, b := range x.DB.All("scheduled_database_backups", "database_type=? AND database_id=? AND team_id=?", app.Class(x.Row.T.Name), x.Row.ID(), x.Team) {
 		if id := x.R.URL.Query().Get("schedule"); id != "" && id != b.UUID() {
@@ -397,7 +418,18 @@ func backupSection(x *place, b *store.Row, path string, volume bool) Section {
 		}
 		finished := ""
 		if !e.Null("finished_at") {
-			finished = e.Time("finished_at").In(zone).Format("2006-01-02 15:04:05 MST")
+			end := e.Time("finished_at")
+			finished = end.In(zone).Format("2006-01-02 15:04:05 MST")
+			age := store.Now().Sub(end)
+			for _, unit := range []struct {
+				duration time.Duration
+				name     string
+			}{{24 * time.Hour, "day"}, {time.Hour, "hour"}, {time.Minute, "minute"}, {time.Second, "second"}} {
+				if age >= unit.duration {
+					finished += " (" + plural(int64(age/unit.duration), unit.name) + " ago)"
+					break
+				}
+			}
 		}
 		if volume && e.Bool("recovery_needs_attention") {
 			label := map[string]string{"s3_auth": "S3 credentials", "s3_bucket": "S3 bucket", "remote_command": "remote command"}[e.Str("recovery_error")]

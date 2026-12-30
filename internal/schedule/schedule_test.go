@@ -265,6 +265,20 @@ func TestPeriodicUnique(t *testing.T) {
 	}
 	cron, _ := Parse("every_minute")
 	now := time.Now().UTC().Truncate(time.Minute)
+	a.Jobs.Register("enforce_backup_retention", app.Kind{Run: func(app.Job) error { return nil }})
+	start := now.Truncate(time.Hour)
+	found := false
+	for _, task := range entries(a, start) {
+		if task.kind == "enforce_backup_retention" {
+			found = true
+			if task.key != "kernel:enforce_backup_retention" || !task.cron.Next(start).Equal(start.Add(30*time.Minute)) {
+				t.Fatal("retention cadence")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("missing retention job")
+	}
 	e := entry{"periodic", "prune_audit", -1, cron, time.UTC, now}
 	e.run(a, now)
 	e.run(a, now.Add(time.Minute))

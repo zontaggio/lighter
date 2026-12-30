@@ -1,9 +1,12 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"maps"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -100,7 +103,13 @@ func TestDatabasePages(t *testing.T) {
 	if status, raw := b.open("/backups/database/" + r.UUID() + "/" + id + "/" + e.UUID()); status != 200 || raw != "archive" {
 		t.Fatal(status)
 	}
+	runner := x.app.Remote.(*apptest.Remote)
+	runner.Calls()
+	b.refused(422, "incorrect", "POST", "/ui/confirm-password", body{"password": "wrong"})
 	b.refused(423, "password", "DELETE", path+"/executions/"+e.UUID(), nil)
+	if x.app.DB.Find(e.T.Name, e.ID()) == nil || len(runner.Calls()) != 0 {
+		t.Fatal("unauthorized deletion")
+	}
 	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	b.must("DELETE", path, nil)
 	v := x.app.DB.One("local_persistent_volumes", "resource_id=? AND resource_type LIKE '%StandalonePostgresql'", r.ID())
@@ -157,7 +166,9 @@ func TestInstanceBackupPage(t *testing.T) {
 	if !x.app.DB.Exists("audit_events", "event='ui.database.backup_schedule_created' AND team_id=0") {
 		t.Fatal("missing instance schedule audit")
 	}
-	b.must("POST", "/ui/settings/backup", body{})
+	if v := b.must("POST", "/ui/settings/backup", body{}); v["toast"] != "Backup queued. It will be available in a few minutes." || v["redirect"] != nil {
+		t.Fatal(v)
+	}
 	x.app.Jobs.Drain()
 	b.sees("/settings/backup", ".tar.gz", "success")
 }
@@ -175,6 +186,24 @@ func TestServiceBackupPage(t *testing.T) {
 	id := b.must("POST", path, body{"frequency": "daily"})["uuid"].(string)
 	b.must("PATCH", path+"/"+id, body{"frequency": "hourly", "backup_now": true})
 	b.sees(p, "hourly", "Backup Now")
+	for _, image := range []string{"mariadb:11", "mysql:8", "postgres:16-alpine", "mongo:7"} {
+		db.Update(r, body{"image": image})
+		if status, html := b.open(p); status != 200 || strings.Contains(html, "Databases to back up") != (image != "mongo:7") {
+			t.Fatal(image)
+		}
+		if image != "mongo:7" {
+			b.must("PATCH", path+"/"+id, body{"databases_to_backup": "shop"})
+			if db.ByUUID("scheduled_database_backups", id).Str("databases_to_backup") != "shop" {
+				t.Fatal(image)
+			}
+		}
+	}
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	b.must("DELETE", path+"/"+id, body{})
+	b.sees(p, "New Backup")
+	if db.ByUUID("scheduled_database_backups", id) != nil {
+		t.Fatal("schedule still present")
+	}
 }
 
 func TestEnginePages(t *testing.T) {
@@ -231,6 +260,10 @@ func TestEnginePages(t *testing.T) {
 			var want any = int64(1)
 			in[option] = true
 			if kind == "sqlite" {
+				for _, target := range []string{"../app.db", "/etc/passwd", "not-configured.db"} {
+					in[option] = target
+					b.refused(422, "not one of the files", "POST", path, in)
+				}
 				want = strings.Split(row.Str("sqlite_databases"), ",")[0]
 				in[option] = want
 			} else if kind != "postgresql" {
@@ -408,20 +441,29 @@ func TestBackupHistory(t *testing.T) {
 				execution("previous")
 			}
 		}
-		e := execution("dump stopped example-secret")
+		msg := "dump stopped example-secret"
+		if r == pg {
+			msg += " " + pg.Str("postgres_password")
+		}
+		e := execution(msg)
+		copyTo := d.Create("s3_storages", body{"team_id": 0, "name": "Mirror", "key": "example-key", "secret": "example-secret", "bucket": "mirror", "endpoint": "https://example.test", "is_usable": true})
+		d.Create(typ+"_backup_s3_replicas", body{"execution_id": e.ID(), "s3_storage_id": copyTo.ID(), "s3_uploaded": true})
 		d.Create(typ+"_backup_s3_replicas", body{"execution_id": e.ID(), "s3_storage_id": dest.ID(), "s3_uploaded": false, "message": "upload denied example-key"})
-		owner.sees(page, "dump stopped", "upload denied", "Offsite", "09:30:00")
+		owner.sees(page, e.Time("created_at").In(time.FixedZone("BRT", -3*3600)).Format("2006-01-02 15:04:05"), "dump stopped", "upload denied", "Mirror · Uploaded", "Offsite · Failed", "09:30:00")
 		for _, who := range []*browser{reader, owner} {
 			status, html := who.open(page)
-			if status != 200 || strings.Contains(html, "example-secret") || strings.Contains(html, "example-key") || strings.Contains(html, "oldest entry") || who == reader && (strings.Contains(html, "dump stopped") || strings.Contains(html, "upload denied")) {
+			if status != 200 || strings.Contains(html, "secret-word") || strings.Contains(html, "example-secret") || strings.Contains(html, "example-key") || strings.Contains(html, "oldest entry") || who == reader && (strings.Contains(html, "dump stopped") || strings.Contains(html, "upload denied")) {
 				t.Fatal(typ, tc.kind, status)
 			}
 		}
 		if r == pg {
 			other := d.Create(key+"s", body{"team_id": 0, "frequency": "weekly", "database_type": app.Class(r.T.Name), "database_id": r.ID()})
-			d.Create(key+"_executions", body{key + "_id": other.ID(), "status": "success"})
+			d.Create(key+"_executions", body{key + "_id": other.ID(), "status": "success", "message": "other schedule output"})
 			owner.sees(page, "Older", "Executions: 26 · Latest: failed", "Executions: 1 · Latest: success")
 			owner.sees(page+"?schedule="+b.UUID()+"&page=2", "oldest entry", "Newer")
+			if _, html := owner.open(page + "?schedule=" + b.UUID()); !strings.Contains(html, "dump stopped") || strings.Contains(html, "other schedule output") {
+				t.Fatal("wrong execution scope")
+			}
 		}
 		if tc.volume {
 			continue
@@ -430,7 +472,12 @@ func TestBackupHistory(t *testing.T) {
 		if tc.kind == "service" {
 			path = "/ui/services/" + s.UUID() + "/databases/" + r.UUID() + "/backups/" + b.UUID()
 		}
-		for _, name := range []string{"postgres,app", "postgres", "postgres,example"} {
+		owner.sees(page, "Databases to back up", "Backup updated successfully.")
+		reader.refused(403, "", "PATCH", path, body{"backup_now": true})
+		if _, html := reader.open(page); strings.Contains(html, "Backup Now") {
+			t.Fatal("member can run backup")
+		}
+		for _, name := range []string{"postgres,app", "app", "postgres,app,analytics", "postgres", "postgres,example"} {
 			owner.must("PATCH", path, body{"databases_to_backup": name})
 			owner.sees(page, name)
 			if d.Find(b.T.Name, b.ID()).Str("databases_to_backup") != name {
@@ -439,6 +486,9 @@ func TestBackupHistory(t *testing.T) {
 		}
 		for _, status := range []string{"exited:unhealthy", "running:unhealthy", "restarting:unhealthy", "running:healthy"} {
 			d.Update(r, body{"status": status})
+			if _, html := owner.open(page); strings.Contains(html, "Start the database before running a backup.") == strings.HasPrefix(status, "running:") {
+				t.Fatal("stale run button", status)
+			}
 			if strings.HasPrefix(status, "running:") {
 				owner.must("PATCH", path, body{"backup_now": true})
 			} else {
@@ -481,7 +531,7 @@ func TestBackupDownload(t *testing.T) {
 		}
 		raw, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if err != nil || string(raw) != "backup contents" || resp.ContentLength != 15 || resp.Header.Get("Content-Type") != "application/gzip" || !strings.Contains(resp.Header.Get("Content-Disposition"), "archive.tar.gz") {
+		if err != nil || string(raw) != "backup contents" || resp.ContentLength != 15 || resp.Header.Get("Content-Type") != "application/gzip" || resp.Header.Get("Content-Disposition") != `attachment; filename="archive.tar.gz"` {
 			t.Error("invalid streamed response", resp.Status, err)
 		}
 	}
@@ -508,9 +558,18 @@ func TestBackupDownload(t *testing.T) {
 		req.AddCookie(cookie)
 	}
 	w := httptest.NewRecorder()
+	var logs strings.Builder
+	old := slog.Default()
+	slog.SetDefault(app.Logger(&logs))
+	defer slog.SetDefault(old)
 	defer func() {
 		if recover() != http.ErrAbortHandler || w.Body.String() != "back" || w.Header().Get("Content-Length") != "15" {
 			t.Error("failed stream appended an error page", w.Code, w.Body.Len())
+		}
+		for _, part := range []string{"sent=4", "expected=15", "exit=255", "connection lost"} {
+			if !strings.Contains(logs.String(), part) {
+				t.Error(logs.String())
+			}
 		}
 	}()
 	x.web.ServeHTTP(w, req)
@@ -593,12 +652,29 @@ func TestBackupDownloadTeam(t *testing.T) {
 			return d.Create(kind+"_backup_s3_replicas", body{"execution_id": e.ID(), "s3_storage_id": s.ID(), "s3_uploaded": true})
 		}
 		add(foreign)
-		check(owner, 404, "Backup not")
+		message := "Backup not available locally, but available on S3."
+		if kind == "volume" {
+			message = "Backup not found locally on the server."
+		}
+		check(owner, 404, message)
+		_, foreignBody := third.open(path)
+		if status, missing := third.open(strings.Replace(path, schedule.UUID(), app.Secret(24), 1)); status != 404 || !strings.Contains(missing, "Backup not found.") || !strings.Contains(foreignBody, "Backup not found.") {
+			t.Fatal("distinguishable missing backup", kind)
+		}
+		if result := owner.must("POST", "/ui"+path+"/prepare", body{}); result["redirect"] != path {
+			t.Fatal(result)
+		}
+		reader.refused(403, "", "POST", "/ui"+path+"/prepare", body{})
 		add(replica)
 		p := add(primary)
 		check(reader, 403, "")
 		check(third, 404, "")
 		check(owner, 302, "/primary/")
+		_, link := owner.open(path)
+		u, err := url.Parse(link)
+		if err != nil || u.Scheme != "https" || u.Host != "s3.example.test" || u.Path != "/primary"+e.Str("filename") || u.Query().Get("X-Amz-Signature") == "" || u.Query().Get("X-Amz-Expires") != "900" || !strings.Contains(u.Query().Get("response-content-disposition"), `attachment; filename="archive.tar.gz"`) {
+			t.Fatal("incorrect presigned URL", kind)
+		}
 		d.Update(p, body{"s3_storage_deleted": true})
 		check(owner, 302, "/replica/")
 		d.Update(p, body{"s3_storage_deleted": false})
@@ -764,8 +840,19 @@ func TestStorageSchedules(t *testing.T) {
 		if kind == "volume" {
 			method, url = "PUT", "/v1/databases/"+r.UUID()+"/storages/"+vol.UUID()+"/backups"
 		}
-		fields := body{"frequency": "weekly", "save_s3": true, "s3_storage_uuids": []string{first.UUID(), third.UUID()}}
+		for _, invalid := range [][]string{{}, {outside.UUID()}} {
+			b.refused(422, "s3_storage_uuids", method, url, body{"frequency": "weekly", "save_s3": true, "s3_storage_uuids": invalid})
+			if old := d.Find(table, schedule.ID()); old.Str("frequency") != "daily" || old.Int("s3_storage_id") != first.ID() || !old.Bool("save_s3") {
+				t.Fatal("invalid selection changed the schedule")
+			}
+		}
+		fields := body{"frequency": "weekly", "save_s3": true, "s3_storage_uuids": []string{outside.UUID(), first.UUID(), third.UUID()}}
 		b.must(method, url, fields)
+		targets := database.Destinations(d, d.Find(table, schedule.ID()))
+		if len(targets) != 2 || targets[0].ID() != first.ID() || targets[1].ID() != third.ID() {
+			t.Fatal("wrong team destinations")
+		}
+		fields["s3_storage_uuids"] = []string{first.UUID(), third.UUID()}
 		d.Update(third, body{"is_usable": false})
 		fields["timeout"] = 7200
 		b.must(method, url, fields)
@@ -897,8 +984,10 @@ func TestStagedArchives(t *testing.T) {
 		t.Fatal("write grant", code)
 	}
 	db.Exec("UPDATE team_user SET role='member' WHERE user_id=0 AND team_id=0")
-	if code, _ := owner.open(links[0]); code != 403 {
-		t.Fatal("lost permission", code)
+	for _, link := range links {
+		if code, _ := owner.open(link); code != 403 {
+			t.Fatal("lost permission", code)
+		}
 	}
 }
 func TestImportFileCheck(t *testing.T) {
@@ -952,6 +1041,48 @@ func TestImportFileCheck(t *testing.T) {
 	}
 }
 
+func TestImportRunningState(t *testing.T) {
+	x := start(t)
+	page := x.resources()["database"] + "/import"
+	b, d := x.root(), x.app.DB
+	r := d.One("standalone_postgresqls", "name='pg'")
+	d.Update(r, body{"status": "running:healthy"})
+	action := "/v1/databases/" + r.UUID() + "/imports"
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "mkdir -m 700 /tmp/jangada-import-") {
+			return remote.Result{Code: 1, Stderr: "transfer failed"}
+		}
+		if strings.HasPrefix(cmd, "stat -c") {
+			return remote.Result{Stdout: "10"}
+		}
+		return remote.Result{}
+	}}
+	s := d.Create("s3_storages", body{"team_id": 0, "name": "Backup", "key": "test", "secret": "sample", "bucket": "backup", "endpoint": "https://s3.amazonaws.com", "is_usable": true})
+	const id = "11111111-2222-4333-8444-555555555555"
+	upload := body{"source": "upload", "upload_id": id}
+	b.refused(422, "completed upload was not found", "POST", action, upload)
+	b.sees(page, "Upload a backup")
+	b.refused(422, "S3 backup was not found", "POST", action, body{"source": "s3", "s3_storage_uuid": s.UUID(), "path": "missing.sql"})
+	b.sees(page, "Restore from S3")
+	file := database.UploadPath(x.app, 0, r, id)
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("SELECT 1;"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b.must("POST", action, body{"source": "server", "path": "/tmp/test.sql"})
+	b.sees(page, "Import · queued", `data-poll="2"`)
+	host := app.ServerOf(d, r)
+	d.Update(host, body{"team_id": d.Create("teams", body{"name": "Other"}).ID()})
+	x.app.Jobs.Drain()
+	d.Update(host, body{"team_id": 0})
+	b.sees(page, "Invalid database server or container.", "Upload a backup")
+	b.must("POST", action, upload)
+	x.app.Jobs.Drain()
+	b.sees(page, "Import · error", "transfer failed", "Upload a backup")
+}
+
 func TestCleanupHistory(t *testing.T) {
 	x := start(t)
 	pages := x.resources()
@@ -979,11 +1110,34 @@ func TestCleanupHistory(t *testing.T) {
 	for _, filter := range []string{"deleted", "failed"} {
 		reader.refused(403, "", "DELETE", history+filter, nil)
 	}
+	reader.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	reader.refused(403, "", "DELETE", path+"/"+b+"/executions/"+local.UUID(), nil)
 	owner.must("DELETE", history+"deleted", nil)
 	if d.Find(table, failed.ID()) == nil || d.Find(table, missing.ID()) != nil || d.Find(table, gone.ID()) != nil {
 		t.Fatal("wrong deleted rows")
 	}
+	all := "/ui/databases/" + pg.UUID() + "/backups/history/"
+	other := owner.must("POST", path, body{"frequency": "weekly"})["uuid"].(string)
+	otherID := d.ByUUID("scheduled_database_backups", other).ID()
+	extra := d.Create(table, body{"scheduled_database_backup_id": otherID, "status": "failed", "finished_at": store.Now().Add(-210 * time.Minute)})
+	owner.sees(pages["database"]+"/backups", "3 hours ago", "Clear failed entries across all schedules")
+	reader.refused(403, "", "DELETE", all+"failed", nil)
 	owner.must("DELETE", history+"failed", nil)
+	if d.Find(table, extra.ID()) == nil {
+		t.Fatal("schedule cleanup affected siblings")
+	}
+	failed = makeRow("failed", false)
+	missing = makeRow("success", true)
+	foreign := d.Create("scheduled_database_backups", body{"team_id": 0, "database_id": pg.ID(), "database_type": app.Class("standalone_mysqls"), "frequency": "daily"})
+	untouched := d.Create(table, body{"scheduled_database_backup_id": foreign.ID(), "status": "failed"})
+	owner.must("DELETE", all+"failed", nil)
+	if d.Find(table, untouched.ID()) == nil {
+		t.Fatal("deleted another database history")
+	}
+	owner.must("DELETE", all+"deleted", nil)
+	if d.Find(table, extra.ID()) != nil || d.Find(table, missing.ID()) != nil {
+		t.Fatal("incomplete database cleanup")
+	}
 	if d.Find(table, failed.ID()) != nil || d.Find(table, live.ID()) == nil || d.Find(table, local.ID()) == nil {
 		t.Fatal("wrong retained rows")
 	}
@@ -1038,12 +1192,26 @@ func TestScheduleLinks(t *testing.T) {
 	for _, suffix := range []string{"", "/executions", "/danger", "/s3", "/retention"} {
 		b.redirects(page+"/"+id+suffix, page+"?schedule="+id)
 	}
+	for _, enabled := range []bool{false, true} {
+		b.must("PATCH", api+"/"+id, body{"enabled": enabled})
+		if d.ByUUID("scheduled_database_backups", id).Bool("enabled") != enabled {
+			t.Fatal("toggle failed")
+		}
+	}
+	d.Update(d.ByUUID("scheduled_database_backups", id), body{"save_s3": true, "disable_local_backup": true})
+	b.sees(page, "No validated S3 storage")
+	b.must("PATCH", api+"/"+id, body{"save_s3": true, "disable_local_backup": true})
+	if cfg := d.ByUUID("scheduled_database_backups", id); cfg.Bool("save_s3") || cfg.Bool("disable_local_backup") || !cfg.Null("s3_storage_id") {
+		t.Fatal("invalid offsite settings")
+	}
 	d.Update(pg, body{"status": "exited"})
 	b.sees(page+"?schedule="+id, "daily", "Start the database")
 	d.Update(pg, body{"status": "running:healthy"})
 	for _, name := range []string{"Bravo", "Alpha"} {
 		d.Create("s3_storages", body{"name": name, "team_id": 0, "key": "test", "secret": "test", "bucket": "archive", "endpoint": "https://s3.amazonaws.com", "is_usable": true})
 	}
+	alpha := d.One("s3_storages", "name='Alpha'")
+	b.sees(page, `value="`+alpha.UUID()+`" checked`)
 	api += "/" + id
 	b.must("PATCH", api, body{"save_s3": true, "disable_local_backup": true})
 	cfg := d.ByUUID("scheduled_database_backups", id)
@@ -1051,17 +1219,24 @@ func TestScheduleLinks(t *testing.T) {
 		t.Fatal("default destination")
 	}
 	d.Update(d.Find("s3_storages", cfg.Int("s3_storage_id")), body{"is_usable": false})
-	b.must("PATCH", api, body{"backup_now": true})
-	b.must("PATCH", api, body{"save_s3": false, "database_backup_retention_amount_s3": 11})
+	b.sees(page, "Alpha (unavailable)")
+	if result := b.must("PATCH", api, body{"backup_now": true}); result["redirect"] != nil || d.Value("SELECT 1 FROM jobs WHERE kind='database_backup' AND json_extract(args,'$.id')=?", cfg.ID()) == nil {
+		t.Fatal(result)
+	}
+	b.must("PATCH", api, body{"save_s3": false, "database_backup_retention_amount_s3": 11, "database_backup_retention_days_s3": 30, "database_backup_retention_max_storage_s3": 4.5})
 	b.refused(422, "frequency", "PATCH", api, body{"frequency": "not-cron", "enabled": false})
 	cfg = d.Find(cfg.T.Name, cfg.ID())
-	if cfg.Bool("save_s3") || cfg.Bool("disable_local_backup") || cfg.Int("database_backup_retention_amount_s3") != 11 || cfg.Str("frequency") != "daily" {
+	if cfg.Int("database_backup_retention_days_s3") != 30 || cfg.Str("database_backup_retention_max_storage_s3") != "4.5" || !cfg.Bool("enabled") || cfg.Bool("save_s3") || cfg.Bool("disable_local_backup") || cfg.Int("database_backup_retention_amount_s3") != 11 || cfg.Str("frequency") != "daily" {
 		t.Fatal("inconsistent settings")
 	}
 	a := d.One("applications", "1")
 	v := d.Create("local_file_volumes", body{"resource_type": app.Class("applications"), "resource_id": a.ID(), "is_directory": true, "mount_path": "/storage", "fs_path": "/srv/data"})
 	path := "/applications/" + a.UUID() + "/storages/" + v.UUID() + "/backups"
 	bravo := d.One("s3_storages", "name='Bravo'")
+	b.must("PATCH", api, body{"s3_storage_uuids": []string{bravo.UUID()}})
+	if saved := d.Find(cfg.T.Name, cfg.ID()); saved.Bool("save_s3") || saved.Int("s3_storage_id") != bravo.ID() {
+		t.Fatal("lost disabled selection")
+	}
 	vid := b.must("PUT", path, body{"frequency": "weekly", "enabled": true, "save_s3": false, "s3_storage_uuids": []string{bravo.UUID()}})["uuid"].(string)
 	volume := d.ByUUID("scheduled_volume_backups", vid)
 	if volume.Int("s3_storage_id") != bravo.ID() || volume.Bool("save_s3") || volume.Int("timeout") != 36000 {
@@ -1262,5 +1437,53 @@ func TestSQLiteResourceTeam(t *testing.T) {
 	b.must("DELETE", strings.TrimPrefix(orphan, "/api"), nil)
 	if d.Find(v.T.Name, mount.ID()) != nil || d.Find(v.T.Name, v.ID()) == nil {
 		t.Fatal("unlink changed data")
+	}
+}
+
+func TestDiscardStagedImport(t *testing.T) {
+	for _, source := range []string{"server", "s3"} {
+		x := start(t)
+		x.resources()
+		b, d := x.root(), x.app.DB
+		pg := d.One("standalone_postgresqls", "name='pg'")
+		path := "/v1/databases/" + pg.UUID() + "/imports"
+		const id = "11111111-2222-4333-8444-555555555555"
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		w.WriteField("upload_id", id)
+		part, err := w.CreateFormFile("file", "test.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		part.Write([]byte("SELECT 1;"))
+		w.Close()
+		req, _ := http.NewRequest("POST", b.url+"/api"+path+"/uploads", &buf)
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		req.Header.Set("X-Requested-With", "Jangada")
+		res, err := b.http.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		file := database.UploadPath(x.app, 0, pg, id)
+		if _, err := os.Stat(file); err != nil || res.StatusCode != 201 {
+			t.Fatal(err, res.StatusCode)
+		}
+		x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if strings.Contains(cmd, "lsjson --stat") {
+				return remote.Result{Stdout: `{"Size":10,"IsDir":false}`}
+			}
+			return remote.Result{Stdout: "10"}
+		}}
+		in := body{"source": source, "path": "/tmp/test.sql"}
+		if source == "s3" {
+			s := d.Create("s3_storages", body{"team_id": 0, "name": "sample", "bucket": "sample", "endpoint": "https://s3.amazonaws.com", "key": "key", "secret": "sample", "is_usable": true})
+			in["s3_storage_uuid"] = s.UUID()
+			in["path"] = "test.sql"
+		}
+		b.must("POST", path, in)
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Fatal("staged file retained", source)
+		}
 	}
 }

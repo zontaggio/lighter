@@ -390,7 +390,7 @@ func TestPushDelivery(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		f.Webhooks().ServeHTTP(w, req)
-		if w.Code != 200 {
+		if w.Code != 200 || (event == "pullrequest:fulfilled" || event == "pullrequest:rejected") && !strings.Contains(w.Body.String(), "Preview deployment closed.") {
 			t.Error(w.Code, w.Body)
 		}
 	}
@@ -448,11 +448,12 @@ func TestPushDelivery(t *testing.T) {
 	if d.Count("application_previews", "") != 0 {
 		t.Fatal("unrelated destination")
 	}
-	preview := newPreview(d, r, card{"pull_request_id": 123, "pull_request_html_url": "https://example.test/123", "git_type": "bitbucket"})
-	event = "pullrequest:fulfilled"
-	send("bitbucket/events/manual", pr)
-	if d.Find("application_previews", preview.ID()) != nil {
-		t.Fatal("preview not cleaned after destination change")
+	for _, event = range []string{"pullrequest:fulfilled", "pullrequest:rejected"} {
+		preview := newPreview(d, r, card{"pull_request_id": 123, "pull_request_html_url": "https://example.test/123", "git_type": "bitbucket"})
+		send("bitbucket/events/manual", pr)
+		if d.Find("application_previews", preview.ID()) != nil {
+			t.Fatal("preview not cleaned after destination change")
+		}
 	}
 }
 func TestSignedPullRequests(t *testing.T) {

@@ -42,15 +42,17 @@ func TestDestinations(t *testing.T) {
 	f.call("GET", foreign, "", 404)
 	f.call("PATCH", foreign, `{"name":"changed"}`, 404)
 	for _, path := range []string{endpoint, "/destinations"} {
-		if rows := f.call("GET", path, "", 200).([]any); len(rows) != 1 || rows[0].(card)["server_uuid"] != host.UUID() {
+		if rows := f.call("GET", path, "", 200).([]any); len(rows) != 1 || rows[0].(card)["server_uuid"] != host.UUID() || rows[0].(card)["uuid"] != d.Find("standalone_dockers", 0).UUID() || rows[0].(card)["id"] != nil {
 			t.Fatal(rows)
 		}
 	}
 	f.call("DELETE", "/destinations/"+d.Find("standalone_dockers", 0).UUID(), "", 409)
 	fake := f.Remote.(*apptest.Remote)
 	d.Update(settings, card{"is_reachable": false, "is_usable": false})
-	const payload = `{"network":"test-network"}`
-	f.call("POST", endpoint, payload, 400)
+	const payload = `{"name":"API Standalone","network":"test-network"}`
+	if reply := f.call("POST", endpoint, payload, 400).(card); reply["message"] != "Server is not functional." || d.Exists("standalone_dockers", "network=?", "test-network") {
+		t.Fatal(reply)
+	}
 	if len(fake.Calls()) > 0 {
 		t.Fatal("unreachable server contacted")
 	}
@@ -62,9 +64,14 @@ func TestDestinations(t *testing.T) {
 	if w.Code != 400 {
 		t.Fatal(w.Code)
 	}
-	f.call("POST", endpoint, `{"network":"test","unexpected":true}`, 422)
+	if reply := f.call("POST", endpoint, `{"network":"test","unexpected":true}`, 422).(card); reply["errors"].(card)["unexpected"] == nil {
+		t.Fatal(reply)
+	}
 	f.call("POST", endpoint, `{"network":"test","type":"swarm"}`, 422)
 	target := f.call("POST", endpoint, payload, 201).(card)
+	if target["name"] != "API Standalone" || target["type"] != "standalone" || target["server_uuid"] != host.UUID() || target["network"] != "test-network" {
+		t.Fatal(target)
+	}
 	path := "/destinations/" + target["uuid"].(string)
 	calls := strings.Join(fake.Calls(), "\n")
 	if !strings.Contains(calls, "--attachable --ipv6") || !strings.Contains(calls, "docker network connect --gw-priority -1 'test-network' coolify-proxy") {
@@ -83,8 +90,10 @@ func TestDestinations(t *testing.T) {
 	}
 	f.token = root
 	f.call("POST", endpoint, payload, 409)
-	f.call("PATCH", path, payload, 422)
-	if v := f.call("PATCH", path, `{"name":"changed"}`, 200).(card); v["name"] != "changed" || v["network"] != "test-network" {
+	if reply := f.call("PATCH", path, payload, 422).(card); reply["errors"].(card)["network"] == nil {
+		t.Fatal(reply)
+	}
+	if v := f.call("PATCH", path, `{"name":"changed"}`, 200).(card); v["uuid"] != target["uuid"] || v["type"] != "standalone" || v["server_uuid"] != host.UUID() || v["name"] != "changed" || v["network"] != "test-network" {
 		t.Fatal(v)
 	}
 	fake.Reply = func(cmd string) remote.Result {
@@ -104,15 +113,22 @@ func TestDestinations(t *testing.T) {
 		}
 		return remote.Result{}
 	}
-	f.call("POST", endpoint, `{"network":"raced"}`, 409)
+	if reply := f.call("POST", endpoint, `{"network":"raced"}`, 409).(card); reply["message"] != "A destination with this network already exists on the server." || d.Count("standalone_dockers", "network='raced'") != 1 {
+		t.Fatal(reply)
+	}
 	fake.Reply = nil
 	for _, swarm := range []bool{false, true} {
 		d.Update(settings, card{"is_swarm_manager": swarm})
 		for _, network := range []string{"bad;name", "net|bad", "net$(id)", "bad name"} {
-			f.call("POST", endpoint, `{"network":"`+network+`"}`, 422)
+			if reply := f.call("POST", endpoint, `{"network":"`+network+`"}`, 422).(card); reply["errors"].(card)["network"] == nil {
+				t.Fatal(reply)
+			}
 		}
 		for _, network := range []string{"simple", "my-network", "my_network"} {
-			f.call("POST", endpoint, `{"network":"`+network+`"}`, 201)
+			reply := f.call("POST", endpoint, `{"network":"`+network+`"}`, 201).(card)
+			if swarm && !d.Exists("swarm_dockers", "network=? AND server_id=0 AND uuid=?", network, reply["uuid"]) {
+				t.Fatal(reply)
+			}
 		}
 	}
 }

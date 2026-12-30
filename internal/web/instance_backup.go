@@ -77,6 +77,7 @@ func saveInstanceBackup(c *api.Ctx) (int, any) {
 			c.DB.Save(b)
 		}
 		c.Jobs.PushOnce("scheduled-backup:"+b.Str("id"), "database_backup", body{"id": b.ID()})
+		return 200, body{"toast": "Backup queued. It will be available in a few minutes."}
 	}
 	return 200, body{}
 }

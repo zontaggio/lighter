@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -95,7 +96,11 @@ done`)
 	mount := "type=" + kind + ",src=" + source + ",dst=/source,readonly"
 	if w.schedule.Bool("disable_local_backup") && w.schedule.Bool("save_s3") {
 		targets := Destinations(w.DB, w.schedule)
+		var endpoint *url.URL
 		if len(targets) == 1 && targets[0].Str("type") == "s3" {
+			endpoint, _ = url.Parse(targets[0].Str("endpoint"))
+		}
+		if endpoint != nil && strings.Trim(endpoint.Path, "/") == "" {
 			s := targets[0]
 			w.DB.Update(x, map[string]any{"s3_cleanup_pending": true, "local_storage_deleted": true})
 			rep := w.DB.Create(replicaTable(w.schedule), map[string]any{"execution_id": x.ID(), "s3_storage_id": s.ID()})
