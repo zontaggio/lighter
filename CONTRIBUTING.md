@@ -10,7 +10,8 @@ Jangada is a rewrite of Coolify 4.7.13 in one Go program with SQLite. `upstream/
 - Small code. No wrapper, option, or abstraction without a second user. Comments say why, not what.
 - A new dependency needs a strong reason. Today: `modernc.org/sqlite`, `golang.org/x/crypto`, `go.yaml.in/yaml/v3`.
 - Tests remove what they make: rows, containers, volumes, networks, temporary files.
-- Commits stay local. Nobody pushes.
+- Commits follow [Conventional Commits](https://www.conventionalcommits.org): `type(scope): what it does`, in lower case, without a
+  period, at most 72 characters before the body. The scope is the package. `tools/commits.sh origin/main..HEAD` checks them, and so does CI.
 
 ## Packages
 
