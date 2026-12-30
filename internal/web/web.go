@@ -31,6 +31,7 @@ type Server struct {
 	*app.App
 	api       *api.Server
 	mux       *http.ServeMux
+	tabs      []*tab
 	terminals *terminal.Terminals
 	// Mail sends a mail of the instance, such as a link to reset a password.
 	Mail func(to, event string, data map[string]string) error
@@ -45,12 +46,14 @@ func New(a *app.App, s *api.Server) *Server {
 	w := &Server{App: a, api: s, mux: http.NewServeMux(), terminals: terminal.New(a), RootWindowEnds: time.Now().Add(account.SetupWindow)}
 	w.mux.Handle("GET /assets/{name}", http.HandlerFunc(serveAsset))
 	w.mux.HandleFunc("GET /events", w.events)
+	w.mux.HandleFunc("GET /logs", w.containerLog)
 	w.accountPages()
 	w.teamPages()
 	w.tokenPages()
 	w.settingsPages()
 	w.projectPages()
 	w.terminalPages()
+	w.resourcePages()
 	w.mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		w.show(rw, r, true, func(c *api.Ctx) *Page { c.Fail(404, "This page does not exist."); return nil })
 	})

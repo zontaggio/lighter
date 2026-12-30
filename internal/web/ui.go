@@ -22,6 +22,7 @@ type Page struct {
 	Note    any    // under the heading
 	Crumbs  []Link
 	Tabs    []Link // pages of the same record
+	Side    []Link // pages of the open tab
 	Actions []any  // buttons beside the heading
 	Body    []any
 	Plain   bool // without the navigation: login and setup pages
@@ -171,6 +172,7 @@ type Alert struct{ Kind, Text string }
 // Log shows lines of text and follows a source of new ones.
 type Log struct {
 	Label, Text, Source string
+	Tools               bool // a filter, a button to stop following, and a download
 }
 
 //go:embed templates assets

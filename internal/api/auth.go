@@ -53,7 +53,11 @@ func findToken(db *store.DB, bearer string) *store.Row {
 	return t
 }
 
+// A browser session has no token and no such limit.
 func can(token *store.Row, ability string) bool {
+	if token == nil {
+		return true
+	}
 	list := token.List("abilities")
 	return slices.Contains(list, any("*")) || slices.Contains(list, any(ability))
 }

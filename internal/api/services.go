@@ -335,6 +335,7 @@ func applyServiceURLs(c *Ctx, db *store.DB, r *store.Row) {
 func deleteService(c *Ctx) (int, any) {
 	r := c.Service(c.Param("uuid"))
 	c.Authorize("delete", r)
+	c.NeedPassword()
 	if c.Bool("delete_from_coolify_only", false) {
 		c.Fail(422, "The delete_from_coolify_only parameter is no longer supported. Nothing was deleted. Send the request without it: Coolify removes the service also when the server is not reachable.")
 	}

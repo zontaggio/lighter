@@ -1,0 +1,246 @@
+package web
+
+import (
+	"slices"
+	"strings"
+
+	"jangada/internal/api"
+	"jangada/internal/app"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+	"jangada/internal/terminal"
+	"jangada/internal/valid"
+)
+
+// place is what a page of an application, a database, a service, or a server shows.
+type place struct {
+	*api.Ctx
+	Kind string     // "application", "database", "service", or "server"
+	Row  *store.Row // the record
+	P, E *store.Row // the project and the environment; nil for a server
+	URL  string     // of the first page
+	API  string     // the path of the record in the API, such as "/applications/{uuid}"
+}
+
+// can is for buttons and fields: the API checks again.
+func (x *place) can(ability string) bool { return x.Actor.Allow(ability, x.Row) }
+
+// tab is one page of a record. The tabs of a group are the entries of a menu beside the page.
+type tab struct {
+	Group, Label, Path string // no label: other pages link to it
+	Kinds              []string
+	Show               func(x *place) bool
+	View               func(x *place) []any
+}
+
+// tab adds a page to the kinds of records that are in kinds, such as "application service". The path can have
+// parameters, such as "deployment/{deployment}". Only show may be nil.
+func (s *Server) tab(kinds, group, label, path string, show func(*place) bool, view func(*place) []any) {
+	t := &tab{group, label, path, strings.Fields(kinds), show, view}
+	s.tabs = append(s.tabs, t)
+	for _, kind := range t.Kinds {
+		base := "/project/{project}/environment/{environment}/" + kind + "/{uuid}"
+		if kind == "server" {
+			base = "/server/{uuid}"
+		}
+		s.page(strings.TrimSuffix(base+"/"+path, "/"), func(c *api.Ctx) *Page { return s.tabPage(c, kind, t) })
+	}
+}
+
+func (s *Server) placeOf(c *api.Ctx, kind string) *place {
+	x := &place{Ctx: c, Kind: kind}
+	id := c.Param("uuid")
+	switch kind {
+	case "server":
+		if !c.Actor.WholeTeam(c.Team) {
+			c.Fail(404, "Server not found.")
+		}
+		x.Row, x.API, x.URL = c.Server(id), "/servers/"+id, "/server/"+id
+		c.Authorize("view", x.Row)
+		return x
+	case "application":
+		x.Row = c.Application(id)
+	case "database":
+		x.Row = c.Database(id)
+	case "service":
+		x.Row = c.Service(id)
+	}
+	c.Authorize("view", x.Row)
+	x.E = s.DB.Find("environments", x.Row.Get("environment_id"))
+	x.P = s.DB.Find("projects", x.E.Get("project_id"))
+	x.API = "/" + kind + "s/" + id
+	x.URL = resourceURL(x.P, x.E, x.Row)
+	return x
+}
+
+func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
+	x := s.placeOf(c, kind)
+	if x.E != nil && (c.Param("environment") != x.E.UUID() || c.Param("project") != x.P.UUID()) { // it moved
+		goTo(x.URL)
+	}
+	if now.Show != nil && !now.Show(x) {
+		c.Fail(404, "This page does not exist.")
+	}
+	page := &Page{Title: x.Row.Str("name"), Heading: x.Row.Str("name"), Live: true, Body: now.View(x)}
+	if now.Label != "" {
+		page.Title = now.Label + " · " + page.Heading
+	}
+	seen := map[string]bool{}
+	for _, t := range s.tabs {
+		if t.Label == "" || !slices.Contains(t.Kinds, kind) || t.Show != nil && !t.Show(x) {
+			continue
+		}
+		link := Link{t.Label, strings.TrimSuffix(x.URL+"/"+t.Path, "/"), t == now}
+		if t.Group == "" {
+			page.Tabs = append(page.Tabs, link)
+			continue
+		}
+		if !seen[t.Group] { // the tab of a group opens its first page
+			seen[t.Group] = true
+			page.Tabs = append(page.Tabs, Link{t.Group, link.URL, t.Group == now.Group})
+		}
+		if t.Group == now.Group {
+			page.Side = append(page.Side, link)
+		}
+	}
+	if kind == "server" {
+		page.Crumbs = []Link{{Label: "Servers", URL: "/servers"}, {Label: page.Heading, URL: x.URL}}
+		page.Note = serverBadge(s.DB, x.Row)
+		return page
+	}
+	page.Crumbs = append(projectCrumbs(x.P, x.E), Link{Label: page.Heading, URL: x.URL})
+	page.Note = []any{statusBadge(s.status(x.Row)), HTML(" "), addresses(s.DB, x.Row)}
+	if x.can("deploy") {
+		page.Actions = s.lifecycle(x)
+	}
+	return page
+}
+
+// lifecycle are the buttons that start and stop a resource.
+func (s *Server) lifecycle(x *place) []any {
+	verb := map[string]string{"application": "Deploy", "database": "Start", "service": "Deploy"}[x.Kind]
+	stopped := strings.HasPrefix(s.status(x.Row), "exited") || s.status(x.Row) == ""
+	action := func(label, name string, body map[string]any) Button {
+		return Button{Label: label, Action: "POST " + x.API + "/" + name, Body: body, Done: label + " requested."}
+	}
+	first := action(verb, "start", nil)
+	first.Kind = "primary"
+	var more []Button
+	if !stopped {
+		first = action("Restart", "restart", nil)
+		stop := action("Stop", "stop", nil)
+		stop.Confirm = &Confirm{Title: "Confirm " + app.Headline(x.Kind) + " Stopping?", Text: "The " + x.Kind + " will not be reachable until you start it again.",
+			Points: []string{"All data that is not in a persistent storage will be deleted."}, Button: "Stop"}
+		if x.Kind == "service" {
+			more = append(more, action("Pull latest images and restart", "restart", map[string]any{"latest": true}))
+		}
+		more = append(more, stop)
+	}
+	if x.Kind == "application" {
+		if !stopped {
+			first = action("Redeploy", "start", nil)
+			more = append([]Button{action("Restart", "restart", nil)}, more...)
+		}
+		first.Kind, first.Then = "primary", x.URL+"/deployment/{deployment_uuid}"
+		force := action(first.Label+" without cache", "start", map[string]any{"force": true})
+		force.Then = first.Then
+		more = append([]Button{force}, more...)
+	}
+	if more == nil {
+		return []any{first}
+	}
+	return []any{first, Menu{Label: "More", Name: "More actions", Items: more}}
+}
+
+const config = "Configuration"
+
+func (s *Server) resourcePages() {
+	const all = "application database service"
+	admin := func(x *place) bool { return x.Actor.Admin(x.Team) && x.Actor.WholeTeam(x.Team) }
+	s.tab(all, "", "Logs", "logs", func(x *place) bool { return x.can("viewSensitive") }, s.logsTab)
+	s.tab(all+" server", "", "Terminal", "terminal", admin, s.terminalTab)
+	s.tab(all, config, "Danger zone", "danger", nil, s.dangerTab)
+}
+
+// ---- containers
+
+// container is a container of a resource on one of its servers.
+type container struct {
+	Server  *store.Row
+	Name    string
+	Preview string // the pull request
+}
+
+// containers asks the servers of a resource for its running containers.
+func (s *Server) containers(x *place) (out []container, problems []any) {
+	servers := []*store.Row{app.ServerOf(s.DB, x.Row)}
+	if x.Kind == "application" {
+		servers = append(servers, s.DB.All("servers", "id IN (SELECT server_id FROM additional_destinations WHERE application_id = ?)", x.Row.ID())...)
+	}
+	label := map[string]string{"application": "coolify.applicationId=" + x.Row.Str("id"), "service": "coolify.serviceId=" + x.Row.Str("id"), "database": "coolify.databaseUuid=" + x.Row.UUID()}[x.Kind]
+	for _, server := range servers {
+		if server == nil || !app.Functional(s.DB, server) {
+			problems = append(problems, Alert{"warn", "The server is not reachable, so its containers are not in the list."})
+			continue
+		}
+		list, err := remote.Run(x.R.Context(), s.Remote, server, "docker ps --filter "+remote.Quote("label="+label)+` --format '{{.Names}} {{.Label "coolify.pullRequestId"}}'`)
+		if err != nil {
+			problems = append(problems, Alert{"bad", server.Str("name") + ": " + err.Error()})
+			continue
+		}
+		for _, line := range strings.Fields(strings.ReplaceAll(list, " ", ":")) {
+			name, preview, _ := strings.Cut(line, ":")
+			if valid.ContainerPattern.MatchString(name) {
+				out = append(out, container{server, name, preview})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b container) int { return strings.Compare(a.Name, b.Name) })
+	return out, problems
+}
+
+func (s *Server) terminalTab(x *place) []any {
+	if x.Kind == "server" {
+		if !terminal.Enabled(s.DB, x.Row) {
+			return []any{Alert{"warn", "Terminal access is disabled on this server."}}
+		}
+		return []any{terminalOf(x.Row.UUID(), []Option{{Value: x.Row.UUID(), Label: x.Row.Str("name")}}, false)}
+	}
+	list, body := s.containers(x)
+	var options []Option
+	for _, c := range list {
+		if terminal.Enabled(s.DB, c.Server) {
+			options = append(options, Option{Value: c.Server.UUID() + ":" + c.Name, Label: c.Name + " · " + c.Server.Str("name")})
+		}
+	}
+	if options == nil {
+		return append(body, Text("No container is running."))
+	}
+	value := ""
+	if len(options) == 1 {
+		value = options[0].Value
+	}
+	return append(body, terminalOf(value, options, false))
+}
+
+// ---- danger zone
+
+func (s *Server) dangerTab(x *place) []any {
+	name := x.Row.Str("name")
+	var body []any
+	if server := app.ServerOf(s.DB, x.Row); server == nil || !app.Functional(s.DB, server) {
+		body = append(body, Alert{"warn", "The server is not reachable, so nothing on it can be stopped or removed. Its containers, volumes, networks, and files stay there and can start again when the server is back."})
+	}
+	remove := Button{Label: "Delete " + x.Kind, Kind: "danger", Action: "DELETE " + x.API, Then: environmentURL(x.P, x.E), Done: "The " + x.Kind + " is being deleted.", Confirm: &Confirm{
+		Title: "Delete " + x.Kind + "?", Text: "This cannot be undone.", Points: []string{"The containers stop.", "This resource and the Docker resources selected below will be deleted."},
+		Label: "Resource Name", Value: name, Button: "Permanently Delete", Password: true, Checks: []Field{
+			{Name: "delete_volumes", Label: "Permanently delete all volumes.", Value: true},
+			{Name: "delete_connected_networks", Label: "Permanently delete all non-predefined networks.", Value: true},
+			{Name: "delete_configurations", Label: "Permanently delete all configuration files from the server.", Value: true},
+			{Name: "docker_cleanup", Label: "Run Docker cleanup.", Value: true},
+			{Name: "delete_backups", Label: "Permanently delete all backups, also from S3."}}}}
+	if !x.can("delete") {
+		remove.Off = "You do not have permission to delete this resource."
+	}
+	return append(body, Section{Title: "Delete " + x.Kind, Kind: "danger", Note: Text("Deletes " + name + ", its containers, and the data that you select."), Body: []any{remove}})
+}

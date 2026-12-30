@@ -22,6 +22,8 @@ type Call struct {
 	Timeout time.Duration
 	// Output gets the output while the command runs. It can be nil.
 	Output func(stderr bool, text string)
+	// Stream keeps only the last output for the result, for a command that runs for a long time.
+	Stream bool
 }
 
 type Result struct {

@@ -105,7 +105,7 @@ async function act(button, extra) {
 // ---- pages
 
 let dirty = false
-const busy = () => dirty || $('dialog[open]') || $('[aria-expanded=true]') || document.activeElement?.matches?.('input,textarea')
+const busy = () => dirty || $('dialog[open], [data-terminal], [data-source]') || $('[aria-expanded=true]') || document.activeElement?.matches?.('input,textarea')
 
 // refresh loads the page again and replaces its content, without a flash and without losing the place.
 async function refresh(force) {
@@ -415,14 +415,31 @@ function live() {
 // follow adds new lines to a log until the source ends.
 function follow(log) {
   const source = new EventSource(log.dataset.source)
+  const tools = log.previousElementSibling?.matches('.logtools') ? log.previousElementSibling : null
+  let following = true
+  const matches = line => { line.hidden = !line.textContent.toLowerCase().includes($('input', tools).value.toLowerCase()) }
+  if (tools) {
+    $('input', tools).oninput = () => [...log.children].forEach(matches)
+    $('[data-logstop]', tools).onclick = e => { following = !following; e.target.setAttribute('aria-pressed', following); if (following) log.scrollTop = log.scrollHeight }
+    $('[data-logsave]', tools).onclick = () => {
+      const link = el('a', { href: URL.createObjectURL(new Blob([log.textContent])), download: log.getAttribute('aria-label').replace(/\W+/g, '-') + '.txt' })
+      link.click()
+      URL.revokeObjectURL(link.href)
+    }
+  }
   log.scrollTop = log.scrollHeight
   source.onmessage = e => {
-    const atEnd = log.scrollTop + log.clientHeight > log.scrollHeight - 40
-    const line = JSON.parse(e.data)
-    log.append(el('span', { textContent: line.text + '\n', className: line.err ? 'err' : '' }))
+    const atEnd = following && (tools || log.scrollTop + log.clientHeight > log.scrollHeight - 40)
+    const { text, err } = JSON.parse(e.data)
+    for (const part of text.split('\n')) {
+      const line = el('span', { textContent: part + '\n', className: err ? 'err' : '' })
+      if (tools) matches(line)
+      log.append(line)
+    }
+    while (log.childElementCount > 50000) log.firstChild.remove()
     if (atEnd) log.scrollTop = log.scrollHeight
   }
-  source.addEventListener('end', () => { source.close(); refresh() })
+  source.addEventListener('end', () => { source.close(); log.removeAttribute('data-source'); refresh() })
 }
 
 function start(root = document) {

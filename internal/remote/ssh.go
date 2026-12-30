@@ -237,11 +237,15 @@ type writer struct {
 	all  bytes.Buffer
 	out  func(bool, string)
 	fail bool
+	last bool // keep only the last output
 }
 
 func (w *writer) Write(b []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.last && w.all.Len() > 64<<10 {
+		w.all.Reset()
+	}
 	w.all.Write(b)
 	if w.out != nil {
 		w.out(w.fail, string(b))
@@ -255,7 +259,7 @@ func (s *SSH) Do(ctx context.Context, c Call) (Result, error) {
 		command, input = shell, strings.NewReader(c.Script+"\n")
 	}
 	var mu sync.Mutex
-	out, fail := &writer{mu: &mu, out: c.Output}, &writer{mu: &mu, out: c.Output, fail: true}
+	out, fail := &writer{mu: &mu, out: c.Output, last: c.Stream}, &writer{mu: &mu, out: c.Output, fail: true, last: c.Stream}
 	code, err := s.exec(ctx, c.Server, command, input, out, fail, c.Timeout)
 	return Result{out.all.String(), fail.all.String(), code}, err
 }

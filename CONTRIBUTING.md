@@ -56,6 +56,11 @@ to `internal/api/routes.go`.
 - A form sends a `PATCH` with only the changed fields. An answer can have `redirect`, `toast`, or `show` (a value to copy).
 - `c.NeedPassword()` in an action, with `Password: true` in its `Confirm`, asks for the password before something dangerous.
 - `Live: true` loads the page again when a row of the team changes. A `Log` follows a stream of server-sent events.
+- A page of one application, database, service, or server is a tab: `s.tab("application service", config, "Domains", "domains",
+  show, view)` in `resource.go`'s style, in a file per feature. `x *place` gives the row, its project, `x.URL`, and `x.API`.
+  Tabs with the group `config` are in the menu beside the page, tabs without a group are above it, tabs without a label are
+  only linked. `TestTabs` opens all of them. `s.containers(x)` asks the servers for the containers of a resource, `logOf`
+  shows a log that `/logs` or `s.followCommand` streams, and `terminalOf` shows a terminal.
 - Use the labels, titles, and messages of upstream: `upstream/e2e/ui` finds elements by role and name.
 - Show only what the user may see: `c.Actor.Allow(...)`, `c.Actor.Visible(...)`, `wholeTeam(c)`. Never put a secret in a
   page for a user without `viewSensitive`.

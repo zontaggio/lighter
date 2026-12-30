@@ -59,7 +59,11 @@ func (r *Remote) Do(_ context.Context, c remote.Call) (remote.Result, error) {
 	if r.Reply == nil {
 		return remote.Result{}, nil
 	}
-	return r.Reply(text), nil
+	res := r.Reply(text)
+	if c.Output != nil && res.Stdout != "" {
+		c.Output(false, res.Stdout)
+	}
+	return res, nil
 }
 
 func (r *Remote) Upload(_ context.Context, _ *store.Row, local, path string) error {

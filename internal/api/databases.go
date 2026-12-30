@@ -366,6 +366,7 @@ func updateDatabase(c *Ctx) (int, any) {
 func deleteDatabase(c *Ctx) (int, any) {
 	r := c.Database(c.Param("uuid"))
 	c.Authorize("delete", r)
+	c.NeedPassword()
 	if database.Type(r) == "sqlite" {
 		var names []string
 		for _, row := range c.DB.Rows("SELECT DISTINCT a.name FROM local_persistent_volumes v JOIN applications a ON v.resource_id = a.id WHERE v.resource_type = ? AND v.standalone_sqlite_id = ? AND a.deleted_at IS NULL", app.Class("applications"), r.ID()) {

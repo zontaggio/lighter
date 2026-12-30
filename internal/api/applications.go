@@ -527,6 +527,7 @@ func verifySourceRepository(c *Ctx, r, s *store.Row) {
 func deleteApplication(c *Ctx) (int, any) {
 	r := c.Application(c.Param("uuid"))
 	c.Authorize("delete", r)
+	c.NeedPassword()
 	c.DB.Delete(r)
 	args := map[string]any{"table": "applications", "id": r.ID()}
 	for _, k := range strings.Fields("delete_volumes delete_connected_networks delete_configurations docker_cleanup delete_backups") {

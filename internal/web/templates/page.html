@@ -22,7 +22,7 @@
 <div class="menu"><button type="button" aria-haspopup="true" aria-expanded="false" aria-label="Account menu for {{.UserName}}" class="avatar">{{.Initial}}</button><div hidden><span class="muted">{{.UserName}}</span><a href="/profile">Profile</a><button type="button" data-theme-switch>Light or dark</button><button type="button" data-method="POST" data-action="/api/ui/logout" data-then="/login">Log out</button></div></div></header>
 <main id="main">{{with .Notice}}{{render .}}{{end}}<div class="title"><div><h1>{{or .Page.Heading .Page.Title}}</h1>{{render .Page.Note}}</div><div class="actions">{{range .Page.Actions}}{{render .}}{{end}}</div></div>
 {{if .Page.Tabs}}<nav class="tabs" aria-label="{{.Page.Title}}">{{range .Page.Tabs}}<a href="{{.URL}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav>{{end}}
-{{range .Page.Body}}{{render .}}{{end}}</main></div>
+{{if .Page.Side}}<div class="sided"><nav class="side" aria-label="{{.Page.Title}}">{{range .Page.Side}}<a href="{{.URL}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}</nav><div>{{range .Page.Body}}{{render .}}{{end}}</div></div>{{else}}{{range .Page.Body}}{{render .}}{{end}}{{end}}</main></div>
 {{render .NewTeam}}
 <template id="search"><dialog aria-label="Search"><input type="search" aria-label="Search everything" placeholder="Search projects, resources, servers…" data-search><ul class="results"></ul></dialog></template>
 {{template "toasts"}}</body></html>{{end}}
