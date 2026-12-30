@@ -28,9 +28,23 @@ func TestNewResource(t *testing.T) {
 	for _, name := range databaseNames {
 		b.sees(path+"?type="+strings.ToLower(name), "/api/v1/databases/"+strings.ToLower(name))
 	}
+	for _, kind := range []string{"postgresql", "public", "dockerimage"} {
+		for _, field := range []string{"server", "destination"} {
+			if status, _ := b.open(path + "?type=" + kind + "&" + field + "=unknown"); status != 404 {
+				t.Error(kind, field, status)
+			}
+		}
+	}
 	srv := db.Create("servers", body{"team_id": 0, "name": "second", "ip": "10.1.1.2", "private_key_id": 0})
 	db.Update(app.SettingsOf(db, srv), body{"is_reachable": true, "is_usable": true})
 	b.sees(path+"?type=dockerimage", "Select a server", ">second</button>")
+	url := path + "?type=dockerimage&server=" + srv.UUID()
+	dest := db.Create("standalone_dockers", body{"server_id": srv.ID(), "name": "additional", "network": "extra"})
+	b.sees(url, "Select a destination", "additional")
+	b.sees(url+"&destination="+dest.UUID(), "Image name")
+	if status, _ := b.open(url + "&destination=" + db.Find("standalone_dockers", 0).UUID()); status != 404 {
+		t.Error("other server destination", status)
+	}
 }
 
 func TestApplicationConfiguration(t *testing.T) {
@@ -45,12 +59,24 @@ func TestApplicationConfiguration(t *testing.T) {
 	for _, tc := range []struct{ pack, field string }{{"nixpacks", "Install command"}, {"railpack", "Build command"}, {"static", "Publish directory"}, {"dockerfile", "Dockerfile location"}, {"dockercompose", "Load compose"}} {
 		b.must("PATCH", apiPath, body{"build_pack": tc.pack})
 		b.sees(path, tc.field)
+		if tc.pack == "nixpacks" {
+			b.sees(path, "Nixpacks is deprecated", "Switch to Railpack")
+		} else if _, html := b.open(path); strings.Contains(html, "Nixpacks is deprecated") {
+			t.Error(tc.pack)
+		}
+
 		if tc.pack == "dockerfile" {
 			b.sees(path, "/Dockerfile")
 		}
 	}
+	remoteCalls := x.app.Remote.(*apptest.Remote)
+	remoteCalls.Calls()
 	b.refused(422, "Invalid Docker Compose", "PATCH", ui+"/compose", body{"docker_compose_raw": "foo: bar"})
 	b.must("PATCH", ui+"/compose", body{"docker_compose_raw": "services:\n  api.test:\n    image: nginx\n  db:\n    image: postgres"})
+	b.must("PATCH", apiPath, body{"description": "compose project"})
+	if calls := strings.Join(remoteCalls.Calls(), " "); strings.Contains(calls, "git clone") || strings.Contains(calls, "ls-remote") {
+		t.Error("unexpected repository access")
+	}
 	b.sees(path+"/domains", "api.test redirect")
 	b.must("PATCH", apiPath, body{"docker_compose_domains": []any{body{"name": "api.test", "domain": "https://app.example.org", "redirect": "www"}}})
 	b.sees(path+"/domains", "https://app.example.org")
@@ -182,13 +208,35 @@ func TestCreateFromNewResource(t *testing.T) {
 		{"service&template=wordpress-with-mysql", "/v1/services", body{"type": "wordpress-with-mysql"}},
 	} {
 		b.sees(base+"/new?type="+tc.kind, "/api"+tc.endpoint)
+		if tc.input["git_repository"] != nil {
+			_, html := b.open(base + "/new?type=" + tc.kind)
+			if !strings.Contains(html, `data-value="railpack" aria-selected="true"`) || strings.Index(html, `data-value="nixpacks"`) < strings.Index(html, `data-value="railpack"`) {
+				t.Error(tc.kind, "unexpected default build pack")
+			}
+		}
 		tc.input["project_uuid"] = d.One("projects", "name='sea'").UUID()
 		tc.input["environment_uuid"] = d.One("environments", "1").UUID()
 		tc.input["server_uuid"] = d.Find("servers", 0).UUID()
+		if tc.input["git_repository"] != nil {
+			b.sees(base+"/new?type="+tc.kind, "Base Directory", "Publish Directory")
+			for _, key := range []string{"base_directory", "publish_directory"} {
+				for _, bad := range []string{"/dist; true", "/dist\nRUN true #"} {
+					tc.input[key] = bad
+					b.refused(422, key, "POST", tc.endpoint, tc.input)
+				}
+				tc.input[key] = map[string]string{"base_directory": "/apps/web", "publish_directory": "/dist/web"}[key]
+			}
+			d.Exec("UPDATE server_settings SET server_role='build' WHERE server_id=0")
+			b.refused(422, "build server", "POST", tc.endpoint, tc.input)
+			d.Exec("UPDATE server_settings SET server_role='both' WHERE server_id=0")
+		}
 		out := b.must("POST", tc.endpoint, tc.input)
 		if strings.Contains(tc.endpoint, "applications") {
 			r := d.ByUUID("applications", out["uuid"].(string))
 			b.sees(base+"/application/"+r.UUID(), "General")
+			if tc.input["git_repository"] != nil && (r.Str("base_directory") != "/apps/web" || r.Str("publish_directory") != "/dist/web") {
+				t.Error(tc.kind, r.Str("base_directory"), r.Str("publish_directory"))
+			}
 			if tc.kind == "dockerfile" && r.Str("ports_exposes") != "9876" {
 				t.Fatal("EXPOSE was ignored")
 			}

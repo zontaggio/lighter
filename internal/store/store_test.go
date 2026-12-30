@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -166,5 +167,41 @@ func TestSchema(t *testing.T) {
 	e := db.New("scheduled_database_backup_executions", map[string]any{"finished_at": "2026-01-02 15:04:05"})
 	if e.Time("finished_at").Hour() != 15 {
 		t.Error("backup finish time")
+	}
+}
+
+// Relationship ids and secrets supplied on internal creation must survive
+// a fresh read. One row per table also gives every foreign key a target.
+func TestCreateFields(t *testing.T) {
+	db := open(t)
+	sample := map[Kind]any{Int: int64(1), Float: 1.75, Bool: true, Text: "sample", Time: "2025-03-01T00:00:00.000000Z", RawTime: "2025-03-01T00:00:00.000000Z", Date: "2025-03-01", Encrypted: "private", JSON: []any{"a"}, EncryptedJSON: []any{"b"}}
+	if err := db.Tx(func(tx *DB) error {
+		tx.Exec("PRAGMA defer_foreign_keys=1")
+		for name, table := range db.tables {
+			if !table.HasID {
+				continue
+			}
+			fields := map[string]any{}
+			for _, col := range table.Cols {
+				switch col.Name {
+				case "deleted_at", "updated_at":
+					continue
+				case "uuid":
+					fields[col.Name] = NewID()
+				default:
+					fields[col.Name] = sample[col.Kind]
+				}
+			}
+			row := tx.Create(name, fields)
+			got := tx.Find(name, row.ID())
+			for key, want := range fields {
+				if !reflect.DeepEqual(got.Get(key), want) {
+					t.Errorf("%s.%s: got %v, want %v", name, key, got.Get(key), want)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

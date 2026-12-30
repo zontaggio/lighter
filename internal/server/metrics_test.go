@@ -3,6 +3,7 @@ package server
 import (
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -68,6 +69,79 @@ func TestSentinelBatch(t *testing.T) {
 	}
 	if len(fake.Calls()) != 1 {
 		t.Error("repeated request")
+	}
+}
+
+func TestChartSeries(t *testing.T) {
+	a := apptest.New(t)
+	c := SentinelClient{a, a.DB.Find("servers", 0)}
+	if v, e := c.Charts(t.Context(), "", 5); e == nil || v != nil {
+		t.Fatal("disabled", v)
+	}
+	a.DB.Exec("UPDATE server_settings SET is_metrics_enabled=1")
+	for _, tc := range []struct {
+		minutes int
+		bucket  string
+	}{
+		{60, ""}, {720, "60000"}, {10080, "660000"}, {43200, "2640000"},
+	} {
+		a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if !strings.Contains(cmd, "/container/app-uuid/cpu/history?") || strings.Contains(cmd, "bucket_ms=") != (tc.bucket != "") || tc.bucket != "" && !strings.Contains(cmd, "bucket_ms="+tc.bucket) {
+				t.Error(tc)
+			}
+			return remote.Result{Stdout: "[]\x1e" + `[{"time":60000,"used":84996096},{"time":120000,"used":104857600},{"time":180000,"used":0}]`}
+		}}
+		v, e := c.Charts(t.Context(), "app-uuid", tc.minutes)
+		if e != nil || len(v["cpu"]) != 0 || !slices.Equal(v["memory"], [][2]float64{{60000, 81.06}, {120000, 100}, {180000, 0}}) {
+			t.Error(tc, v, e)
+		}
+	}
+	for i, tc := range []struct {
+		mounts string
+		want   float64
+	}{
+		{`{"mount":"/","time":1000,"usedPercent":40},{"mount":"/other","time":1000,"usedPercent":20}`, 40},
+		{`{"mount":"/a","time":1000},{"mount":"/b","time":1000}`, 0},
+		{`{"mount":"/only","time":1000,"usedPercent":19}`, 19},
+		{`{"mount":"/app/db","time":1000,"usedPercent":30},{"mount":"/a","time":1000}`, 30},
+		{`{"time":1000,"usedPercent":40}`, 40},
+	} {
+		a.Remote = &apptest.Remote{Reply: func(string) remote.Result {
+			return remote.Result{Stdout: strings.Join([]string{"[]", "[" + tc.mounts + "]", `[{"time":1000,"load1":0.5}]`, "[]", `[{"time":1000,"rxBytesPerSec":12,"txBytesPerSec":34}]`}, "\x1e")}
+		}}
+		v, e := c.Charts(t.Context(), "", 5+i)
+		if e != nil || v["load"][0][1] != 0.5 || v["rx"][0][1] != 12 || v["tx"][0][1] != 34 {
+			t.Fatal(v, e)
+		}
+		if tc.want == 0 && len(v["disk"]) != 0 || tc.want != 0 && !slices.Equal(v["disk"], [][2]float64{{1000, tc.want}}) {
+			t.Error(tc, v)
+		}
+	}
+}
+
+func TestDownsample(t *testing.T) {
+	data := make([][2]float64, 100000)
+	for i := range data {
+		data[i] = [2]float64{float64(i), 10}
+	}
+	data[100][1] = 100
+	data[90000][1] = 0
+	for _, n := range []int{1, 2, 10, 1000, len(data) + 1} {
+		points := downsample(data, n)
+		if n <= 2 || n >= len(data) {
+			if !slices.Equal(points, data) {
+				t.Error(n)
+			}
+			continue
+		}
+		if len(points) != n || points[0] != data[0] || points[n-1] != data[len(data)-1] || !slices.Contains(points, data[100]) || !slices.Contains(points, data[90000]) {
+			t.Error(n)
+		}
+		for i := 1; i < len(points); i++ {
+			if points[i][0] <= points[i-1][0] {
+				t.Fatal(i)
+			}
+		}
 	}
 }
 

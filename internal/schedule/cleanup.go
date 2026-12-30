@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"jangada/internal/app"
+	"jangada/internal/session"
 	"jangada/internal/store"
 )
 
@@ -22,7 +23,7 @@ func cleanupDatabase(d *store.DB, days int, apply bool, out io.Writer) {
 		table, where string
 		cutoff       any
 	}{
-		{"sessions", "last_activity < ?", now.AddDate(0, 0, -7).Unix()},
+		{"sessions", "last_activity < ?", now.Add(-session.Lifetime).Unix()},
 		{"audit_events", "created_at < ?", now.AddDate(0, 0, -90)},
 		{"activity_log", "created_at < ?", before},
 		{"application_deployment_queues", "created_at < ?", before},
@@ -33,6 +34,10 @@ func cleanupDatabase(d *store.DB, days int, apply bool, out io.Writer) {
 		from := " FROM " + x.table + " WHERE " + x.where
 		fmt.Fprintf(out, "Delete %d entries from %s.\n", store.ToInt(d.Value("SELECT COUNT(*)"+from, x.cutoff)), x.table)
 		if apply {
+			if x.table == "audit_events" {
+				app.PruneAudit(d)
+				continue
+			}
 			for d.Exec("DELETE FROM "+x.table+" WHERE id IN (SELECT id"+from+" LIMIT 1000)", x.cutoff) == 1000 {
 			}
 		}

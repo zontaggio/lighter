@@ -79,7 +79,7 @@ func getServer(c *Ctx) (int, any) {
 	if c.Filled("resources") && c.Str("resources") != "0" {
 		r.With("resources", serverResources(c, r))
 	}
-	r.With("settings", serverSettings(c, r)).With("is_coolify_host", r.ID() == 0).With("unreachable_notification_sent", r.Int("unreachable_count") >= 3)
+	r.With("settings", serverSettings(c, r)).With("is_coolify_host", r.ID() == 0).With("unreachable_notification_sent", c.DB.Exists("notification_throttles", "notifiable_type=? AND notifiable_id=? AND notification=?", app.Class("servers"), r.ID(), `App\Notifications\Server\Unreachable`))
 	return 200, c.Show(r, "id", "proxy_error_page")
 }
 func defaultProxy(r *store.Row) {

@@ -20,6 +20,29 @@ import (
 )
 
 func TestURLs(t *testing.T) {
+	a := apptest.New(t)
+	for _, tc := range []struct{ host, org, api, path string }{
+		{"github.com", "", "https://api.github.com", "/apps/"},
+		{"octocorp.ghe.com", "octo+corp", "https://api.octocorp.ghe.com", "/apps/octo%2Bcorp/"},
+		{"octocorp.ghe.com", "", "https://api.octocorp.ghe.com", "/apps/"},
+		{"github.company.internal", "octo+corp", "https://github.company.internal/api/v3", "/github-apps/"},
+	} {
+		base := "https://" + tc.host
+		s := a.DB.New("github_apps", map[string]any{"name": "Coolify Test App", "html_url": base, "organization": tc.org})
+		install, settings := GitHubPaths(s)
+		org := ""
+		if tc.org != "" {
+			org = "/organizations/octo%2Bcorp"
+		}
+		if GitHubAPI(base) != tc.api || install != base+tc.path+"coolify-test-app/installations/new" || settings != base+org+"/settings/apps/coolify-test-app/permissions" {
+			t.Error(tc, install, settings)
+		}
+	}
+	for _, bad := range []string{"", "github.company.internal", "not-a-url"} {
+		if GitHubAPI(bad) != "" {
+			t.Error(bad)
+		}
+	}
 	for _, c := range []struct {
 		input, repo string
 		port        int
@@ -59,9 +82,20 @@ func TestJWT(t *testing.T) {
 func TestRefreshAndFilter(t *testing.T) {
 	a := apptest.New(t)
 	for _, table := range []string{"gitlab_apps", "gitea_apps"} {
+		for _, pair := range [][2]string{{"", ""}, {"token", ""}, {"", "refresh"}, {"token", "refresh"}} {
+			if Connected(a.DB.New(table, map[string]any{"access_token": pair[0], "refresh_token": pair[1]})) != (pair[0] != "" && pair[1] != "") {
+				t.Error(table, pair)
+			}
+		}
 		s := a.DB.Create(table, map[string]any{"name": "source", "team_id": 0, "api_url": "https://git.example", "html_url": "https://git.example", "refresh_token": "old", "organization": "Org"})
 		if table == "gitlab_apps" {
 			a.DB.Update(s, map[string]any{"group_name": "Org"})
+			for _, suffix := range []string{"", "/", "/api/v4", "/api/v4/"} {
+				s.Set("api_url", "https://git.example"+suffix)
+				if Base(s) != "https://git.example/api/v4" {
+					t.Error(Base(s))
+				}
+			}
 		}
 		count := 0
 		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
@@ -72,13 +106,17 @@ func TestRefreshAndFilter(t *testing.T) {
 			if r.Header.Get("Authorization") != "Bearer test" {
 				t.Error("wrong authorization")
 			}
-			return 200, `[{"owner":{"login":"org"},"namespace":{"full_path":"org/sub"}},{"owner":{"login":"other"}}]`
+			return 200, `[{"owner":{"login":"org"},"namespace":{"full_path":"org/sub"}},{"owner":{"login":"other"},"namespace":{"full_path":"org-secret"}}]`
 		})
 		for range 2 {
 			items, n, _, err := Repositories(t.Context(), a, s, 1)
 			if err != nil || len(items) != 1 || n != 1 {
 				t.Fatal(items, n, err)
 			}
+		}
+		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { return 403, "{}" })
+		if rows, total, more, err := Repositories(t.Context(), a, s, 1); err == nil || total != 0 || len(rows) != 0 || more {
+			t.Error("repository failure", rows, total, more)
 		}
 		if count != 1 {
 			t.Error(count)
@@ -153,21 +191,28 @@ func TestInstallationTokens(t *testing.T) {
 	}
 	check(s, false, 2)
 	check(s, true, 3)
+	r := a.DB.New("applications", map[string]any{"git_repository": "org/demo", "git_branch": "main", "source_type": app.Class("github_apps"), "source_id": s.ID()})
+	for _, fork := range []bool{false, true} {
+		x, err := Import(t.Context(), a, r, Options{UUID: "build", OnServer: true, PullRequestID: 3, Untrusted: fork})
+		if err != nil || strings.Contains(x.Commands, "git config") || strings.Contains(x.Commands, ".insteadOf=git@github.com:") == fork || strings.Contains(x.Commands, ".insteadOf=ssh://git@github.com/") == fork || strings.Contains(x.Commands, "http.https://github.com/org/demo.git.extraHeader") != fork {
+			t.Error(fork, err)
+		}
+	}
 	check(s, false, 2)
-	check(a.DB.Find("github_apps", s.ID()), false, 4)
+	check(a.DB.Find("github_apps", s.ID()), false, 6)
 	s.Set("installation_id", 3)
-	check(s, false, 5)
+	check(s, false, 7)
 	for k, v := range s.Local.(installationTokens) {
 		v.expires = time.Time{}
 		s.Local.(installationTokens)[k] = v
 	}
-	check(s, false, 6)
+	check(s, false, 8)
 	if strings.Contains(string(store.AppendJSON(nil, s)), "fixture-") {
 		t.Fatal("cached token serialized")
 	}
 	s.Set("installation_id", 4)
 	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { requests++; return 404, `{"message":"Not Found"}` })
-	if _, err := Token(t.Context(), a, s, false); err == nil || !strings.Contains(err.Error(), "installation 4 was not found") || requests != 7 {
+	if _, err := Token(t.Context(), a, s, false); err == nil || !strings.Contains(err.Error(), "installation 4 was not found") || requests != 9 {
 		t.Fatal(requests, err)
 	}
 }
@@ -179,6 +224,9 @@ func TestProviderHostKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub = strings.Join(strings.Fields(pub)[:2], " ")
+	if lines := KnownHosts("my_host " + pub + "\n[ssh.github.com]:443 " + pub + "\ngithub.com " + pub); len(lines) != 1 || lines[0] != "my_host "+pub {
+		t.Fatal(lines)
+	}
 	for _, tc := range []struct{ hosts, repo, wire string }{
 		{githubHosts, "git@github.com:owner/repo", `{"ssh_keys":["` + pub + `"]}`},
 		{bitbucketHosts, "ssh://git@altssh.bitbucket.org:443/org/repo", "bitbucket.org " + pub + "\nother " + pub},
@@ -210,6 +258,25 @@ func TestProviderHostKeys(t *testing.T) {
 	}
 	if !strings.Contains(SSHSetup(a.DB, "demo", "", false), encoded(strings.Join(ProviderKeys(a.DB), "\n")+"\n")) {
 		t.Error("setup did not use refreshed keys")
+	}
+}
+
+func TestGitRef(t *testing.T) {
+	a := apptest.New(t)
+	r := a.DB.New("applications", map[string]any{"git_repository": "https://host/org/demo", "git_branch": "main"})
+	run := func(ref string) (Commands, error) {
+		return build(t.Context(), a, r, Options{UUID: "test", Commit: ref, OnServer: true}, false)
+	}
+	for _, ref := range []string{"", "HEAD", "  abc123  ", "abc123def456", "main", "feature/my-branch", "v1.2.3", "release-2.0", "my_branch"} {
+		got, err := run(ref)
+		if err != nil || ref != "" && ref != "HEAD" && !strings.Contains(got.Commands, "checkout '"+strings.TrimSpace(ref)+"'") {
+			t.Error(ref, got.Commands, err)
+		}
+	}
+	for _, ref := range []string{"-abc", "--option=value", "a;b", "a'b", "$(x)", "a`b", "a|b", "a&b", "a#b", "a\nb", "a>b", "a b"} {
+		if _, err := run(ref); err == nil {
+			t.Error(ref)
+		}
 	}
 }
 
@@ -254,6 +321,72 @@ func TestSourceKeyCommands(t *testing.T) {
 				t.Errorf("%s missing %q", tc.table, s)
 			}
 		}
+	}
+}
+
+func TestRateLimit(t *testing.T) {
+	h := http.Header{}
+	h.Set("X-RateLimit-Remaining", "0")
+	h.Set("X-RateLimit-Reset", "1753909958")
+	h.Set("X-Github-Request-Id", "ABC123")
+	if got := rateLimit(h, ""); !strings.Contains(got, "2025-07-30 21:12:38 UTC") || !strings.Contains(got, "ABC123") {
+		t.Error(got)
+	}
+	h.Set("Retry-After", "120")
+	before := store.Now().Add(120 * time.Second).UTC()
+	if got := rateLimit(h, ""); !strings.Contains(got, before.Format(time.DateTime)) && !strings.Contains(got, before.Add(time.Second).Format(time.DateTime)) {
+		t.Error(got)
+	}
+	if rateLimit(nil, "denied") != "denied" || !strings.HasPrefix(rateLimit(nil, "Rate Limit Exceeded"), "GitHub API") {
+		t.Error("wrong rate limit classification")
+	}
+}
+
+func TestImportSteps(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	project := d.Create("projects", map[string]any{"name": "p", "team_id": 0})
+	environment := d.One("environments", "project_id=?", project.ID())
+	r := d.Create("applications", map[string]any{"name": "test", "environment_id": environment.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "git_repository": "https://git.example/org/demo.git", "git_branch": "main", "build_pack": "nixpacks"})
+	settings := d.One("application_settings", "application_id=?", r.ID())
+	d.Update(settings, map[string]any{"is_git_shallow_clone_enabled": true, "is_git_submodules_enabled": true, "is_git_lfs_enabled": true})
+	o := Options{UUID: "git", OnServer: true, Commit: "0123456789abcdef0123456789abcdef01234567"}
+	check := func(want []string, avoid ...string) {
+		t.Helper()
+		x, err := Import(t.Context(), a, r, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range want {
+			if !strings.Contains(x.Commands, part) {
+				t.Errorf("missing %q in %s", part, x.Commands)
+			}
+		}
+		for _, part := range avoid {
+			if strings.Contains(x.Commands, part) {
+				t.Error("unexpected", part)
+			}
+		}
+	}
+	check([]string{"echo 'Fetching the commit.'", " --depth=1", "echo 'Updating submodules.'", `sed -i "s#[A-Za-z0-9._-]*@\(.*\):#https://\1/#g"`, "git lfs ls-files -n | grep -q .", "Downloading Git LFS objects.", "git lfs pull"}, "SKIP_SMUDGE")
+	r.Set("git_https_username", "fixture")
+	r.Set("git_https_password", "value")
+	h := "http.https://git.example/.extraHeader=Authorization: Basic " + app.GitBasic(r) + "'"
+	check([]string{h + " clone", h + " fetch", h + " submodule update", h + " lfs pull"}, "git config", "fixture:value")
+	o.OnlyCheckout = true
+	check([]string{"GIT_LFS_SKIP_SMUDGE=1", "--no-checkout"}, "lfs pull", "submodule update")
+	o.OnlyCheckout = false
+	r.Set("git_repository", "org/demo")
+	for _, kind := range []string{"gitlab", "gitea"} {
+		src := d.Create(kind+"_apps", map[string]any{"name": "fixture", "team_id": 0, "html_url": "https://git.example:8443", "api_url": "https://git.example:8443", "access_token": "fixture", "refresh_token": "next", "expires_at": store.Now().Unix() + 3600})
+		r.Set("source_type", app.Class(src.T.Name))
+		r.Set("source_id", src.ID())
+		o.PullRequestID = 7
+		o.Untrusted = false
+		ref := map[string]string{"gitlab": "merge-requests", "gitea": "pull"}[kind] + "/7/head:pr-7-coolify"
+		check([]string{"https://oauth2:fixture@git.example:8443/org/demo.git", ".insteadOf=git@git.example:", ".insteadOf=ssh://git@git.example/", ref, "submodule update --init --recursive"}, "git config")
+		o.Untrusted = true
+		check([]string{"http.https://git.example:8443/org/demo.git.extraHeader", ref, "IdentityFile=none"}, ".insteadOf=", "oauth2:fixture", "--recurse-submodules")
 	}
 }
 
@@ -324,7 +457,7 @@ func TestRollbackCheckout(t *testing.T) {
 	settings := db.One("application_settings", "application_id=?", r.ID())
 	for _, shallow := range []bool{true, false} {
 		db.Update(settings, map[string]any{"is_git_shallow_clone_enabled": shallow, "is_git_lfs_enabled": true, "is_git_submodules_enabled": true})
-		for _, commit := range []string{"", strings.Repeat("a", 40), "HEAD", "test' value"} {
+		for _, commit := range []string{"", strings.Repeat("a", 40), "HEAD"} {
 			c, err := Import(t.Context(), a, r, Options{UUID: "demo", OnServer: true, Commit: commit})
 			if err != nil {
 				t.Fatal(err)

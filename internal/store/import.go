@@ -136,6 +136,10 @@ func (d *DB) importTable(head string, in *bufio.Reader, counts map[string]int) e
 				values[i] = f
 			case Encrypted, EncryptedJSON:
 				if f != "" {
+					if name == "gitlab_apps" && k.Name == "webhook_token" && !strings.HasPrefix(f, "eyJpdiI6") {
+						values[i] = d.crypt.Encrypt(f)
+						continue
+					}
 					plain, err := d.crypt.Decrypt(f)
 					if err != nil && (k.Kind != EncryptedJSON || !json.Valid([]byte(f))) {
 						return fmt.Errorf("%s.%s: %w. Use the APP_KEY of the Coolify that the dump comes from", name, k.Name, err)

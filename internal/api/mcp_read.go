@@ -704,6 +704,21 @@ func (c *Ctx) mcpResources(name string, args card) (mcpResponse, string) {
 		next := suggestion{"list_unhealthy_resources", card{"sample_only": true}, "Sample unhealthy resources + full counts"}
 		return mcpResponse{Data: mcpObject{"coolify_version", app.Version, "servers", orderedRows(servers, "uuid name ip is_reachable is_usable"), "projects", orderedRows(projects, "uuid name counts"), "counts", mcpObject{"servers", len(servers), "projects", len(projects), "applications", counts["applications"], "services", counts["services"], "databases", counts["databases"], "open_deployments", counts["open_deployments"]}, "health_hints", mcpObject{"unreachable_servers", unreachable, "applications_not_running", summary.Applications, "services_not_running", summary.Services, "databases_not_running", summary.Databases, "next", next}}}, ""
 	}
+	if store.ToBool(args["sample_only"]) {
+		n := int64(5)
+		if args["sample_per_type"] != nil {
+			n = max(1, min(20, store.ToInt(args["sample_per_type"])))
+		}
+		samples := map[string][]card{"servers": {}, "applications": {}, "services": {}, "databases": {}}
+		for _, item := range items {
+			key := store.String(item["type"]) + "s"
+			if int64(len(samples[key])) < n {
+				samples[key] = append(samples[key], item)
+			}
+		}
+		next := card{"tool": name, "args": card{"sample_only": false, "page": 1, "per_page": 20}, "hint": "Full paginated unhealthy list"}
+		return mcpResponse{Data: card{"sample_only": true, "sample_per_type": n, "summary": summary, "samples": samples, "next": next}}, ""
+	}
 	page := mcpPage(name, args, orderedRows(items, "type uuid name status project_uuid project_name reason"))
 	page.Data = struct {
 		Unhealthy any    `json:"unhealthy"`
@@ -819,13 +834,18 @@ func (c *Ctx) mcpLogs(kind, uuid string, args card) (mcpResponse, string) {
 	if r == nil {
 		return fail(strings.ToUpper(kind[:1]) + strings.ReplaceAll(kind[1:], "_", " ") + " [" + uuid + "] not found.")
 	}
-	if !c.Actor.Allow("viewSensitive", r) {
+	if !c.mcpCan("read:sensitive") || !c.Actor.Allow("viewSensitive", r) {
 		return fail("Unauthorized")
 	}
 	known, locked := env.New(c.DB, r).LogSecrets(c.DB.All("environment_variables", "resourceable_type = ? AND resourceable_id = ?", app.Class(r.T.Name), r.ID()), false)
 	var server card
 	unavailable := func(reason, message string, choices any) (mcpResponse, string) {
-		out := card{"ok": false, "reason": reason, "message": env.RedactText(message, known, locked), "resource": kind, "uuid": uuid, "status": r.Get("status"), "server": server, "next_tools": c.logSuggestions(kind, uuid)}
+		out := card{"ok": false, "reason": reason, "message": env.RedactText(message, known, locked), "resource": kind, "uuid": uuid, "server": server, "next_tools": c.logSuggestions(kind, uuid)}
+		if r.T.Name == "services" {
+			out["status"] = service.CurrentStatus(c.App, r, service.Parts(c.DB, r))
+		} else {
+			out["status"] = r.Get("status")
+		}
 		if choices != nil {
 			out["choices"] = choices
 		}
@@ -857,6 +877,12 @@ func (c *Ctx) mcpLogs(kind, uuid string, args card) (mcpResponse, string) {
 		data["sub_service_name"] = children[0].Str("name")
 	}
 	value, err := c.mcpREST("GET", path, args, data, false)
+	if err == "Container not found." {
+		return unavailable("no_container", err, nil)
+	}
+	if err == "Database is not running." {
+		return unavailable("no_container", "Database has no container on the server.", nil)
+	}
 	if err == "Application is not running." {
 		return unavailable("no_container", "Application has no container on the server.", nil)
 	}

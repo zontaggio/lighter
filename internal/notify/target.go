@@ -3,7 +3,6 @@ package notify
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"net/netip"
@@ -141,10 +140,19 @@ func Validate(a *app.App, field, value string) string {
 	return ""
 }
 
+type invalidTarget string
+
+func (e invalidTarget) Error() string { return string(e) }
+
 // Pin the checked addresses at dial time. The request still carries the original Host and TLS server name.
 func Do(a *app.App, r *http.Request) (*http.Response, error) {
 	if r.URL.User != nil || r.URL.Scheme != "https" && r.URL.Scheme != "http" {
-		return nil, errors.New("invalid endpoint")
+		return nil, invalidTarget("invalid endpoint")
+	}
+	if ip, e := netip.ParseAddr(r.URL.Hostname()); e == nil {
+		if _, why := resolve(r.Context(), a, ip.String(), false); why != "" {
+			return nil, invalidTarget(why)
+		}
 	}
 	client := *a.HTTP
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -165,7 +173,7 @@ func Do(a *app.App, r *http.Request) (*http.Response, error) {
 			}
 			ips, why := resolve(ctx, a, host, false)
 			if why != "" {
-				return nil, errors.New(why)
+				return nil, invalidTarget(why)
 			}
 			for _, ip := range ips {
 				var c net.Conn
@@ -178,5 +186,9 @@ func Do(a *app.App, r *http.Request) (*http.Response, error) {
 		}
 		client.Transport = tr
 	}
-	return client.Do(r)
+	response, err := app.Do(&client, r)
+	if err == nil {
+		response.Body = http.MaxBytesReader(nil, response.Body, 10<<20)
+	}
+	return response, err
 }

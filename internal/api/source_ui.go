@@ -58,7 +58,12 @@ func saveUISource(c *Ctx) (int, any) {
 		rules["name"] = []any{"required|string|max:255"}
 		rules["html_url"] = append([]any{"required"}, rules["html_url"]...)
 	}
+	fields = append(fields, "is_system_wide")
+	rules["is_system_wide"] = []any{"boolean"}
 	c.Check(fields, rules)
+	if c.Has("is_system_wide") && c.Bool("is_system_wide", false) != r.Bool("is_system_wide") && !c.Actor.InstanceAdmin() {
+		c.Fail(403, "Only instance administrators can change system-wide sources.")
+	}
 	values := c.Only(fields...)
 	if !create && c.Has("html_url") && strings.TrimRight(c.Str("html_url"), "/") != r.Str("html_url") {
 		c.Fail(422, "Create a new source to change the Git host.")
@@ -71,13 +76,16 @@ func saveUISource(c *Ctx) (int, any) {
 			values["api_url"] = base + map[string]string{"gitlab": "/api/v4", "gitea": "/api/v1"}[provider]
 			values["redirect_uri"] = account.BaseURL(c.App) + "/webhooks/source/" + provider + "/redirect"
 			if !c.Filled(secret) {
-				values[secret] = app.Secret(40)
+				values[secret] = app.Secret(32)
 			}
 		}
 	}
-	if !create && (c.Has("client_id") || c.Has("client_secret")) && provider != "github" {
+	if !create && provider != "github" && (c.Has("client_id") && c.Str("client_id") != r.Str("client_id") || c.Filled("client_secret") && c.Str("client_secret") != r.Str("client_secret")) {
 		values["access_token"] = nil
 		values["refresh_token"] = nil
+	}
+	if !create && !c.Filled("client_secret") {
+		delete(values, "client_secret")
 	}
 	r.Fill(values)
 	c.DB.Save(r)

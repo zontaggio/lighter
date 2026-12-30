@@ -9,6 +9,7 @@ import (
 // classes are the PHP class names that Coolify stores in the *_type columns. Keeping them lets an existing Coolify
 // database be used without a rewrite of its rows.
 var classes = map[string]string{
+	"scheduled_database_backups": "ScheduledDatabaseBackup", "scheduled_volume_backups": "ScheduledVolumeBackup",
 	"applications": "Application", "services": "Service", "standalone_postgresqls": "StandalonePostgresql", "standalone_redis": "StandaloneRedis",
 	"standalone_mongodbs": "StandaloneMongodb", "standalone_mysqls": "StandaloneMysql", "standalone_mariadbs": "StandaloneMariadb",
 	"standalone_keydbs": "StandaloneKeydb", "standalone_dragonflies": "StandaloneDragonfly", "standalone_clickhouses": "StandaloneClickhouse",

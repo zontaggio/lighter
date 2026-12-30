@@ -30,6 +30,8 @@ func TestRedactText(t *testing.T) {
 	}{
 		{`coolify-secret-longer coolify-secret secret%20with%20spaces quote\"secret`, R + " " + R + " " + R + " " + R, []string{"coolify-secret", "coolify-secret-longer", "secret with spaces", `quote"secret`}, nil},
 		{"mode=dev enabled=yes count=1", "mode=dev enabled=yes count=1", []string{"dev", "yes", "1"}, nil},
+		{"https://oauth2:fixture@git.example", "https://oauth2:" + R + "@git.example", nil, nil},
+		{"https://x-access-token:fixture@git.example", "https://x-access-token:" + R + "@git.example", nil, nil},
 		{"Authorization: Bearer canary\nstatus=ok", "Authorization: " + R + "\nstatus=ok", nil, nil},
 		{"\x1b[31mhttps://user:password@example.com\x1b[0m Bearer aaa.bbb.ccc", "https://user:" + R + "@example.com Bearer " + R, nil, nil},
 		{"pin 4821 mode dev", "pin " + R + " mode dev", []string{"dev"}, []string{"4821"}},
@@ -176,5 +178,42 @@ func TestAuthorize(t *testing.T) {
 	}
 	if got := try(a.DB.Find("users", 0)); got != "" {
 		t.Error("owner:", got)
+	}
+}
+
+func TestComposeDotenv(t *testing.T) {
+	for _, tc := range []struct {
+		value  string
+		expand bool
+		want   string
+	}{
+		{"runtime-only-value", false, `"runtime-only-value"`},
+		{"hello world; quotes\" '$`", false, "\"hello world; quotes\\\" '\\$`\""},
+		{"$(command)", false, `"\$(command)"`},
+		{"$BOTH_PHASES", true, `"$BOTH_PHASES"`},
+		{"line one\nline two", false, "\"line one\nline two\""},
+		{`C:\path\"quoted"`, false, `"C:\\path\\\"quoted\""`},
+	} {
+		if got := Dotenv(tc.value, tc.expand); got != tc.want {
+			t.Error(tc.value, got)
+		}
+	}
+}
+
+func TestComposerAuth(t *testing.T) {
+	a, r := setup(t)
+	e := New(a.DB, r)
+	v := variable(a, r, "COMPOSER_AUTH", "{}", "uses_legacy_escaping")
+	for _, raw := range []string{`{"github-oauth":{"github.com":"fixture"}}`, `["one","two"]`} {
+		for _, literal := range []bool{false, true} {
+			v.Set("value", raw).Set("is_literal", literal)
+			if got := e.Real(v, true, nil); got != raw {
+				t.Error(got)
+			}
+		}
+	}
+	v.Set("is_literal", false).Set("value", `hello "world"`)
+	if got := e.Real(v, true, nil); got != `hello \"world\"` {
+		t.Error(got)
 	}
 }

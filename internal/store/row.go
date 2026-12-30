@@ -30,7 +30,9 @@ func (r *Row) at(i int) any {
 	case cipherText:
 		plain, err := r.db.crypt.Decrypt(string(v))
 		if err != nil {
-			if r.T.Cols[i].Kind == EncryptedJSON { // written before the column was encrypted
+			// Old GitLab installations stored webhook tokens in plaintext.
+			legacyToken := r.T.Name == "gitlab_apps" && r.T.Cols[i].Name == "webhook_token" && !strings.HasPrefix(string(v), "eyJpdiI6")
+			if r.T.Cols[i].Kind == EncryptedJSON || legacyToken {
 				plain = string(v)
 			} else {
 				return nil

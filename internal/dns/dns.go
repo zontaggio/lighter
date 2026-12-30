@@ -65,7 +65,7 @@ func models(d *store.DB, r *store.Row) []*store.Row {
 	return []*store.Row{r}
 }
 
-func public(ip netip.Addr) bool {
+func PublicAddress(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() {
 		return false
@@ -108,7 +108,7 @@ func Addresses(ctx context.Context, a *app.App, server *store.Row) []string {
 		}
 	}
 	for _, raw := range ips {
-		if ip, err := netip.ParseAddr(raw); err == nil && public(ip) {
+		if ip, err := netip.ParseAddr(raw); err == nil && PublicAddress(ip) {
 			out = append(out, raw)
 		}
 	}

@@ -45,7 +45,7 @@ func TestOAuthSettings(t *testing.T) {
 	b.refused(422, "not complete", "PATCH", path, body{"enabled": true})
 	b.refused(422, "must end", "PATCH", path, body{"redirect_uri": "https://site.example/auth/github/callback"})
 	b.refused(422, "openid", "PATCH", path, body{"enabled": true, "client_id": "id", "client_secret": "very-private", "base_url": "https://id.example", "scopes": "email"})
-	b.must("PATCH", path, body{"scopes": "openid email profile groups", "custom_label": "Login with Okta", "enabled": true, "client_secret": ""})
+	b.must("PATCH", path, body{"scopes": "openid, email profile groups", "custom_label": "Login with Okta", "enabled": true, "client_secret": ""})
 	x.browser().sees("/login", "Login with Okta")
 	if got := oauth.Scopes(x.app.DB.One("oauth_settings", "provider='oidc'")); got != "openid email profile groups" {
 		t.Error(got)
@@ -162,6 +162,14 @@ func TestOIDC(t *testing.T) {
 		claims["nonce"] = q.Get("nonce")
 		b.redirects("/auth/oidc/callback?code=a&state="+q.Get("state"), want)
 	}
+	old := b.beginOAuth("oidc")
+	fresh := b.beginOAuth("oidc")
+	for _, key := range []string{"state", "nonce", "code_challenge"} {
+		if old.Get(key) == "" || fresh.Get(key) == old.Get(key) {
+			t.Error("reused", key)
+		}
+	}
+	b.redirects("/auth/oidc/callback?code=a&state="+old.Get("state"), "/login?notice=callback")
 	login("/login?notice=unverified")
 	claims["xms_edov"] = true
 	claims["aud"] = "other"

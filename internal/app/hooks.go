@@ -247,6 +247,7 @@ func (a *App) serverHooks() {
 		}
 	})
 	on(db, "servers", store.Purging, func(d *store.DB, r *store.Row) {
+		d.Exec("DELETE FROM notification_throttles WHERE notifiable_type=? AND notifiable_id=?", Class("servers"), r.ID())
 		for _, t := range []string{"standalone_dockers", "swarm_dockers", "github_runner_configs", "server_settings", "ssl_certificates", "github_runner_executions"} {
 			d.Exec("DELETE FROM "+t+" WHERE server_id = ?", r.ID())
 		}
@@ -339,6 +340,8 @@ func (a *App) keyHooks() {
 
 // StoreKey writes the key to disk, for git and ssh commands that need a file.
 func (a *App) StoreKey(r *store.Row) error {
+	a.KeyFiles.Lock()
+	defer a.KeyFiles.Unlock()
 	if r.UUID() == "" || strings.ContainsAny(r.UUID(), "/\\") {
 		return fmt.Errorf("invalid key identifier")
 	}

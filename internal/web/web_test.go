@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -609,7 +610,7 @@ func TestStarAndSearch(t *testing.T) {
 			t.Error(q)
 		}
 	}
-	for q, want := range map[string]string{"new+postgres": "?type=postgresql", "new+compose": "?type=compose", "new+grafana": "?type=service&template=grafana"} {
+	for q, want := range map[string]string{"new+canvas": "/canvas", "new+postgres": "?type=postgresql", "new+compose": "?type=compose", "new+grafana": "?type=service&template=grafana"} {
 		results := b.must("GET", "/ui/search?q="+q, nil)["items"].([]any)
 		if len(results) == 0 || !strings.HasSuffix(results[0].(body)["url"].(string), want) {
 			t.Error(q, results)
@@ -681,6 +682,20 @@ func TestTeamMenu(t *testing.T) {
 	x := start(t)
 	b := x.root()
 	b.sees("/", "New team")
+	search := func(user *browser, query string, visible bool, paths ...string) {
+		t.Helper()
+		found := map[string]bool{}
+		for _, item := range user.must("GET", "/ui/search?q="+query, nil)["items"].([]any) {
+			found[item.(body)["url"].(string)] = true
+		}
+		for _, path := range paths {
+			if found[path] != visible {
+				t.Error(query, path, found)
+			}
+		}
+	}
+	settings := []string{"/settings", "/settings/advanced", "/settings/backup", "/settings/oauth", "/settings/updates", "/settings/image-scanning", "/settings/email"}
+	search(b, "settings", true, settings...)
 	b.must("POST", "/ui/team", body{"name": "Studio"})
 	b.sees("/team", "Studio", "Delete team")
 	d := x.app.DB
@@ -694,6 +709,19 @@ func TestTeamMenu(t *testing.T) {
 		t.Fatal("team switch")
 	}
 	m.sees("/team", "Studio")
+	search(b, "settings", false, settings...)
+	search(b, "notifications", true, "/notifications/discord", "/notifications/slack", "/notifications/telegram", "/notifications/pushover", "/notifications/webhook")
+	search(b, "shared", true, "/shared-variables/servers")
+	search(b, "scanning", true, "/team/image-scanning")
+	for query, path := range map[string]string{"registries": "/registries", "danger": "/team/danger", "audit": "/team/audit", "cloud": "/security/cloud-tokens", "integration": integrationPath, "init": "/security/cloud-init-scripts", "terminal": "/terminal"} {
+		search(b, query, true, path)
+		search(m, query, false, path)
+	}
+	search(m, "members", true, "/team/members")
+	search(m, "tokens", true, "/security/api-tokens")
+	if status, _ := m.open("/registries"); status != 403 {
+		t.Fatal(status)
+	}
 	m.redirects("/settings/oauth", "/")
 	for _, path := range []string{"/security/cloud-tokens", "/security/cloud-init-scripts", "/team/audit"} {
 		if status, _ := m.open(path); status != 403 {
@@ -723,17 +751,19 @@ func TestTeamMenu(t *testing.T) {
 	if !x.app.DB.One("teams", "name='Studio'").Bool("is_mcp_server_enabled") {
 		t.Error("MCP default")
 	}
-	req, _ := http.NewRequest("POST", x.url+"/api/v1/projects", strings.NewReader(`{"name":"wrong-team"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Requested-With", "Jangada")
-	req.Header.Set("X-Page-Team", "0")
-	res, err := b.http.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 409 || x.app.DB.Exists("projects", "name='wrong-team'") {
-		t.Fatal("stale page changed teams")
+	for _, path := range []string{"/v1/projects", "/v1/security/keys", "/v1/cloud-tokens", "/v1/security/integration-tokens", "/v1/s3-storages", "/v1/cloud-init-scripts", "/ui/sources/github", "/ui/sources/gitlab", "/ui/sources/gitea"} {
+		req, _ := http.NewRequest("POST", x.url+"/api"+path, strings.NewReader(`{"name":"wrong-team"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Requested-With", "Jangada")
+		req.Header.Set("X-Page-Team", "0")
+		res, err := b.http.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 409 || x.app.DB.Exists("projects", "name='wrong-team'") {
+			t.Error(path, res.StatusCode)
+		}
 	}
 	b.must("PATCH", "/ui/team", body{"name": "Workshop"})
 	b.sees("/select-team", "Workshop", "Root Team")
@@ -1116,6 +1146,37 @@ func TestSecondInvitation(t *testing.T) {
 	invite := account.Invite(x.app, d, first, u.Str("email"), "member", "link", nil)
 	if strings.Contains(invite.Str("link"), "token=") {
 		t.Error("unexpected link token")
+	}
+}
+
+func TestBrowserDialogs(t *testing.T) {
+	native := regexp.MustCompile(`(^|[^\w.$])(window\.)?(alert|confirm|prompt)\s*\(`)
+	err := fs.WalkDir(files, ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || path == "assets/xterm.js" || !(strings.HasPrefix(path, "templates/") || strings.HasSuffix(path, ".js")) {
+			return nil
+		}
+		data, err := files.ReadFile(path)
+		if native.Match(data) {
+			t.Error("native dialog in", path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDatabaseMessage(t *testing.T) {
+	x := start(t)
+	x.web.api.UI("POST /broken", api.Ready, func(c *api.Ctx) (int, any) {
+		return 200, c.DB.Value("SELECT * FROM missing_table WHERE name='private-value'")
+	})
+	status, result := x.root().send("POST", "/ui/broken", nil)
+	if status != 500 || result["message"] != "A database error occurred." || len(result) != 1 {
+		t.Fatal(status, result)
 	}
 }
 

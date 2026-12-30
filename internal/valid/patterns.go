@@ -12,6 +12,7 @@ import (
 
 // Patterns of app/Support/ValidationPatterns.php. Go has no lookahead, so a length limit is a separate rule.
 var (
+	GitRefPattern       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]*$`)
 	NamePattern         = regexp.MustCompile(`^[\p{L}\p{M}\p{N}\s\-_.@/&()#,:+]+$`)
 	DescriptionPattern  = regexp.MustCompile(`^[\p{L}\p{M}\p{N}\s\-_.,!?()'"+=*@/&]+$`)
 	FilePathPattern     = regexp.MustCompile(`^/[a-zA-Z0-9._\-/~@+]+$`)

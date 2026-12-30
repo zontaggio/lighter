@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
@@ -115,4 +116,18 @@ func SSLip(host, publicIP string) string {
 		}
 	}
 	return "http://" + strings.ReplaceAll(host, ":", "-") + ".sslip.io"
+}
+
+// Do retries a failed dial once. Never replay a submission or a request
+// that may already have reached its destination.
+func Do(client *http.Client, r *http.Request) (*http.Response, error) {
+	res, err := client.Do(r)
+	if err == nil || (r.Body != nil && r.Body != http.NoBody) || r.Context().Err() != nil || !slices.Contains([]string{"GET", "HEAD", "DELETE", "OPTIONS"}, r.Method) {
+		return res, err
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return client.Do(r.Clone(r.Context()))
+	}
+	return res, err
 }

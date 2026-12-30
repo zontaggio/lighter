@@ -53,6 +53,9 @@ func URLs(d *store.DB, r, server *store.Row) (any, any) {
 		}
 	case "clickhouse":
 		user, pass, name = r.Str("clickhouse_admin_user"), r.Str("clickhouse_admin_password"), r.Str("clickhouse_db")
+		if name == "" {
+			name = "default"
+		}
 	default:
 		scheme, name = "redis", "0"
 		if k != "redis" {

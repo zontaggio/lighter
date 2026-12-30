@@ -95,6 +95,11 @@ func TestServerTabs(t *testing.T) {
 	b.must("POST", ui+"/jobs/rotate_private_key", body{"private_key_uuid": k["uuid"]})
 	b.must("POST", apiPath+"/docker-cleanup/run", body{})
 	b.sees(path+"/registries", "Log in")
+	b.sees("/registries", "Multi-server login", "/api/ui/registries", apiPath+"/registries")
+	login := body{"servers": []any{id, "missing"}, "registry": "example.org", "username": "demo", "password": "fake"}
+	b.refused(404, "Server not found", "POST", "/ui/registries", login)
+	login["servers"] = []any{id}
+	b.must("POST", "/ui/registries", login)
 	b.must("POST", apiPath+"/registries", body{"registry": "example.org", "username": "demo", "password": "fake"})
 	b.must("POST", apiPath+"/registries/example.org/check", body{})
 	b.must("DELETE", apiPath+"/registries/example.org", body{})
@@ -104,14 +109,23 @@ func TestFleetCharts(t *testing.T) {
 	x := start(t)
 	id, _ := x.shells("running false")
 	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "/container/") {
+			return remote.Result{Stdout: `[{"time":1000,"percent":12}]` + "\x1e" + `[{"time":1000,"used":84996096}]`}
+		}
 		if strings.Contains(cmd, "/summary") {
 			return remote.Result{Stdout: `{"cpu":{"percent":42},"disk":[{"mount":"/","usedPercent":50}]}`}
 		}
-		return remote.Result{Stdout: `[{"time":300001,"percent":45},{"time":600001,"percent":72}]`}
+		return remote.Result{Stdout: `[{"time":300001,"percent":45},{"time":600001,"percent":72}]` + "\x1e[]\x1e[]\x1e[]\x1e[]"}
 	}}
 	b := x.root()
 	b.must("PATCH", "/servers/"+id+"/sentinel", body{"is_metrics_enabled": true})
+	for kind, path := range x.resources() {
+		if kind != "server" {
+			b.sees(path+"/metrics?span=1h", "12.00 %", "81.06 MB")
+		}
+	}
 	b.sees("/fleet", "42%", "50%")
+	b.sees("/metrics", "42%", "50%")
 	b.sees("/server/"+id+"/metrics?span=24h", "72.00 %", "0.0,46.0 600.0,4.0")
 }
 

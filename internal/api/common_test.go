@@ -31,6 +31,7 @@ type resourceFixture struct {
 func commonFixture(t *testing.T, table string) *resourceFixture {
 	a := apptest.New(t)
 	s := New(a)
+	t.Cleanup(s.FlushUsage)
 	a.Remote = &apptest.Remote{}
 	a.UpdateSettings(map[string]any{"is_api_enabled": true})
 	token, _ := CreateToken(a.DB, 0, 0, "test", []string{"root"}, nil)
@@ -233,9 +234,22 @@ func TestDeleteBackupFiles(t *testing.T) {
 
 func TestStuckCleanup(t *testing.T) {
 	f := commonFixture(t, "applications")
+	d := f.DB
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	for i, id := range []int64{f.row.ID(), 99999} {
+		d.Create("scheduled_tasks", card{"team_id": 0, "name": "daily", "command": "true", "frequency": "daily", "application_id": id})
+		d.Create("application_deployment_queues", card{"application_id": id, "deployment_uuid": []string{"valid", "orphan"}[i], "logs": "[]"})
+	}
+	resource.CleanupStuckedResources(f.App)
+	if d.Count("scheduled_tasks", "1") != 1 || d.Count("application_deployment_queues", "1") != 1 || d.One("scheduled_tasks", "1").Int("application_id") != f.row.ID() || d.One("application_deployment_queues", "1").Str("deployment_uuid") != "valid" {
+		t.Fatal("incorrect orphan cleanup")
+	}
 	f.DB.Delete(f.row)
 	resource.CleanupStuckedResources(f.App)
 	resource.CleanupStuckedResources(f.App)
+	if d.Value("SELECT COUNT(*) FROM jobs WHERE kind='cleanup_helper_containers'") != int64(1) {
+		t.Fatal("expected one cleanup per server")
+	}
 	if f.DB.Value("SELECT COUNT(*) FROM jobs WHERE kind = 'delete_resource'") != int64(1) {
 		t.Fatal("duplicate job")
 	}
@@ -247,19 +261,21 @@ func TestStuckCleanup(t *testing.T) {
 
 func TestDevelopmentMigration(t *testing.T) {
 	t.Setenv("APP_ENV", "local")
-	f := commonFixture(t, "standalone_postgresqls")
-	f.call("POST", "/migrate", `{}`, 422)
-	f.call("POST", "/migrate", `{"destination_uuid":"missing"}`, 404)
-	server := f.DB.Create("servers", map[string]any{"team_id": 0, "name": "target", "ip": "target.example.test", "private_key_id": 0})
-	dest := f.DB.One("standalone_dockers", "server_id = ?", server.ID())
-	body := `{"destination_uuid":"` + dest.UUID() + `","migrate_volumes":false}`
-	f.call("POST", "/migrate", body, 422)
-	for _, id := range []int64{0, server.ID()} {
-		f.DB.Update(f.DB.One("server_settings", "server_id = ?", id), map[string]any{"is_reachable": true, "is_usable": true})
-	}
-	f.call("POST", "/migrate", body, 200)
-	if f.DB.Find(f.row.T.Name, f.row.ID()).Int("destination_id") != dest.ID() {
-		t.Fatal("wrong destination")
+	for _, table := range []string{"standalone_postgresqls", "applications", "services"} {
+		f := commonFixture(t, table)
+		f.call("POST", "/migrate", `{}`, 422)
+		f.call("POST", "/migrate", `{"destination_uuid":"missing"}`, 404)
+		server := f.DB.Create("servers", map[string]any{"team_id": 0, "name": "target", "ip": "target.example.test", "private_key_id": 0})
+		dest := f.DB.One("standalone_dockers", "server_id = ?", server.ID())
+		body := `{"destination_uuid":"` + dest.UUID() + `","migrate_volumes":false}`
+		f.call("POST", "/migrate", body, 422)
+		for _, id := range []int64{0, server.ID()} {
+			f.DB.Update(f.DB.One("server_settings", "server_id = ?", id), map[string]any{"is_reachable": true, "is_usable": true})
+		}
+		f.call("POST", "/migrate", body, 200)
+		if f.DB.Find(f.row.T.Name, f.row.ID()).Int("destination_id") != dest.ID() {
+			t.Fatal("wrong destination")
+		}
 	}
 }
 
@@ -385,6 +401,185 @@ func TestDeleteRunningApplication(t *testing.T) {
 	calls := strings.Join(fake.Calls(), "\n")
 	if !strings.Contains(calls, "--time=47") || !strings.Contains(calls, "abc") || strings.Contains(calls, "rm -rf") {
 		t.Fatal(calls)
+	}
+}
+
+func TestTeamAndHealthRoutes(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.path = "/api/v1"
+	for _, path := range []string{"/projects", "/teams/current/members", "/teams/0/members"} {
+		if rows := f.call("GET", path, "", 200).([]any); len(rows) != 1 {
+			t.Error(path, len(rows))
+		}
+	}
+	f.DB.Create("notification_throttles", card{"notifiable_type": app.Class("servers"), "notifiable_id": 0, "notification": `App\Notifications\Server\Unreachable`, "sent_at": store.Now()})
+	if f.call("GET", "/servers/"+f.DB.Find("servers", 0).UUID(), "", 200).(card)["unreachable_notification_sent"] != true {
+		t.Error("missing unreachable notice")
+	}
+	f.call("POST", "/disable", "", 200)
+	if f.Settings().Bool("is_api_enabled") {
+		t.Fatal("API remains enabled")
+	}
+	for _, path := range []string{"/api/health", "/api/v1/health"} {
+		w := httptest.NewRecorder()
+		f.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 || w.Body.String() != "OK" || w.Header().Get("X-Coolify-Version") != "" {
+			t.Error(path, w.Code, w.Body)
+		}
+	}
+}
+
+func TestServiceLogsAndStop(t *testing.T) {
+	f := commonFixture(t, "services")
+	f.DB.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	f.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "docker inspect"):
+			return remote.Result{Stdout: `{"Running":true}`}
+		case strings.Contains(cmd, "docker logs"):
+			return remote.Result{Stdout: "service output"}
+		default:
+			return remote.Result{Stdout: "abc123"}
+		}
+	}}
+	f.call("GET", "/logs", "", 400)
+	f.call("GET", "/logs?sub_service_name=web", "", 200)
+	for _, kind := range []string{"applications", "databases"} {
+		part := f.DB.Create("service_"+kind, card{"service_id": f.row.ID(), "name": "web", "image": "nginx", "status": "running:healthy"})
+		path := "/" + kind + "/" + part.UUID()
+		f.call("GET", path+"/logs", "", 200)
+		if kind == "applications" {
+			f.call("POST", path+"/logs", "{}", 200)
+		}
+		f.call("POST", path+"/stop", "", 200)
+	}
+	f.call("POST", "/stop", "", 200)
+}
+
+func TestClientIP(t *testing.T) {
+	for _, tc := range []struct{ peer, hops, want string }{
+		{"198.51.100.7", "203.0.113.50", "198.51.100.7"},
+		{"2001:db8::7", "203.0.113.50", "2001:db8::7"},
+		{"::ffff:10.123.45.67", "203.0.113.50", "10.123.45.67"},
+		{"127.0.0.1", "104.16.0.1, 198.51.100.7", "198.51.100.7"},
+		{"127.0.0.1", "203.0.113.50, 162.158.79.140", "203.0.113.50"},
+		{"162.158.79.140", "", "203.0.113.50"},
+		{"::ffff:127.0.0.1", "198.51.100.7", "198.51.100.7"},
+		{"::1", "2001:db8::2", "2001:db8::2"},
+	} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = tc.peer
+		req.Header.Set("X-Forwarded-For", tc.hops)
+		req.Header.Set("CF-Connecting-IP", "203.0.113.50")
+		if got := ClientIP(req); got != tc.want {
+			t.Error(tc, got)
+		}
+	}
+}
+
+func TestWriteWebhookSecrets(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.token, _ = CreateToken(f.DB, 0, 0, "write", []string{"write"}, nil)
+	for _, provider := range []string{"github", "gitlab", "bitbucket", "gitea"} {
+		key := "manual_webhook_secret_" + provider
+		f.call("PATCH", "", `{"`+key+`":"test-fixture-0123456789"}`, 200)
+		if f.DB.Find("applications", f.row.ID()).Str(key) != "test-fixture-0123456789" {
+			t.Error(key)
+		}
+	}
+	f.path = "/api/v1/applications"
+	data, _ := json.Marshal(map[string]any{"project_uuid": f.DB.One("projects", "").UUID(), "environment_name": "production", "server_uuid": f.DB.Find("servers", 0).UUID(), "docker_registry_image_name": "nginx", "ports_exposes": "80", "manual_webhook_secret_github": "another-fixture-0123456789"})
+	result := f.call("POST", "/dockerimage", string(data), 201).(map[string]any)
+	if f.DB.ByUUID("applications", result["uuid"].(string)).Str("manual_webhook_secret_github") != "another-fixture-0123456789" {
+		t.Error("create")
+	}
+}
+
+func TestCloneDependencies(t *testing.T) {
+	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
+		t.Run(table, func(t *testing.T) {
+			f := commonFixture(t, table)
+			d, r := f.DB, f.row
+			class := app.Class(table)
+			if table == "applications" {
+				d.Update(r, map[string]any{"build_pack": "nixpacks", "git_repository": "org/repo", "git_branch": "main"})
+				f.call("POST", "/envs", `{"key":"NIXPACKS_NODE_VERSION","value":"20"}`, 201)
+				d.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 3, "pull_request_html_url": "https://git.example/pull/3"})
+				f.call("POST", "/scheduled-tasks", `{"name":"clone-task","frequency":"daily","command":"true","enabled":false}`, 201)
+				for _, name := range []string{"data", "cache"} {
+					d.Create(resource.Volumes, map[string]any{"resource_type": class, "resource_id": r.ID(), "name": r.UUID() + "-" + name, "mount_path": "/" + name, "ignores_compose_driver_options": true})
+				}
+			}
+			token := d.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "vault", "name": "v", "token": "fixture", "capabilities": []any{}})
+			d.Create("secret_manager_links", map[string]any{"resourceable_type": class, "resourceable_id": r.ID(), "integration_token_id": token.ID()})
+			dir := resource.Directory(f.BasePath, d, r)
+			for _, path := range []string{dir + "/app.conf", "/external/file"} {
+				d.Create(resource.Files, map[string]any{"resource_type": class, "resource_id": r.ID(), "fs_path": path, "mount_path": path, "content": "hello"})
+			}
+			dest := d.Find("standalone_dockers", 0)
+			out := f.call("POST", "/clone", `{"destination_uuid":"`+dest.UUID()+`"}`, 201).(map[string]any)
+			clone := d.ByUUID(table, out["uuid"])
+			if !d.Exists("secret_manager_links", "resourceable_type=? AND resourceable_id=? AND integration_token_id=?", class, clone.ID(), token.ID()) {
+				t.Error("missing vault link")
+			}
+			foreign := d.Create("teams", map[string]any{"name": "outside"})
+			d.Update(token, map[string]any{"team_id": foreign.ID()})
+			another := resource.Clone(f.App, d, r, dest, "another", false)
+			if d.Exists("secret_manager_links", variableScope, class, another.ID()) {
+				t.Fatal("copied a foreign credential")
+			}
+			for _, path := range []string{resource.Directory(f.BasePath, d, clone) + "/app.conf", "/external/file"} {
+				if !d.Exists(resource.Files, resource.Scope+" AND fs_path=?", class, clone.ID(), path) {
+					t.Error("missing", path)
+				}
+			}
+			if table == "applications" {
+				if d.Count("environment_variables", variableScope+" AND key='NIXPACKS_NODE_VERSION' AND is_preview=0", class, clone.ID()) != 1 || d.Count("application_previews", "application_id=?", clone.ID()) != 0 || d.Count("application_settings", "application_id=?", clone.ID()) != 1 || d.Count("scheduled_tasks", "application_id=?", clone.ID()) != 1 {
+					t.Error("clone children")
+				}
+				volumes := d.All(resource.Volumes, resource.Scope, class, clone.ID())
+				if len(volumes) != 2 {
+					t.Fatal(len(volumes))
+				}
+				for _, v := range volumes {
+					if v.UUID() == "" || v.Bool("ignores_compose_driver_options") || !strings.HasPrefix(v.Str("name"), clone.UUID()) {
+						t.Error("volume identity")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCloneAbilities(t *testing.T) {
+	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
+		f := commonFixture(t, table)
+		d := f.DB
+		dest := d.Find("standalone_dockers", 0)
+		f.token, _ = CreateToken(d, 0, 0, "write", []string{"write"}, nil)
+		before := d.Count(table, "")
+		body := `{"destination_uuid":"` + dest.UUID() + `","clone_volumes":true}`
+		if out := f.call("POST", "/clone", body, 403); !strings.Contains(out.(map[string]any)["message"].(string), "deploy") || d.Count(table, "") != before {
+			t.Fatal(table, out)
+		}
+		f.call("POST", "/clone", strings.Replace(body, "true", "false", 1), 201)
+		if d.Count(table, "") != before+1 {
+			t.Error(table)
+		}
+		f.token, _ = CreateToken(d, 0, 0, "deploy", []string{"write", "deploy"}, nil)
+		f.call("POST", "/clone", strings.Replace(body, dest.UUID(), "missing", 1), 404)
+	}
+}
+
+func TestCloneNames(t *testing.T) {
+	f := commonFixture(t, "services")
+	dest := f.DB.Find("standalone_dockers", 0)
+	for name, want := range map[string]string{"Gitea Runner": "Gitea Runner", "Gitea Runner-clone-sy2cojnseswr8szrpj1omsgw-clone-ab12cd3": "Gitea Runner", "my-clone-db": "my-clone-db", strings.Repeat("a", 255): strings.Repeat("a", 224)} {
+		f.DB.Update(f.row, map[string]any{"name": name})
+		c := resource.Clone(f.App, f.DB, f.row, dest, "", false)
+		if c.Str("name") != want+"-clone-"+c.UUID() {
+			t.Error(c.Str("name"))
+		}
 	}
 }
 

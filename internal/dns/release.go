@@ -2,7 +2,6 @@ package dns
 
 import (
 	"context"
-	"encoding/base64"
 	"net/url"
 	"strings"
 
@@ -58,8 +57,8 @@ func otherUsers(d *store.DB, name string, except []*store.Row) []*store.Row {
 			}
 			if table == "applications" {
 				labels := r.Str("custom_labels")
-				if decoded, err := base64.StdEncoding.DecodeString(labels); err == nil {
-					labels = string(decoded)
+				if decoded, ok := app.DecodeLabels(labels); ok {
+					labels = decoded
 				}
 				if strings.Contains(strings.ToLower(labels), name) {
 					out = append(out, r)

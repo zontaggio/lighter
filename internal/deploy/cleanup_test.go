@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -16,25 +17,57 @@ func TestHelperCleanup(t *testing.T) {
 	Queue(a, a.DB, r, Options{DeploymentUUID: "finished"})
 	Queue(a, a.DB, r, Options{DeploymentUUID: "active", PullRequestID: 2})
 	a.DB.Update(a.DB.One(queues, "deployment_uuid='finished'"), map[string]any{"status": "finished"})
-	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
-		if strings.Contains(cmd, "jq -s") {
-			return remote.Result{Stdout: `[{"Names":"finished","ID":"aa"},{"Names":"active","ID":"bb"},{"Names":"browser","ID":"cc"},{"Names":"backup-of-stale","ID":"dd"}]`}
-		}
-		if strings.Contains(cmd, "label=coolify.type=rclone") {
-			return remote.Result{Stdout: `{"Names":"volume-backup-missing","ID":"ee","CreatedAt":"2020-12-12 00:00:00 +0000 UTC"}
-{"Names":"s3-restore-x","ID":"ff","CreatedAt":"2099-12-12 00:00:00 +0000 UTC"}`}
-		}
-		return remote.Result{}
-	}}
-	a.Remote = fake
-	cleanupHelpers(t.Context(), a, a.DB.Find("servers", 0))
-	commands := strings.Join(fake.Calls(), "\n")
-	if strings.Count(commands, "container rm") != 3 {
-		t.Fatal(commands)
-	}
-	for _, id := range []string{"aa", "dd", "ee"} {
-		if !strings.Contains(commands, "rm -f '"+id+"'") {
+	a.DB.Create("activity_log", map[string]any{"description": "import", "properties": map[string]any{"operation": "database_import", "status": "in_progress", "operation_uuid": "restore"}})
+	b := a.DB.Create("scheduled_database_backups", map[string]any{"team_id": 0, "frequency": "daily", "database_type": `App\Models\StandalonePostgresql`, "database_id": 1})
+	v := a.DB.Create("scheduled_volume_backups", map[string]any{"team_id": 0, "frequency": "daily", "backupable_type": `App\Models\Application`, "backupable_id": r.ID()})
+	a.DB.Create("scheduled_database_backup_executions", map[string]any{"scheduled_database_backup_id": b.ID(), "uuid": "upload", "status": "running"})
+	a.DB.Create("scheduled_volume_backup_executions", map[string]any{"scheduled_volume_backup_id": v.ID(), "uuid": "volume", "status": "running"})
+	server := a.DB.Find("servers", 0)
+	for _, user := range []string{"root", "deploy"} {
+		server.Set("user", user)
+		fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if strings.Contains(cmd, "jq -s") {
+				var rows strings.Builder
+				for i, image := range strings.Fields("coollabsio/coolify-helper:1 docker.io/coollabsio/coolify-helper:2 ghcr.io/coollabsio/coolify-helper@sha256:abc registry.example/team/coollabsio/coolify-helper:latest coollabsio/coolify:latest coollabsio/coolify-realtime:latest coolify-helper:latest someone/coolify-helper:1 evil/coollabsio/coolify-helper-copy:latest coollabsio/not-coolify-helper:latest") {
+					fmt.Fprintf(&rows, `{"Names":"finished","ID":"id%d","Image":"%s"}`+"\n", i, image)
+				}
+				for i, name := range strings.Fields("active browser backup-of-upload backup-of-stale volume-upload-volume backup-decompress-restore") {
+					fmt.Fprintf(&rows, `{"Names":"%s","ID":"test%d","Image":"coollabsio/coolify-helper:latest"}`+"\n", name, i)
+				}
+				if _, err := exec.LookPath("jq"); err != nil {
+					t.Skip("jq unavailable")
+				}
+				shell := exec.Command("sh", "-c", "docker(){ cat; }; sudo(){ \"$@\"; }; "+cmd)
+				shell.Stdin = strings.NewReader(rows.String())
+				out, err := shell.CombinedOutput()
+				if err != nil {
+					t.Fatal(cmd, err, string(out))
+				}
+				return remote.Result{Stdout: string(out)}
+			}
+			if strings.Contains(cmd, "label=coolify.type=rclone") {
+				var rows strings.Builder
+				for i, name := range strings.Fields("volume-backup-missing backup-of-upload volume-upload-volume s3-restore-restore s3-restore-missing backup-of-recent") {
+					year := 2020
+					if i == 5 {
+						year = 2099
+					}
+					fmt.Fprintf(&rows, `{"Names":"%s","ID":"rc%d","CreatedAt":"%d-12-12 00:00:00 +0000 UTC"}`+"\n", name, i, year)
+				}
+				return remote.Result{Stdout: rows.String()}
+			}
+			return remote.Result{}
+		}}
+		a.Remote = fake
+		cleanupHelpers(t.Context(), a, server)
+		commands := strings.Join(fake.Calls(), "\n")
+		if strings.Count(commands, "container rm") != 7 {
 			t.Fatal(commands)
+		}
+		for _, id := range strings.Fields("id0 id1 id2 id3 test3 rc0 rc4") {
+			if !strings.Contains(commands, "rm -f '"+id+"'") {
+				t.Fatal(commands)
+			}
 		}
 	}
 }

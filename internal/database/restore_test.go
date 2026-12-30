@@ -89,6 +89,14 @@ func TestUploadExpiry(t *testing.T) {
 			}
 		}
 	}
+	key := "database-operation:" + r.UUID()
+	a.Jobs.PushAt(store.Now().Add(time.Hour), key, "database_import", nil)
+	a.Jobs.Push("cleanup_database_import_uploads", nil)
+	a.Jobs.Drain()
+	if _, err := os.Stat(filepath.Dir(UploadPath(a, 0, r, "old"))); err != nil {
+		t.Fatal("removed active import", err)
+	}
+	a.DB.Exec("DELETE FROM jobs WHERE key=?", key)
 	a.Jobs.Push("cleanup_database_import_uploads", nil)
 	a.Jobs.Drain()
 	for _, id := range []string{"old", "current"} {
@@ -143,5 +151,31 @@ func TestImportProgress(t *testing.T) {
 	out := store.String(a.DB.Find("activity_log", x.ID()).Map("properties")["output"])
 	if err == nil || strings.Contains(out, "private-password") || !strings.Contains(out, "warning") || len(messages) == 0 {
 		t.Fatal("live import progress missing or unredacted")
+	}
+}
+
+func TestClickhouse(t *testing.T) {
+	a, r, _ := fixture(t, "standalone_clickhouses", map[string]any{"clickhouse_admin_user": "testuser", "clickhouse_admin_password": "fake", "is_public": true, "public_port": 9123})
+	server := a.DB.Find("servers", 0)
+	for _, db := range []string{"mydb", "default", "production"} {
+		r.Set("clickhouse_db", db)
+		if db == "default" {
+			r.Set("clickhouse_db", nil)
+		}
+		internal, external := URLs(a.DB, r, server)
+		for _, value := range []any{internal, external} {
+			if !strings.HasSuffix(store.String(value), "/"+db) || !strings.Contains(store.String(value), "testuser:") {
+				t.Error(db)
+			}
+		}
+	}
+	w := backup{resource: r, kind: "clickhouse", container: r.UUID(), schedule: a.DB.New("scheduled_database_backups")}
+	const path = "/data/coolify/backups/clickhouse/backup-uuid.zip"
+	cmd, err := w.dump("analytics", path)
+	if err != nil || strings.Contains(cmd, "--password") || !strings.Contains(cmd, "clickhouse-client --query") || !strings.Contains(cmd, "BACKUP DATABASE `analytics`") || !strings.Contains(cmd, "docker cp '"+r.UUID()+":/var/lib/clickhouse/backups/backup-uuid.zip' '"+path+"'") {
+		t.Fatal(cmd, err)
+	}
+	if _, err := w.dump("a`;invalid", path); err == nil {
+		t.Fatal("unsafe name")
 	}
 }

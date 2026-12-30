@@ -13,6 +13,7 @@ import (
 	"jangada/internal/store"
 )
 
+var windowsPath = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 var previewPath = regexp.MustCompile(`-pr-[0-9]+$`)
 var sourceVar = regexp.MustCompile(`\$\{(\w+)(?::?-([^}]*))?\}`)
 
@@ -78,6 +79,10 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 		}
 		if err := validateMount(source, target); err != nil {
 			return err
+		}
+		// Windows drive letters belong to the host path. Leave those mounts to Compose.
+		if windowsPath.MatchString(source) {
+			continue
 		}
 		if source == "/var/run/docker.sock" || source == "/etc/localtime" || source == "/etc/timezone" {
 			continue
@@ -145,6 +150,7 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 				decl = nil
 			} else if external || p.pr != 0 && (decl.Map("driver_opts").Str("type") == "nfs" || decl.Map("driver_opts").Str("type") == "cifs") {
 				p.volumes.Delete(source)
+				decl = nil
 			} else if driver := decl.Map("driver_opts").Str("type"); driver == "nfs" || driver == "cifs" {
 				continue
 			}
@@ -152,13 +158,17 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 			if !p.service && p.r.Int("compose_parsing_version") < 3 {
 				decl = nil
 			}
-			if decl == nil || p.pr != 0 {
+			saved := p.db.One("local_persistent_volumes", "resource_type=? AND resource_id=? AND name=?", app.Class(owner.T.Name), owner.ID(), source)
+			if decl == nil || saved != nil && saved.Bool("ignores_compose_driver_options") {
 				decl = doc.New()
 			} else {
 				decl = decl.Clone()
+				if opts := decl.Map("driver_opts"); p.pr != 0 && opts.Str("device") != "" && opts.Str("type") != "tmpfs" {
+					decl.Delete("driver_opts")
+				}
 			}
 			p.volumes.Set(source, decl.Set("name", source))
-			if (p.service || !p.legacy) && !p.db.Exists("local_persistent_volumes", "resource_type = ? AND resource_id = ? AND name = ? AND mount_path = ?", app.Class(owner.T.Name), owner.ID(), source, target) {
+			if (p.service || !p.legacy) && saved == nil {
 				p.db.Create("local_persistent_volumes", map[string]any{"name": source, "mount_path": target, "resource_type": app.Class(owner.T.Name), "resource_id": owner.ID()})
 			}
 		}

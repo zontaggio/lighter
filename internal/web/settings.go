@@ -322,7 +322,7 @@ func (s *Server) detectAddresses(c *api.Ctx) (int, any) {
 				}}
 			}
 			req, _ := http.NewRequestWithContext(c.R.Context(), "GET", "https://ifconfig.io", nil)
-			res, err := client.Do(req)
+			res, err := app.Do(&client, req)
 			if err != nil {
 				return
 			}

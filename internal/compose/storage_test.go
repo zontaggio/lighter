@@ -285,3 +285,90 @@ func TestPreviewStorage(t *testing.T) {
 		}
 	}
 }
+
+func TestVariableParts(t *testing.T) {
+	for _, tc := range []struct{ raw, name, op, value string }{
+		{"${API:-${URL}:${PORT}/api}", "API", ":-", "${URL}:${PORT}/api"},
+		{"${A:-${B:-${C}}}", "A", ":-", "${B:-${C}}"},
+		{"${API_URL:-${SERVICE_URL_YOLO?missing}/api/v${VERSION:-1}}", "API_URL", ":-", "${SERVICE_URL_YOLO?missing}/api/v${VERSION:-1}"},
+		{"${_APP_DOMAIN:-$SERVICE_FQDN_APPWRITE}", "_APP_DOMAIN", ":-", "$SERVICE_FQDN_APPWRITE"},
+		{"${VAR:-}", "VAR", ":-", ""}, {"${VAR}", "VAR", "", ""}, {"$VAR", "VAR", "", ""}, {"${VAR", "VAR", "", ""}, {"{VAR", "VAR", "", ""}, {"{VAR}", "VAR", "", ""}, {"not_a_variable", "not_a_variable", "", ""},
+	} {
+		if name, op, value := variableParts(tc.raw); name != tc.name || op != tc.op || value != tc.value {
+			t.Error(tc, name, op, value)
+		}
+	}
+	for _, op := range []string{"-", "?", "+", ":-", ":?", ":+"} {
+		if key, got, v := variableParts("${KEY" + op + "${VAR:-}/path}"); key != "KEY" || got != op || v != "${VAR:-}/path" {
+			t.Error(op, key, got, v)
+		}
+	}
+	const raw = "foo ${VAR} ${B:-${C}}"
+	if a, i := braced(raw, 4); a != "VAR" || i != 9 {
+		t.Fatal(a, i)
+	} else if b, end := braced(raw, i+2); b != "B:-${C}" || end != len(raw)-1 {
+		t.Fatal(b, end)
+	}
+	for _, bad := range []string{"VAR", "${VAR", ""} {
+		if _, end := braced(bad, 0); end != -1 {
+			t.Error(bad)
+		}
+	}
+}
+
+func TestBuildArgMerge(t *testing.T) {
+	result := assignments(doc.New("environment", doc.New("SENTRY_CONF", "/etc/sentry", "SENTRY_IMAGE", "getsentry/sentry"), "build", doc.New("args", []any{"SENTRY_IMAGE", "DOCKER_PLATFORM", "FOO=bar"})))
+	if result.Str("SENTRY_CONF") != "/etc/sentry" || result.Str("SENTRY_IMAGE") != "getsentry/sentry" || !result.Has("DOCKER_PLATFORM") || result.Get("DOCKER_PLATFORM") != nil || result.Str("FOO") != "bar" {
+		t.Fatal(result)
+	}
+}
+
+func TestComposeEdits(t *testing.T) {
+	for _, table := range []string{"services", "applications"} {
+		d := apptest.New(t).DB
+		p := d.Create("projects", map[string]any{"team_id": 0, "name": "sample"})
+		e := d.One("environments", "project_id=?", p.ID())
+		attrs := map[string]any{"name": "web", "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0}
+		if table == "services" {
+			attrs["server_id"] = 0
+		} else {
+			attrs["build_pack"] = "dockercompose"
+			attrs["git_repository"] = "org/demo"
+			attrs["git_branch"] = "main"
+		}
+		const raw = `services:
+  web:
+    image: busybox
+    environment:
+      - SIMPLE=${SIMPLE}
+      - WITH_DEFAULT=${WITH_DEFAULT:-from-compose}
+      - REQUIRED=${REQUIRED:?}
+      - HARDCODED=`
+		attrs["docker_compose_raw"] = raw + "v1"
+		r := d.Create(table, attrs)
+		if _, err := Parse(d, r, 0); err != nil {
+			t.Fatal(err)
+		}
+		vars := map[string]string{"SIMPLE": "${SIMPLE}", "WITH_DEFAULT": "${WITH_DEFAULT:-from-compose}", "REQUIRED": "${REQUIRED:?}"}
+		for k := range vars {
+			if d.Count("environment_variables", "key=? AND is_preview=0", k) != 1 {
+				t.Fatal(table, k)
+			}
+			d.Update(d.One("environment_variables", "key=? AND is_preview=0", k), map[string]any{"value": "saved-" + k})
+		}
+		d.Update(r, map[string]any{"docker_compose_raw": raw + "v2"})
+		m, err := Parse(d, r, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values := m.Map("services").Map("web").Map("environment")
+		if values.Str("HARDCODED") != "v2" {
+			t.Error(table, values)
+		}
+		for k, ref := range vars {
+			if got := d.One("environment_variables", "key=? AND is_preview=0", k).Str("value"); got != "saved-"+k || values.Str(k) != ref {
+				t.Error(table, k, got, values.Str(k))
+			}
+		}
+	}
+}

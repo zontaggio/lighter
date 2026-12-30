@@ -75,7 +75,7 @@ func TestProviders(t *testing.T) {
 				t.Error(req.URL)
 				return 404, ""
 			})
-			p := New(a, r, "https://app.example/callback")
+			p := new(Cache).New(a, r, "https://app.example/callback")
 			target, data := p.Begin()
 			u, err := url.Parse(target)
 			if err != nil || u.Scheme != "https" || u.Query().Get("scope") == "" || u.Query().Get("state") != data["state"] {
@@ -107,14 +107,16 @@ func TestRS256(t *testing.T) {
 	r.Set("client_id", "client")
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	enc := b64.EncodeToString
-	p := Provider{setting: r, issuer: "https://issuer.example", jwks: "https://issuer.example/keys", client: *apptest.HTTP(func(r *http.Request) (int, string) {
+	p := Provider{cache: new(Cache), setting: r, issuer: "https://issuer.example", jwks: "https://issuer.example/keys", client: *apptest.HTTP(func(r *http.Request) (int, string) {
 		return 200, `{"keys":[{"kty":"RSA","kid":"1","e":"AQAB","n":"` + enc(key.N.Bytes()) + `"}]}`
 	})}
 	now := store.Now().Unix()
 	c := claims{"nonce": "nonce", "exp": now - 15, "iss": p.issuer, "aud": "client", "sub": "subject"}
+	header := claims{"kid": "1", "alg": "RS256"}
 	token := func() string {
 		b, _ := json.Marshal(c)
-		signed := enc([]byte(`{"kid":"1","alg":"RS256"}`)) + "." + enc(b)
+		h, _ := json.Marshal(header)
+		signed := enc(h) + "." + enc(b)
 		digest := sha256.Sum256([]byte(signed))
 		sig, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
 		return signed + "." + enc(sig)
@@ -130,6 +132,19 @@ func TestRS256(t *testing.T) {
 		}
 		c[k] = old
 	}
+	for field, value := range map[string]string{"alg": "none", "kid": "unknown"} {
+		old := header[field]
+		header[field] = value
+		if p.validate(token(), "nonce") != nil {
+			t.Error("accepted", field)
+		}
+		header[field] = old
+	}
+	p.cache.keys[0]["use"] = "enc"
+	if p.validate(token(), "nonce") != nil {
+		t.Error("accepted non-signing key")
+	}
+	delete(p.cache.keys[0], "use")
 	parts := strings.Split(token(), ".")
 	parts[2] = enc(make([]byte, 256))
 	if p.validate(strings.Join(parts, "."), "nonce") != nil {
@@ -175,5 +190,71 @@ func TestES256(t *testing.T) {
 		if verify(jwk, "ES256", hash[:], sig) {
 			t.Fatal("invalid key accepted")
 		}
+	}
+}
+
+func TestDiscovery(t *testing.T) {
+	a := apptest.New(t)
+	r := a.DB.One("oauth_settings", "provider='oidc'")
+	r.Set("base_url", "https://id.example")
+	r.Set("client_id", "client")
+	r.Set("client_secret", a.DB.Crypt().Encrypt("fixture"))
+	r.Set("scopes", "openid, email profile,groups, profile")
+	if !Complete(r) || Scopes(r) != "openid email profile groups" {
+		t.Fatal("settings")
+	}
+	var cache Cache
+	docs, sets := 0, 0
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+		switch req.URL.Path {
+		case "/.well-known/openid-configuration":
+			docs++
+			if docs == 1 {
+				return 200, `{"issuer":"https://wrong.example"}`
+			}
+			return 200, `{"issuer":"https://id.example","authorization_endpoint":"https://id.example/auth","token_endpoint":"https://id.example/token","userinfo_endpoint":"https://id.example/me","jwks_uri":"https://id.example/keys"}`
+		case "/keys":
+			sets++
+			switch sets {
+			case 1:
+				return 200, `{}`
+			case 2:
+				return 200, `{"keys":[{"kid":"a"}]}`
+			default:
+				return 200, `{"keys":[{"kid":"b"}]}`
+			}
+		}
+		t.Fatal(req.URL)
+		return 400, ""
+	})
+	if cache.New(a, r, "") != nil {
+		t.Fatal("mismatched issuer")
+	}
+	p := cache.New(a, r, "")
+	if p == nil || cache.New(a, r, "") == nil || docs != 2 {
+		t.Fatal("discovery", docs)
+	}
+	r.Set("use_pkce", true)
+	now := store.Now().Unix()
+	_, data := p.Begin()
+	if until := store.ToInt(data["until"]); until < now+600 || until > store.Now().Unix()+600 || data["nonce"] == "" || data["verifier"] == "" {
+		t.Error("OIDC flow values or expiry")
+	}
+	if len(p.signingKeys(false)) != 0 {
+		t.Fatal("empty keys")
+	}
+	for i, want := range []string{"a", "a", "b", "b"} {
+		keys := p.signingKeys(i > 1)
+		if len(keys) != 1 || keys[0]["kid"] != want {
+			t.Fatal(i, keys)
+		}
+	}
+	if sets != 3 {
+		t.Error(sets)
+	}
+	p.jwks = "http://id.example/keys"
+	r.Set("base_url", "http://id.example")
+	if p.signingKeys(false) != nil || cache.New(a, r, "") != nil {
+		t.Error("HTTP endpoint")
 	}
 }

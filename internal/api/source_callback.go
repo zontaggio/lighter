@@ -32,7 +32,11 @@ func (s *Server) startSourceSetup(c *Ctx) (int, any) {
 		query := url.Values{"response_type": {"code"}, "scope": {scope}, "redirect_uri": {source.Str("redirect_uri")}, "client_id": {source.Str("client_id")}, "state": {state}}
 		return 200, map[string]any{"redirect": base + path + "?" + query.Encode()}
 	case "install":
-		return 200, map[string]any{"redirect": base + "/apps/" + url.PathEscape(source.Str("name")) + "/installations/new?state=" + state}
+		install, _ := git.GitHubPaths(source)
+		if install == "" {
+			c.Fail(422, "Invalid GitHub URL.")
+		}
+		return 200, map[string]any{"redirect": install + "?state=" + state}
 	default:
 		path := "/settings/apps/new"
 		if !source.Blank("organization") {

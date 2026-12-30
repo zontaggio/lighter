@@ -309,6 +309,9 @@ func (s *Server) answer(c *Ctx, ip string) (status int, body any) {
 	defer func() {
 		if e := recover(); e != nil {
 			status, body = problem(e)
+			if err, ok := e.(error); ok && c.fromPage() && strings.HasPrefix(err.Error(), "store: ") {
+				body = msg("A database error occurred.")
+			}
 		}
 	}()
 	path := strings.TrimPrefix(c.R.URL.Path, "/api")

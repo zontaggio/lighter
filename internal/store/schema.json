@@ -515,7 +515,7 @@
   ["oauth_id", "i", true, null, false],
   ["group_name", "s", true, null, false],
   ["public_key", "s", true, null, false],
-  ["webhook_token", "s", true, null, true],
+  ["webhook_token", "e", true, null, true],
   ["deploy_key_id", "i", true, null, false],
   ["private_key_id", "i", true, null, false],
   ["team_id", "i", false, null, false],

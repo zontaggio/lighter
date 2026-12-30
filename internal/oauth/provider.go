@@ -69,6 +69,7 @@ func Scopes(r *store.Row) string {
 }
 
 type Provider struct {
+	cache *Cache
 	endpoints
 	client                                   http.Client
 	setting                                  *store.Row
@@ -112,13 +113,13 @@ func Issuer(name, address, tenant string) string {
 	return name
 }
 
-func New(a *app.App, r *store.Row, callback string) *Provider {
+func (cache *Cache) New(a *app.App, r *store.Row, callback string) *Provider {
 	name := r.Str("provider")
 	secret, err := a.DB.Crypt().Decrypt(r.Str("client_secret"))
 	if err != nil || secret == "" {
 		return nil
 	}
-	p := &Provider{endpoints: providers[name], client: *a.HTTP, setting: r, provider: name, issuer: Issuer(name, r.Str("base_url"), r.Str("tenant")), redirect: callback, secret: secret}
+	p := &Provider{cache: cache, endpoints: providers[name], client: *a.HTTP, setting: r, provider: name, issuer: Issuer(name, r.Str("base_url"), r.Str("tenant")), redirect: callback, secret: secret}
 	p.client.Timeout = 10 * time.Second
 	p.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if !r.Blank("redirect_uri") {
@@ -127,18 +128,8 @@ func New(a *app.App, r *store.Row, callback string) *Provider {
 	switch name {
 	case "oidc":
 		issuer := strings.TrimRight(r.Str("base_url"), "/")
-		var d map[string]any
-		if !strings.HasPrefix(issuer, "https://") || !p.request(issuer+"/.well-known/openid-configuration", nil, "", &d) {
+		if !cache.discover(p, issuer) {
 			return nil
-		}
-		p.issuer, p.authorize, p.token, p.info, p.jwks = str(d, "issuer"), str(d, "authorization_endpoint"), str(d, "token_endpoint"), str(d, "userinfo_endpoint"), str(d, "jwks_uri")
-		if strings.TrimRight(p.issuer, "/") != issuer {
-			return nil
-		}
-		for _, v := range []string{p.authorize, p.token, p.info, p.jwks} {
-			if !strings.HasPrefix(v, "https://") || base(v) == "" {
-				return nil
-			}
 		}
 		p.scopes = Scopes(r)
 	case "azure":
@@ -203,7 +194,7 @@ func (p *Provider) request(endpoint string, form url.Values, token string, out a
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
-	res, err := p.client.Do(r)
+	res, err := app.Do(&p.client, r)
 	if err != nil {
 		return false
 	}

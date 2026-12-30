@@ -40,7 +40,6 @@ custom_container_name_prefix is_image_scan_enabled`)
 var applicationCreateFields = strings.Fields(`project_uuid environment_name environment_uuid server_uuid destination_uuid type private_key_uuid
 docker_compose_raw autogenerate_domain tags`)
 
-var gitRef = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]*$`)
 var gitBranch = regexp.MustCompile(`^[a-zA-Z0-9_./-]+$`)
 var repoPath = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]*(/[a-zA-Z0-9._-]+)+$`)
 var sshRepo = regexp.MustCompile(`^[a-zA-Z0-9._-]+@(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+):[a-zA-Z0-9_./~%-]+$`)
@@ -85,7 +84,7 @@ func repositoryErrors(v any) []string {
 
 func applicationRules() valid.Rules {
 	rules := valid.Rules{
-		"name": valid.OptionalName, "description": valid.Description, "git_branch": {"string", branchErrors}, "git_commit_sha": {"string", gitRef}, "git_repository": {"string"},
+		"name": valid.OptionalName, "description": valid.Description, "git_branch": {"string", branchErrors}, "git_commit_sha": {"string", valid.GitRefPattern}, "git_repository": {"string"},
 		"git_https_username": {"nullable|string|max:255", regexp.MustCompile(`^[^:\r\n]*$`)}, "git_https_password": {"nullable|string|max:2048", regexp.MustCompile(`^[^\r\n]*$`)},
 		"build_pack": {"in:nixpacks,static,dockerfile,dockercompose,railpack"}, "redirect": {"in:both,www,non-www"}, "domains": valid.Domains, "noindex_domains": {"nullable|array"}, "noindex_domains.*": {"string"},
 		"docker_registry_image_name": valid.ImageName, "docker_registry_image_tag": valid.ImageTag, "ports_exposes": valid.ExposedPorts, "ports_mappings": valid.PortMappings,

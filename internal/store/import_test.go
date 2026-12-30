@@ -13,6 +13,7 @@ func TestImport(t *testing.T) {
 		"COPY public.private_keys (id, uuid, name, private_key, is_git_related, team_id, created_at) FROM stdin;", "0\tkey1\tthe key\t" + crypt.Encrypt("secret\nkey") + "\tf\t0\t2026-12-30 01:02:03.5", `\.`,
 		`COPY public.projects (id, uuid, name, description, team_id) FROM stdin;`, `7	abc	a\\b	two\nlines\tand ñ	0`, `8	def	plain	\N	0`, `\.`,
 		"COPY public.servers (id, uuid, name, ip, port, \"user\", team_id, private_key_id, proxy, swarm_cluster, sentinel_updated_at) FROM stdin;", "0\ts1\tlocalhost\thost\t22\troot\t0\t0\t{\"type\": \"TRAEFIK\", \"n\": 1.5}\t\\N\t2026-12-30 00:00:00", `\.`,
+		"COPY public.gitlab_apps (id, uuid, name, team_id, html_url, api_url, webhook_token) FROM stdin;", "1\tlab\tLab\t0\thttps://example.org\thttps://example.org\tlegacy", "2\tlab2\tLab2\t0\thttps://example.org\thttps://example.org\t" + crypt.Encrypt("current"), `\.`,
 		"COPY public.tags (id, uuid, name, team_id) FROM stdin;", "1\tt1\tblue\t0", `\.`,
 		"COPY public.teams (id, name, personal_team, show_boarding) FROM stdin;", "0\tRoot Team\tt\tf", `\.`,
 		"COPY public.users (id, name, email) FROM stdin;", "0\tRoot\troot@example.com", `\.`, "-- PostgreSQL database dump complete", ""}, "\n")
@@ -20,6 +21,11 @@ func TestImport(t *testing.T) {
 	counts, err := d.Import(strings.NewReader(dump))
 	if err != nil || counts["projects"] != 2 || counts["migrations"] != 0 {
 		t.Fatal(counts, err)
+	}
+	for id, token := range map[int64]string{1: "legacy", 2: "current"} {
+		if d.Find("gitlab_apps", id).Str("webhook_token") != token || d.Value("SELECT webhook_token FROM gitlab_apps WHERE id=?", id) == token {
+			t.Error("failed GitLab token import", id)
+		}
 	}
 	p, k, s := d.Find("projects", 7), d.Find("private_keys", 0), d.Find("servers", 0)
 	if p.Str("name") != `a\b` || p.Str("description") != "two\nlines\tand ñ" || !d.Find("projects", 8).Null("description") {

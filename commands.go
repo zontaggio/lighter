@@ -33,7 +33,6 @@ const usage = `usage: jangada [command]
 Without a command it runs the server. The other commands:
 
   cleanup:names [--model=Project] [--dry-run | --force] [--backup]
-  cleanup:database [--keep-days=60] [--yes]
   cleanup:unreachable-servers queue the seven-day check
   traefik:check-version queue proxy version checks
   servers:close-data-directory [--dry-run]

@@ -24,6 +24,7 @@ import (
 	"jangada/internal/account"
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/oauth"
 	"jangada/internal/store"
 	"jangada/internal/terminal"
 )
@@ -34,6 +35,7 @@ type pageMux interface {
 }
 
 type Server struct {
+	providers oauth.Cache
 	*app.App
 	api       *api.Server
 	mux       pageMux

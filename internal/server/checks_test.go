@@ -176,8 +176,21 @@ func TestUnreachableCleanup(t *testing.T) {
 		db.Exec("UPDATE servers SET unreachable_count=4,updated_at=? WHERE id=?", store.Now().AddDate(0, 0, -8), id)
 		db.Create("notification_throttles", payload{"notifiable_type": app.Class("servers"), "notifiable_id": id, "notification": `App\Notifications\Server\Unreachable`, "sent_at": store.Now()})
 	}
+	for i, tc := range []struct {
+		count, days int
+		notified    bool
+	}{{2, 8, true}, {10, 3, true}, {10, 8, false}} {
+		row := db.Create("servers", payload{"user": "root", "ip": []string{"192.0.2.81", "192.0.2.82", "192.0.2.83"}[i], "team_id": 0, "port": 22, "private_key_id": 0, "name": "protected"})
+		db.Exec("UPDATE servers SET unreachable_count=?,updated_at=? WHERE id=?", tc.count, store.Now().AddDate(0, 0, -tc.days), row.ID())
+		if tc.notified {
+			db.Create("notification_throttles", payload{"notifiable_type": app.Class("servers"), "notifiable_id": row.ID(), "notification": `App\Notifications\Server\Unreachable`, "sent_at": store.Now()})
+		}
+	}
 	a.Jobs.Push("cleanup_unreachable_servers", nil)
 	a.Jobs.Drain()
+	if db.Find("servers", h.ID()).Str("ip") != h.Str("ip") || db.Count("server_settings", "force_disabled=1") != 1 {
+		t.Error("changed IP or disabled protected server")
+	}
 	if !app.SettingsOf(db, h).Bool("force_disabled") || app.SettingsOf(db, db.Find("servers", 0)).Bool("force_disabled") {
 		t.Error("incorrect unreachable cleanup scope")
 	}

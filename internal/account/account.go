@@ -54,7 +54,7 @@ func leaked(a *app.App, password string) bool {
 	client.Timeout = 3 * time.Second
 	r, _ := http.NewRequest("GET", "https://api.pwnedpasswords.com/range/"+hash[:5], nil)
 	r.Header.Set("Add-Padding", "true")
-	res, err := client.Do(r)
+	res, err := app.Do(&client, r)
 	if err != nil {
 		return false
 	}

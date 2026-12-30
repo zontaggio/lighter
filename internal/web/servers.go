@@ -32,7 +32,28 @@ func (s *Server) serverPages() {
 		}
 		return &Page{Title: d.Str("name"), Crumbs: []Link{{Label: "Destinations", URL: "/destinations"}}, Body: []any{s.managedResources(&place{Ctx: c, Row: h}, d)}}
 	})
+	s.page("/registries", func(c *api.Ctx) *Page {
+		if !admin(c) {
+			c.Fail(403, "Access denied.")
+		}
+		page := &Page{Title: "Docker Registries"}
+		var hosts []Option
+		for _, h := range c.DB.All("servers", "team_id=? ORDER BY name", c.Team) {
+			if c.Actor.Allow("update", h) {
+				hosts = append(hosts, Option{Label: h.Str("name"), Value: h.UUID()})
+				x := &place{Ctx: c, Kind: "server", Row: h, API: "/servers/" + h.UUID(), URL: "/server/" + h.UUID()}
+				page.Body = append(page.Body, Section{Title: h.Str("name"), Body: s.hostRegistries(x)})
+			}
+		}
+		if len(page.Body) == 0 {
+			page.Body = []any{Alert{"info", "No servers available."}}
+		} else {
+			page.Body = append([]any{Section{Title: "Multi-server login", Body: []any{registryLogin("/ui/registries", Field{Name: "servers", Label: "Servers", Type: "list", Options: hosts})}}}, page.Body...)
+		}
+		return page
+	})
 	s.page("/fleet", s.fleet)
+	s.page("/metrics", s.fleet)
 	s.tab("server", config, "General", "", nil, s.serverGeneral)
 	s.tab("server", config, "Destinations", "destinations", nil, func(x *place) []any { return s.serverDestinations(x.Ctx, x.Row) })
 	s.api.UI("POST /server-key", api.Ready, func(c *api.Ctx) (int, any) {

@@ -80,7 +80,7 @@ func transferRequest(ctx context.Context, a *app.App, endpoint, token string, bu
 		}
 		client.Transport = tr
 	}
-	response, e := client.Do(req)
+	response, e := app.Do(&client, req)
 	if e != nil {
 		return nil, errors.New("Could not reach the target instance.")
 	}

@@ -2,7 +2,6 @@ package deploy
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -172,8 +171,8 @@ func (m *maintenance) add(db *store.DB, r *store.Row) {
 		}
 	} else if !s.Bool("is_container_label_readonly_enabled") && !r.Blank("custom_labels") {
 		raw := r.Str("custom_labels")
-		if b, err := base64.StdEncoding.DecodeString(raw); err == nil {
-			raw = string(b)
+		if b, ok := app.DecodeLabels(raw); ok {
+			raw = b
 		}
 		m.custom(id, raw)
 	} else {

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
@@ -116,5 +117,76 @@ func TestDeleteResource(t *testing.T) {
 	args := store.String(x.app.DB.Value("SELECT args FROM jobs WHERE kind = 'delete_resource'"))
 	if !strings.Contains(args, `"delete_volumes":false`) || !strings.Contains(args, `"delete_configurations":true`) {
 		t.Error("the job got", args)
+	}
+}
+
+func TestMergedLogs(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	host := x.app.DB.Find("servers", 0)
+	other := x.app.DB.New("servers", body{"name": "Remote", "user": "deploy"})
+	sources := []logSource{{host: host, name: "worker-1"}, {host: other, name: "worker-2"}}
+	first := "2026-09-28T10:00:03Z later\n2026-09-28T10:00:01Z job \xc3( processed"
+	second := "2026-09-28T10:00:02.123456789Z next"
+	f := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "worker-1") {
+			return remote.Result{Stdout: first}
+		}
+		return remote.Result{Stdout: second}
+	}}
+	x.app.Remote = f
+	path := "/logs?server=" + host.UUID() + "&container=worker-1&server="
+	for _, suffix := range []string{"unknown&container=worker-2", host.UUID() + "&container=a%0Ab", host.UUID() + "&container=%60cmd%60", host.UUID() + "&container=a%3Bb", host.UUID() + "&container=a%7Cb", host.UUID() + "&container=%24%28x%29"} {
+		if status, _ := b.open(path + suffix); status != 404 || len(f.Calls()) != 0 {
+			t.Fatal(suffix, status)
+		}
+	}
+	got, err := x.web.mergedLogs(t.Context(), sources, logCount("-1"), false)
+	lines := strings.Split(got, "\n")
+	if err != nil || !utf8.ValidString(got) || len(lines) != 3 || !strings.Contains(lines[0], "job �( processed") || lines[1] != "Remote / worker-2 | next" || !strings.HasSuffix(lines[2], " | later") {
+		t.Fatal(got, err)
+	}
+	if calls := f.Calls(); len(calls) != 2 || !strings.Contains(calls[1], "sudo docker logs --tail all --timestamps") {
+		t.Fatal(calls)
+	}
+	second += "\n2026-09-28T10:00:04Z last"
+	got, err = x.web.mergedLogs(t.Context(), sources, 100, true)
+	if calls := f.Calls(); len(calls) != 2 || err != nil || got != "Remote / worker-2 | 2026-09-28T10:00:04Z last" || !strings.Contains(calls[0], "--since '2026-09-28T10:00:03Z'") || !strings.Contains(calls[1], "--since '2026-09-28T10:00:02.123456789Z'") {
+		t.Fatal(got, err, calls)
+	}
+	for padding := range 3 {
+		first = "2026-09-28T10:00:05Z " + strings.Repeat("x", padding) + strings.Repeat("€", 1800000)
+		sources[0].since = ""
+		got, err = x.web.mergedLogs(t.Context(), sources, 100, false)
+		if err != nil || !utf8.ValidString(got) || !strings.HasSuffix(got, "[... Output truncated at 5MB limit ...]") {
+			t.Fatal(padding, len(got), err)
+		}
+	}
+}
+
+func TestLogSecrets(t *testing.T) {
+	x := start(t)
+	x.resources()
+	d := x.app.DB
+	b := x.root()
+	for _, tc := range []struct{ table, label string }{{"applications", "applicationId"}, {"services", "serviceId"}, {"standalone_postgresqls", "databaseUuid"}} {
+		r := d.One(tc.table, "")
+		d.Create("environment_variables", body{"key": "EXPORT_CANARY", "value": "private-log-value", "resourceable_type": app.Class(tc.table), "resourceable_id": r.ID(), "is_preview": false, "is_runtime": true})
+		x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if strings.Contains(cmd, "docker logs") {
+				return remote.Result{Stdout: "started private-log-value secret-word\njob \xc3( processed\ndone"}
+			}
+			if strings.Contains(cmd, tc.label) {
+				if tc.label == "databaseUuid" {
+					return remote.Result{Stdout: r.UUID()}
+				}
+				return remote.Result{Stdout: r.Str("id")}
+			}
+			return remote.Result{}
+		}}
+		status, log := b.open("/logs?server=" + d.Find("servers", 0).UUID() + "&container=test")
+		if status != 200 || strings.Contains(log, "private-log-value") || tc.label == "databaseUuid" && strings.Contains(log, "secret-word") || !strings.Contains(log, "started") || !strings.Contains(log, "processed") || !strings.Contains(log, "done") {
+			t.Error(tc, status, log)
+		}
 	}
 }

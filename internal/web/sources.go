@@ -7,13 +7,31 @@ import (
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/deploy"
+	"jangada/internal/dns"
 	"jangada/internal/git"
 	"jangada/internal/store"
+	"net/netip"
+	"net/url"
 	"strings"
 )
 
 var gitProviders = []string{"github", "gitlab", "gitea"}
 var gitNames = map[string]string{"github": "GitHub", "gitlab": "GitLab", "gitea": "Gitea", "bitbucket": "Bitbucket"}
+
+func publicWebhook(a *app.App) bool {
+	if app.SentinelURL(a.Settings()) != nil {
+		return true
+	}
+	u, err := url.Parse(a.URL)
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	if ip, err := netip.ParseAddr(h); err == nil {
+		return dns.PublicAddress(ip)
+	}
+	return h != "" && h != "localhost" && !strings.HasSuffix(h, ".localhost")
+}
 
 func (s *Server) sourcePages() {
 	s.page("/sources", s.sourcesPage)
@@ -36,14 +54,17 @@ func sourceFields(c *api.Ctx, provider string, r *store.Row, manual bool) []any 
 	if provider == "gitlab" {
 		group = "group_name"
 	}
-	base := map[string]string{"github": "https://github.com", "gitlab": "https://gitlab.com"}[provider]
+	base := map[string]string{"github": "https://github.com", "gitlab": "https://gitlab.com", "gitea": "https://gitea.com"}[provider]
 	fields := []any{Field{Name: "name", Label: "Name", Value: r.Str("name"), Required: true}}
+	if !manual && c.Actor.InstanceAdmin() {
+		fields = append(fields, Field{Name: "is_system_wide", Label: "System-wide", Type: "check", Value: r.Bool("is_system_wide")})
+	}
 	if !r.Stored {
 		fields = append(fields, Field{Name: "html_url", Label: "Git host URL", Value: base, Required: true})
 	}
 	fields = append(fields, Field{Name: group, Value: r.Str(group)})
 	if provider != "github" || manual {
-		fields = append(fields, Field{Name: "client_id", Label: "Client ID", Value: r.Str("client_id"), Required: true}, Field{Name: "client_secret", Label: "Client secret", Type: "password", Required: !r.Stored})
+		fields = append(fields, Field{Name: "client_id", Label: "Client ID", Value: r.Str("client_id"), Required: manual}, Field{Name: "client_secret", Label: "Client secret", Type: "password", Required: manual})
 	}
 	if manual {
 		keys := []Option{}
@@ -134,7 +155,7 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 				p.Actions = append(p.Actions, Button{Label: "Refresh permissions", Action: "POST " + action + "/refresh-permissions", Done: "Refresh queued."})
 			}
 		} else {
-			facts = append(facts, Fact{"Connected", !r.Blank("access_token")})
+			facts = append(facts, Fact{"Connected", git.Connected(r)})
 		}
 		p.Body = append(p.Body, facts)
 	default:
@@ -147,9 +168,14 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 		p.Body = append(p.Body, facts)
 		if edit {
 			p.Body = append(p.Body, Form{Title: "General", Action: "PATCH " + action, Fields: sourceFields(c, provider, r, false), Submit: "Save", Done: "Source updated."})
+			if provider == "github" && !publicWebhook(c.App) {
+				p.Body = append(p.Body, Alert{"warning", "Set a public domain or public IP address so GitHub can deliver webhooks."})
+			}
 			if provider == "github" && r.Blank("app_id") {
 				p.Body = append(p.Body, Form{Title: "Register GitHub App", Action: "POST " + action + "/manifest", Submit: "Register now", Fields: []any{Field{Name: "previews", Type: "check", Label: "Preview deployments"}, Field{Name: "deployments", Type: "check", Label: "Deployment statuses"}, Field{Name: "administration", Type: "check", Label: "Repository administration"}, Field{Name: "runners", Type: "check", Label: "GitHub Actions runners"}}})
 			} else if provider == "github" {
+				_, permissions := git.GitHubPaths(r)
+				p.Actions = append(p.Actions, Button{Label: "GitHub permissions", URL: permissions})
 				p.Actions = append(p.Actions, Button{Label: "Install GitHub App", Action: "POST " + action + "/install"})
 			} else {
 				p.Actions = append(p.Actions, Button{Label: "Connect " + gitNames[provider], Action: "POST " + action + "/oauth"})
@@ -165,6 +191,14 @@ func resourceWebhooks(x *place) []any {
 	parts = append(apiNotice(x.Ctx), parts...)
 	if x.Kind != "application" || x.Row.Str("build_pack") == "dockerimage" || !x.Row.Blank("dockerfile") {
 		return parts
+	}
+	if src := app.Morph(x.DB, x.Row, "source"); src != nil && !src.Bool("is_public") && x.Actor.Allow("view", src) {
+		provider := strings.TrimSuffix(src.T.Name, "_apps")
+		note := "Managed by your Git App"
+		if provider != "github" {
+			note = base + "/webhooks/source/" + provider + "/events"
+		}
+		parts = append(parts, Section{Title: gitNames[provider] + " App", Note: Text(note), Body: []any{Button{Label: "Source settings", URL: "/source/" + provider + "/" + src.UUID()}}})
 	}
 	for _, provider := range []string{"github", "gitlab", "gitea", "bitbucket"} {
 		key := "manual_webhook_secret_" + provider

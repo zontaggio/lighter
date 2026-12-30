@@ -34,6 +34,11 @@ func TestAutomaticUpdates(t *testing.T) {
 	h := a.DB.Find("servers", 0)
 	fake := &apptest.Remote{}
 	a.Remote = fake
+	for _, manager := range []string{"", "yum", "apk", "pacman"} {
+		if ConfigureAutomaticSecurityUpdates(t.Context(), a, h, manager, true, "12:00") == nil {
+			t.Error(manager)
+		}
+	}
 	for _, at := range []string{"25:00", "1:01", "23:60", "00:00;true"} {
 		if ConfigureAutomaticSecurityUpdates(t.Context(), a, h, "apt", true, at) == nil {
 			t.Error(at)
@@ -42,6 +47,7 @@ func TestAutomaticUpdates(t *testing.T) {
 	if len(fake.Calls()) != 0 {
 		t.Error("invalid time sent")
 	}
+	h.Set("user", "deploy")
 	for _, kind := range []string{"apt", "dnf"} {
 		for _, enable := range []bool{true, false} {
 			if e := ConfigureAutomaticSecurityUpdates(t.Context(), a, h, kind, enable, "23:59"); e != nil {
@@ -49,7 +55,13 @@ func TestAutomaticUpdates(t *testing.T) {
 			}
 		}
 	}
-	cmds := strings.Join(fake.Calls(), "\n")
+	calls := fake.Calls()
+	for _, cmd := range calls {
+		if !strings.HasPrefix(cmd, "sudo sh -c ") {
+			t.Error("expected privileged shell", cmd)
+		}
+	}
+	cmds := strings.Join(calls, "\n")
 	for _, word := range []string{"apt-daily-upgrade.timer", "dnf5-automatic.timer", "upgrade_type = security", "systemctl disable", "unattended-upgrades"} {
 		if !strings.Contains(cmds, word) {
 			t.Error(word)

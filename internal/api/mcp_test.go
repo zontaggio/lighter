@@ -2,19 +2,20 @@ package api
 
 import (
 	"encoding/json"
-	"jangada/internal/remote"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/remote"
 	"jangada/internal/store"
 )
 
 func mcpClient(t *testing.T) (*Server, func(string, card, int) string) {
 	a := apptest.New(t)
 	s := New(a)
+	t.Cleanup(s.FlushUsage)
 	a.UpdateSettings(card{"is_api_enabled": true, "is_mcp_server_enabled": true})
 	token, _ := CreateToken(a.DB, 0, 0, "mcp", []string{"root"}, nil)
 	invoke := func(name string, args card, want int) string {
@@ -80,6 +81,9 @@ func TestMCPBridge(t *testing.T) {
 func TestMCPRedaction(t *testing.T) {
 	for _, sensitive := range []bool{true, false} {
 		row := card{"id": 1, "value": "visible", "nested": []any{card{"webhook_url": "hidden", "database_password": "hidden", "api_token": "hidden", "is_shown_once": true, "value": "hidden", "real_value": "hidden"}}}
+		for _, key := range strings.Fields("internal_db_url external_db_url password postgres_password dragonfly_password keydb_password redis_password mongo_initdb_root_password mariadb_password mariadb_root_password mysql_password mysql_root_password clickhouse_admin_password") {
+			row["nested"] = append(row["nested"].([]any), card{key: "hidden"}, card{key: []any{"hidden"}})
+		}
 		mcpScrub(row, true, sensitive)
 		raw := string(store.AppendJSON(nil, row))
 		if strings.Contains(raw, "hidden") || strings.Contains(raw, "visible") != sensitive || row["id"] == nil {
@@ -93,6 +97,98 @@ func TestMCPRedaction(t *testing.T) {
 }
 
 func TestMCPLogs(t *testing.T) {
+	s, call := mcpClient(t)
+	d := s.DB
+	p := d.Create("projects", card{"name": "test", "team_id": 0})
+	e := d.One("environments", "project_id=?", p.ID())
+	r := d.Create("applications", card{"environment_id": e.ID(), "name": "web", "build_pack": "dockercompose", "git_repository": "demo", "git_branch": "main", "destination_type": app.Class("standalone_dockers"), "destination_id": 0})
+	d.Create("environment_variables", card{"resourceable_id": r.ID(), "resourceable_type": app.Class("applications"), "key": "EXAMPLE", "value": "hidden-value", "is_shown_once": true})
+	settings := d.One("server_settings", "server_id=0")
+	rows, inspect, logs := "", "", ""
+	var command string
+	broken := false
+	s.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "docker ps"):
+			return remote.Result{Stdout: rows}
+		case strings.Contains(cmd, "docker inspect"):
+			return remote.Result{Stdout: inspect}
+		case strings.Contains(cmd, "docker logs"):
+			command = cmd
+			if broken {
+				return remote.Result{Code: 1, Stderr: "failure hidden-value"}
+			}
+			return remote.Result{Stdout: logs}
+		}
+		t.Fatalf("unexpected command: %s", cmd)
+		return remote.Result{}
+	}}
+	check := func(kind string, row *store.Row, args card, wants ...string) {
+		t.Helper()
+		command = ""
+		args["resource"], args["uuid"] = kind, row.UUID()
+		got := call("get_logs", args, 200)
+		if strings.Contains(got, "hidden-value") {
+			t.Fatal("secret in output")
+		}
+		for _, want := range wants {
+			if !strings.Contains(got, want) {
+				t.Fatalf("want %q in %s", want, got)
+			}
+		}
+	}
+	d.Update(settings, card{"is_reachable": false})
+	check("application", r, card{}, "server_unreachable", "next_tools", "get_application")
+	d.Update(settings, card{"is_reachable": true})
+	check("application", r, card{}, "no_container")
+	rows = `{"ID":"old","State":"restarting","Labels":"com.docker.compose.service=web"}`
+	logs = "2026-12-17T21:00:00Z first\n2026-12-17T21:00:01Z password=hidden-value\n"
+	check("application", r, card{"since": "2h", "lines": 5, "show_timestamps": true}, `"truncated":false`, `"returned_lines":2`, "2026-12-17T21:00:00Z first")
+	if !strings.Contains(command, "docker logs -n 6 --timestamps --since '2h' 'old'") {
+		t.Fatal(command)
+	}
+	rows += "\n" + `{"ID":"new","State":"running","Labels":"com.docker.compose.service=web"}`
+	check("application", r, card{"lines": 1, "until": "2026-12-17T22:00:00Z"}, `"truncated":true`, `"first_timestamp":"2026-12-17T21:00:01Z"`, "password=")
+	if !strings.Contains(command, "--until '2026-12-17T22:00:00Z' 'new' 2>&1 | tail -n 2") {
+		t.Fatal(command)
+	}
+	for _, k := range []string{"since", "until"} {
+		check("application", r, card{k: "bad time"}, k+" must be")
+		if command != "" {
+			t.Fatal(command)
+		}
+	}
+	rows += "\n" + `{"ID":"backend","State":"running","Labels":"com.docker.compose.service=api"}`
+	check("application", r, card{}, "multiple_containers", `"service_name":"api"`, `"service_name":"web"`)
+	check("application", r, card{"service_name": "other"}, "service_not_found", "choices")
+	check("application", r, card{"service_name": "api"}, "password=")
+	if !strings.Contains(command, "'backend'") {
+		t.Fatal(command)
+	}
+	broken = true
+	check("application", r, card{"service_name": "api"}, "log_fetch_failed", "failure")
+	broken = false
+	db := d.Create("standalone_postgresqls", card{"name": "postgres", "environment_id": e.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "postgres_password": "hidden-value"})
+	check("database", db, card{}, "no_container")
+	inspect = `{"Status":"exited"}`
+	logs = "plain hidden-value"
+	check("database", db, card{}, "plain")
+	broken = true
+	check("database", db, card{}, "log_fetch_failed")
+	broken = false
+	svc := d.Create("services", card{"docker_compose_raw": "services: {}", "name": "svc", "environment_id": e.ID(), "server_id": 0})
+	part := d.Create("service_applications", card{"name": "web", "service_id": svc.ID()})
+	inspect = `{"Status":"restarting"}`
+	logs = "restarting"
+	check("service", svc, card{}, "restarting")
+	check("service_application", part, card{}, "restarting")
+	d.Create("service_databases", card{"name": "data", "service_id": svc.ID()})
+	check("service", svc, card{}, "multiple_containers", part.UUID(), "service_database")
+}
+
+// Exercise every fixed method/path combination through the MCP transport,
+// replacing the last handler so the test cannot deploy or remove anything.
+func TestMCPLogsViaREST(t *testing.T) {
 	a := apptest.New(t)
 	s := New(a)
 	a.UpdateSettings(card{"is_api_enabled": true, "is_mcp_server_enabled": true})
@@ -211,6 +307,9 @@ func TestCommonTools(t *testing.T) {
 	call("list_resources", card{}, "Ocean")
 	call("search_resources", card{"query": "Oce"}, "Ocean")
 	call("list_unhealthy_resources", card{}, "Ocean")
+	for _, key := range []string{`"sample_only":true`, `"sample_per_type":3`, "samples", "summary", "applications", "servers", "services", "databases", "Ocean"} {
+		call("list_unhealthy_resources", card{"sample_only": true, "sample_per_type": 3}, key)
+	}
 	create("manage_env", card{"key": "EXAMPLE", "value": "hidden-value", "is_shown_once": true})
 	call("list_env_keys", read, "EXAMPLE")
 	call("get_env_values", card{"resource": "application", "uuid": r.UUID(), "action": "list"}, "EXAMPLE")
@@ -306,6 +405,104 @@ func TestMCPServices(t *testing.T) {
 	}
 	if got := call("manage_service", card{"action": "delete", "uuid": r.UUID()}, 200); !strings.Contains(got, "confirm=true") {
 		t.Fatal(got)
+	}
+}
+
+func TestMCPAccess(t *testing.T) {
+	s, invoke := mcpClient(t)
+	d := s.DB
+	member := d.Create("users", card{"name": "member", "email": "member@example.org", "password": "x"})
+	d.Create("team_user", card{"team_id": 0, "user_id": member.ID(), "role": "member"})
+	other := d.Create("teams", card{"name": "other"})
+	d.Create("team_user", card{"team_id": other.ID(), "user_id": 0, "role": "owner"})
+	project := d.Create("projects", card{"name": "private", "team_id": other.ID()})
+	root, _ := CreateToken(d, 0, 0, "test", []string{"root"}, nil)
+	read, _ := CreateToken(d, 0, 0, "test", []string{"read"}, nil)
+	outside, _ := CreateToken(d, 0, other.ID(), "test", []string{"root"}, nil)
+	limited, _ := CreateToken(d, member.ID(), 0, "test", []string{"write", "read"}, nil)
+	send := func(path, token, method string, params card, want int) string {
+		t.Helper()
+		body := store.AppendJSON(nil, card{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req := httptest.NewRequest("POST", path, strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("%s %d want %d: %.190s", path, w.Code, want, w.Body)
+		}
+		return w.Body.String()
+	}
+	s.UpdateSettings(card{"is_api_enabled": false, "is_mcp_server_enabled": false})
+	invoke("list_projects", nil, 404)
+	for _, action := range []string{"enable", "disable", "enable"} {
+		path := "/api/v1/mcp/" + action
+		for token, status := range map[string]int{"": 401, read: 403, outside: 403} {
+			send(path, token, "", nil, status)
+		}
+		s.UpdateSettings(card{"allowed_ips": "203.0.113.1"})
+		send(path, root, "", nil, 403)
+		s.UpdateSettings(card{"allowed_ips": "192.0.2.1"})
+		send(path, root, "", nil, 200)
+		if s.Settings().Bool("is_mcp_server_enabled") != (action == "enable") {
+			t.Fatal(action)
+		}
+	}
+	send("/mcp", "", "ping", nil, 401)
+	send("/mcp", root, "ping", nil, 200)
+	s.UpdateSettings(card{"allowed_ips": "203.0.113.1"})
+	send("/mcp", root, "ping", nil, 403)
+	s.UpdateSettings(card{"allowed_ips": ""})
+	tools := send("/mcp", read, "tools/list", nil, 200)
+	if !strings.Contains(tools, `"name":"coolify_help"`) || strings.Contains(tools, `"name":"control"`) {
+		t.Fatal("read tool visibility")
+	}
+	for _, name := range []string{"control", "manage_project"} {
+		if text := send("/mcp", read, "tools/call", card{"name": name}, 400); !strings.Contains(text, "not found") {
+			t.Fatal(text)
+		}
+	}
+	text := send("/mcp", limited, "tools/call", card{"name": "manage_project", "arguments": card{"action": "create", "data": card{"name": "forbidden"}}}, 403)
+	if d.Exists("projects", "name='forbidden'") {
+		t.Fatal(text)
+	}
+	for _, tc := range []struct{ action, id, want string }{
+		{"create", "", "name"}, {"update", project.UUID(), "not found"}, {"delete", project.UUID(), "not found"}, {"delete", "../teams", "invalid characters"}, {"unknown", "", "action must be one of"},
+	} {
+		name := "updated"
+		if tc.action == "create" {
+			name = ""
+		}
+		text := invoke("manage_project", card{"action": tc.action, "uuid": tc.id, "confirm": true, "data": card{"name": name}}, 200)
+		if !strings.Contains(text, tc.want) {
+			t.Error(tc.action, text)
+		}
+	}
+	if !strings.Contains(invoke("manage_project", card{"action": "create", "data": card{"name": "api off"}}, 200), "uuid") || !d.Exists("projects", "name='api off' AND team_id=0") {
+		t.Fatal("MCP requires REST switch")
+	}
+	if !strings.Contains(invoke("coolify_help", nil, 200), "search_resources") {
+		t.Fatal("missing help")
+	}
+	if !strings.Contains(invoke("control", card{"resource": "application", "action": "stop", "uuid": "test"}, 200), "confirm=true") {
+		t.Fatal("stop without confirm")
+	}
+	s.FailedLimit = 2
+	for _, want := range []int{401, 401, 429} {
+		send("/mcp", "invalid", "ping", nil, want)
+	}
+}
+
+func TestMCPLimits(t *testing.T) {
+	s, invoke := mcpClient(t)
+	s.RateLimit = 2
+	for _, want := range []int{200, 200, 429} {
+		invoke("manage_project", card{"action": "create", "data": card{"name": store.NewID()}}, want)
+	}
+	if s.DB.Count("projects", "team_id=0") != 2 {
+		t.Error("expected two writes")
 	}
 }
 

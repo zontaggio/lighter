@@ -118,6 +118,12 @@ func CloneInto(a *app.App, db *store.DB, r, dest *store.Row, environment int64, 
 				order = " ORDER BY is_preview DESC,id"
 			}
 			for _, v := range d.All(table, where+order, class, r.ID()) {
+				if table == "secret_manager_links" {
+					team, ok := a.TeamOf(d, result)
+					if !ok || !d.Exists("integration_tokens", "id=? AND team_id=?", v.Get("integration_token_id"), team) {
+						continue
+					}
+				}
 				fields := copyFields(v)
 				fields["resourceable_id"] = result.ID()
 				if table == "environment_variables" {

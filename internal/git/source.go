@@ -48,13 +48,43 @@ func JWT(key, id string) (string, error) {
 	return body + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
+func githubCloud(host string) bool {
+	return host == "github.com" || strings.HasSuffix(host, ".ghe.com") && !strings.HasPrefix(host, "api.")
+}
+
+func Connected(source *store.Row) bool {
+	return !source.Blank("access_token") && !source.Blank("refresh_token")
+}
+
+func GitHubPaths(source *store.Row) (install, permissions string) {
+	base := strings.TrimRight(source.Str("html_url"), "/")
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
+		return "", ""
+	}
+	host := strings.ToLower(u.Hostname())
+	org := url.QueryEscape(strings.Trim(source.Str("organization"), " /\t\n\r"))
+	name := url.QueryEscape(strings.ToLower(strings.Join(strings.Fields(source.Str("name")), "-")))
+	path := "/apps/"
+	if !githubCloud(host) {
+		path = "/github-apps/"
+	} else if host != "github.com" && org != "" {
+		path += org + "/"
+	}
+	settings := base
+	if org != "" {
+		settings += "/organizations/" + org
+	}
+	return base + path + name + "/installations/new", settings + "/settings/apps/" + name + "/permissions"
+}
+
 func GitHubAPI(html string) string {
 	u, err := url.Parse(html)
 	if err != nil || u.Host == "" || u.Scheme == "" {
 		return ""
 	}
 	host := strings.ToLower(u.Hostname())
-	if host == "github.com" || strings.HasSuffix(host, ".ghe.com") {
+	if githubCloud(host) {
 		return "https://api." + host
 	}
 	return u.Scheme + "://" + u.Host + "/api/v3"
@@ -95,27 +125,39 @@ func rateLimit(h http.Header, message string) string {
 	return message
 }
 
-// Check the address actually selected by the dialer, including after DNS changes.
-// Self-hosted Git servers can live on private networks.
-var sourceTransport = func() *http.Transport {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	blocked := []netip.Prefix{}
+var metadataNetworks = func() []netip.Prefix {
+	var blocked []netip.Prefix
 	for _, cidr := range strings.Fields("100.100.100.200/32 168.63.129.16/32 fd00:ec2::/32 fd20:ce::254/128 fd00:c1::a9fe:a9fe/128 fd00:42::42/128 fd00:a9fe:a9fe::1/128") {
 		blocked = append(blocked, netip.MustParsePrefix(cidr))
 	}
+	return blocked
+}()
+
+// SourceIP permits private networks for self-hosted Git, excluding cloud metadata services.
+func SourceIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() {
+		return false
+	}
+	for _, p := range metadataNetworks {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+// Check the address actually selected by the dialer, including after DNS changes.
+var sourceTransport = func() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
 	d := net.Dialer{Timeout: 20 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
 		addr, err := netip.ParseAddrPort(address)
 		if err != nil {
 			return err
 		}
-		ip := addr.Addr().Unmap()
-		if !ip.IsGlobalUnicast() {
+		if !SourceIP(addr.Addr()) {
 			return errors.New("Invalid Git source address.")
-		}
-		for _, p := range blocked {
-			if p.Contains(ip) {
-				return errors.New("Invalid Git source address.")
-			}
 		}
 		return nil
 	}}
@@ -123,7 +165,7 @@ var sourceTransport = func() *http.Transport {
 	return tr
 }()
 
-// Request never forwards credentials through a redirect.
+// Request follows same-origin redirects, preserving the method and credentials.
 func Request(ctx context.Context, a *app.App, method, address, token string, data any) (Response, error) {
 	var out Response
 	body, content := "", "application/json"
@@ -141,10 +183,16 @@ func Request(ctx context.Context, a *app.App, method, address, token string, dat
 		client.Transport = sourceTransport
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	redirects := 0
 	for i := 1; ; i++ {
 		req, err := http.NewRequestWithContext(ctx, method, address, strings.NewReader(body))
 		if err != nil {
 			return out, err
+		}
+		host := strings.ToLower(strings.TrimSuffix(req.URL.Hostname(), "."))
+		ip, _ := netip.ParseAddr(host)
+		if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "metadata.google.internal" || ip.IsValid() && !SourceIP(ip) || req.URL.User != nil || req.URL.Scheme != "https" && req.URL.Scheme != "http" {
+			return out, errors.New("Invalid Git source address.")
 		}
 		req.Header.Set("Accept", "application/json")
 		if token != "" {
@@ -153,9 +201,21 @@ func Request(ctx context.Context, a *app.App, method, address, token string, dat
 		if data != nil {
 			req.Header.Set("Content-Type", content)
 		}
-		res, err := client.Do(req)
+		res, err := app.Do(&client, req)
 		if err == nil {
 			out = Response{Status: res.StatusCode, Header: res.Header}
+			switch res.StatusCode {
+			case 301, 302, 303, 307, 308:
+				res.Body.Close()
+				next, err := res.Location()
+				if err != nil || redirects >= 5 || next.Scheme != req.URL.Scheme || !strings.EqualFold(next.Host, req.URL.Host) || next.User != nil {
+					return out, errors.New("Invalid Git source redirect.")
+				}
+				redirects++
+				address = next.String()
+				i--
+				continue
+			}
 			d := json.NewDecoder(io.LimitReader(res.Body, 32<<20))
 			d.UseNumber()
 			err = d.Decode(&out.Data)

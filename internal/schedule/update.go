@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,16 +51,42 @@ func fetch(a *app.App, j app.Job, method, url string, body []byte) ([]byte, erro
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res, err := a.HTTP.Do(req)
-	if err != nil {
-		return nil, errors.New("release server unavailable")
+	client := *a.HTTP
+	tries := 1
+	if method == "GET" {
+		if client.Timeout == 0 || client.Timeout > 10*time.Second {
+			client.Timeout = 10 * time.Second
+		}
+		if !j.Bool("manual") {
+			tries = 3
+		}
 	}
-	defer res.Body.Close()
-	if res.StatusCode/100 != 2 {
-		return nil, errors.New("release server refused request")
+	for attempt := 1; ; attempt++ {
+		res, err := client.Do(req)
+		delay := 0
+		if err == nil {
+			if res.StatusCode/100 == 2 {
+				defer res.Body.Close()
+				return io.ReadAll(io.LimitReader(res.Body, 8<<20))
+			}
+			res.Body.Close()
+			if attempt == tries || res.StatusCode != 429 && res.StatusCode/100 != 5 {
+				return nil, errors.New("release server refused request")
+			}
+			delay, _ = strconv.Atoi(res.Header.Get("Retry-After"))
+		} else if attempt == tries {
+			return nil, errors.New("release server unavailable")
+		}
+		if delay <= 0 {
+			delay = 1 << attempt
+		}
+		delay = min(delay, 60)
+		select {
+		case <-j.Context.Done():
+			return nil, j.Context.Err()
+		case <-time.After(time.Duration(delay+rand.IntN(delay+1)) * time.Second):
+		}
 	}
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
-	return raw, err
 }
 func replaceFile(path string, raw []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

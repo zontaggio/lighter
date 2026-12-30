@@ -72,7 +72,7 @@ func applicationAction(c *Ctx, action string) (int, any) {
 		if strings.HasPrefix(commit, "-") {
 			panic(app.Invalid("commit", "Invalid rollback commit: must not start with a hyphen."))
 		}
-		if !gitRef.MatchString(commit) {
+		if !valid.GitRefPattern.MatchString(commit) {
 			panic(app.Invalid("commit", "Invalid rollback commit: contains disallowed characters. Only alphanumeric characters, dots, hyphens, underscores, and slashes are allowed."))
 		}
 		if !c.DB.Exists("application_deployment_queues", `application_id=? AND status='finished' AND pull_request_id=0 AND rollback=0 AND "commit"=?`, r.ID(), commit) {
@@ -441,10 +441,13 @@ func applicationLogs(c *Ctx) (int, any) {
 		cmd += " | tail -n " + lines
 	}
 	logs, err := remote.Run(c.R.Context(), c.Remote, server, cmd)
-	if err != nil {
+	if err != nil && !c.mcpOrigin {
 		panic(err)
 	}
 	vars := c.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND (is_preview=0 OR ? > 0)", app.Class("applications"), r.ID(), pr)
 	known, locked := env.New(c.DB, r).LogSecrets(vars, true)
+	if err != nil {
+		return 502, msg(env.RedactText(err.Error(), known, locked))
+	}
 	return 200, map[string]any{"logs": env.RedactText(appANSI.ReplaceAllString(logs, ""), known, locked)}
 }

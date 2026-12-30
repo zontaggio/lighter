@@ -15,7 +15,7 @@ func TestGitSources(t *testing.T) {
 	root := x.root()
 	root.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	other := x.login(x.user("outside@example.com").Str("email"), rootPassword)
-	root.sees("/sources", "Add GitHub App", "Manual setup", "GitLab", "Gitea", "Bitbucket")
+	root.sees("/sources", "Add GitHub App", "Manual setup", "GitLab", "Gitea", "Bitbucket", "https://gitea.com")
 	pages := x.resources()
 	for _, kind := range []string{"application", "database", "service"} {
 		root.sees(pages[kind]+"/webhooks", "/deploy?uuid=")
@@ -61,8 +61,22 @@ func TestGitSources(t *testing.T) {
 			}
 		}
 		root.sees(path+"/resources", "web")
+		if provider == "github" {
+			root.sees(pages["application"]+"/webhooks", "Managed by your Git App", path)
+		} else {
+			root.sees(pages["application"]+"/webhooks", "/webhooks/source/"+provider+"/events", path)
+			d.Update(src, body{"access_token": "stored", "refresh_token": "renew"})
+			root.must("PATCH", url, body{"client_id": "client", "client_secret": ""})
+			saved := d.ByUUID(provider+"_apps", id)
+			if saved.Str("access_token") != "stored" || saved.Str("client_secret") != "fixture-hidden" {
+				t.Error("ordinary save lost credentials")
+			}
+			if saved.Int("custom_port") != 22 || saved.Str("custom_user") != "git" || provider == "gitea" && len(saved.Str("webhook_secret")) != 32 {
+				t.Error("source defaults")
+			}
+		}
 		d.Update(src, body{"is_system_wide": true})
-		own := d.Create("applications", body{"name": "other-app", "source_id": src.ID(), "source_type": app.Class(src.T.Name), "environment_id": otherEnv.ID(), "destination_id": 0, "destination_type": a.Get("destination_type"), "build_pack": "dockerimage", "git_repository": "", "git_branch": ""})
+		foreignApp := d.Create("applications", body{"name": "other-app", "source_id": src.ID(), "source_type": app.Class(src.T.Name), "environment_id": otherEnv.ID(), "destination_id": 0, "destination_type": a.Get("destination_type"), "build_pack": "dockerimage", "git_repository": "", "git_branch": ""})
 		other.sees(path+"/resources", "other-app")
 		if _, html := other.open(path + "/resources"); strings.Contains(html, a.UUID()) || strings.Contains(html, "fixture-hidden") {
 			t.Fatal("foreign application or secret")
@@ -70,12 +84,27 @@ func TestGitSources(t *testing.T) {
 		if _, html := root.open(path + "/resources"); strings.Contains(html, "other-app") {
 			t.Fatal("foreign application")
 		}
-		d.Update(own, body{"source_id": nil, "source_type": nil})
+		d.Update(foreignApp, body{"source_id": nil, "source_type": nil})
 		d.Update(src, body{"is_system_wide": false})
 		if status, _ := other.send("PATCH", url, body{"name": "other"}); status != 404 {
 			t.Fatal(status)
 		}
-		root.must("PATCH", url, body{"name": "Updated"})
+		if provider != "github" && src.Str("api_url") != "https://git.example.com"+map[string]string{"gitlab": "/api/v4", "gitea": "/api/v1"}[provider] {
+			t.Fatal(src.Str("api_url"))
+		}
+		data["is_system_wide"] = true
+		other.refused(403, "instance administrators", "POST", "/ui/sources/"+provider, data)
+		delete(data, "is_system_wide")
+		own := other.must("POST", "/ui/sources/"+provider, data)
+		other.refused(403, "instance administrators", "PATCH", "/ui/sources/"+provider+"/"+store.String(own["uuid"]), body{"is_system_wide": true})
+		root.must("PATCH", url, body{"is_system_wide": true})
+		if !d.ByUUID(provider+"_apps", id).Bool("is_system_wide") {
+			t.Fatal("system-wide flag not saved")
+		}
+		if status, html := other.open(path); status != 200 || strings.Contains(html, "fixture-hidden") {
+			t.Fatal("shared source", status)
+		}
+		root.must("PATCH", url, body{"name": "Updated", "is_system_wide": false})
 		root.sees(path, "Updated")
 		if status, _ := root.send("DELETE", url, nil); status != 409 {
 			t.Fatal(status)
@@ -115,5 +144,23 @@ func TestGitHostReview(t *testing.T) {
 	b.must("PATCH", path, body{"git_ssh_known_hosts": ""})
 	if !d.Find("applications", a.ID()).Blank("git_ssh_known_hosts") {
 		t.Fatal("host key not removed")
+	}
+}
+
+func TestPublicWebhook(t *testing.T) {
+	a := apptest.New(t)
+	for origin, want := range map[string]bool{"": false, "http://localhost": false, "http://localhost:8000": false, "http://coolify.localhost": false, "http://127.0.0.1:8000": false, "http://192.168.1.10:8000": false, "http://[::1]:8000": false, "https://coolify.example.org": true, "http://8.8.8.8:8000": true} {
+		a.URL = origin
+		if publicWebhook(a) != want {
+			t.Error(origin)
+		}
+	}
+	a.URL = "http://localhost"
+	for key, value := range map[string]string{"fqdn": "https://example.org", "public_ipv4": "203.0.113.10", "public_ipv6": "2001:db8::1"} {
+		a.UpdateSettings(body{key: value})
+		if !publicWebhook(a) {
+			t.Error(key)
+		}
+		a.UpdateSettings(body{key: nil})
 	}
 }

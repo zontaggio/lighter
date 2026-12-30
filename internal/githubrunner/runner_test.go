@@ -6,6 +6,7 @@ import (
 	"jangada/internal/remote"
 	"jangada/internal/store"
 	"net/http"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +79,50 @@ func TestLifecycle(t *testing.T) {
 	}
 	if yes, err := CancelUnfinished(t.Context(), a, src, "sample/demo", 1); yes || err != nil {
 		t.Fatal(yes, err)
+	}
+}
+
+func TestRunnerConfig(t *testing.T) {
+	for _, event := range []string{"", "pull_request", "pull_request_target", "pull_request_review", "pull_request_review_comment", "push", "workflow_dispatch", "schedule", "merge_group"} {
+		cmd := exec.Command("bash", "-c", hook)
+		cmd.Env = []string{"GITHUB_EVENT_NAME=" + event}
+		if (cmd.Run() != nil) != (event == "" || strings.HasPrefix(event, "pull_request")) {
+			t.Error(event)
+		}
+	}
+	a := apptest.New(t)
+	d := a.DB
+	d.Update(d.Find("github_apps", 0), fields{"organization": "sample", "runner_group_id": 1})
+	s := d.Find("servers", 0)
+	e := d.Create(executions, fields{"github_app_id": 0, "trigger_workflow_job_id": 1, "status": "provisioning", "labels": []string{"test"}})
+	c := d.Create(configs, fields{"server_id": 0, "github_app_id": 0, "labels": []string{"test"}, "cpu_limit": "2", "memory_limit": "512m", "runner_image": "runner:custom"})
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { return 201, `{"runner":{"id":23},"encoded_jit_config":"fixture"}` })
+	for _, mode := range []string{"none", "dind", "sysbox"} {
+		user := "root"
+		if mode != "none" {
+			user = "deploy"
+		}
+		d.Update(e, fields{"server_id": s.ID(), "status": "provisioning"})
+		s.Set("user", user)
+		c.Set("docker_mode", mode)
+		c.Set("allow_pull_requests", mode == "sysbox")
+		if err := start(a, t.Context(), e, c, s); err != nil {
+			t.Fatal(err)
+		}
+		calls := strings.Join(fake.Calls(), "\n")
+		file := directory + e.UUID() + ".env"
+		for _, part := range []string{"sh -c 'umask 077 && rm -f " + file + " && cat > " + file + "'", "--env-file " + file, "docker pull 'runner:custom'", "--network coolify-runner-" + e.UUID(), "--cpus '2'", "--memory '512m'", "--pids-limit 4096"} {
+			if !strings.Contains(calls, part) {
+				t.Error(mode, part)
+			}
+		}
+		for part, want := range map[string]bool{"sudo sh -c 'umask": user != "root", "--privileged": mode == "dind", "--runtime=sysbox-runc": mode == "sysbox", "ACTIONS_RUNNER_HOOK_JOB_STARTED": mode != "sysbox", "DOCKER_HOST=unix:///var/run/docker.sock": mode != "none"} {
+			if strings.Contains(calls, part) != want {
+				t.Error(mode, part)
+			}
+		}
 	}
 }
 

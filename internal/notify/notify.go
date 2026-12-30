@@ -21,6 +21,21 @@ var Channels = []string{"email", "discord", "telegram", "slack", "pushover", "we
 type data = map[string]any
 
 func Register(a *app.App) {
+	a.Jobs.Register("cleanup_instance_stuffs", app.Kind{Run: func(app.Job) error {
+		for _, row := range a.DB.Rows("SELECT DISTINCT notifiable_type FROM notification_throttles") {
+			kind := store.String(row[0])
+			table := app.TableOf(kind)
+			if kind == "scheduled_database_backups" || kind == "scheduled_volume_backups" {
+				table = kind
+			}
+			if table == "" {
+				a.DB.Exec("DELETE FROM notification_throttles WHERE notifiable_type=?", kind)
+				continue
+			}
+			a.DB.Exec("DELETE FROM notification_throttles WHERE notifiable_type=? AND notifiable_id NOT IN (SELECT id FROM "+table+")", kind)
+		}
+		return nil
+	}})
 	for _, ch := range Channels {
 		a.DB.On(ch+"_notification_settings", func(_ *store.DB, e store.Event, r *store.Row) {
 			if e == store.Saving && r.Stored {
@@ -36,7 +51,15 @@ func Register(a *app.App) {
 	a.TokenFailing = func(t *store.Row, last string) {
 		a.Jobs.Push("notify", data{"event": "api_token_failing_notification", "team": t.Int("team_id"), "token_name": t.Str("name"), "failed_requests": a.FailedLimit, "last_request": last})
 	}
-	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error { return send(a, j) }, Timeout: 3 * time.Minute})
+	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error {
+		err := send(a, j)
+		if err != nil && j.Str("claimed_at") != "" {
+			if table := map[string]string{"backup_missing": "scheduled_database_backups", "volume_backup_missing": "scheduled_volume_backups"}[j.Str("event")]; table != "" {
+				a.DB.Exec("DELETE FROM notification_throttles WHERE notifiable_type=? AND notifiable_id=? AND notification=? AND sent_at=?", table, j.Int("backup_id"), j.Str("event"), store.ParseTime(j.Str("claimed_at")))
+			}
+		}
+		return err
+	}, Timeout: 3 * time.Minute})
 }
 
 func enabled(r *store.Row, ch, event string) bool {
@@ -66,6 +89,7 @@ func send(a *app.App, j app.Job) error {
 	}
 	var failures []error
 	checked := false
+	claimedAt := store.Now()
 	for _, ch := range Channels {
 		r := a.DB.One(ch+"_notification_settings", "team_id = ?", team)
 		if r == nil {
@@ -79,7 +103,7 @@ func send(a *app.App, j app.Job) error {
 			continue
 		}
 		if !checked {
-			if !n.claim(a.DB, j, store.Now()) {
+			if !n.claim(a.DB, j, claimedAt) {
 				return nil
 			}
 			checked = true
@@ -133,6 +157,15 @@ func send(a *app.App, j app.Job) error {
 		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s delivery failed", ch))
+		}
+	}
+	if len(failures) > 0 && checked && n.resource != nil {
+		switch j.Str("event") {
+		case "unreachable", "high_disk_usage":
+			a.DB.Exec("DELETE FROM notification_throttles WHERE notifiable_type=? AND notifiable_id=? AND notification=? AND sent_at=?", app.Class("servers"), n.resource.ID(), serverNotice(j), claimedAt)
+			if j.Str("event") == "high_disk_usage" {
+				a.Limits.Clear("storage-high:" + n.resource.UUID())
+			}
 		}
 	}
 	return errors.Join(failures...)
@@ -333,6 +366,10 @@ func (n notice) request(a *app.App, j app.Job, ch, endpoint string, body data) e
 			}
 			err = status(code)
 		} else {
+			var invalid invalidTarget
+			if errors.As(err, &invalid) {
+				return invalid
+			}
 			err = errors.New("provider request failed")
 		}
 		if attempt >= 3 {
@@ -355,12 +392,26 @@ func Enabled(db *store.DB, team int64, event string) bool {
 	return false
 }
 
-// The task and disk usage jobs already rate-limit before enqueueing.
+func serverNotice(j app.Job) string {
+	if j.Str("event") == "unreachable" {
+		return `App\Notifications\Server\Unreachable`
+	}
+	return `App\Notifications\Server\HighDiskUsage`
+}
+
 func (n notice) claim(d *store.DB, j app.Job, now time.Time) bool {
 	subject := n.resource
 	key := j.Str("event")
 	interval := 24 * time.Hour
+	if subject == nil && (key == "unreachable" || key == "high_disk_usage") {
+		return false
+	}
 	switch key {
+	case "unreachable":
+		return d.Exec("INSERT OR IGNORE INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at) VALUES(?,?,?,?)", app.Class("servers"), subject.ID(), serverNotice(j), now) > 0
+	case "high_disk_usage":
+		key = serverNotice(j)
+		interval = time.Duration(max(1, app.SettingsOf(d, subject).Int("server_disk_usage_notification_interval_hours"))) * time.Hour
 	case "status_changed":
 		interval = 15 * time.Minute
 	case "container_restarted":

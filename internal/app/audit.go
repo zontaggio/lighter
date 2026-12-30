@@ -299,5 +299,7 @@ func (a *App) TeamOf(db *store.DB, r *store.Row) (int64, bool) {
 }
 
 func PruneAudit(db *store.DB) {
-	db.Exec("DELETE FROM audit_events WHERE created_at < ?", store.Now().AddDate(0, 0, -90))
+	before := store.Now().AddDate(0, 0, -90)
+	for db.Exec("DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE created_at < ? LIMIT 1000)", before) == 1000 {
+	}
 }

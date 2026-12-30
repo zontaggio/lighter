@@ -404,6 +404,9 @@ func databaseLogs(c *Ctx) (int, any) {
 	c.Authorize("viewSensitive", r)
 	server := app.ServerOf(c.DB, r)
 	id := remote.Try(c.R.Context(), c.Remote, server, "docker ps --filter "+remote.Quote("label=coolify.databaseUuid="+r.UUID())+" --format '{{.ID}}'")
+	if c.mcpOrigin && !valid.ContainerPattern.MatchString(id) && valid.ContainerPattern.MatchString(r.UUID()) && remote.Try(c.R.Context(), c.Remote, server, "docker inspect --format '{{json .State}}' -- "+remote.Quote(r.UUID())) != "" {
+		id = r.UUID()
+	}
 	if !valid.ContainerPattern.MatchString(id) {
 		c.Fail(400, "Database is not running.")
 	}

@@ -120,7 +120,7 @@ var scopedRoutes = []string{"applications", "services", "databases", "projects",
 
 func (s *Server) authorize(c *Ctx, rt *route) (int, any) {
 	settings := s.Settings()
-	if !rt.anyState && !settings.Bool("is_api_enabled") {
+	if !rt.anyState && !c.mcpOrigin && !settings.Bool("is_api_enabled") {
 		return 403, map[string]any{"success": false, "message": "API is disabled."}
 	}
 	if allowed := strings.TrimSpace(settings.Str("allowed_ips")); allowed != "" && allowed != "0.0.0.0" && !InList(s.ClientIP(c.R), allowed) {

@@ -138,6 +138,12 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 		badge = Badge{"Exited", ""}
 	}
 	page.Note = []any{badge, HTML(" "), addresses(s.DB, x.Row)}
+	if kind == "application" && x.Row.Str("build_pack") == "nixpacks" {
+		page.Body = append([]any{Alert{"warn", "Nixpacks is deprecated and receives maintenance updates only. Railpack is its recommended successor."}}, page.Body...)
+		if x.can("update") {
+			page.Actions = append(page.Actions, Button{Label: "Switch to Railpack", Action: "PATCH " + x.API, Body: body{"build_pack": "railpack"}, Done: "Build pack changed to Railpack."})
+		}
+	}
 	if kind == "application" && x.Row.Bool("restart_limit_reached") {
 		page.Body = append([]any{Alert{"warn", "Restart limit reached. Check the application logs before retrying."}}, page.Body...)
 	}
@@ -225,6 +231,7 @@ const config = "Configuration"
 func (s *Server) resourcePages() {
 	const all = "application database service"
 	admin := func(x *place) bool { return x.Actor.Admin(x.Team) && x.Actor.WholeTeam(x.Team) }
+	s.tab(all, "", "Metrics", "metrics", nil, s.metrics)
 	s.tab(all, "", "Logs", "logs", func(x *place) bool { return x.can("viewSensitive") }, s.logsTab)
 	s.tab(all+" server", "", "Terminal", "terminal", admin, s.terminalTab)
 	s.tab(all, config, "Danger zone", "danger", nil, s.dangerTab)

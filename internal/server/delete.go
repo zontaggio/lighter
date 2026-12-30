@@ -73,6 +73,9 @@ func deleteHost(a *app.App, j app.Job) error {
 	if cloud {
 		token, err := CloudDeletionToken(a.DB, h)
 		if err != nil {
+			if !h.Blank("hetzner_server_id") && a.Jobs.Has("notify") {
+				a.Jobs.Push("notify", payload{"team": h.Int("team_id"), "event": "hetzner_deletion_failed", "server": h.ID()})
+			}
 			return err
 		}
 		p := token.Str("provider")

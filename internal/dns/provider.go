@@ -48,7 +48,7 @@ func (z Zone) call(ctx context.Context, a *app.App, method, path string, body, r
 	}
 	req.Header.Set("Authorization", "Bearer "+z.Token.Str("token"))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := a.HTTP.Do(req)
+	resp, err := app.Do(a.HTTP, req)
 	if err != nil {
 		return 0, unavailable
 	}

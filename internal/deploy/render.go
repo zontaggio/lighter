@@ -415,9 +415,12 @@ func (d *deployment) proxyLabels(db *store.DB) []string {
 }
 func (d *deployment) labels() []string {
 	labels := d.proxyLabels(d.a.DB)
-	if custom, err := base64.StdEncoding.DecodeString(d.r.Str("custom_labels")); err == nil && len(custom) > 0 {
+	if custom := d.r.Str("custom_labels"); custom != "" {
+		if decoded, ok := app.DecodeLabels(custom); ok {
+			custom = decoded
+		}
 		if d.pr != 0 {
-			for line := range strings.SplitSeq(string(custom), "\n") {
+			for line := range strings.SplitSeq(custom, "\n") {
 				line = strings.TrimSpace(line)
 				k, _, ok := strings.Cut(strings.ToLower(line), "=")
 				if ok && !strings.HasPrefix(k, "traefik.") && !strings.HasPrefix(k, "caddy") && !strings.HasPrefix(k, "coolify.") {
@@ -425,7 +428,7 @@ func (d *deployment) labels() []string {
 				}
 			}
 		} else {
-			labels = strings.Split(strings.TrimSpace(string(custom)), "\n")
+			labels = strings.Split(strings.TrimSpace(custom), "\n")
 			if d.additional {
 				primary := d.a.DB.Find("standalone_dockers", d.r.Get("destination_id"))
 				for i, label := range labels {

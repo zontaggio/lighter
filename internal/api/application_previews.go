@@ -165,18 +165,8 @@ func newPreview(db *store.DB, r *store.Row, values map[string]any) *store.Row {
 		return domain
 	}
 	if r.Str("build_pack") == "dockercompose" {
-		var entries map[string]any
-		json.Unmarshal([]byte(r.Str("docker_compose_domains")), &entries)
-		var urls []string
-		for _, k := range slices.Sorted(maps.Keys(entries)) {
-			d := generate(app.ComposeDomain(entries[k]))
-			entries[k] = map[string]any{"domain": d}
-			if d != "" {
-				urls = append(urls, d)
-			}
-		}
-		p.Set("docker_compose_domains", string(store.AppendJSON(nil, entries)))
-		p.Set("fqdn", strings.Join(urls, ","))
+		compose.PreviewDomains(db, r, p)
+		return p
 	} else if !r.Blank("fqdn") {
 		p.Set("fqdn", generate(r.Str("fqdn")))
 	}

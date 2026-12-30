@@ -1,13 +1,17 @@
 package web
 
 import (
+	"cmp"
 	"context"
+	"jangada/internal/env"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"jangada/internal/access"
 	"jangada/internal/app"
@@ -39,16 +43,29 @@ func (s *Server) logsTab(x *place) []any {
 		}
 		options = append(options, Option{Value: c.Name, Label: label})
 	}
-	lines := within(q.Get("lines"), 1, 50000, logLines)
+	lines := logCount(q.Get("lines"))
 	source := url.Values{"server": {now.Server.UUID()}, "container": {now.Name}, "lines": {store.String(lines)}}
+	selected := now.Name
+	if len(list) > 1 {
+		options = append(options, Option{Value: "*", Label: "All containers"})
+		if q.Get("container") == "*" {
+			selected = "*"
+			source.Del("server")
+			source.Del("container")
+			for _, item := range list {
+				source.Add("server", item.Server.UUID())
+				source.Add("container", item.Name)
+			}
+		}
+	}
 	if q.Get("times") == "true" {
 		source.Set("times", "1")
 	}
 	return append(body, Query{Fields: []any{
-		Field{Name: "container", Label: "Container", Type: "select", Value: now.Name, Options: options},
-		Field{Name: "lines", Label: "Lines", Type: "number", Value: lines},
+		Field{Name: "container", Label: "Container", Type: "select", Value: selected, Options: options},
+		Field{Name: "lines", Label: "Lines (-1 for all)", Type: "number", Value: lines},
 		Field{Name: "times", Label: "Show timestamps", Type: "check", Value: q.Get("times") == "true"},
-	}}, logOf("Log of "+now.Name, "/logs?"+source.Encode()))
+	}}, logOf("Log of "+selected, "/logs?"+source.Encode()))
 }
 
 // logOf is a log with its tools: a filter, a button to stop following, and a download.
@@ -61,28 +78,169 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 	c := s.api.Open(w, r)
 	s.api.SignIn(c)
 	q := r.URL.Query()
-	name := q.Get("container")
-	server := s.DB.One("servers", "team_id = ? AND uuid = ?", c.Team, q.Get("server"))
-	if !signedIn(c) || c.Blocked() != "" || server == nil || !valid.ContainerPattern.MatchString(name) {
-		http.Error(w, "Not found.", 404)
+	names, hosts := q["container"], q["server"]
+	if !signedIn(c) || c.Blocked() != "" || len(names) == 0 || len(names) != len(hosts) || len(names) > 100 {
+		http.NotFound(w, r)
 		return
 	}
-	if !c.Actor.Admin(c.Team) || !c.Actor.WholeTeam(c.Team) {
-		if owner := s.ownerOf(r.Context(), server, name); owner == nil || !c.Actor.Allow("viewSensitive", owner) {
+	sources := make([]logSource, len(names))
+	// Validate the complete selection before running even an inspection command.
+	for i, name := range names {
+		host := s.DB.One("servers", "team_id=? AND uuid=?", c.Team, hosts[i])
+		if host == nil || !valid.ContainerPattern.MatchString(name) {
+			http.NotFound(w, r)
+			return
+		}
+		sources[i] = logSource{host: host, name: name}
+	}
+	admin := c.Actor.Admin(c.Team) && c.Actor.WholeTeam(c.Team)
+	var owner *store.Row
+	for _, src := range sources {
+		row := s.ownerOf(r.Context(), src.host, src.name)
+		if row == nil && admin && len(sources) == 1 {
+			break
+		}
+		if row == nil || !c.Actor.Allow("viewSensitive", row) || owner != nil && (row.T != owner.T || row.ID() != owner.ID()) {
 			http.Error(w, "You may not see this log.", http.StatusForbidden)
 			return
 		}
+		owner = row
 	}
-	command := "docker logs --follow --tail " + store.String(within(q.Get("lines"), 1, 50000, logLines))
-	if q.Get("times") != "" {
-		command += " --timestamps"
+	var known, locked []string
+	if owner != nil {
+		vars := s.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=?", app.Class(owner.T.Name), owner.ID())
+		known, locked = env.New(s.DB, owner).LogSecrets(vars, true)
 	}
-	if server.Str("user") != "root" {
-		command = "sudo " + command
-	}
-	stream(w, r, func(send func(event string, v any)) {
-		s.followCommand(r.Context(), server, command+" "+remote.Quote(name), send)
+	lines := logCount(q.Get("lines"))
+	times := q.Get("times") != ""
+	stream(w, r, func(send func(string, any)) {
+		clean := func(event string, v any) {
+			if chunk, ok := v.(body); ok && event == "" {
+				chunk["text"] = env.RedactText(store.String(chunk["text"]), known, locked)
+			}
+			send(event, v)
+		}
+		if len(sources) == 1 {
+			src := sources[0]
+			s.followCommand(r.Context(), src.host, src.command(lines, times, true), clean)
+			return
+		}
+		for {
+			text, err := s.mergedLogs(r.Context(), sources, lines, times)
+			if err != nil {
+				clean("", body{"text": err.Error(), "err": true})
+				send("complete", 1)
+				return
+			}
+			if text != "" {
+				clean("", body{"text": text})
+			} else {
+				send("beat", 1)
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
+		}
 	})
+}
+
+func logCount(v string) int {
+	if v == "-1" {
+		return -1
+	}
+	return within(v, 1, 50000, logLines)
+}
+
+type logSource struct {
+	host        *store.Row
+	name, since string
+}
+
+func (l logSource) command(lines int, times, follow bool) string {
+	cmd := "docker logs"
+	if l.host.Str("user") != "root" {
+		cmd = "sudo " + cmd
+	}
+	if follow {
+		cmd += " --follow"
+	}
+	if l.since != "" {
+		cmd += " --since " + remote.Quote(l.since)
+		lines = 50000
+	}
+	if lines < 0 {
+		cmd += " --tail all"
+	} else {
+		cmd += " --tail " + strconv.Itoa(lines)
+	}
+	if times {
+		cmd += " --timestamps"
+	}
+	return cmd + " " + remote.Quote(l.name)
+}
+
+func (s *Server) mergedLogs(ctx context.Context, sources []logSource, lines int, times bool) (string, error) {
+	type entry struct {
+		at          time.Time
+		label, text string
+	}
+	var entries []entry
+	const limit = 5 << 20
+	size := 0
+	for i, src := range sources {
+		if size > limit {
+			break
+		}
+		raw, err := remote.Run(ctx, s.Remote, src.host, src.command(lines, true, false)+" 2>&1")
+		if err != nil {
+			return "", err
+		}
+		prev, _ := time.Parse(time.RFC3339Nano, src.since)
+		latest := prev
+		for line := range strings.SplitSeq(raw, "\n") {
+			stamp, msg, ok := strings.Cut(line, " ")
+			at, err := time.Parse(time.RFC3339Nano, stamp)
+			if !ok || err != nil || !at.After(prev) {
+				continue
+			}
+			if at.After(latest) {
+				latest = at
+				sources[i].since = stamp
+			}
+			if times {
+				msg = line
+			}
+			label := src.host.Str("name") + " / " + src.name
+			entries = append(entries, entry{at, label, msg})
+			size += len(label) + len(msg) + 4
+			if size > limit {
+				break
+			}
+		}
+	}
+	slices.SortStableFunc(entries, func(a, b entry) int {
+		if d := a.at.Compare(b.at); d != 0 {
+			return d
+		}
+		return cmp.Compare(a.label, b.label)
+	})
+	var out strings.Builder
+	for _, e := range entries {
+		if out.Len() > 0 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(e.label + " | " + e.text)
+		if out.Len() > limit {
+			text := out.String()[:limit]
+			for len(text) > 0 && !utf8.RuneStart(out.String()[len(text)]) {
+				text = text[:len(text)-1]
+			}
+			return strings.ToValidUTF8(text, "�") + "\n[... Output truncated at 5MB limit ...]", nil
+		}
+	}
+	return strings.ToValidUTF8(out.String(), "�"), nil
 }
 
 // followCommand runs a command and sends its lines until it ends or the browser leaves.

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"math"
@@ -260,4 +261,92 @@ func (c SentinelClient) Usage(ctx context.Context) map[string]any {
 		}
 	}
 	return out
+}
+
+// Charts asks Sentinel for all the series of a single page in one SSH call.
+// Older versions ignore bucket_ms, so bound the plotted series locally too.
+func (c SentinelClient) Charts(ctx context.Context, uuid string, minutes int) (map[string][][2]float64, error) {
+	if !app.SettingsOf(c.App.DB, c.Server).Bool("is_metrics_enabled") {
+		return nil, errors.New("metrics disabled")
+	}
+	prefix := ""
+	fields := map[string]string{"cpu": "percent", "memory": "usedPercent", "disk": "usedPercent", "network": "", "load": "load1"}
+	if uuid != "" {
+		if !trafficKey.MatchString(uuid) || strings.Contains(uuid, "..") || uuid == "." {
+			return nil, errors.New("invalid container")
+		}
+		prefix = "/container/" + uuid
+		fields = map[string]string{"cpu": "percent", "memory": "used"}
+	}
+	q := url.Values{"from": {store.Now().UTC().Truncate(time.Minute).Add(-time.Duration(minutes) * time.Minute).Format(time.RFC3339)}}
+	if minutes > 60 {
+		q.Set("bucket_ms", strconv.Itoa((minutes+999)/1000*60000))
+	}
+	endpoints := map[string]string{}
+	for key := range fields {
+		endpoints[key] = prefix + "/" + key + "/history?" + q.Encode()
+	}
+	replies, err := c.fetch(ctx, slices.Sorted(maps.Values(endpoints)))
+	if err != nil {
+		return nil, err
+	}
+	series := map[string][][2]float64{}
+	for key, path := range endpoints {
+		var rows []any
+		if json.Unmarshal([]byte(replies[path]), &rows) != nil || rows == nil {
+			continue
+		}
+		points := func(field string) [][2]float64 {
+			bucket := int64(1)
+			if minutes > 1440 {
+				bucket = 60000
+			}
+			data := metricSeries(rows, field, bucket, key == "disk")
+			if minutes > 60 {
+				data = downsample(data, 1000)
+			}
+			if key == "memory" && uuid != "" {
+				for i, p := range data {
+					data[i][1] = math.Round(p[1]*100/(1<<20)) / 100
+				}
+			}
+			return data
+		}
+		if key == "network" {
+			series["rx"], series["tx"] = points("rxBytesPerSec"), points("txBytesPerSec")
+		} else {
+			series[key] = points(fields[key])
+		}
+	}
+	return series, nil
+}
+
+// Largest triangle three buckets retains the first and last samples and
+// selects the point with the largest area against the next bucket's mean.
+func downsample(data [][2]float64, n int) [][2]float64 {
+	if n <= 2 || len(data) <= n {
+		return data
+	}
+	result := make([][2]float64, 1, n)
+	result[0] = data[0]
+	start := func(i int) int { return min(len(data), 1+i*(len(data)-2)/(n-2)) }
+	for i := range n - 2 {
+		lo, mid, hi := start(i), start(i+1), start(i+2)
+		a := result[i]
+		var x, y float64
+		for _, p := range data[mid:hi] {
+			x += p[0]
+			y += p[1]
+		}
+		x = x/float64(hi-mid) - a[0]
+		y = y/float64(hi-mid) - a[1]
+		best, area := data[lo], -1.0
+		for _, p := range data[lo:mid] {
+			if size := math.Abs(x*(p[1]-a[1]) - y*(p[0]-a[0])); size > area {
+				best, area = p, size
+			}
+		}
+		result = append(result, best)
+	}
+	return append(result, data[len(data)-1])
 }

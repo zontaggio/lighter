@@ -121,6 +121,12 @@ func registerImports(a *app.App) {
 		dirs, err := filepath.Glob(filepath.Join(a.DataDir, "upload/imports/*/*/*"))
 		for _, dir := range dirs {
 			if info, e := os.Stat(dir); e == nil && info.ModTime().Before(store.Now().Add(-24*time.Hour)) {
+				// UI and API uploads share this directory. A queued or running
+				// import owns the database reservation until it releases its input.
+				uuid := filepath.Base(filepath.Dir(dir))
+				if a.DB.Value("SELECT 1 FROM jobs WHERE key=? AND kind='database_import'", "database-operation:"+uuid) != nil {
+					continue
+				}
 				if e = os.RemoveAll(dir); e != nil {
 					return e
 				}

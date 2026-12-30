@@ -326,15 +326,19 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 				r.Set(k, nil)
 				continue
 			}
+			if k == "custom_labels" {
+				labels, ok := app.DecodeLabels(c.Str(k))
+				if !ok {
+					panic(app.Invalid(k, "The "+k+" should be base64 encoded."))
+				}
+				r.Set(k, base64.StdEncoding.EncodeToString([]byte(labels)))
+				continue
+			}
 			b, err := base64.StdEncoding.DecodeString(c.Str(k))
 			if err != nil || !utf8.Valid(b) || k == "dockerfile" && strings.TrimSpace(string(b)) == "" {
 				panic(app.Invalid(k, "The "+k+" should be base64 encoded."))
 			}
-			if k == "custom_labels" {
-				r.Set(k, base64.StdEncoding.EncodeToString(b))
-			} else {
-				r.Set(k, string(b))
-			}
+			r.Set(k, string(b))
 		case r.Has(k):
 			r.Set(k, v)
 		case c.DB.Table("application_settings").Has(k):

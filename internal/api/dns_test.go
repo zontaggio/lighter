@@ -9,9 +9,14 @@ import (
 )
 
 func TestManagedDNS(t *testing.T) {
-	for _, scenario := range []string{"delete", "changed", "unowned", "retry", "keep", "conflict", "automatic", "shared", "purge", "orphan"} {
+	for _, scenario := range []string{"delete", "changed", "unowned", "retry", "keep", "conflict", "service-conflict", "automatic", "shared", "purge", "orphan"} {
 		t.Run(scenario, func(t *testing.T) {
-			f := commonFixture(t, "applications")
+			table := "applications"
+			if scenario == "service-conflict" {
+				scenario = "conflict"
+				table = "services"
+			}
+			f := commonFixture(t, table)
 			f.UpdateSettings(map[string]any{"public_ipv4": "8.8.8.8"})
 			token := f.DB.Create("integration_tokens", map[string]any{"name": "test", "provider": "cloudflare", "team_id": 0, "token": "dummy", "capabilities": []string{"dns"}, "metadata": map[string]any{"automatic_dns": scenario == "automatic"}})
 			f.DB.Create("dns_provider_zones", map[string]any{"name": "example.test", "provider_zone_id": "zone", "integration_token_id": token.ID()})
@@ -51,13 +56,19 @@ func TestManagedDNS(t *testing.T) {
 				}
 				return 200, "{}"
 			})
-			f.DB.Update(f.row, map[string]any{"fqdn": "https://" + host})
+			if table == "services" {
+				f.DB.Create("service_applications", card{"service_id": f.row.ID(), "name": "app", "image": "nginx", "fqdn": "https://" + host})
+			} else {
+				f.DB.Update(f.row, map[string]any{"fqdn": "https://" + host})
+			}
 			f.call("GET", "/dns", "", 200)
 			body := `{"hostname":"One.example.test."}`
 			switch scenario {
 			case "automatic":
 				f.Jobs.Drain()
 			case "conflict":
+				f.call("POST", "/dns", `{"hostname":"other.example.test"}`, 422)
+				f.call("POST", "/dns/replace", `{"hostname":"other.example.test","record_id":"old","current":"1.1.1.1"}`, 422)
 				f.call("POST", "/dns", body, 409)
 				f.call("POST", "/dns/replace", `{"hostname":"one.example.test","record_id":"old","current":"8.8.4.4"}`, 400)
 				f.call("POST", "/dns/replace", `{"hostname":"one.example.test","record_id":"old","current":"1.1.1.1"}`, 200)
@@ -88,7 +99,11 @@ func TestManagedDNS(t *testing.T) {
 			if scenario == "automatic" {
 				f.call("PATCH", "", `{"domains":null}`, 200)
 			} else {
-				f.DB.Update(f.row, map[string]any{"fqdn": nil})
+				if table == "services" {
+					f.DB.Update(f.DB.One("service_applications", "service_id=?", f.row.ID()), card{"fqdn": nil})
+				} else {
+					f.DB.Update(f.row, card{"fqdn": nil})
+				}
 			}
 			if scenario == "automatic" {
 				f.Jobs.Drain()

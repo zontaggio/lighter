@@ -35,6 +35,16 @@ func TestDeleteCloudServer(t *testing.T) {
 		t.Fatal("active server", e)
 	}
 	a.DB.Delete(h)
+	a.DB.Update(token, payload{"team_id": a.DB.Create("teams", payload{"name": "other"}).ID()})
+	if e := deleteHost(a, j); e == nil || called != 0 {
+		t.Fatal("missing team token", e)
+	}
+	a.Jobs.Drain()
+	if notices != 1 {
+		t.Fatal("missing notification for deleted token")
+	}
+	notices = 0
+	a.DB.Update(token, payload{"team_id": 0})
 	if e := deleteHost(a, j); e == nil {
 		t.Fatal("provider refused the deletion")
 	}

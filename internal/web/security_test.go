@@ -32,6 +32,11 @@ func TestCredentialPages(t *testing.T) {
 		t.Fatal("wrong key")
 	}
 	b.must("DELETE", path, nil)
+	rsa := b.must("POST", "/ui/security/generate-key", body{"name": "Runner", "type": "rsa"})
+	raw := x.app.DB.ByUUID("private_keys", rsa["uuid"]).Str("private_key")
+	if kind, bits := sshkey.Info(raw); kind != "rsa" || bits < 3072 || strings.TrimSpace(sshkey.Public(raw)) != strings.TrimSpace(rsa["show"].(map[string]any)["value"].(string)) {
+		t.Error("unexpected RSA key pair")
+	}
 	b.must("POST", "/ui/security/generate-key", body{"name": "Generated", "type": "ed25519"})
 	b.sees("/security/private-key", "Generated", "Rotate key")
 	old := x.app.DB.Find("private_keys", 0)
@@ -163,6 +168,21 @@ func TestZoneSyncPage(t *testing.T) {
 	if out["zones_count"] != float64(1) || d.Count("dns_provider_zones", "name='example.com'") != 1 {
 		t.Fatal(out)
 	}
+}
+
+func TestCurrentPasswordThrottle(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	path := "/ui/confirm-password"
+	for _, n := range []int{4, 5} {
+		for range n {
+			b.refused(422, "incorrect", "POST", path, body{"password": "wrong"})
+		}
+		if n == 4 {
+			b.must("POST", path, body{"password": rootPassword})
+		}
+	}
+	b.refused(429, "Too many attempts", "POST", path, body{"password": rootPassword})
 }
 
 func TestKeyAudit(t *testing.T) {

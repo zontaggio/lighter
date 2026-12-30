@@ -155,7 +155,7 @@ func build(ctx context.Context, a *app.App, r *store.Row, o Options, ls bool) (C
 			switch {
 			case github && source.Bool("is_public"):
 				repo = strings.TrimRight(source.Str("html_url"), "/") + "/" + repo
-			case github || !source.Blank("access_token") && !source.Blank("refresh_token"):
+			case github || Connected(source):
 				public = false
 				user = "oauth2"
 				if github {
@@ -280,6 +280,10 @@ func build(ctx context.Context, a *app.App, r *store.Row, o Options, ls bool) (C
 	commit := o.Commit
 	if commit == "" {
 		commit = r.Str("git_commit_sha")
+	}
+	commit = strings.TrimSpace(commit)
+	if commit != "" && !valid.GitRefPattern.MatchString(commit) {
+		return Commands{}, errors.New("invalid git ref")
 	}
 	if commit != "" && commit != "HEAD" {
 		checkout := git + " -c advice.detachedHead=false checkout " + q(commit) + " >/dev/null 2>&1"

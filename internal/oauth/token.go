@@ -51,10 +51,15 @@ func (p *Provider) validate(token, nonce string) claims {
 		return nil
 	}
 	hash := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	var keys struct{ Keys []claims }
-	if !p.request(p.jwks, nil, "", &keys) || !slices.ContainsFunc(keys.Keys, func(k claims) bool {
-		return k["kid"] == header["kid"] && verify(k, str(header, "alg"), hash[:], decode(parts[2]))
-	}) {
+	keys := p.signingKeys(false)
+	if len(keys) == 0 {
+		return nil
+	}
+	match := func(k claims) bool { return k["kid"] == header["kid"] }
+	if !slices.ContainsFunc(keys, match) {
+		keys = p.signingKeys(true)
+	}
+	if !slices.ContainsFunc(keys, func(k claims) bool { return match(k) && verify(k, str(header, "alg"), hash[:], decode(parts[2])) }) {
 		return nil
 	}
 	if nonce == "" || c["nonce"] != nonce || c["iss"] != p.issuer || str(c, "sub") == "" {

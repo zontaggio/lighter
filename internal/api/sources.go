@@ -70,7 +70,7 @@ func showSource(c *Ctx, r *store.Row) store.Show {
 	case "github_apps":
 		r.With("type", "github")
 	case "gitea_apps":
-		r.With("is_connected", !r.Blank("access_token") && !r.Blank("refresh_token"))
+		r.With("is_connected", git.Connected(r))
 	}
 	out := c.Show(r, "app_secret")
 	out.Secrets = c.Sensitive && r.Int("team_id") == c.Team
@@ -98,7 +98,7 @@ func sourceURL(c *Ctx, field string, private bool) valid.Func {
 		if ip.IsLinkLocalUnicast() {
 			return fail("must not point to link-local addresses.")
 		}
-		if h == "localhost" || strings.HasSuffix(h, ".localhost") || ip.IsValid() && (!ip.IsGlobalUnicast() || !private && ip.IsPrivate()) || h == "100.100.100.200" || h == "168.63.129.16" {
+		if h == "localhost" || strings.HasSuffix(h, ".localhost") || ip.IsValid() && (!git.SourceIP(ip) || !private && ip.IsPrivate()) || h == "metadata.google.internal" {
 			scheme := "http"
 			if c.R.TLS != nil {
 				scheme = "https"

@@ -1,6 +1,7 @@
 package database
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/notify"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 )
@@ -224,21 +226,53 @@ func TestVolumeClone(t *testing.T) {
 
 func TestMissingBackups(t *testing.T) {
 	a, r, _ := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "test"})
-	a.Jobs.Register("notify", app.Kind{})
-	a.DB.Update(a.DB.One("discord_notification_settings", "team_id=0"), map[string]any{"discord_enabled": true})
+	d := a.DB
+	notify.Register(a)
+	channel := d.One("discord_notification_settings", "team_id=0")
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 400, "" })
 	for _, b := range []*store.Row{schedule(a, r), volumeSchedule(a, r)} {
-		a.DB.Update(b, map[string]any{"enabled": true, "missing_backup_notification_days": 2, "created_at": store.Now().AddDate(0, 0, -5)})
-		for range 2 {
+		old := store.Now().AddDate(0, 0, -5)
+		d.Update(channel, map[string]any{"discord_enabled": false, "discord_webhook_url": "https://discord.example.org"})
+		d.Update(b, map[string]any{"enabled": true, "missing_backup_notification_days": 2, "created_at": old})
+		checkMissing(a, b.T.Name)
+		d.Update(channel, map[string]any{"discord_enabled": true})
+		for _, change := range []map[string]any{{"enabled": false}, {"enabled": true, "missing_backup_notification_days": 0}, {"missing_backup_notification_days": 2, "created_at": store.Now()}} {
+			d.Update(b, change)
 			checkMissing(a, b.T.Name)
 		}
-		if a.DB.Count("notification_throttles", "notifiable_type=?", b.T.Name) != 1 {
-			t.Fatal("missing notification", b.T.Name)
+		count := func() int64 { return store.ToInt(d.Value("SELECT count(*) FROM jobs WHERE kind='notify'")) }
+		if count() != 0 || d.Count("notification_throttles", "notifiable_type=?", b.T.Name) != 0 {
+			t.Fatal("premature notification")
 		}
-		a.DB.Create(executionTable(b), map[string]any{scheduleKey(b): b.ID(), "status": "success"})
+		d.Update(b, map[string]any{"created_at": old})
 		checkMissing(a, b.T.Name)
-	}
-	if a.DB.Value("SELECT count(*) FROM jobs WHERE kind='notify'") != int64(2) {
-		t.Fatal("duplicate notification")
+		checkMissing(a, b.T.Name)
+		if count() != 1 {
+			t.Fatal("missing or duplicate notification", b.T.Name)
+		}
+		var values map[string]any
+		if err := json.Unmarshal([]byte(store.String(d.Value("SELECT args FROM jobs WHERE kind='notify'"))), &values); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Jobs.Kind("notify").Run(app.Job{Context: t.Context(), Args: values}); err == nil {
+			t.Fatal("expected provider error")
+		}
+		d.Exec("DELETE FROM jobs WHERE kind='notify'")
+		if d.Count("notification_throttles", "notifiable_type=?", b.T.Name) != 0 {
+			t.Fatal("failure did not release claim", b.T.Name)
+		}
+		checkMissing(a, b.T.Name)
+		d.Exec("UPDATE notification_throttles SET sent_at=?", old)
+		x := d.Create(executionTable(b), map[string]any{scheduleKey(b): b.ID(), "status": "success", "created_at": old.AddDate(0, 0, 1)})
+		if b.T.Name == schedules {
+			d.Delete(x)
+		}
+		checkMissing(a, b.T.Name)
+		checkMissing(a, b.T.Name)
+		if count() != 2 {
+			t.Fatal("missing rearmed notification", b.T.Name, count())
+		}
+		d.Exec("DELETE FROM jobs WHERE kind='notify'")
 	}
 }
 

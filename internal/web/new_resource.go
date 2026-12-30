@@ -83,7 +83,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 		c.Fail(404, "Unknown resource type.")
 	}
 	choose := func(title, field string, rows []*store.Row) *store.Row {
-		if len(rows) == 1 {
+		if len(rows) == 1 && q.Get(field) == "" {
 			return rows[0]
 		}
 		page.Heading = title
@@ -99,6 +99,9 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 			next := c.R.URL.Query()
 			next.Set(field, r.UUID())
 			page.Body = append(page.Body, Button{Label: r.Str("name"), Then: "?" + next.Encode()})
+		}
+		if q.Get(field) != "" {
+			c.Fail(404, app.Headline(field)+" not found.")
 		}
 		return nil
 	}
@@ -166,7 +169,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 				f.Action = "POST /ui/applications/" + kind
 			}
 		}
-		f.Fields = append(f.Fields, repo, branch, Field{Name: "build_pack", Label: "Build Pack", Type: "select", Options: buildPacks, Value: "railpack"}, Field{Name: "base_directory", Label: "Base Directory", Value: "/"}, Field{Name: "ports_exposes", Label: "Port", Value: "3000"})
+		f.Fields = append(f.Fields, repo, branch, Field{Name: "build_pack", Label: "Build Pack", Type: "select", Options: buildPacks, Value: "railpack"}, Field{Name: "base_directory", Label: "Base Directory", Value: "/"}, Field{Name: "publish_directory", Label: "Publish Directory", Placeholder: "/dist"}, Field{Name: "ports_exposes", Label: "Port", Value: "3000"})
 		if kind == "public" {
 			f.Fields = append(f.Fields, Fold{Label: "HTTPS credentials", Fields: []any{Field{Name: "git_https_username", Label: "Username"}, Field{Name: "git_https_password", Label: "Password", Type: "password"}}})
 		}

@@ -58,6 +58,7 @@ func ConfigFromEnv() Config {
 }
 
 type App struct {
+	KeyFiles sync.Mutex // serializes SSH key writes and removal
 	Config
 	DB             *store.DB
 	Jobs           *Jobs

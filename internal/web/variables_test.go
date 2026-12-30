@@ -1,6 +1,9 @@
 package web
 
 import (
+	"jangada/internal/app"
+	"jangada/internal/resource"
+
 	"strings"
 	"testing"
 )
@@ -64,6 +67,12 @@ func TestCloneEnvironment(t *testing.T) {
 	paths := x.resources()
 	d := x.app.DB
 	b := x.root()
+	token := d.Create("integration_tokens", body{"team_id": 0, "provider": "vault", "name": "v", "token": "fixture", "capabilities": []any{}})
+	for _, table := range []string{"applications", "standalone_postgresqls"} {
+		r := d.One(table, "")
+		d.Create("secret_manager_links", body{"resourceable_type": app.Class(table), "resourceable_id": r.ID(), "integration_token_id": token.ID()})
+		d.Create(resource.Files, body{"resource_type": app.Class(table), "resource_id": r.ID(), "fs_path": resource.Directory(x.app.BasePath, d, r) + "/file", "mount_path": "/etc/file", "content": "hello"})
+	}
 	path := strings.Split(paths["application"], "/application/")[0] + "/clone"
 	b.sees(path, "Clone Environment", "Copy volume data")
 	input := body{"name": "staging", "destination_uuid": d.One("standalone_dockers", "server_id=0").UUID()}
@@ -75,6 +84,12 @@ func TestCloneEnvironment(t *testing.T) {
 	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
 		if d.Count(table, "environment_id = ?", e.ID()) != 1 {
 			t.Error(table)
+		}
+	}
+	for _, table := range []string{"applications", "standalone_postgresqls"} {
+		r := d.One(table, "environment_id=?", e.ID())
+		if !d.Exists("secret_manager_links", "resourceable_type=? AND resourceable_id=? AND integration_token_id=?", app.Class(table), r.ID(), token.ID()) || !d.Exists(resource.Files, resource.Scope+" AND fs_path=?", app.Class(table), r.ID(), resource.Directory(x.app.BasePath, d, r)+"/file") {
+			t.Error(table, "missing cloned dependencies")
 		}
 	}
 	input["project"] = true

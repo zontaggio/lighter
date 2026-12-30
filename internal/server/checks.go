@@ -39,20 +39,31 @@ func registerChecks(a *app.App) {
 		if e != nil {
 			return e
 		}
+		used := map[string]bool{}
+		for _, row := range a.DB.Rows(`SELECT uuid FROM private_keys WHERE id IN (
+ SELECT private_key_id FROM servers WHERE deleted_at IS NULL
+ UNION SELECT private_key_id FROM applications WHERE deleted_at IS NULL
+ UNION SELECT private_key_id FROM s3_storages
+ UNION SELECT private_key_id FROM github_apps
+ UNION SELECT private_key_id FROM gitlab_apps
+ UNION SELECT private_key_id FROM gitea_apps
+ UNION SELECT json_extract(args,'$.old_private_key_id') FROM jobs WHERE kind='rotate_private_key'
+ UNION SELECT json_extract(args,'$.new_private_key_id') FROM jobs WHERE kind='rotate_private_key')`) {
+			used[store.String(row[0])] = true
+		}
+		cutoff := store.Now().Add(-24 * time.Hour)
 		for _, path := range paths {
 			id := strings.TrimPrefix(filepath.Base(path), "ssh_key@")
-			if !networkName.MatchString(id) {
+			if used[id] || !networkName.MatchString(id) || strings.Contains(id, ".") || !a.KeyFiles.TryLock() {
 				continue
 			}
-			info, e := os.Lstat(path)
-			if e != nil || !info.Mode().IsRegular() || !info.ModTime().Before(store.Now().Add(-24*time.Hour)) {
-				continue
+			info, err := os.Lstat(path)
+			if err == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff) {
+				err = os.Remove(path)
 			}
-			if k := a.DB.ByUUID("private_keys", id); k != nil && KeyInUse(a.DB, k) {
-				continue
-			}
-			if e = os.Remove(path); e != nil && !os.IsNotExist(e) {
-				return e
+			a.KeyFiles.Unlock()
+			if err != nil && !os.IsNotExist(err) {
+				return err
 			}
 		}
 		return nil
@@ -223,6 +234,7 @@ func storageCheck(a *app.App, s *store.Row, percent int64) {
 		a.Jobs.Push("notify", map[string]any{"team": s.Int("team_id"), "server": s.ID(), "event": "high_disk_usage", "disk_usage": percent, "server_disk_usage_notification_threshold": threshold})
 	} else if percent <= threshold-5 {
 		a.Limits.Clear(key)
+		a.DB.Exec("DELETE FROM notification_throttles WHERE notifiable_type=? AND notifiable_id=? AND notification=?", app.Class("servers"), s.ID(), `App\Notifications\Server\HighDiskUsage`)
 	}
 }
 func probe(ctx context.Context, a *app.App, s *store.Row) error {
@@ -239,8 +251,8 @@ func probe(ctx context.Context, a *app.App, s *store.Row) error {
 		a.DB.Update(s, map[string]any{"unreachable_count": n})
 		if n >= 3 {
 			a.DB.Update(st, map[string]any{"is_reachable": false, "is_usable": false})
-			if n == 3 {
-				a.Jobs.Push("notify", map[string]any{"team": s.Int("team_id"), "event": "unreachable", "server": s.ID()})
+			if !a.DB.Exists("notification_throttles", "notifiable_type=? AND notifiable_id=? AND notification=?", app.Class("servers"), s.ID(), `App\Notifications\Server\Unreachable`) {
+				a.Jobs.PushOnce("notify-unreachable:"+s.UUID(), "notify", map[string]any{"team": s.Int("team_id"), "event": "unreachable", "server": s.ID()})
 			}
 		}
 		return e
@@ -259,7 +271,8 @@ func probe(ctx context.Context, a *app.App, s *store.Row) error {
 			values["compose_version_checked_at"] = store.Now()
 		}
 	}
-	if s.Int("unreachable_count") >= 3 {
+	sent := a.DB.Exec("DELETE FROM notification_throttles WHERE notifiable_type=? AND notifiable_id=? AND notification=?", app.Class("servers"), s.ID(), `App\Notifications\Server\Unreachable`)
+	if sent > 0 || s.Int("unreachable_count") >= 3 {
 		a.Jobs.Push("notify", map[string]any{"team": s.Int("team_id"), "event": "reachable", "server": s.ID()})
 	}
 	a.DB.Update(st, values)

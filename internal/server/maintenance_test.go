@@ -81,6 +81,9 @@ func TestServerMaintenance(t *testing.T) {
 		t.Error("dry run opened a connection")
 	}
 	a.Jobs.Push("close_server_data_directories", nil)
+	if a.Jobs.Kind("check_traefik_version").Tries != 3 {
+		t.Error("retry count")
+	}
 	a.Jobs.Push("check_traefik_version", nil)
 	a.Jobs.Drain()
 	commands := strings.Join(fake.Calls(), "\n")

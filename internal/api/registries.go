@@ -18,6 +18,35 @@ import (
 )
 
 func (s *Server) registryRoutes() {
+	s.UI("POST /registries", Ready, func(c *Ctx) (int, any) {
+		if !c.Actor.Admin(c.Team) {
+			c.Fail(403, "Access denied.")
+		}
+		c.Check(nil, valid.Rules{"servers": {"required", "array", "min:1"}, "servers.*": {"required", "string"}})
+		ids, ok := c.In["servers"].([]any)
+		if !ok || len(ids) == 0 {
+			panic(app.Invalid("servers", "Select at least one server."))
+		}
+		sub := *c
+		sub.In = maps.Clone(c.In)
+		delete(sub.In, "servers")
+		// Check ownership and reachability of every target before sending credentials.
+		targets := map[string]bool{}
+		for _, id := range ids {
+			uuid := store.String(id)
+			sub.params = map[string]string{"uuid": uuid}
+			if !app.Functional(c.DB, managedServer(&sub)) {
+				c.Fail(400, "The server is not reachable. Validate the server first.")
+			}
+			targets[uuid] = true
+		}
+		for uuid := range targets {
+			sub.params = map[string]string{"uuid": uuid}
+			registries(&sub)
+		}
+		return 200, msg("Registry login completed.")
+	})
+
 	s.on("GET /servers/{uuid}/registries", "read:sensitive", registries)
 	s.on("POST /servers/{uuid}/registries", "write", registries)
 	s.on("POST /servers/{uuid}/registries/{registry}/check", "write", registries)

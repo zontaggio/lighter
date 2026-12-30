@@ -52,7 +52,7 @@ func cloudRequest(ctx context.Context, a *app.App, p, token, method, path string
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
-	resp, e := a.HTTP.Do(req)
+	resp, e := app.Do(a.HTTP, req)
 	if e != nil {
 		return nil, 0, errors.New("Failed to contact provider API.")
 	}

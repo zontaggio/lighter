@@ -36,21 +36,8 @@ func storedKeys(raw string) []string {
 		for _, k := range entries.Keys() {
 			v := entries.Str(k)
 			if strings.HasPrefix(v, "${") {
-				depth := 0
-				end := -1
-				for i, c := range v {
-					if c == '{' {
-						depth++
-					}
-					if c == '}' {
-						depth--
-						if depth == 0 {
-							end = i
-							break
-						}
-					}
-				}
-				if end < 0 || v[2:end] == k {
+				content, end := braced(v, 0)
+				if end < 0 || content == k {
 					continue
 				}
 				v = v[:end+1]
@@ -70,7 +57,7 @@ func storedKeys(raw string) []string {
 
 func assignments(s *doc.Map) *doc.Map {
 	out := doc.New()
-	for _, v := range []any{s.Get("environment"), s.Map("build").Get("args")} {
+	for source, v := range []any{s.Get("environment"), s.Map("build").Get("args")} {
 		switch x := v.(type) {
 		case *doc.Map:
 			for _, k := range x.Keys() {
@@ -78,8 +65,13 @@ func assignments(s *doc.Map) *doc.Map {
 			}
 		case []any:
 			for _, item := range x {
-				k, val, _ := strings.Cut(doc.Text(item), "=")
-				out.Set(strings.TrimSpace(k), val)
+				k, val, assigned := strings.Cut(doc.Text(item), "=")
+				k = strings.TrimSpace(k)
+				if assigned || source == 0 {
+					out.Set(k, val)
+				} else if !out.Has(k) {
+					out.Set(k, nil)
+				}
 			}
 		}
 	}
@@ -93,6 +85,7 @@ func withoutPort(value string) string {
 	if err != nil || u.Host == "" {
 		return value
 	}
+	u.User = nil
 	if u.Port() != "" {
 		u.Host = strings.TrimSuffix(u.Host, ":"+u.Port())
 	}
@@ -223,7 +216,7 @@ func (p *parser) declarations() {
 					var val any
 					required := strings.HasSuffix(r[2], "?")
 					if required && p.service && strings.HasPrefix(value, r[0]) {
-						val = strings.TrimSuffix(strings.TrimPrefix(value, r[0]), "}")
+						_, _, val = variableParts(value)
 					}
 					if g := generated.FindStringSubmatch(key); g != nil {
 						val = generate(g[1], g[2])
@@ -387,27 +380,51 @@ func (p *parser) environmentFor(name string, s *doc.Map, cn, domain string) *doc
 func PreviewDomains(db *store.DB, r, preview *store.Row) {
 	domains := Domains(r)
 	raw, _ := doc.ParseMap(r.Str("docker_compose_raw"))
+	names := raw.Map("services").Keys()
+	if len(names) == 0 {
+		names = Domains(preview).Keys()
+	}
+	rekeyDomains(domains, names)
 	for _, name := range raw.Map("services").Keys() {
 		if !domains.Has(name) && !DatabaseService(raw.Map("services").Map(name)) {
 			domains.Set(name, doc.New("domain", ""))
 		}
 	}
 	var all []string
+	ports := map[string]any{}
 	for _, name := range domains.Keys() {
 		var addresses []string
 		for _, d := range strings.Split(domains.Map(name).Str("domain"), ",") {
+			d = strings.TrimSpace(d)
 			u, err := url.Parse(d)
 			if err != nil || u.Host == "" {
 				continue
 			}
-			u.Host = strings.NewReplacer("{{pr_id}}", preview.Str("pull_request_id"), "{{domain}}", u.Hostname(), "{{random}}", store.NewID()).Replace(r.Str("preview_url_template"))
+			host := strings.NewReplacer("{{pr_id}}", preview.Str("pull_request_id"), "{{domain}}", u.Hostname(), "{{random}}", store.NewID()).Replace(r.Str("preview_url_template"))
+			if base, err := url.Parse(host); err == nil && base.Host != "" {
+				u.Scheme, u.Host = base.Scheme, base.Host
+			} else {
+				u.Host = host
+			}
+			if port := r.Map("domain_port_overrides")[d]; port != nil {
+				ports[u.String()] = port
+			}
 			addresses = append(addresses, u.String())
 			all = append(all, u.String())
 		}
 		domains.Set(name, doc.New("domain", strings.Join(addresses, ",")))
 	}
 	data, _ := domains.MarshalJSON()
-	db.Update(preview, map[string]any{"docker_compose_domains": string(data), "fqdn": strings.Join(all, ",")})
+	var fqdn any
+	if len(all) > 0 {
+		fqdn = strings.Join(all, ",")
+	}
+	preview.Set("docker_compose_domains", string(data))
+	preview.Set("fqdn", fqdn)
+	if len(ports) > 0 {
+		preview.Set("domain_port_overrides", ports)
+	}
+	db.Save(preview)
 }
 
 func (p *parser) specialDomains(part *store.Row, fallback string) string {
@@ -482,8 +499,9 @@ func bareDefaults(raw string) map[string]string {
 		case '?':
 			reject[key] = true
 		case '-':
-			value, _, ok := strings.Cut(raw[match[5]:], "}")
-			if !ok {
+			content, end := braced(raw, match[0])
+			value := strings.TrimPrefix(content, raw[match[0]+2:match[5]])
+			if end < 0 {
 				continue
 			}
 			if old, exists := values[key]; exists && old != value || strings.Contains(value, "$") || strings.TrimSpace(value) == "" {
@@ -498,4 +516,41 @@ func bareDefaults(raw string) map[string]string {
 		}
 	}
 	return values
+}
+
+// braced returns the body and position of the matching closing brace.
+// Nested defaults can contain several other variables and literal suffixes.
+func braced(raw string, start int) (string, int) {
+	if start < 0 || start >= len(raw) || !strings.HasPrefix(raw[start:], "${") {
+		return "", -1
+	}
+	depth := 1
+	for i := start + 2; i < len(raw); i++ {
+		switch raw[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return raw[start+2 : i], i
+			}
+		}
+	}
+	return "", -1
+}
+
+func variableParts(raw string) (name, operator, value string) {
+	raw = strings.TrimPrefix(raw, "$")
+	if strings.HasPrefix(raw, "{") {
+		if content, end := braced("$"+raw, 0); end != -1 {
+			raw = content
+		} else {
+			raw, _, _ = strings.Cut(raw[1:], "}")
+		}
+	}
+	m := reference.FindStringSubmatch("$" + raw)
+	if len(m) == 0 || m[2] == "" {
+		return raw, "", ""
+	}
+	return m[1], m[2], raw[len(m[0])-1:]
 }

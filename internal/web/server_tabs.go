@@ -306,7 +306,7 @@ func (s *Server) hostCloud(x *place) []any {
 }
 func (s *Server) hostRegistries(x *place) []any {
 	path := x.API + "/registries"
-	out := []any{Form{Action: "POST " + path, Fields: []any{Field{Name: "registry", Label: "Registry", Placeholder: "docker.io"}, Field{Name: "username", Label: "Username"}, Field{Name: "password", Label: "Password", Type: "password"}}, Submit: "Log in"}}
+	out := []any{registryLogin(path)}
 	if !app.Functional(x.DB, x.Row) {
 		return append(out, Alert{"warn", "Validate the server to read its registry logins."})
 	}
@@ -354,26 +354,36 @@ func (s *Server) proxyPage(x *place) []any {
 	return out
 }
 func (s *Server) metrics(x *place) []any {
-	if !app.SettingsOf(x.DB, x.Row).Bool("is_metrics_enabled") {
+	host, uuid := x.Row, ""
+	if x.Kind != "server" {
+		host, uuid = app.ServerOf(x.DB, x.Row), x.Row.UUID()
+	}
+	if host == nil || !app.SettingsOf(x.DB, host).Bool("is_metrics_enabled") {
 		return []any{Text("Enable Sentinel metrics to view charts.")}
 	}
-	client := server.SentinelClient{App: x.App, Server: x.Row}
 	span := x.R.URL.Query().Get("span")
-	if span != "30d" && span != "7d" {
-		span = "24h"
+	minutes := map[string]int{"5m": 5, "1h": 60, "12h": 720, "24h": 1440, "7d": 10080, "30d": 43200}[span]
+	if minutes == 0 {
+		span, minutes = "24h", 1440
 	}
-	client.Prefetch(x.R.Context(), span)
-	out := []any{Query{Fields: []any{Field{Name: "span", Label: "Time range", Type: "select", Value: span, Options: []Option{{Label: "24 hours", Value: "24h"}, {Label: "7 days", Value: "7d"}, {Label: "30 days", Value: "30d"}}}}}}
-	for _, item := range []struct{ key, label, unit string }{{"cpu", "CPU", "%"}, {"memory", "Memory", "bytes"}, {"disk", "Root disk", "%"}, {"load", "Load", ""}, {"network", "Network", "bytes/s"}} {
-		points, err := client.History(x.R.Context(), item.key, span)
-		if err != nil {
-			out = append(out, Alert{"warn", "Could not load " + item.label + "."})
-			continue
-		}
-		if item.key == "network" {
-			out = append(out, Chart{"Received", item.unit, points["rx"]}, Chart{"Sent", item.unit, points["tx"]})
+	out := []any{Query{Fields: []any{Field{Name: "span", Label: "Time range", Type: "select", Value: span, Options: []Option{{Label: "5 minutes", Value: "5m"}, {Label: "1 hour", Value: "1h"}, {Label: "12 hours", Value: "12h"}, {Label: "24 hours", Value: "24h"}, {Label: "7 days", Value: "7d"}, {Label: "30 days", Value: "30d"}}}}}}
+	client := server.SentinelClient{App: x.App, Server: host}
+	series, err := client.Charts(x.R.Context(), uuid, minutes)
+	if err != nil {
+		return append(out, Alert{"warn", "Could not load metrics."})
+	}
+	charts := []Chart{{Label: "CPU", Unit: "%"}, {Label: "Memory", Unit: "%"}, {Label: "Root disk", Unit: "%"}, {Label: "Load"}, {Label: "Received", Unit: "bytes/s"}, {Label: "Sent", Unit: "bytes/s"}}
+	if uuid != "" {
+		charts = charts[:2]
+		charts[1].Unit = "MB"
+	}
+	names := []string{"cpu", "memory", "disk", "load", "rx", "tx"}
+	for i, chart := range charts {
+		var ok bool
+		if chart.Series, ok = series[names[i]]; ok {
+			out = append(out, chart)
 		} else {
-			out = append(out, Chart{item.label, item.unit, points[item.key]})
+			out = append(out, Alert{"warn", "Could not load " + chart.Label + "."})
 		}
 	}
 	return out
@@ -458,4 +468,8 @@ func transferSteps(x *place) []any {
 	done := action("Finish transfer", "finish", "")
 	done.Confirm = &Confirm{Title: "Finish transfer?", Text: "Open steps will be recorded as skipped."}
 	return []any{table, action("Check all", "check_all", ""), done}
+}
+
+func registryLogin(path string, extra ...any) Form {
+	return Form{Action: "POST " + path, Fields: append(extra, Field{Name: "registry", Label: "Registry", Placeholder: "docker.io"}, Field{Name: "username", Label: "Username"}, Field{Name: "password", Label: "Password", Type: "password"}), Submit: "Log in"}
 }

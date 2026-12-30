@@ -146,24 +146,29 @@ func TestSourceCallbacks(t *testing.T) {
 		}
 		invoke := func(state, path string, team int64) int { return invokeAs(state, path, team, user, 302) }
 		n := calls
-		if provider != "github" {
+		{
 			expired := s.SourceState(user, src, action)
 			a.DB.Exec("UPDATE source_states SET expires=0 WHERE digest=?", hash(expired))
-			for _, bad := range []string{"", src.UUID(), "unknown", expired, s.SourceState(member.ID(), src, action)} {
+			for _, bad := range []string{"", src.UUID(), "unknown", expired} {
 				invoke(bad, "redirect", 0)
+			}
+			if provider != "github" {
+				invoke(s.SourceState(member.ID(), src, action), "redirect", 0)
 			}
 			invokeAs(s.SourceState(member.ID(), src, action), "redirect", 0, member.ID(), 403)
 			invokeAs(s.SourceState(user, src, action), "redirect", 0, -1, 401)
 			if calls != n {
 				t.Fatal("invalid callback reached provider")
 			}
-			fail = true
-			invoke(s.SourceState(user, src, action), "redirect", 0)
-			fail = false
-			if calls != n+1 || !a.DB.Find(table, src.ID()).Blank("access_token") {
-				t.Fatal("failed exchange")
+			if provider != "github" {
+				fail = true
+				invoke(s.SourceState(user, src, action), "redirect", 0)
+				fail = false
+				if calls != n+1 || !a.DB.Find(table, src.ID()).Blank("access_token") {
+					t.Fatal("failed exchange")
+				}
+				n = calls
 			}
-			n = calls
 		}
 		if provider != "github" && invoke(s.SourceState(user, src, action), "redirect", other.ID()) != n {
 			t.Fatal("wrong team")
@@ -199,6 +204,9 @@ func TestSourceCallbacks(t *testing.T) {
 		}
 		src = a.DB.Find(table, src.ID())
 		if provider == "github" {
+			if invokeAs(s.SourceState(user, src, action), "redirect", 0, user, 403) != n+1 {
+				t.Fatal("rebound configured source")
+			}
 			invoke(s.SourceState(user, src, "install"), "install", 0)
 			a.Jobs.Push("github_app_permission", map[string]any{"id": src.ID()})
 			a.Jobs.Drain()
@@ -220,6 +228,33 @@ func TestSourceCallbacks(t *testing.T) {
 			}
 		} else if src.Str("access_token") != "access" {
 			t.Error("access token")
+		}
+	}
+}
+
+func TestGithubCompare(t *testing.T) {
+	a := apptest.New(t)
+	source := a.DB.New("github_apps", map[string]any{"is_public": true, "api_url": "https://api.github.com"})
+	for _, tc := range []struct {
+		body     string
+		status   int
+		expected string
+		fallback bool
+	}{
+		{`{"files":[]}`, 200, "", false},
+		{`{"files":[{"filename":"new.txt","previous_filename":"src/old.txt"}]}`, 200, "new.txt,src/old.txt", false},
+		{`{}`, 403, "", true},
+		{`{"files":[` + strings.Repeat("{},", 299) + "{}]}", 200, "", true},
+	} {
+		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+			if r.URL.Path != "/repos/org/demo/compare/abc1234...abc1235" {
+				t.Error(r.URL)
+			}
+			return tc.status, tc.body
+		})
+		got := githubFiles(t.Context(), a, source, "org/demo", "abc1234", "abc1235", 0)
+		if (got == nil) != tc.fallback || strings.Join(got, ",") != tc.expected {
+			t.Error(got)
 		}
 	}
 }
@@ -279,5 +314,73 @@ func TestWebhookSignatures(t *testing.T) {
 		if !d.validSignature("secret") || d.validSignature("") || d.validSignature("other") {
 			t.Fatal(provider, "signature mismatch")
 		}
+	}
+}
+
+func TestPushDelivery(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d, r := f.DB, f.row
+	f.Jobs.Register("application_deployment", app.Kind{})
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	const secret = "a-local-fixture-webhook-signature"
+	src := d.Create("github_apps", card{"team_id": 0, "name": "test", "app_id": 10, "webhook_secret": secret, "is_public": true, "api_url": "https://api.github.com", "html_url": "https://github.com"})
+	attrs := card{"source_type": app.Class("github_apps"), "source_id": src.ID(), "repository_project_id": 888, "git_repository": "org/demo", "build_pack": "nixpacks", "git_branch": "main", "manual_webhook_secret_bitbucket": secret}
+	d.Update(r, attrs)
+	attrs["name"] = "second"
+	attrs["destination_type"] = r.Str("destination_type")
+	attrs["destination_id"] = r.Get("destination_id")
+	attrs["environment_id"] = r.Get("environment_id")
+	second := d.Create("applications", attrs)
+	d.Exec("UPDATE application_settings SET is_auto_deploy_enabled=1")
+	send := func(path, raw string) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/webhooks/source/"+path, strings.NewReader(raw))
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write([]byte(raw))
+		sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+		if strings.HasPrefix(path, "github") {
+			req.Header.Set("X-GitHub-Event", "push")
+			req.Header.Set("X-GitHub-Hook-Installation-Target-Id", "10")
+			req.Header.Set("X-Hub-Signature-256", sig)
+		} else {
+			req.Header.Set("X-Event-Key", "repo:push")
+			req.Header.Set("X-Hub-Signature", sig)
+		}
+		w := httptest.NewRecorder()
+		f.Webhooks().ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Error(w.Code, w.Body)
+		}
+	}
+	for _, tc := range []struct {
+		before, watch, compare string
+		status, calls          int
+		match                  bool
+	}{
+		{"abcdef0", "src/**", `{"files":[]}`, 200, 1, false},
+		{"abcdef0", "src/**", `{"files":[{"filename":"README","previous_filename":"src/old"}]}`, 200, 1, true},
+		{"abcdef0", "src/**", `{}`, 403, 1, true},
+		{"0000000", "src/**", "", 0, 0, true},
+		{"abcdef0", "", "", 0, 0, true},
+	} {
+		d.Update(r, card{"watch_paths": tc.watch})
+		calls := 0
+		f.App.HTTP = apptest.HTTP(func(req *http.Request) (int, string) { calls++; return tc.status, tc.compare })
+		send("github/events", `{"repository":{"id":888,"full_name":"org/demo"},"ref":"refs/heads/main","before":"`+tc.before+`","after":"abcdef1","commits":[{"added":["src/main"]}]}`)
+		if calls != tc.calls || d.Exists("application_deployment_queues", "application_id=?", r.ID()) != tc.match || !d.Exists("application_deployment_queues", "application_id=?", second.ID()) {
+			t.Error(tc, calls, d.Count("application_deployment_queues", ""))
+		}
+		d.Exec("DELETE FROM application_deployment_queues")
+	}
+	d.Update(second, card{"git_branch": "other"})
+	const tag = `{"new":{"type":"tag","name":"main","target":{"hash":"abcdef1"}}}`
+	const branch = `{"new":{"type":"branch","name":"main","target":{"hash":"abcdef2"}}}`
+	for _, changes := range []string{tag, tag + "," + branch, branch + "," + tag} {
+		send("bitbucket/events/manual", `{"repository":{"full_name":"org/demo"},"push":{"changes":[`+changes+`]}}`)
+		q := d.One("application_deployment_queues", "")
+		if (q != nil) != (changes != tag) || q != nil && q.Str("commit") != "abcdef2" {
+			t.Error(changes, q != nil)
+		}
+		d.Exec("DELETE FROM application_deployment_queues")
 	}
 }

@@ -2,12 +2,16 @@ package schedule
 
 import (
 	"errors"
+	"io"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestReleaseChannels(t *testing.T) {
@@ -80,5 +84,46 @@ func TestProxyVersionDispatch(t *testing.T) {
 	a.Jobs.Drain()
 	if checks != 1 {
 		t.Fatal("missed scheduled proxy version check")
+	}
+}
+
+type feedTransport func(*http.Request) *http.Response
+
+func (f feedTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }
+func TestFeedRetry(t *testing.T) {
+	for _, tc := range []struct {
+		code   int
+		retry  string
+		manual bool
+		calls  int
+	}{
+		{503, "60", false, 2}, {502, "", false, 3}, {429, "300", false, 2}, {404, "", false, 1}, {503, "", true, 1},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			calls := 0
+			last := time.Now()
+			client := &http.Client{Transport: feedTransport(func(r *http.Request) *http.Response {
+				if calls > 0 {
+					minWait := time.Second << calls
+					if tc.retry != "" {
+						minWait = time.Minute
+					}
+					if d := time.Since(last); d < minWait || d > 2*minWait {
+						t.Error(tc, d)
+					}
+				}
+				last = time.Now()
+				calls++
+				code := tc.code
+				if tc.retry != "" && calls == 2 {
+					code = 200
+				}
+				return &http.Response{StatusCode: code, Header: http.Header{"Retry-After": {tc.retry}}, Body: io.NopCloser(strings.NewReader("{}"))}
+			})}
+			_, err := fetch(&app.App{HTTP: client}, app.Job{Context: t.Context(), Args: args{"manual": tc.manual}}, "GET", "https://example.org", nil)
+			if calls != tc.calls || (err == nil) != (tc.retry != "") {
+				t.Error(tc, calls, err)
+			}
+		})
 	}
 }

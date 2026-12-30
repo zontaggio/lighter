@@ -98,6 +98,9 @@ func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 			name = s.Str("notification_from_name")
 		}
 	}
+	if strings.TrimSpace(name) == "" {
+		name = "Coolify"
+	}
 	if len(to) == 0 {
 		return errors.New("no recipients")
 	}

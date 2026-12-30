@@ -83,6 +83,7 @@ func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn
 			}
 			if owner != nil {
 				p.domains = Domains(owner)
+				rekeyDomains(p.domains, p.services.Keys())
 			}
 		}
 		for _, v := range d.All("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND is_preview = ?", app.Class(r.T.Name), r.ID(), pr != 0) {
@@ -240,6 +241,32 @@ func Domains(r *store.Row) *doc.Map {
 	}
 	return doc.New()
 }
+
+// Older versions stored underscores for both dots and hyphens. Only
+// translate a legacy key when it identifies exactly one service.
+func rekeyDomains(domains *doc.Map, services []string) {
+	normalized := strings.NewReplacer("-", "_", ".", "_")
+	names := map[string]string{}
+	for _, name := range services {
+		key := normalized.Replace(name)
+		if _, ok := names[key]; ok {
+			names[key] = ""
+		} else {
+			names[key] = name
+		}
+	}
+	for _, key := range domains.Keys() {
+		name := names[normalized.Replace(key)]
+		if name == "" || key == name {
+			continue
+		}
+		if !domains.Has(name) || domains.Map(name).Str("domain") == "" {
+			domains.Set(name, domains.Get(key))
+		}
+		domains.Delete(key)
+	}
+}
+
 func mustJSON(s string) any { v, _ := doc.ParseJSON(s); return v }
 
 var safeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -447,20 +474,17 @@ func (p *parser) render(name string, s *doc.Map) error {
 	if s.Map("env_file") != nil || files == nil && s.Str("env_file") != "" {
 		files = []any{s.Get("env_file")}
 	}
-	found := false
+	ordered := files[:0]
 	for _, v := range files {
 		f := doc.Text(v)
 		if m, ok := v.(*doc.Map); ok {
 			f = m.Str("path")
 		}
-		if f == ".env" || f == "./.env" {
-			found = true
+		if f != ".env" && f != "./.env" {
+			ordered = append(ordered, v)
 		}
 	}
-	if !found {
-		files = append(files, ".env")
-	}
-	s.Set("env_file", files)
+	s.Set("env_file", append(ordered, ".env"))
 	if !p.service && s.Has("build") && !s.Has("image") && p.commit != "" {
 		tag := p.commit[:min(len(p.commit), 128)]
 		if p.pr != 0 {

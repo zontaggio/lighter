@@ -254,7 +254,7 @@ async function submit(form) {
   form.setAttribute('aria-busy', 'true')
   const res = await send(form.dataset.method, form.dataset.action, body)
   form.removeAttribute('aria-busy')
-  if (res.status === 423) return confirm(form, { Title: 'Confirm changes', Password: true, Text: res.data.message }, () => submit(form))
+  if (res.status === 423) return showConfirm(form, { Title: 'Confirm changes', Password: true, Text: res.data.message }, () => submit(form))
   if (!res.ok) return toast(explain(res.data, form), true)
   dirty = false
   await after(form, res.data)
@@ -473,7 +473,7 @@ document.addEventListener('click', e => {
     }
   }
   if (d.then && !d.action && t.type === 'button') location.href = d.then
-  if (d.confirm) confirm(t, JSON.parse(d.confirm))
+  if (d.confirm) showConfirm(t, JSON.parse(d.confirm))
   else if (d.action && t.type === 'button') act(t)
 })
 document.addEventListener('keydown', e => {
@@ -517,7 +517,7 @@ document.addEventListener('keydown', e => {
 // ---- confirmation of actions that cannot be undone
 
 let confirmed = 0 // until when the password counts; the server decides, this only skips the question
-async function confirm(button, c, resume) {
+async function showConfirm(button, c, resume) {
   const field = (label, type, value = '') => {
     const id = 'c' + Math.random().toString(36).slice(2)
     const input = el('input', { id, type, value })
@@ -538,6 +538,12 @@ async function confirm(button, c, resume) {
     step.append(el('div', { className: 'field check' }, input, el('label', { htmlFor: id, textContent: f.Label })))
     return [f.Name, input]
   })
+  let edit
+  if (c.Edit) {
+    const [node, input] = field(c.Edit, 'text', c.Initial || '')
+    step.append(node)
+    edit = input
+  }
   let typed
   if (c.Label && !document.body.dataset.oneStep) {
     const [node, input] = field(c.Label, 'text')
@@ -549,7 +555,7 @@ async function confirm(button, c, resume) {
   step.append(el('div', { className: 'end' }, el('button', { type: 'button', textContent: 'Cancel', onclick: () => dialog.close() }), ok))
   dialog.append(el('header', {}, el('h2', { id: 'confirm-title', textContent: c.Title }), close), step)
   const run = async () => {
-    if (resume) { dialog.close(); return resume() }
+    if (resume) { dialog.close(); return resume(edit?.value) }
     if (await act(button, Object.fromEntries(checks.map(([n, i]) => [n, i.checked])))) dialog.close()
   }
   step.onsubmit = async e => {
@@ -808,12 +814,15 @@ async function graph(root) {
     const url = '/links/' + encodeURIComponent(edge.id)
     links.append(el('span', { textContent: label + (edge.label ? ' · ' + edge.label : '') }))
     if (!data.can_edit || (!data.environment && data.layout !== 'connect') || edge.removable === false) continue
-    if (data.environment) links.append(button('Rename', async () => {
-      const label = window.prompt('Connection label', edge.label || '')
-      if (label !== null && await call('PATCH', url, { label })) graph(root)
+    if (data.environment) links.append(button('Rename', () => {
+      showConfirm(null, { Title: 'Rename connection', Text: label, Edit: 'Connection label', Initial: edge.label, Button: 'Save' }, async value => {
+        if (await call('PATCH', url, { label: value })) graph(root)
+      })
     }))
-    links.append(button('Disconnect', async () => {
-      if (window.confirm('Disconnect ' + label + '?') && await call('DELETE', url)) graph(root)
+    links.append(button('Disconnect', () => {
+      showConfirm(null, { Title: 'Disconnect', Text: 'Disconnect ' + label + '?', Button: 'Disconnect' }, async () => {
+        if (await call('DELETE', url)) graph(root)
+      })
     }))
   }
   function begin(e, item) {

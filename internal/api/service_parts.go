@@ -85,6 +85,14 @@ func serviceLogs(c *Ctx) (int, any) {
 	c.Authorize("view", r)
 	name := c.Str("sub_service_name") + "-" + r.UUID()
 	id := remote.Try(c.R.Context(), c.Remote, app.ServerOf(c.DB, r), "docker ps --filter "+remote.Quote("label=coolify.serviceUuid="+r.UUID())+" --filter "+remote.Quote("name=^/"+regexp.QuoteMeta(name)+"$")+" --format '{{.ID}}'")
+	if c.mcpOrigin && !valid.ContainerPattern.MatchString(id) && valid.ContainerPattern.MatchString(name) {
+		for _, table := range []string{"service_applications", "service_databases"} {
+			if c.DB.Exists(table, "service_id=? AND name=?", r.ID(), c.Str("sub_service_name")) && remote.Try(c.R.Context(), c.Remote, app.ServerOf(c.DB, r), "docker inspect --format '{{json .State}}' -- "+remote.Quote(name)) != "" {
+				id = name
+				break
+			}
+		}
+	}
 	if !valid.ContainerPattern.MatchString(id) {
 		c.Fail(404, "Container not found.")
 	}

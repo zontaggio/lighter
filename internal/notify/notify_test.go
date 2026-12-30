@@ -2,7 +2,10 @@ package notify
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -10,13 +13,28 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/store"
 )
 
 func TestTargets(t *testing.T) {
 	a := apptest.New(t)
-	for _, host := range []string{"127.0.0.1", "localhost", "[::1]", "[::ffff:127.0.0.1]", "10.0.0.1", "172.16.0.1", "192.168.0.1", "100.64.0.1", "0.0.0.0", "[2001:db8::1]", "foo.local", "foo.internal", "224.0.0.2", "198.18.0.1"} {
+	for _, host := range []string{"127.0.0.1", "localhost", "[::1]", "[::ffff:127.0.0.1]", "[::ffff:169.254.169.254]", "[64:ff9b:1::7f00:1]", "10.0.0.1", "172.16.0.1", "192.168.0.1", "100.64.0.1", "0.0.0.0", "[2001:db8::1]", "foo.local", "foo.internal", "224.0.0.2", "198.18.0.1"} {
 		if Validate(a, "webhook_url", "http://"+host) == "" {
 			t.Error(host)
+		}
+	}
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { t.Fatal("blocked address reached transport"); return 500, "" })
+	for _, host := range []string{"[::ffff:169.254.169.254]", "[64:ff9b:1::7f00:1]"} {
+		for _, ch := range []string{"webhook", "slack", "discord"} {
+			settings := a.DB.One(ch+"_notification_settings", "team_id=0")
+			key := "webhook_url"
+			if ch != "webhook" {
+				key = ch + "_" + key
+			}
+			settings.Set(key, "http://"+host+"/")
+			if (notice{level: "info"}).post(a, app.Job{Context: t.Context()}, settings, ch) == nil {
+				t.Error(ch, host)
+			}
 		}
 	}
 	a.UpdateSettings(data{"webhook_allowed_internal_hosts": []string{"10.0.0.0/8", "127.0.0.1", "0.0.0.0/0", "::/0"}})
@@ -28,6 +46,25 @@ func TestTargets(t *testing.T) {
 	for _, host := range []string{"10.1.2.3", "1.1.1.1"} {
 		if msg := Validate(a, "webhook_url", "https://"+host); msg != "" {
 			t.Error(msg)
+		}
+	}
+}
+
+func TestTargetLimit(t *testing.T) {
+	a := apptest.New(t)
+	const size = 10 << 20
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 200, strings.Repeat("x", size+1) })
+	for range 2 {
+		req, _ := http.NewRequest("GET", "https://93.184.216.34", nil)
+		res, err := Do(a, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		var limit *http.MaxBytesError
+		if n != size || !errors.As(err, &limit) {
+			t.Fatal(n, err)
 		}
 	}
 }
@@ -75,26 +112,60 @@ func TestChannels(t *testing.T) {
 func TestFailures(t *testing.T) {
 	a := apptest.New(t)
 	Register(a)
-	get := func() int64 { return a.DB.One("webhook_notification_settings", "team_id = 0").Int("failure_count") }
-	r := a.DB.One("webhook_notification_settings", "team_id = 0")
-	a.DB.Update(r, data{"webhook_enabled": true})
-	for i, code := range []error{status(429), status(500), status(403), nil, status(401), status(410), status(404)} {
-		track(a, r, "webhook", code)
-		if got := get(); got != []int64{0, 0, 1, 0, 1, 2, 0}[i] {
-			t.Fatal(i, got)
+	for _, tc := range []struct {
+		ch   string
+		code int
+		body string
+	}{
+		{"discord", 404, "{}"}, {"slack", 410, "channel_is_archived"}, {"telegram", 401, "{}"}, {"telegram", 404, "{}"}, {"telegram", 400, `{"description":"Bad Request: chat not found"}`}, {"pushover", 400, `{"token":"invalid"}`}, {"pushover", 400, `{"user":"invalid"}`}, {"webhook", 404, "{}"},
+	} {
+		ch := tc.ch
+		r := a.DB.One(ch+"_notification_settings", "team_id=0")
+		key := ch + "_enabled"
+		a.DB.Update(r, data{key: true})
+		get := func() int64 { return a.DB.Find(r.T.Name, r.ID()).Int("failure_count") }
+		respond := func(code int, body string) {
+			a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return code, body })
+			var err error
+			synctest.Test(t, func(t *testing.T) {
+				err = notice{}.request(a, app.Job{Context: t.Context()}, ch, "https://example.com", data{})
+			})
+			track(a, r, ch, err)
+		}
+		for _, code := range []int{429, 500, 400} {
+			respond(code, `{"description":"can't parse entities","message":"too long"}`)
+		}
+		if get() != 0 {
+			t.Error(ch, "counted temporary error")
+		}
+		respond(tc.code, tc.body)
+		respond(200, "")
+		if get() != 0 {
+			t.Error(ch, "successful delivery")
+		}
+		for i := range 3 {
+			respond(tc.code, tc.body)
+			if got := get(); got != int64((i+1)%3) {
+				t.Fatal(ch, i, got)
+			}
+		}
+		if a.DB.Find(r.T.Name, r.ID()).Bool(key) || !a.DB.Exists("audit_events", "event=?", "notifications."+ch+".auto_disabled") {
+			t.Fatal(ch, "still enabled or no audit")
 		}
 	}
-	if a.DB.Find(r.T.Name, r.ID()).Bool("webhook_enabled") || !a.DB.Exists("audit_events", "event = 'notifications.webhook.auto_disabled'") {
-		t.Fatal("still enabled or no audit")
+	if a.DB.Value("SELECT count(*) FROM jobs WHERE kind='notify'") != int64(8) {
+		t.Error("missing channel disabled notices")
 	}
 }
 
 func TestTransactional(t *testing.T) {
 	a := apptest.New(t)
 	a.UpdateSettings(data{"resend_enabled": true, "smtp_from_address": "sender@example.com"})
+	from := ""
 	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
+		from = body["from"].(string)
 		if !strings.HasPrefix(body["subject"].(string), "Coolify: ") || strings.Contains(body["html"].(string), "<script>") || body["text"] == nil {
 			t.Error(body)
 		}
@@ -103,6 +174,21 @@ func TestTransactional(t *testing.T) {
 	for _, event := range []string{"invitation_link", "magic_link", "email_verification", "reset_password", "email_change_verification", "test"} {
 		if err := Mail(a, "user@example.com", event, map[string]string{"url": "https://example.com/verify", "team": "<script>"}); err != nil {
 			t.Error(err)
+		}
+	}
+	for _, tc := range []struct {
+		values data
+		want   string
+	}{
+		{data{"smtp_from_name": "   "}, `"Coolify" <sender@example.com>`},
+		{data{"smtp_from_name": "Demo"}, `"Demo" <sender@example.com>`},
+		{data{"resend_from_name": "Test", "resend_from_address": "other@example.org"}, `"Test" <other@example.org>`},
+		{data{"smtp_from_address": "", "resend_from_address": ""}, ""},
+	} {
+		a.UpdateSettings(tc.values)
+		from = ""
+		if err := Mail(a, "user@example.com", "test", nil); (err != nil) != (tc.want == "") || from != tc.want {
+			t.Error(from, err)
 		}
 	}
 }
@@ -213,6 +299,75 @@ func TestTokenNotices(t *testing.T) {
 		n, err := render(a, app.Job{Args: data{"team": 0, "event": event + "_notification", "token_name": "reports", "expires_at": "2027-01-02", "failed_requests": 30, "last_request": "GET /projects"}})
 		if err != nil || n.webhook["event"] != event || n.webhook["token_name"] != "reports" || !strings.Contains(n.webhook["message"].(string), "reports") {
 			t.Fatal(n.webhook, err)
+		}
+	}
+}
+
+func TestServerClaims(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	h := d.Create("servers", data{"team_id": 0, "private_key_id": 0, "name": "test", "ip": "192.0.2.12"})
+	d.Update(d.One("webhook_notification_settings", "team_id=0"), data{"webhook_enabled": true, "webhook_url": "https://hook.example.com", "server_disk_usage_webhook_notifications": true, "server_unreachable_webhook_notifications": true})
+	calls := 0
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		calls++
+		if calls%2 == 1 {
+			return 400, ""
+		}
+		return 200, "{}"
+	})
+	for i, event := range []string{"high_disk_usage", "unreachable"} {
+		j := app.Job{Context: t.Context(), Args: data{"team": 0, "server": h.ID(), "event": event, "disk_usage": 92, "threshold": 90}}
+		if send(a, j) == nil || send(a, j) != nil || send(a, j) != nil || calls != (i+1)*2 {
+			t.Fatal(event, calls)
+		}
+	}
+	d.Delete(h)
+	for _, name := range []string{app.Class("servers"), app.Class("scheduled_database_backups"), "missing"} {
+		d.Create("notification_throttles", data{"notifiable_type": name, "notifiable_id": 99999, "notification": "test", "sent_at": store.Now()})
+	}
+	a.Jobs.Push("cleanup_instance_stuffs", nil)
+	a.Jobs.Drain()
+	if d.Count("notification_throttles", "1") != 2 {
+		t.Fatal("orphan cleanup removed live claims")
+	}
+	d.Purge(h)
+	if d.Count("notification_throttles", "1") != 0 {
+		t.Fatal("claims after purge")
+	}
+}
+
+func TestWebhookEvents(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	d.Update(d.One("webhook_notification_settings", "team_id=0"), data{"webhook_enabled": true, "webhook_url": "https://hook.example.com"})
+	p := d.Create("projects", data{"name": "project", "team_id": 0})
+	e := d.One("environments", "project_id=?", p.ID())
+	db := d.Create("standalone_postgresqls", data{"environment_id": e.ID(), "name": "demo", "postgres_password": "fixture", "destination_id": 0, "destination_type": app.Class("standalone_dockers")})
+	var got data
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		return 200, "{}"
+	})
+	for _, tc := range []struct {
+		args       data
+		event, key string
+		want       any
+	}{
+		{data{"event": "ssl_expiration_notification", "resources": []any{data{"table": db.T.Name, "id": db.ID()}}}, "ssl_certificate_renewal", "resources", []any{"demo"}},
+		{data{"event": "api_token_expiring_notification", "token_name": "ci-token"}, "api_token_expiring", "token_name", "ci-token"},
+		{data{"event": "force_enabled", "server": 0}, "server_force_enabled", "success", true},
+		{data{"event": "force_disabled", "server": 0}, "server_force_disabled", "success", false},
+		{data{"event": "general_notification", "message": "Something happened"}, "general", "message", "Something happened"},
+	} {
+		got = nil
+		tc.args["team"] = 0
+		if err := send(a, app.Job{Context: t.Context(), Args: tc.args}); err != nil || got["event"] != tc.event || !reflect.DeepEqual(got[tc.key], tc.want) || tc.args["server"] != nil && got["server_uuid"] != d.Find("servers", 0).UUID() {
+			t.Error(tc.event, err, got)
 		}
 	}
 }

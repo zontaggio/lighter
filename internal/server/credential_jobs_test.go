@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"jangada/internal/apptest"
+	"jangada/internal/sshkey"
 )
 
 func TestCredentialJobs(t *testing.T) {
@@ -48,8 +49,40 @@ func TestCredentialJobs(t *testing.T) {
 			}
 		}
 	}
+	var keys []int64
+	for _, name := range []string{"old", "next", "unused", "git", "deleted"} {
+		key, _, err := sshkey.Generate(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k := d.Create("private_keys", payload{"name": name, "team_id": 0, "private_key": key})
+		keys = append(keys, k.ID())
+		if err := os.Chtimes(a.KeyPath(k.UUID()), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.Create("github_apps", payload{"name": "test", "team_id": 0, "api_url": "https://api.github.com", "html_url": "https://github.com", "private_key_id": keys[3]})
+	h := d.Create("servers", payload{"name": "deleted", "ip": "192.0.2.3", "team_id": 0, "private_key_id": keys[4]})
+	d.Delete(h)
+	a.Jobs.PushAt(time.Now().Add(time.Hour), "", "rotate_private_key", payload{"old_private_key_id": keys[0], "new_private_key_id": keys[1]})
+	a.KeyFiles.Lock()
 	a.Jobs.Push("cleanup_unused_ssh_keys", nil)
 	a.Jobs.Drain()
+	a.KeyFiles.Unlock()
+	if _, err := os.Stat(a.KeyPath("stale")); err != nil {
+		t.Fatal("removed key during write", err)
+	}
+	a.Jobs.Push("cleanup_unused_ssh_keys", nil)
+	a.Jobs.Drain()
+	for i, id := range keys {
+		k := d.Find("private_keys", id)
+		if k == nil || k.Blank("private_key") {
+			t.Fatal("deleted database key")
+		}
+		if _, err := os.Stat(a.KeyPath(k.UUID())); os.IsNotExist(err) != (i == 2 || i == 4) {
+			t.Error(k.Str("name"), err)
+		}
+	}
 	if _, err := os.Stat(a.KeyPath("stale")); !os.IsNotExist(err) {
 		t.Error("stale file kept")
 	}

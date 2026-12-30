@@ -25,6 +25,12 @@ const schedules = "scheduled_database_backups"
 const volumes = "scheduled_volume_backups"
 
 func registerBackups(a *app.App) {
+	// Retention can remove the last execution before the next missing-backup check.
+	a.DB.On("scheduled_database_backup_executions", func(d *store.DB, e store.Event, x *store.Row) {
+		if e == store.Created {
+			d.Exec("UPDATE scheduled_database_backups SET last_execution_at=? WHERE id=? AND (last_execution_at IS NULL OR last_execution_at<?)", x.Get("created_at"), x.Int("scheduled_database_backup_id"), x.Get("created_at"))
+		}
+	})
 	a.Jobs.Register("enforce_backup_retention", app.Kind{Run: func(j app.Job) error {
 		var failures []error
 		for _, b := range a.DB.All(schedules, "enabled=1") {
@@ -118,8 +124,9 @@ func checkMissing(a *app.App, table string) {
 			continue
 		}
 		if err := a.DB.Tx(func(d *store.DB) error {
-			if d.Exec("INSERT INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at) VALUES (?,?,?,?) ON CONFLICT(notifiable_type,notifiable_id,notification) DO UPDATE SET sent_at=excluded.sent_at WHERE sent_at < ?", table, b.ID(), event, store.Now(), last) > 0 {
-				a.Jobs.Enqueue(d, store.Now(), "", "notify", map[string]any{"team": b.Int("team_id"), "event": event, "backup_id": b.ID(), "frequency": b.Str("frequency"), "database_uuid": r.UUID(), "database_name": r.Str("name")})
+			claimed := store.Now()
+			if d.Exec("INSERT INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at) VALUES (?,?,?,?) ON CONFLICT(notifiable_type,notifiable_id,notification) DO UPDATE SET sent_at=excluded.sent_at WHERE sent_at < ?", table, b.ID(), event, claimed, last) > 0 {
+				a.Jobs.Enqueue(d, store.Now(), "", "notify", map[string]any{"team": b.Int("team_id"), "event": event, "claimed_at": claimed, "backup_id": b.ID(), "frequency": b.Str("frequency"), "database_uuid": r.UUID(), "database_name": r.Str("name")})
 			}
 			return nil
 		}); err != nil {
@@ -249,7 +256,6 @@ func (w *backup) run(name, id string) (failure error) {
 			}
 		}
 		fields["database_name"] = label
-		w.DB.Update(b, map[string]any{"last_execution_at": store.Now()})
 	} else {
 		fields["s3_storage_id"] = b.Get("s3_storage_id")
 	}

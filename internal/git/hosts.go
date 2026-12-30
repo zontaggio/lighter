@@ -62,7 +62,7 @@ func refreshKeys(ctx context.Context, a *app.App, hosts string) error {
 	}
 	client := *a.HTTP
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	res, err := client.Do(req)
+	res, err := app.Do(&client, req)
 	if err != nil {
 		return err
 	}

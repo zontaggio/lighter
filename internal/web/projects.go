@@ -393,9 +393,26 @@ func (s *Server) search(c *api.Ctx) (int, any) {
 		{"Advanced settings", "/settings/advanced", root, []string{"registration api allowed ips mcp dns telemetry sponsorship"}},
 		{"Authentication settings", "/settings/oauth", root, []string{"sso login providers github google gitlab azure"}},
 		{"Instance backup", "/settings/backup", root, []string{"restore database settings"}},
+		{"Update settings", "/settings/updates", root, []string{"channel version changelog"}},
+		{"Email settings", "/settings/email", root, []string{"smtp resend"}},
+		{"Image scanning settings", "/settings/image-scanning", root, []string{"vulnerabilities"}},
+		{"Team image scanning", "/team/image-scanning", admin, []string{"vulnerabilities"}},
+		{"Server variables", "/shared-variables/servers", whole, []string{"shared"}},
+		{"Cloud init scripts", "/security/cloud-init-scripts", admin, []string{"provisioning"}},
+		{"Integration tokens", integrationPath, admin, []string{"dns cloudflare"}},
+		{"Team audit log", "/team/audit", admin, []string{"events"}},
+		{"Team danger zone", "/team/danger", admin, []string{"delete team"}},
+		{"Docker registries", "/registries", admin, []string{"login registry"}},
 	} {
 		if query != "" && n.show(c) && strings.Contains(strings.ToLower(n.label)+" "+n.also[0], query) {
 			add(n.label, "Page", n.url)
+		}
+	}
+	if whole(c) && query != "" {
+		for _, channel := range []string{"email", "discord", "slack", "telegram", "pushover", "webhook"} {
+			if strings.Contains(channel+" notifications", query) {
+				add(app.Headline(channel)+" notifications", "Page", "/notifications/"+channel)
+			}
 		}
 	}
 	category := map[string]string{"app": "applications", "apps": "applications", "application": "applications", "applications": "applications", "db": "database", "databases": "database", "database": "database", "service": "services", "services": "services", "server": "servers", "servers": "servers", "project": "projects", "projects": "projects", "environments": "environments"}[query]
@@ -439,7 +456,7 @@ func (s *Server) search(c *api.Ctx) (int, any) {
 	if query == "new" || strings.HasPrefix(query, "new ") {
 		term := strings.TrimSpace(strings.TrimPrefix(query, "new"))
 		for _, item := range []nav{
-			{"team", "#new-team", everyone, nil}, {"private key", "/security/private-key", admin, nil}, {"storage", "/storages", admin, nil}, {"source", "/sources", admin, nil},
+			{"canvas", "/canvas", everyone, nil}, {"team", "#new-team", everyone, nil}, {"private key", "/security/private-key", admin, nil}, {"storage", "/storages", admin, nil}, {"source", "/sources", admin, nil},
 		} {
 			if item.show(c) && strings.Contains(item.label, term) {
 				add("New "+item.label, "Create", item.url)

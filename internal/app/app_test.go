@@ -6,6 +6,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -307,6 +310,36 @@ func TestWeakRootPassword(t *testing.T) {
 	defer a.Close()
 	if a.DB.Find("users", 0) != nil || !slices.Contains(StrongPassword("Password"), "The password field must contain at least one symbol.") {
 		t.Fatal("weak root password")
+	}
+}
+
+type testTransport func(*http.Request) (*http.Response, error)
+
+func (t testTransport) RoundTrip(r *http.Request) (*http.Response, error) { return t(r) }
+
+func TestConnectionRetry(t *testing.T) {
+	for _, tc := range []struct {
+		method, op     string
+		failures, want int
+	}{
+		{"GET", "dial", 1, 2}, {"DELETE", "dial", 2, 2}, {"POST", "dial", 1, 1}, {"GET", "read", 1, 1},
+	} {
+		calls := 0
+		client := &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if calls <= tc.failures {
+				return nil, &net.OpError{Op: tc.op, Err: os.ErrDeadlineExceeded}
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		})}
+		req, _ := http.NewRequest(tc.method, "https://example.org", nil)
+		res, err := Do(client, req)
+		if res != nil {
+			res.Body.Close()
+		}
+		if calls != tc.want || (err == nil) != (tc.want > tc.failures) {
+			t.Error(tc, calls, err)
+		}
 	}
 }
 

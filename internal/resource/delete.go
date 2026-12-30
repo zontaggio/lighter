@@ -24,7 +24,7 @@ func CleanupStuckedResources(a *app.App) {
 	if a.Jobs.Has("cleanup_helper_containers") {
 		for _, server := range d.All("servers", "") {
 			if app.Functional(d, server) {
-				a.Jobs.Push("cleanup_helper_containers", map[string]any{"server": server.ID()})
+				a.Jobs.PushOnce("cleanup-helpers:"+server.Str("id"), "cleanup_helper_containers", map[string]any{"server": server.ID()})
 			}
 		}
 	}

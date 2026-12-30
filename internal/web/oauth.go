@@ -47,7 +47,7 @@ func (s *Server) oauthRedirect(c *api.Ctx) *Page {
 	if !oauth.Complete(r) || !r.Bool("enabled") {
 		c.Fail(403, "OAuth provider is not enabled")
 	}
-	p := oauth.New(c.App, r, callbackURL(c))
+	p := s.providers.New(c.App, r, callbackURL(c))
 	if p == nil {
 		return goTo("/login?notice=callback")
 	}
@@ -81,7 +81,7 @@ func (s *Server) oauthCallback(c *api.Ctx) *Page {
 	}
 	c.Session.Data = nil
 	s.api.Sessions.Save(c.Session)
-	p := oauth.New(s.App, r, callbackURL(c))
+	p := s.providers.New(s.App, r, callbackURL(c))
 	if p == nil {
 		return fail("callback")
 	}
