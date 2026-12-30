@@ -2,15 +2,18 @@ package web
 
 import (
 	"encoding/json"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/notify"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"jangada/internal/api"
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/notify"
+	"jangada/internal/store"
 )
 
 func TestNotificationPages(t *testing.T) {
@@ -209,6 +212,53 @@ func TestNotificationRecipients(t *testing.T) {
 		})
 		if err := a.Jobs.Kind("notify").Run(app.Job{Context: t.Context(), Args: args}); err != nil || !sent {
 			t.Fatal(args, err)
+		}
+	}
+}
+
+func TestSMTPServers(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	for _, path := range []string{"/settings/email", "/notifications/email"} {
+		row := func() *store.Row {
+			if path == "/settings/email" {
+				return x.app.Settings()
+			}
+			return x.app.DB.One("email_notification_settings", "team_id=0")
+		}
+		in := func(name, host, password string, others int) {
+			t.Helper()
+			if r := row(); api.SMTPName(r) != name || r.Str("smtp_host") != host || r.Str("smtp_password") != password || len(r.List("smtp_servers")) != others {
+				t.Fatal(api.SMTPName(r), r.Str("smtp_host"), len(r.List("smtp_servers")))
+			}
+		}
+		smtp := "/ui" + path + "/smtp/"
+		b.sees(path, "Default", "Add server", "Rename server")
+		b.refused(422, "only SMTP server", "POST", smtp+"delete", nil)
+		b.refused(422, "SMTP password", "PATCH", path, body{"smtp_host": "192.0.2.4", "smtp_username": "me"})
+		b.refused(422, "SMTP username", "PATCH", path, body{"smtp_host": "smtp.gmail.com"})
+		b.must("PATCH", path, body{"smtp_enabled": true, "smtp_host": "192.0.2.4", "smtp_username": "me", "smtp_password": "first"})
+		b.must("PATCH", path, body{"smtp_username": "you"}) // the password is saved already
+		b.must("POST", smtp+"rename", body{"name": "Main"})
+		b.refused(422, "name", "POST", smtp+"new", body{"name": ""})
+		page := b.must("POST", smtp+"new", body{"name": "Spare one", "template": "Resend"})["redirect"].(string)
+		b.sees(page, "New SMTP server: Spare one", "Main stays", "smtp.resend.com", "465")
+		if _, html := b.open(page); strings.Contains(html, "192.0.2.4") {
+			t.Fatal("the new server starts with the values of the old one")
+		}
+		in("Main", "192.0.2.4", "first", 0)
+		b.refused(422, "SMTP password", "PATCH", path, body{"new_smtp_server": "Spare one", "smtp_host": "smtp.resend.com", "smtp_username": "resend", "smtp_password": ""})
+		in("Main", "192.0.2.4", "first", 0)
+		b.must("PATCH", path, body{"new_smtp_server": "Spare one", "smtp_host": "192.0.2.5", "smtp_username": "resend", "smtp_password": "pass-two"})
+		in("Spare one", "192.0.2.5", "pass-two", 1)
+		id := row().List("smtp_servers")[0].(map[string]any)["id"]
+		b.must("POST", smtp+"switch", body{"id": id})
+		in("Main", "192.0.2.4", "first", 1)
+		b.refused(422, "does not exist", "POST", smtp+"switch", body{"id": id})
+		b.must("POST", smtp+"delete", nil)
+		in("Spare one", "192.0.2.5", "pass-two", 0)
+		if _, html := b.open(path); !strings.Contains(html, "Spare one") || strings.Contains(html, "pass-two") {
+			t.Fatal("the page shows a password")
 		}
 	}
 }

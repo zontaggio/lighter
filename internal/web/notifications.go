@@ -24,6 +24,13 @@ func (s *Server) notificationPages() {
 			return 200, body{"toast": "Test notification queued."}
 		})
 	}
+	s.api.UI("POST /notifications/email/smtp/{op}", api.Ready, func(c *api.Ctx) (int, any) {
+		return smtpAction(c, notificationRow(c, "email"), "/notifications/email")
+	})
+	s.api.UI("POST /settings/email/smtp/{op}", api.Ready, func(c *api.Ctx) (int, any) {
+		needInstanceAdmin(c)
+		return smtpAction(c, c.DB.Find("instance_settings", 0), "/settings/email")
+	})
 	s.page("/settings/email", func(c *api.Ctx) *Page { return s.notificationPage(c, "") })
 	s.api.UI("POST /settings/email/test", api.Ready, func(c *api.Ctx) (int, any) {
 		needInstanceAdmin(c)
@@ -91,8 +98,20 @@ func (s *Server) notificationPage(c *api.Ctx, ch string) *Page {
 	edit := c.Actor.Allow("update", r)
 	form := Form{Action: "PATCH " + path, Done: "Settings saved.", Locked: !edit}
 	events := Form{Title: "Events", Action: form.Action, Auto: true, Done: "Settings saved.", Locked: !edit}
+	var fresh body
+	if edit && (ch == "" || ch == "email") {
+		var servers any
+		if servers, fresh = smtpServers(c, r, path); fresh != nil {
+			keys = api.SMTPColumns
+			form.Extra, form.All, form.Then = body{"new_smtp_server": fresh["new_smtp_server"]}, true, path
+		}
+		p.Body = append(p.Body, servers)
+	}
 	for _, k := range keys {
 		f := Field{Name: k, Value: r.Get(k)}
+		if fresh != nil {
+			f.Value = fresh[k]
+		}
 		switch {
 		case strings.HasSuffix(k, "_notifications"):
 			f.Type = "check"
@@ -112,7 +131,7 @@ func (s *Server) notificationPage(c *api.Ctx, ch string) *Page {
 			f.Type = "password"
 			f.Complete = "new-password"
 			f.Value = nil
-			if r.Str(k) != "" {
+			if fresh == nil && r.Str(k) != "" {
 				f.Placeholder = "Saved. Leave blank to keep."
 			}
 		}

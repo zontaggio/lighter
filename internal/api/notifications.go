@@ -82,10 +82,24 @@ func notificationSettings(channel string) Handler {
 				}
 				rules[k] = rule
 			}
+			mail := c.Session != nil && (instance || channel == "email")
+			if mail {
+				rules["new_smtp_server"] = []any{"string", "max:255"}
+				if allowed != nil {
+					allowed = append(slices.Clone(allowed), "new_smtp_server")
+				}
+			}
 			c.Check(allowed, rules)
 			c.Authorize("update", r)
 			values := c.Only(fields...)
-			if c.Session != nil && (instance || channel == "email") {
+			if mail {
+				if name := c.Str("new_smtp_server"); name != "" {
+					needSMTPLogin(c, r, true)
+					KeepSMTP(r)
+					values["smtp_server_name"] = name
+				} else if c.Has("smtp_host") || c.Has("smtp_username") || c.Has("smtp_password") {
+					needSMTPLogin(c, r, false)
+				}
 				if c.Bool("resend_enabled", false) && !c.Filled("resend_api_key") && r.Blank("resend_api_key") {
 					panic(app.Invalid("resend_api_key", "The Resend API key field is required."))
 				}
