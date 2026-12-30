@@ -27,8 +27,8 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/sshkey"
+	"jangada/internal/apptest"
+	"jangada/internal/remote"
 	"jangada/internal/store"
 )
 
@@ -38,6 +38,11 @@ type step struct {
 	Body   any               // sent as JSON; a string is sent as it is
 	Save   map[string]string // variable: path in the answer. Use a variable as $name in Do and Body
 	Ignore []string          // paths in the answer that are not compared; "*" matches each element. Say why in a comment
+
+	// Only for this program, not for the recording:
+	Remote map[string]string // part of a command on a server: what the command prints
+	HTTP   map[string]any    // part of a URL of another service: its answer
+	Jobs   []string          // the kinds of the jobs that the request must queue, in order
 }
 
 func (s *step) UnmarshalYAML(n *yaml.Node) error {
@@ -55,7 +60,7 @@ type answer struct {
 	Body   any    `json:"body"`
 }
 
-type send func(method, path, token, body string) (int, []byte)
+type send func(s step, method, path, token, body string) (int, []byte)
 
 func TestContract(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(testWriter{t}, &slog.HandlerOptions{Level: slog.LevelError})))
@@ -146,7 +151,7 @@ func run(t *testing.T, steps []step, do send) []answer {
 		if !strings.HasPrefix(path, "/api/") {
 			path = "/api/v1" + path
 		}
-		status, raw := do(method, fill(path), s.As, body)
+		status, raw := do(s, method, fill(path), s.As, body)
 		var v any
 		if json.Unmarshal(raw, &v) != nil {
 			v = string(raw)
@@ -288,7 +293,7 @@ func official(t *testing.T, base string) send {
 	if err := json.Unmarshal(raw, &tokens); err != nil {
 		t.Fatal(err)
 	}
-	return func(method, path, token, body string) (int, []byte) {
+	return func(_ step, method, path, token, body string) (int, []byte) {
 		req := request(method, base+path, tokens[token], body)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -316,17 +321,7 @@ func request(method, url, token, body string) *http.Request {
 }
 
 func ours(t *testing.T) send {
-	dir := t.TempDir()
-	key, _, _ := sshkey.Generate(0)
-	os.MkdirAll(filepath.Join(dir, "ssh/keys"), 0o700)
-	os.WriteFile(filepath.Join(dir, "ssh/keys/id.root@host.docker.internal"), []byte(key), 0o600)
-	t.Setenv("ROOT_USER_EMAIL", "root@example.com")
-	t.Setenv("ROOT_USER_PASSWORD", "Str0ng!pass")
-	a, err := app.New(app.Config{DataDir: dir, BasePath: "/data/coolify", AppKey: "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(a.Close)
+	a := apptest.New(t)
 	s := api.New(a)
 	a.UpdateSettings(map[string]any{"is_api_enabled": true})
 	// The same users, teams, and tokens as in bench/baseline/run.sh.
@@ -341,9 +336,36 @@ func ours(t *testing.T) send {
 	a.DB.Create("team_user", map[string]any{"team_id": 0, "user_id": member.ID(), "role": "member"})
 	tokens["member"], _ = api.CreateToken(a.DB, member.ID(), 0, "member", []string{"read"}, nil)
 	tokens["otherTeamRoot"], _ = api.CreateToken(a.DB, 0, other.ID(), "other", []string{"root"}, nil)
-	return func(method, path, token, body string) (int, []byte) {
+	return func(st step, method, path, token, body string) (int, []byte) {
+		a.Remote = &apptest.Remote{Reply: func(command string) remote.Result {
+			for part, out := range st.Remote {
+				if strings.Contains(command, part) {
+					return remote.Result{Stdout: out}
+				}
+			}
+			return remote.Result{}
+		}}
+		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+			for part, out := range st.HTTP {
+				if strings.Contains(r.URL.String(), part) {
+					return 200, show(out)
+				}
+			}
+			t.Errorf("%s calls %s %s: put its answer in http", st.Do, r.Method, r.URL)
+			return 500, ""
+		})
+		a.DB.Exec("DELETE FROM jobs")
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, request(method, path, tokens[token], body))
+		if st.Jobs != nil {
+			var kinds []string
+			for _, r := range a.DB.Rows("SELECT kind FROM jobs ORDER BY id") {
+				kinds = append(kinds, store.String(r[0]))
+			}
+			if !slices.Equal(kinds, st.Jobs) {
+				t.Errorf("%s queues %v, want %v", st.Do, kinds, st.Jobs)
+			}
+		}
 		return w.Code, w.Body.Bytes()
 	}
 }

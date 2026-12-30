@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -554,6 +555,20 @@ func (a *App) databaseHooks() {
 // IsShared tells whether the value is only a reference such as {{team.KEY}}.
 func IsShared(value string) bool { return sharedValue.MatchString(strings.TrimSpace(value)) }
 
+// EdgeBreaks removes line breaks at the edges of a single line, which a paste often adds. Spaces stay: they can be part
+// of a password. Texts with more lines stay as they are, because OpenSSH needs the last line break of a key.
+func EdgeBreaks(value string) string {
+	if t := strings.Trim(value, "\r\n"); !strings.Contains(t, "\n") {
+		return t
+	}
+	return value
+}
+
+// GitBasic returns the credentials of the repository for an Authorization header.
+func GitBasic(application *store.Row) string {
+	return base64.StdEncoding.EncodeToString([]byte(application.Str("git_https_username") + ":" + application.Str("git_https_password")))
+}
+
 func (a *App) variableHooks() {
 	db := a.DB
 	keep := func(r *store.Row) { // a lock is permanent, so that the value is never shown again
@@ -563,9 +578,10 @@ func (a *App) variableHooks() {
 		if strings.Contains(r.Str("value"), "\x00") {
 			panic(Invalid("value", "The value cannot contain a NUL character."))
 		}
-		if r.Has("key") {
-			r.Set("key", strings.TrimSpace(r.Str("key")))
+		if r.Dirty("value") && !r.Null("value") {
+			r.Set("value", EdgeBreaks(r.Str("value")))
 		}
+		r.Set("key", strings.TrimSpace(r.Str("key")))
 	}
 	on(db, "shared_environment_variables", store.Saving, func(_ *store.DB, r *store.Row) { keep(r) })
 	on(db, "environment_variables", store.Saving, func(_ *store.DB, r *store.Row) {

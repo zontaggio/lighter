@@ -1,0 +1,99 @@
+// Package apptest gives tests an app with the data of a new installation.
+package apptest
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"jangada/internal/app"
+	"jangada/internal/remote"
+	"jangada/internal/sshkey"
+	"jangada/internal/store"
+)
+
+const Key = "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
+
+// New returns an app with the root user, the root team, and the server localhost. Commands and HTTP calls would be
+// real: set a.Remote and a.HTTP in tests that make them.
+func New(t *testing.T) *app.App {
+	t.Helper()
+	dir := t.TempDir()
+	key, _, err := sshkey.Generate(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(dir, "ssh/keys"), 0o700)
+	os.WriteFile(filepath.Join(dir, "ssh/keys/id.root@host.docker.internal"), []byte(key), 0o600)
+	t.Setenv("ROOT_USER_EMAIL", "root@example.com")
+	t.Setenv("ROOT_USER_PASSWORD", "Str0ng!pass")
+	a, err := app.New(app.Config{DataDir: dir, BasePath: "/data/coolify", AppKey: Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	return a
+}
+
+// Remote stands in for the servers. It keeps every script, command, and copied file, and Reply answers them.
+type Remote struct {
+	Reply func(text string) remote.Result // nil: every command works and prints nothing
+	mu    sync.Mutex
+	calls []string
+}
+
+func (r *Remote) Do(_ context.Context, c remote.Call) (remote.Result, error) {
+	text := c.Script + c.Command
+	if c.Input != "" {
+		text += "\n<<< " + c.Input
+	}
+	r.mu.Lock()
+	r.calls = append(r.calls, text)
+	r.mu.Unlock()
+	if r.Reply == nil {
+		return remote.Result{}, nil
+	}
+	return r.Reply(text), nil
+}
+
+func (r *Remote) Upload(_ context.Context, _ *store.Row, local, path string) error {
+	content, err := os.ReadFile(local)
+	r.mu.Lock()
+	r.calls = append(r.calls, "upload "+path+"\n"+string(content))
+	r.mu.Unlock()
+	return err
+}
+
+func (r *Remote) Download(_ context.Context, _ *store.Row, path, local string) error {
+	res, _ := r.Do(context.Background(), remote.Call{Command: "download " + path})
+	return os.WriteFile(local, []byte(res.Stdout), 0o600)
+}
+
+func (r *Remote) Sleep(time.Duration) {}
+
+// Calls returns what ran since the last time.
+func (r *Remote) Calls() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := r.calls
+	r.calls = nil
+	return out
+}
+
+// HTTP makes a client that f answers, without a network.
+func HTTP(f func(r *http.Request) (status int, body string)) *http.Client {
+	return &http.Client{Transport: transport(f)}
+}
+
+type transport func(r *http.Request) (int, string)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) {
+	status, body := f(r)
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": {"application/json"}}, Request: r}, nil
+}

@@ -22,10 +22,13 @@ Jangada is a rewrite of Coolify 4.7.13 in one Go program with SQLite. `upstream/
 | `internal/app` | settings, model hooks, audit, jobs, live messages, limits |
 | `internal/remote` | commands on servers over SSH |
 | `internal/doc` | ordered YAML and JSON, byte-equal to Symfony's `Yaml::dump` |
+| `internal/env` | values, escaping, and references of environment variables; hiding secrets in logs |
 | `internal/api` | `/api/v1` |
+| `internal/apptest` | an app for tests, with fake servers and HTTP |
 
 A feature has its own package (`internal/database`, `internal/deploy`, ...) with `func Register(a *app.App)` for its
-jobs and hooks, and its API routes in `internal/api/<feature>.go` with one `func (s *Server) <feature>Routes()`.
+jobs and hooks, and its API routes in `internal/api/<feature>.go` with one `func (s *Server) <feature>Routes()`. Add both
+to `internal/api/routes.go`.
 
 ## Conventions
 
@@ -46,7 +49,8 @@ jobs and hooks, and its API routes in `internal/api/<feature>.go` with one `func
 - **Contract:** `internal/contract/testdata/<name>.yaml` lists requests. `SLOT=n bench/baseline/run.sh up`, then
   `SLOT=n bench/contract.sh <name>` records the answers of the official image. `go test ./internal/contract` replays
   them here. Cover success, validation, missing rows, another team, a token without the ability, and secrets hidden and
-  shown. A scenario deletes what it makes. `ignore` is only for values that differ on each run.
+  shown. A scenario deletes what it makes. Jobs do not run in the replay: list the kinds that a request must queue in
+  `jobs`, and what commands and other services answer in `remote` and `http`. `ignore` is only for values that differ on each run.
 - **Golden:** `internal/golden` replays upstream's fixtures of commands, files, and HTTP calls. Fill `operations`.
 - **Ported:** port upstream tests of behavior that the API does not show. Prefer a table to many functions.
 
