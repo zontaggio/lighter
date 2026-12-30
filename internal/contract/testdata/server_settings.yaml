@@ -1,0 +1,77 @@
+- do: GET /security/keys
+  as: read
+  save: {key: 0.uuid}
+  ignore: ['*.public_key','*.fingerprint'] # generated key
+- do: POST /servers
+  body: {ip: "192.0.2.55", private_key_uuid: $key, name: Example}
+  save: {host: uuid}
+- do: GET /destinations
+  save: {local: 0.server_uuid}
+- do: GET /servers/$host/destinations
+  save: {dest: 0.uuid}
+- GET /destinations/$dest
+- GET /destinations/missing
+- do: GET /destinations/$dest
+  as: otherTeamRoot
+- do: POST /servers/$host/destinations
+  body: {network: host}
+- do: POST /servers/$host/destinations
+  body: {network: coolify}
+- do: POST /servers/$host/destinations
+  body: {network: test}
+- do: PATCH /destinations/$dest
+  body: {name: renamed}
+- do: POST /servers/$local/destinations
+  body: {network: contractnet}
+  save: {created: uuid}
+- DELETE /destinations/$created
+- GET /servers/$host/proxy
+- do: GET /servers/$host/proxy
+  as: read
+- do: PATCH /servers/$host/proxy
+  body: {redirect_enabled: false, generate_exact_labels: true}
+- do: PATCH /servers/$host/proxy
+  body: {proxy_type: wrong}
+- do: PUT /servers/$host/proxy/configuration
+  body: {configuration: invalid}
+- POST /servers/$host/proxy/restart
+- GET /servers/$host/docker-cleanup
+- do: PATCH /servers/$host/docker-cleanup
+  body: {docker_cleanup_threshold: 99, delete_unused_networks: true}
+- do: PATCH /servers/$host/docker-cleanup
+  body: {docker_cleanup_frequency: wrong}
+- do: POST /servers/$host/docker-cleanup/run
+  jobs: [docker_cleanup]
+- GET /servers/$host/docker-cleanup/executions
+- GET /servers/$host/image-scanning
+- do: PATCH /servers/$host/image-scanning
+  body: {image_scan_memory_mb: 2048}
+- do: PATCH /servers/$host/image-scanning
+  body: {image_scan_cpus: 1000}
+- GET /servers/$host/cloudflare-tunnel
+- do: PATCH /servers/$host/cloudflare-tunnel
+  body: {is_cloudflare_tunnel: true}
+- POST /servers/$host/cloudflare-tunnel/disable
+- POST /servers/$host/cloudflare-tunnel/enable
+- do: GET /servers/$host/sentinel
+  as: read
+- do: GET /servers/$host/sentinel
+  ignore: [sentinel_token, sentinel_custom_url] # randomized per host
+- do: PATCH /servers/$host/sentinel
+  body: {sentinel_push_interval_seconds: 8}
+- do: PATCH /servers/$host/sentinel
+  body: {sentinel_push_interval_seconds: 20}
+  ignore: [sentinel_token, sentinel_custom_url] # randomized per host
+- GET /servers/$host/log-drains
+- do: GET /servers/$host/log-drains
+  as: read
+- do: PATCH /servers/$host/log-drains
+  body: {logdrain_axiom_dataset_name: test}
+- do: PATCH /servers/$host/log-drains
+  body: {is_logdrain_axiom_enabled: true}
+- GET /servers/$host/registries
+- do: POST /servers/$host/registries
+  body: {registry: invalid}
+- POST /servers/$host/registries/example.com/check
+- DELETE /servers/$host/registries/example.com
+- DELETE /servers/$host

@@ -6,6 +6,7 @@ import (
 	"jangada/internal/env"
 	"jangada/internal/githubrunner"
 	"jangada/internal/resource"
+	"jangada/internal/server"
 	"jangada/internal/service"
 )
 
@@ -18,6 +19,7 @@ func (s *Server) register() {
 	service.Register(s.App)
 	githubrunner.Register(s.App)
 	deploy.Register(s.App)
+	server.Register(s.App)
 
 	s.deployRoutes()
 	s.otherRoutes()
@@ -28,4 +30,13 @@ func (s *Server) register() {
 	s.sourceRoutes()
 	s.applicationRoutes()
 	s.serviceRoutes()
+	s.keyRoutes()
+	s.serverRoutes()
+	s.destinationRoutes()
+	s.proxyRoutes()
+	s.serverSettingsRoutes()
+	s.registryRoutes()
+	s.sentinelRoutes()
+	s.cloudRoutes()
+	s.transferRoutes()
 }

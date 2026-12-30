@@ -1,0 +1,40 @@
+- GET /cloud-tokens
+- do: GET /cloud-tokens
+  as: member
+- do: POST /cloud-tokens
+  body: {provider: unknown, extra: 1}
+- GET /cloud-tokens/missing
+- do: PATCH /cloud-tokens/missing
+  body: {name: example}
+- DELETE /cloud-tokens/missing
+- POST /cloud-tokens/missing/validate
+- GET /hetzner/locations?cloud_provider_token_uuid=missing
+- GET /hetzner/server-types?cloud_provider_token_uuid=missing
+- GET /hetzner/images?cloud_provider_token_uuid=missing
+- GET /hetzner/ssh-keys?cloud_provider_token_uuid=missing
+- GET /hetzner/firewalls?cloud_provider_token_uuid=missing
+- GET /hetzner/networks?cloud_provider_token_uuid=missing
+- GET /vultr/regions?cloud_provider_token_uuid=missing
+- GET /vultr/plans?cloud_provider_token_uuid=missing
+- GET /vultr/os?cloud_provider_token_uuid=missing
+- GET /vultr/ssh-keys?cloud_provider_token_uuid=missing
+- GET /digitalocean/regions?cloud_provider_token_uuid=missing
+- GET /digitalocean/sizes?cloud_provider_token_uuid=missing
+- GET /digitalocean/images?cloud_provider_token_uuid=missing
+- GET /digitalocean/ssh-keys?cloud_provider_token_uuid=missing
+- GET /hostinger/data-centers?cloud_provider_token_uuid=missing
+- GET /hostinger/catalog?cloud_provider_token_uuid=missing
+- GET /hostinger/templates?cloud_provider_token_uuid=missing
+- GET /hostinger/ssh-keys?cloud_provider_token_uuid=missing
+- GET /hostinger/post-install-scripts?cloud_provider_token_uuid=missing
+- do: POST /servers/hetzner
+  body: {name: example}
+- do: POST /servers/vultr
+  body: {name: example}
+- do: POST /servers/digitalocean
+  body: {name: example}
+- do: POST /servers/hostinger
+  body: {name: example}
+- GET /hetzner/locations
+- do: GET /vultr/regions
+  as: write

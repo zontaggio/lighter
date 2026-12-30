@@ -1,0 +1,80 @@
+package server
+
+import (
+	"context"
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/remote"
+	"strings"
+	"testing"
+)
+
+func TestValidate(t *testing.T) {
+	for os, want := range map[string]string{"ID=amzn\nVERSION_ID=2": "", "ID=amzn\nVERSION_ID=2023": "rhel", "ID=unknown\nID_LIKE=\"ubuntu debian\"": "debian", "ID=alpine": "alpine", "ID=windows": ""} {
+		if got := supportedOS(os); got != want {
+			t.Error(os, got, want)
+		}
+	}
+	a := apptest.New(t)
+	Register(a)
+	s := a.DB.Find("servers", 0)
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	missing := true
+	fake.Reply = func(cmd string) remote.Result {
+		out := "ok"
+		switch cmd {
+		case "cat /etc/os-release":
+			out = "ID=alpine"
+		case "command -v jq":
+			if missing {
+				out = ""
+			}
+		case "docker version --format json":
+			out = `{"Server":{"Version":"29.1.1"}}`
+		case "docker compose version --short":
+			out = "v5.8.1"
+		}
+		return remote.Result{Stdout: out}
+	}
+	ctx := context.Background()
+	if e := Validate(ctx, a, s, false, 0); e == nil || !strings.Contains(s.Str("validation_logs"), "jq") || s.Bool("is_validating") {
+		t.Fatal(e)
+	}
+	if e := Validate(ctx, a, s, true, 0); e != nil || !s.Bool("is_validating") || len(a.DB.Rows("SELECT id FROM jobs WHERE kind='validate_and_install_server'")) != 1 {
+		t.Fatal(e)
+	}
+	missing = false
+	if e := Validate(ctx, a, s, false, 0); e != nil || !app.Functional(a.DB, s) || s.Bool("is_validating") || app.SettingsOf(a.DB, s).Str("compose_version") != "5.8.1" {
+		t.Fatal(e)
+	}
+	if RestoreIP(a.DB, s) {
+		t.Fatal("non-placeholder restored")
+	}
+	a.DB.Update(s, map[string]any{"ip": "1.2.3.4", "ip_previous": "192.0.2.15"})
+	if !RestoreIP(a.DB, s) || a.DB.Find("servers", 0).Str("ip") != "192.0.2.15" {
+		t.Fatal("restore")
+	}
+}
+
+func TestMetadata(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	a.DB.Update(h, map[string]any{"server_metadata": map[string]any{"existing": "keep"}})
+	a.Remote = &apptest.Remote{Reply: func(string) remote.Result {
+		return remote.Result{Stdout: "---ARCH---\nx86_64\n---GPUS---\nbad\n0, gpu-1, 1234, Model, V2\n---NVIDIA_TOOLKIT---\n/usr/bin/nvidia-ctk"}
+	}}
+	gatherMetadata(t.Context(), a, h)
+	m := a.DB.Find("servers", 0).Map("server_metadata")
+	if m["existing"] != "keep" || m["nvidia_container_toolkit"] != true || len(list(m["gpus"])) != 1 || object(list(m["gpus"])[0])["name"] != "Model, V2" {
+		t.Error(m)
+	}
+	h.Set("hetzner_server_id", 1).Set("hetzner_server_status", "off")
+	if providerReady(h) == nil {
+		t.Error("off")
+	}
+	h.Set("hetzner_server_status", "running")
+	if providerReady(h) != nil {
+		t.Error("running")
+	}
+}

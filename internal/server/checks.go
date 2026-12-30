@@ -1,0 +1,246 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"hash/crc32"
+	"jangada/internal/app"
+	"jangada/internal/remote"
+	"jangada/internal/schedule"
+	"jangada/internal/store"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func registerChecks(a *app.App) {
+	a.Jobs.Register("server_manager", app.Kind{Run: func(j app.Job) error {
+		now := store.Now()
+		for _, s := range a.DB.All("servers", "1") {
+			if !Transferred(s) {
+				if now.Minute()%5 == 0 && !s.Null("cloud_provider_token_id") && (!s.Null("hetzner_server_id") || !s.Null("vultr_instance_id") || !s.Null("digitalocean_droplet_id") || !s.Null("hostinger_virtual_machine_id")) {
+					queueCheck(a, s, "server_cloud_provider_status_check")
+				}
+				scheduleServer(a, s, now)
+			}
+		}
+		return nil
+	}})
+	a.Jobs.Register("cleanup_unreachable_servers", app.Kind{Run: func(j app.Job) error {
+		for _, s := range a.DB.All("servers", "id<>0 AND unreachable_count>=3 AND updated_at<? AND id IN (SELECT notifiable_id FROM notification_throttles WHERE notifiable_type=? AND notification=?)", store.Now().AddDate(0, 0, -7), app.Class("servers"), `App\Notifications\Server\Unreachable`) {
+			a.DB.Update(app.SettingsOf(a.DB, s), map[string]any{"force_disabled": true, "is_reachable": false, "is_usable": false})
+		}
+		return nil
+	}})
+	a.Jobs.Register("cleanup_unused_ssh_keys", app.Kind{Run: func(j app.Job) error {
+		paths, e := filepath.Glob(a.KeyPath("*"))
+		if e != nil {
+			return e
+		}
+		for _, path := range paths {
+			id := strings.TrimPrefix(filepath.Base(path), "ssh_key@")
+			if !networkName.MatchString(id) {
+				continue
+			}
+			info, e := os.Lstat(path)
+			if e != nil || !info.Mode().IsRegular() || !info.ModTime().Before(store.Now().Add(-24*time.Hour)) {
+				continue
+			}
+			if k := a.DB.ByUUID("private_keys", id); k != nil && KeyInUse(a.DB, k) {
+				continue
+			}
+			if e = os.Remove(path); e != nil && !os.IsNotExist(e) {
+				return e
+			}
+		}
+		return nil
+	}})
+	for name, run := range map[string]func(app.Job, *store.Row) error{
+		"server_check": func(j app.Job, s *store.Row) error {
+			st := app.SettingsOf(a.DB, s)
+			if !app.Functional(a.DB, s) || buildOnly(st) || st.Bool("is_swarm_worker") {
+				return nil
+			}
+			cs, err := inspect(j.Context, a, s)
+			if err != nil {
+				return err
+			}
+			if err = applyContainers(j.Context, a, s, cs, len(cs) > 0); err != nil {
+				return err
+			}
+			if st.Bool("is_sentinel_enabled") {
+				queueCheck(a, s, "check_and_start_sentinel")
+			}
+			if proxyDisabled(s, st) {
+				return nil
+			}
+			for _, c := range cs {
+				if c.Name == "/coolify-proxy" || c.Spec.Name == "coolify-proxy_traefik" {
+					SetProxy(a.DB, s, map[string]any{"status": c.State.Status})
+					return nil
+				}
+			}
+			ok, err := CheckProxy(j.Context, a, s, false)
+			if ok && err == nil {
+				return StartProxy(j.Context, a, s, false)
+			}
+			return err
+		},
+		"check_and_start_sentinel": func(j app.Job, s *store.Row) error {
+			if !app.Functional(a.DB, s) || !app.SettingsOf(a.DB, s).Bool("is_sentinel_enabled") {
+				return nil
+			}
+			if remote.Try(j.Context, a.Remote, s, "docker inspect --format '{{.State.Status}}' coolify-sentinel") == "running" {
+				return nil
+			}
+			return StartSentinel(j.Context, a, s, j.Str("version"))
+		},
+		"server_storage_check": func(j app.Job, s *store.Row) error {
+			if !app.Functional(a.DB, s) {
+				return nil
+			}
+			percent := j.Int("percentage")
+			if j.Args["percentage"] == nil {
+				out, e := remote.Run(j.Context, a.Remote, s, `df -P / | awk 'NR==2 {gsub(/%/,"",$5); print $5}'`)
+				if e != nil || out == "" {
+					return e
+				}
+				percent = store.ToInt(out)
+			}
+			storageCheck(a, s, percent)
+			return nil
+		},
+		"server_patch_check": func(j app.Job, s *store.Row) error { return CheckUpdates(j.Context, a, s) },
+		"reboot_server": func(j app.Job, s *store.Row) error {
+			if !app.Functional(a.DB, s) {
+				return errors.New("Server is not reachable or not ready.")
+			}
+			out, e := remote.Run(j.Context, a.Remote, s, `sh -c 'if command -v systemd-run >/dev/null 2>&1; then systemd-run --on-active=5 --timer-property=AccuracySec=1s systemctl reboot >/dev/null 2>&1; else nohup sh -c "sleep 5; reboot" >/dev/null 2>&1 </dev/null & fi; echo REBOOT_SCHEDULED'`)
+			if e != nil || !strings.Contains(out, "REBOOT_SCHEDULED") {
+				return errors.New("The reboot could not be started.")
+			}
+			a.Jobs.PushAt(store.Now().Add(5*time.Minute), "", "server_patch_check", map[string]any{"server": s.ID(), "manual": true})
+			return nil
+		},
+	} {
+		a.Jobs.Register(name, app.Kind{Run: func(j app.Job) error {
+			s := a.DB.Find("servers", j.Int("server"))
+			if s == nil || Transferred(s) {
+				return nil
+			}
+			return run(j, s)
+		}})
+	}
+}
+func KeyInUse(db *store.DB, k *store.Row) bool {
+	for _, table := range []string{"servers", "applications", "s3_storages", "github_apps", "gitlab_apps", "gitea_apps"} {
+		if db.Exists(table, "private_key_id=?", k.ID()) {
+			return true
+		}
+	}
+	return false
+}
+func queueCheck(a *app.App, s *store.Row, kind string) {
+	a.Jobs.PushOnce(kind+":"+s.UUID(), kind, map[string]any{"server": s.ID()})
+}
+func backoff(count int64) int {
+	switch {
+	case count <= 2:
+		return 1
+	case count <= 5:
+		return 3
+	case count <= 11:
+		return 6
+	}
+	return 12
+}
+
+func cronDue(expr string, t time.Time) bool {
+	cron, err := schedule.Parse(expr)
+	return err == nil && cron.Due(t)
+}
+
+func scheduleServer(a *app.App, s *store.Row, now time.Time) {
+	st := app.SettingsOf(a.DB, s)
+	if st == nil || st.Bool("force_disabled") || s.Str("ip") == "1.2.3.4" {
+		return
+	}
+	zone := st.Str("server_timezone")
+	if zone == "" {
+		zone = a.Settings().Str("instance_timezone")
+	}
+	if loc, e := time.LoadLocation(zone); e == nil {
+		now = now.In(loc)
+	}
+	stale := s.Time("sentinel_updated_at").Before(now.Add(-time.Duration(max(120, 3*st.Int("sentinel_push_interval_seconds"))) * time.Second))
+	if (now.Minute()+int(crc32.ChecksumIEEE([]byte(s.Str("id")))))%backoff(s.Int("unreachable_count")) == 0 {
+		if stale || !st.Bool("is_sentinel_enabled") || !app.Functional(a.DB, s) {
+			queueCheck(a, s, "server_connection_check")
+		}
+		if stale && !buildOnly(st) && !st.Bool("is_swarm_worker") {
+			queueCheck(a, s, "server_check")
+		}
+	}
+	if stale && cronDue(st.Str("server_disk_usage_check_frequency"), now) {
+		queueCheck(a, s, "server_storage_check")
+	}
+	slot := int(s.ID() % 1200)
+	if st.Bool("is_sentinel_enabled") && app.Functional(a.DB, s) && now.Minute() == slot%60 {
+		queueCheck(a, s, "check_and_start_sentinel")
+	}
+	if freq := st.Str("patch_check_frequency"); freq != "" && cronDue(freq, now) || freq == "" && now.Weekday() == time.Sunday && now.Hour() == 4+slot/60 && now.Minute() == slot%60 {
+		queueCheck(a, s, "server_patch_check")
+	}
+}
+func storageCheck(a *app.App, s *store.Row, percent int64) {
+	st := app.SettingsOf(a.DB, s)
+	threshold := st.Int("server_disk_usage_notification_threshold")
+	key := "storage-high:" + s.UUID()
+	if percent > threshold && a.Limits.Once(key, time.Duration(max(1, st.Int("server_disk_usage_notification_interval_hours")))*time.Hour) {
+		a.Jobs.Push("notify", map[string]any{"team": s.Int("team_id"), "server": s.ID(), "event": "high_disk_usage", "disk_usage": percent, "server_disk_usage_notification_threshold": threshold})
+	} else if percent <= threshold-5 {
+		a.Limits.Clear(key)
+	}
+}
+func probe(ctx context.Context, a *app.App, s *store.Row) error {
+	st := app.SettingsOf(a.DB, s)
+	if Transferred(s) || st.Bool("force_disabled") || s.Str("ip") == "1.2.3.4" {
+		return nil
+	}
+	marker, e := remote.RunRaw(ctx, a.Remote, s, "cat /data/coolify/transfer/owner.json 2>/dev/null || true; ls -la / > /dev/null")
+	if e != nil {
+		n := s.Int("unreachable_count") + 1
+		a.DB.Update(s, map[string]any{"unreachable_count": n})
+		if n >= 3 {
+			a.DB.Update(st, map[string]any{"is_reachable": false, "is_usable": false})
+			if n == 3 {
+				a.Jobs.Push("notify", map[string]any{"team": s.Int("team_id"), "event": "unreachable", "server": s.ID()})
+			}
+		}
+		return e
+	}
+	if marker != "" && released(a, s, marker) {
+		return nil
+	}
+	var version struct{ Server struct{ Version string } }
+	json.Unmarshal([]byte(remote.Try(ctx, a.Remote, s, "docker version --format json")), &version)
+	values := map[string]any{"is_reachable": true, "is_usable": version.Server.Version != ""}
+	if version.Server.Version != "" {
+		values["docker_version"] = version.Server.Version
+		values["docker_version_checked_at"] = store.Now()
+		if compose := remote.Try(ctx, a.Remote, s, "docker compose version --short"); compose != "" {
+			values["compose_version"] = strings.TrimPrefix(compose, "v")
+			values["compose_version_checked_at"] = store.Now()
+		}
+	}
+	if s.Int("unreachable_count") >= 3 {
+		a.Jobs.Push("notify", map[string]any{"team": s.Int("team_id"), "event": "reachable", "server": s.ID()})
+	}
+	a.DB.Update(st, values)
+	if s.Int("unreachable_count") != 0 {
+		a.DB.Update(s, map[string]any{"unreachable_count": 0})
+	}
+	return nil
+}

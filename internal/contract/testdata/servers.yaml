@@ -1,0 +1,44 @@
+- do: GET /security/keys
+  as: read
+  save: {key: 0.uuid}
+  ignore: ['*.fingerprint', '*.public_key'] # generated per install
+- do: GET /servers
+  as: otherTeamRoot
+- GET /servers/missing
+- do: GET /servers
+  as: write
+- do: POST /servers
+  body: {unexpected: true, port: 0, user: "bad user", ip: "a b", ssh_host_key: wrong}
+- do: POST /servers
+  body: {ip: "192.0.2.5", private_key_uuid: absent}
+- do: POST /servers
+  body: {ip: "192.0.2.5", private_key_uuid: $key, name: Contract, server_role: deployment}
+  save: {host: uuid}
+- do: POST /servers
+  body: {ip: "192.0.2.5", private_key_uuid: $key}
+- do: GET /servers/$host
+  as: read
+- do: GET /servers/$host?resources=true
+  ignore: [settings.sentinel_token, settings.sentinel_custom_url] # instance token and public address
+- do: GET /servers/$host
+  as: otherTeamRoot
+- GET /servers/$host/domains
+- GET /servers/$host/domains?uuid=absent
+- GET /servers/$host/resources
+- do: PATCH /servers/$host
+  body: {name: Renamed, ip: "192.0.2.6", server_role: both, concurrent_builds: 3}
+- do: POST /servers/$host/host-key/reset
+  body: {ssh_host_key: invalid}
+- do: POST /servers/$host/host-key/reset
+  jobs: [server_connection_check]
+- GET /servers/$host/validate
+- do: POST /servers/$host/validate
+  body: {install: wrong}
+- do: POST /servers/$host/validate
+  jobs: [validate_server]
+- do: POST /servers/$host/validate
+  body: {install: true}
+  jobs: [validate_and_install_server]
+- do: DELETE /servers/$host
+  jobs: [delete_server]
+- GET /servers/$host

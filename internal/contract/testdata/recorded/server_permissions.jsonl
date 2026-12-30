@@ -1,0 +1,14 @@
+{"do":"GET /security/keys","status":200,"body":[{"created_at":"\u003ctime\u003e","description":"The private key for the Coolify host machine (localhost).","fingerprint":"\u003cignored\u003e","id":0,"is_git_related":false,"is_weak":false,"key_bits":256,"key_type":"ed25519","name":"localhost's key","public_key":"\u003cignored\u003e","team_id":0,"updated_at":"\u003ctime\u003e","uuid":"$key"}]}
+{"do":"POST /servers","status":201,"body":{"uuid":"$host"}}
+{"do":"POST /servers/$host/docker-cleanup/run","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"PATCH /servers/$host/sentinel","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"PATCH /servers/$host/log-drains","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"POST /servers/$host/registries","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"POST /servers/$host/registries/example.com/check","status":403,"body":{"message":"Missing required permissions: deploy"}}
+{"do":"PATCH /servers/$host/log-drains","status":422,"body":{"errors":{"logdrain_custom_config":["The logdrain custom config is not allowed: it has no [INPUT] section with \"Name forward\". Containers send their logs to this input on port 24224."]},"message":"Validation failed."}}
+{"do":"PATCH /servers/$host/log-drains","status":422,"body":{"errors":{"logdrain_custom_config_parser":["The logdrain custom config parser is not allowed: line 1 uses the [INPUT] section. Allowed sections: PARSER, MULTILINE_PARSER."]},"message":"Validation failed."}}
+{"do":"PATCH /servers/$host/log-drains","status":200,"body":{"is_logdrain_axiom_enabled":false,"is_logdrain_cloudwatch_enabled":false,"is_logdrain_custom_enabled":true,"is_logdrain_newrelic_enabled":false,"logdrain_axiom_api_key":null,"logdrain_axiom_dataset_name":null,"logdrain_axiom_domain":"us-east-1.aws.edge.axiom.co","logdrain_cloudwatch_group":null,"logdrain_cloudwatch_region":null,"logdrain_cloudwatch_stream_prefix":null,"logdrain_custom_config":"[INPUT]\n Name forward","logdrain_custom_config_parser":null,"logdrain_newrelic_base_uri":null,"logdrain_newrelic_license_key":null}}
+{"do":"PATCH /servers/$host/log-drains","status":422,"body":{"errors":{"is_logdrain_cloudwatch_enabled":["Amazon CloudWatch Logs cannot be enabled together with another log drain."]},"message":"Validation failed."}}
+{"do":"DELETE /servers/$host?delete_from_provider=true","status":422,"body":{"message":"Server is not linked to a cloud provider."}}
+{"do":"DELETE /servers/$host?remove_ssh_key=true","status":422,"body":{"message":"The server is not reachable, so the SSH key cannot be removed from it. Delete the server without remove_ssh_key."}}
+{"do":"DELETE /servers/$host?force=true","status":200,"body":{"message":"Server deleted."}}

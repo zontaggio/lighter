@@ -1,0 +1,67 @@
+package server
+
+import (
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/remote"
+	"strings"
+	"testing"
+)
+
+func TestTraefikVersions(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	a.Jobs.Register("notify", app.Kind{Run: func(app.Job) error { return nil }})
+	versions := map[string]any{"v3.9": "3.9.5", "v3.10": "v3.10.2"}
+	for current, kind := range map[string]string{"2.11.59": "minor_upgrade", "3.9.5": "minor_upgrade", "3.10.0": "patch_update", "3.10.2": "", "3.10.3": "", "3.11.0": ""} {
+		info := traefikUpdate(current, versions)
+		if kind == "" && info != nil || kind != "" && info["type"] != kind {
+			t.Error(current, info)
+		}
+	}
+	h := a.DB.Find("servers", 0)
+	SetProxy(a.DB, h, map[string]any{"type": "TRAEFIK", "status": "running"})
+	image := "traefik:v3.9.1"
+	a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "inspect") {
+			return remote.Result{Stdout: image}
+		}
+		return remote.Result{Stdout: "Version: 3.9.1"}
+	}}
+	j := app.Job{Context: t.Context()}
+	checkTraefik(a, h, j, versions)
+	checkTraefik(a, h, j, versions)
+	if len(a.DB.Rows("SELECT 1 FROM jobs WHERE kind='notify'")) != 1 {
+		t.Fatal("notification count")
+	}
+	image = "traefik:latest"
+	checkTraefik(a, h, j, versions)
+	if !h.Null("traefik_outdated_info") {
+		t.Fatal("latest")
+	}
+}
+func TestRenewCertificate(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	p := a.DB.Create("projects", map[string]any{"name": "p", "team_id": 0})
+	env := a.DB.One("environments", "project_id=?", p.ID())
+	db := a.DB.Create("standalone_postgresqls", map[string]any{"name": "db", "environment_id": env.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "postgres_password": "test"})
+	if _, e := app.CreateCA(a.DB, 0); e != nil {
+		t.Fatal(e)
+	}
+	old, e := app.CreateCertificate(a.DB, db, h, "db", nil, "/db", "/certs", false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = regenerate(a, app.Job{}); e != nil || a.DB.Find("ssl_certificates", old.ID()) == nil {
+		t.Fatal("premature renewal", e)
+	}
+	a.DB.Update(old, map[string]any{"valid_until": "2020-01-01 00:00:00"})
+	if e = regenerate(a, app.Job{}); e != nil {
+		t.Fatal(e)
+	}
+	renewed := a.DB.One("ssl_certificates", "resource_id=?", db.ID())
+	if renewed == nil || renewed.Str("ssl_certificate") == old.Str("ssl_certificate") || a.DB.Count("local_file_volumes", "resource_id=?", db.ID()) != 2 {
+		t.Fatal("renewal")
+	}
+}

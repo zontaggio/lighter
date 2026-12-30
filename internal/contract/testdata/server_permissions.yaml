@@ -1,0 +1,30 @@
+- do: GET /security/keys
+  as: read
+  save: {key: 0.uuid}
+  ignore: ['*.public_key','*.fingerprint'] # generated key
+- do: POST /servers
+  body: {ip: "192.0.2.55", private_key_uuid: $key, name: Example}
+  save: {host: uuid}
+- do: POST /servers/$host/docker-cleanup/run
+  as: write
+- do: PATCH /servers/$host/sentinel
+  as: write
+  body: {is_metrics_enabled: false}
+- do: PATCH /servers/$host/log-drains
+  as: write
+  body: {is_logdrain_custom_enabled: false}
+- do: POST /servers/$host/registries
+  as: write
+- do: POST /servers/$host/registries/example.com/check
+  as: write
+- do: PATCH /servers/$host/log-drains
+  body: {logdrain_custom_config: "[FILTER]\n Name modify"}
+- do: PATCH /servers/$host/log-drains
+  body: {logdrain_custom_config_parser: "[INPUT]\n Name forward"}
+- do: PATCH /servers/$host/log-drains
+  body: {logdrain_custom_config: "[INPUT]\n Name forward", is_logdrain_custom_enabled: true}
+- do: PATCH /servers/$host/log-drains
+  body: {is_logdrain_cloudwatch_enabled: true}
+- DELETE /servers/$host?delete_from_provider=true
+- DELETE /servers/$host?remove_ssh_key=true
+- DELETE /servers/$host?force=true

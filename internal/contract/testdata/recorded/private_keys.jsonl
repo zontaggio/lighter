@@ -1,0 +1,12 @@
+{"do":"GET /security/keys","status":200,"body":[{"created_at":"\u003ctime\u003e","description":"The private key for the Coolify host machine (localhost).","fingerprint":"\u003cignored\u003e","id":0,"is_git_related":false,"is_weak":false,"key_bits":256,"key_type":"ed25519","name":"localhost's key","public_key":"\u003cignored\u003e","team_id":0,"updated_at":"\u003ctime\u003e","uuid":"$key"}]}
+{"do":"GET /security/keys/$key","status":200,"body":{"created_at":"\u003ctime\u003e","description":"The private key for the Coolify host machine (localhost).","fingerprint":"\u003cignored\u003e","id":0,"is_git_related":false,"is_weak":false,"key_bits":256,"key_type":"ed25519","name":"localhost's key","private_key":"\u003cignored\u003e","public_key":"\u003cignored\u003e","team_id":0,"updated_at":"\u003ctime\u003e","uuid":"$key"}}
+{"do":"GET /security/keys/$key","status":404,"body":{"message":"Private Key not found."}}
+{"do":"GET /security/keys","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /security/keys/absent","status":404,"body":{"message":"Private Key not found."}}
+{"do":"POST /security/keys","status":422,"body":{"errors":{"private_key":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /security/keys","status":422,"body":{"message":"The private key is invalid. Paste an unencrypted private key, not a public key or a certificate."}}
+{"do":"PATCH /security/keys/absent","status":404,"body":{"message":"Private Key not found."}}
+{"do":"PATCH /security/keys/$key","status":422,"body":{"errors":{"extra":["This field is not allowed."],"name":["The name may only contain letters (including Unicode), numbers, spaces, and these characters: - _ . / @ \u0026 ( ) # , : +"]},"message":"Validation failed."}}
+{"do":"PATCH /security/keys/$key","status":201,"body":{"uuid":"$key"}}
+{"do":"DELETE /security/keys/$key","status":422,"body":{"details":"This private key is currently being used by servers, applications, or Git integrations.","message":"Private Key is in use and cannot be deleted."}}
+{"do":"DELETE /security/keys/absent","status":404,"body":{"message":"Private Key not found."}}

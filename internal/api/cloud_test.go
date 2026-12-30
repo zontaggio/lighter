@@ -1,0 +1,84 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"jangada/internal/apptest"
+)
+
+func TestCloudProviders(t *testing.T) {
+	a := apptest.New(t)
+	s := New(a)
+	a.UpdateSettings(map[string]any{"is_api_enabled": true})
+	root, _ := CreateToken(a.DB, 0, 0, "owner", []string{"root"}, nil)
+	read, _ := CreateToken(a.DB, 0, 0, "reader", []string{"read"}, nil)
+	call := func(method, path, token string, v any, status int) map[string]any {
+		t.Helper()
+		data, _ := json.Marshal(v)
+		req := httptest.NewRequest(method, "/api/v1/"+path, bytes.NewReader(data))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%s %d %s", path, w.Code, w.Body.String())
+		}
+		var m map[string]any
+		json.Unmarshal(w.Body.Bytes(), &m)
+		return m
+	}
+	for i, test := range []struct{ provider, path, listing, body, response string }{
+		{"hetzner", "locations", `{"locations":[{"name":"test"}]}`, `"location":"test","image":1,"server_type":"test"`, `{"server":{"id":1,"public_net":{"ipv4":{"ip":"192.0.2.1"}}}}`},
+		{"digitalocean", "regions", `{"regions":[{"available":true}]}`, `"region":"test","image":"test","size":"test"`, `{"droplet":{"id":2,"networks":{"v4":[{"type":"public","ip_address":"192.0.2.2"}]}}}`},
+		{"vultr", "regions", `{"regions":[{}]}`, `"region":"test","plan":"test","os_id":5`, `{"instance":{"id":"test","main_ip":"192.0.2.3"}}`},
+		{"hostinger", "templates", `[{"id":1}]`, `"item_id":"test","template_id":1,"data_center_id":1`, `{"virtual_machine":{"id":4,"ipv4":[{"address":"192.0.2.4"}]}}`},
+	} {
+		secret := "fake-" + test.provider
+		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+			if r.Header.Get("Authorization") != "Bearer "+secret {
+				t.Error("authorization")
+			}
+			if r.Method == "GET" {
+				if strings.HasSuffix(r.URL.Path, "/"+test.path) {
+					return 200, test.listing
+				}
+				return 200, "{}"
+			}
+			if strings.HasSuffix(r.URL.Path, "keys") {
+				return 201, `{"ssh_key":{"id":22}}`
+			}
+			var payload map[string]any
+			json.NewDecoder(r.Body).Decode(&payload)
+			if payload["ssh_keys"] == nil && payload["sshkey_id"] == nil && payload["setup"] == nil {
+				t.Error("missing key")
+			}
+			return 201, test.response
+		})
+		key := call("POST", "cloud-tokens", root, map[string]any{"name": "Test", "token": secret, "provider": test.provider}, 201)["uuid"].(string)
+		path := "cloud-tokens/" + key
+		if call("GET", path, read, nil, 200)["token"] != nil || call("GET", path, root, nil, 200)["token"] != secret {
+			t.Error("secret visibility")
+		}
+		call("PATCH", path, root, map[string]any{"name": "Renamed"}, 200)
+		call("POST", path+"/validate", root, nil, 200)
+		call("GET", test.provider+"/"+test.path+"?cloud_provider_token_uuid="+key, root, nil, 200)
+		var body map[string]any
+		json.Unmarshal([]byte("{"+test.body+"}"), &body)
+		body["private_key_uuid"] = a.DB.Find("private_keys", 0).UUID()
+		body["cloud_provider_token_uuid"] = key
+		body["instant_validate"] = false
+		resp := call("POST", "servers/"+test.provider, root, body, 201)
+		if resp["ip"] != fmt.Sprint("192.0.2.", i+1) {
+			t.Error(resp)
+		}
+		call("DELETE", path, root, nil, 400)
+		a.DB.Purge(a.DB.ByUUID("servers", resp["uuid"]))
+		call("DELETE", path, root, nil, 200)
+	}
+}

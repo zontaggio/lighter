@@ -1,0 +1,438 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"jangada/internal/access"
+	"jangada/internal/app"
+	"jangada/internal/doc"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+)
+
+func Register(a *app.App) {
+	registerChecks(a)
+	registerRotation(a)
+	registerMaintenance(a)
+	a.Jobs.Register("delete_server", app.Kind{Run: func(j app.Job) error { return deleteHost(a, j) }})
+	for name, run := range map[string]func(app.Job, *store.Row) error{
+		"server_cloud_provider_status_check": func(j app.Job, s *store.Row) error { return cloudStatus(j.Context, a, s) },
+		"validate_new_cloud_server": func(j app.Job, s *store.Row) error {
+			if err := cloudStatus(j.Context, a, s); err != nil {
+				return err
+			}
+			if s.Str("ip") == "1.2.3.4" && j.Int("tries") < 10 {
+				a.Jobs.PushAt(store.Now().Add(30*time.Second), "", "validate_new_cloud_server", map[string]any{"server": s.ID(), "tries": j.Int("tries") + 1})
+				return nil
+			}
+			return Validate(j.Context, a, s, true, 0)
+		},
+		"start_log_drain":             func(j app.Job, s *store.Row) error { return syncDrain(j.Context, a, s) },
+		"stop_log_drain":              func(j app.Job, s *store.Row) error { return syncDrain(j.Context, a, s) },
+		"migrate_server_to_instance":  func(j app.Job, h *store.Row) error { return migrateHost(a, j, h) },
+		"install_sysbox":              func(j app.Job, s *store.Row) error { return InstallSysbox(j.Context, a, s) },
+		"push_server_update":          func(j app.Job, s *store.Row) error { return pushServerUpdate(a, j, s) },
+		"start_sentinel":              func(j app.Job, s *store.Row) error { return StartSentinel(j.Context, a, s, j.Str("version")) },
+		"stop_sentinel":               func(j app.Job, s *store.Row) error { StopSentinel(j.Context, a, s); return nil },
+		"server_connection_check":     func(j app.Job, s *store.Row) error { return probe(j.Context, a, s) },
+		"validate_server":             func(j app.Job, s *store.Row) error { return Validate(j.Context, a, s, false, 0) },
+		"validate_and_install_server": func(j app.Job, s *store.Row) error { return Validate(j.Context, a, s, true, int(j.Int("tries"))) },
+		"get_containers_status":       func(j app.Job, s *store.Row) error { return GetContainersStatus(j.Context, a, s) },
+		"docker_cleanup":              func(j app.Job, s *store.Row) error { return cleanup(a, j, s) },
+		"restart_proxy": func(j app.Job, s *store.Row) error {
+			if err := StopProxy(j.Context, a, s, false, 30); err != nil {
+				return err
+			}
+			return StartProxy(j.Context, a, s, false)
+		},
+		"start_proxy": func(j app.Job, s *store.Row) error { return StartProxy(j.Context, a, s, j.Bool("force")) },
+		"stop_proxy":  func(j app.Job, s *store.Row) error { return StopProxy(j.Context, a, s, true, 30) },
+	} {
+		a.Jobs.Register(name, app.Kind{Run: func(j app.Job) error {
+			if s := a.DB.Find("servers", j.Int("server")); s != nil && !Transferred(s) {
+				return run(j, s)
+			}
+			return nil
+		}})
+	}
+}
+func Resources(db *store.DB, s *store.Row, table string) []*store.Row {
+	return serverResources(db, s, table, false)
+}
+func serverResources(db *store.DB, s *store.Row, table string, withDeleted bool) []*store.Row {
+	scope := ""
+	if withDeleted {
+		scope = "(deleted_at IS NULL OR deleted_at IS NOT NULL) AND "
+	}
+	if table == "services" {
+		return db.All(table, scope+"server_id=?", s.ID())
+	}
+	return db.All(table, scope+"((destination_type=? AND destination_id IN (SELECT id FROM standalone_dockers WHERE server_id=?)) OR (destination_type=? AND destination_id IN (SELECT id FROM swarm_dockers WHERE server_id=?)))", app.Class("standalone_dockers"), s.ID(), app.Class("swarm_dockers"), s.ID())
+}
+
+type Container struct {
+	Name         string
+	RestartCount int64
+	State        struct {
+		Status string
+		Health struct{ Status string }
+	}
+	Config struct{ Labels map[string]string }
+	Spec   struct {
+		Name   string
+		Labels map[string]string
+	}
+}
+
+func (c Container) status() string {
+	if c.State.Status == "exited" {
+		return "exited"
+	}
+	h := c.State.Health.Status
+	if h == "" {
+		h = "unknown"
+	}
+	return c.State.Status + ":" + h
+}
+func aggregate(statuses []string, preserve bool) string {
+	states := map[string]bool{}
+	for _, v := range statuses {
+		k, h, _ := strings.Cut(v, ":")
+		states[k] = true
+		if k == "running" {
+			states["health:"+h] = true
+		}
+	}
+	switch {
+	case states["degraded"]:
+		return "degraded:unhealthy"
+	case states["restarting"]:
+		if preserve {
+			return "restarting:unknown"
+		}
+		return "degraded:unhealthy"
+	case states["running"] && states["exited"]:
+		return "degraded:unhealthy"
+	case states["running"]:
+		if states["created"] || states["starting"] {
+			return "starting:unknown"
+		}
+		for _, h := range []string{"unhealthy", "starting", "unknown"} {
+			if states["health:"+h] {
+				return "running:" + h
+			}
+		}
+		return "running:healthy"
+	case states["dead"] || states["removing"]:
+		return "degraded:unhealthy"
+	case states["paused"]:
+		return "paused:unknown"
+	case states["created"] || states["starting"]:
+		return "starting:unknown"
+	}
+	return "exited"
+}
+
+func composeStatus(cs []Container, raw string, complex bool) string {
+	m, _ := doc.ParseMap(raw)
+	var all, relevant []string
+	for _, c := range cs {
+		name := c.Config.Labels["com.docker.compose.service"]
+		svc := m.Map("services").Map(name)
+		all = append(all, c.status())
+		if !store.ToBool(svc.Get("exclude_from_hc")) && svc.Str("restart") != "no" {
+			relevant = append(relevant, c.status())
+		}
+	}
+	if len(relevant) > 0 {
+		return aggregate(relevant, !complex)
+	}
+	result := aggregate(all, false)
+	if result == "exited" {
+		return result
+	}
+	if !strings.HasPrefix(result, "running:") {
+		result, _, _ = strings.Cut(result, ":")
+	}
+	return result + ":excluded"
+}
+func RestartCount(previous, observed, limit int64, generation bool) (count int64, reached bool) {
+	count = previous
+	if generation || observed > previous {
+		count = observed
+	}
+	return count, limit > 0 && observed >= limit
+}
+func inspect(ctx context.Context, a *app.App, s *store.Row) ([]Container, error) {
+	kind, arg := "container", "-aq"
+	if swarm(app.SettingsOf(a.DB, s)) {
+		kind, arg = "service", "-q"
+	}
+	out, e := remote.Run(ctx, a.Remote, s, "docker "+kind+" inspect $(docker "+kind+" ls "+arg+") --format '{{json .}}'")
+	if e != nil || out == "" {
+		return nil, e
+	}
+	var cs []Container
+	dec := json.NewDecoder(strings.NewReader(out))
+	for dec.More() {
+		var c Container
+		if err := dec.Decode(&c); err != nil {
+			return nil, err
+		}
+		cs = append(cs, c)
+	}
+	if kind == "service" {
+		out, e = remote.Run(ctx, a.Remote, s, "docker service ls --format '{{json .}}'")
+		if e != nil {
+			return nil, e
+		}
+		dec = json.NewDecoder(strings.NewReader(out))
+		for dec.More() {
+			var r struct{ Name, Replicas string }
+			if e = dec.Decode(&r); e != nil {
+				return nil, e
+			}
+			n, total, _ := strings.Cut(r.Replicas, "/")
+			for i := range cs {
+				c := &cs[i]
+				if c.Spec.Name == r.Name {
+					c.Config.Labels = c.Spec.Labels
+					c.State.Status, c.State.Health.Status = "starting", "unhealthy"
+					if n == total {
+						c.State.Status, c.State.Health.Status = "running", "healthy"
+					}
+				}
+			}
+		}
+	}
+	return cs, nil
+}
+func owner(labels map[string]string, kind string, rows []*store.Row) *store.Row {
+	uuid := labels["coolify."+kind+"Uuid"]
+	legacy := uuid == "" && labels["coolify."+kind+"Id"] != ""
+	if legacy {
+		uuid = labels["com.docker.compose.project"]
+		if uuid == "" {
+			uuid = labels["com.docker.stack.namespace"]
+		}
+	}
+	for _, r := range rows {
+		if r.UUID() == uuid {
+			return r
+		}
+	}
+	if legacy && kind == "application" {
+		for _, key := range []string{"com.docker.compose.service", "coolify.name"} {
+			for _, r := range rows {
+				if strings.Contains("-"+labels[key]+"-", "-"+r.UUID()+"-") {
+					return r
+				}
+			}
+		}
+	}
+	return nil
+}
+func servicePart(parts []*store.Row, l map[string]string) *store.Row {
+	table := "service_applications"
+	if l["coolify.service.subType"] == "database" {
+		table = "service_databases"
+	}
+	uuid := l["coolify.service.subUuid"]
+	for _, r := range parts {
+		if r.T.Name == table && r.UUID() == uuid {
+			return r
+		}
+	}
+	for _, r := range parts {
+		if r.Str("name") == l["com.docker.compose.service"] {
+			return r
+		}
+	}
+	for _, r := range parts {
+		if uuid == "" && r.T.Name == table && r.Str("id") == l["coolify.service.subId"] {
+			return r
+		}
+	}
+	return nil
+}
+func GetContainersStatus(ctx context.Context, a *app.App, s *store.Row) error {
+	if !app.Functional(a.DB, s) {
+		return nil
+	}
+	cs, err := inspect(ctx, a, s)
+	if err != nil {
+		return err
+	}
+	return applyContainers(ctx, a, s, cs, len(cs) > 0)
+}
+func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Container, complete bool) error {
+	db := a.DB
+	apps, services := Resources(db, s, "applications"), Resources(db, s, "services")
+	parts := map[int64][]*store.Row{}
+	previews := map[int64]map[int64]*store.Row{}
+	databases := map[string]*store.Row{}
+	groups := map[*store.Row][]Container{}
+	raw := map[*store.Row]string{}
+	for _, r := range apps {
+		groups[r] = nil
+		raw[r] = r.Str("docker_compose_raw")
+		previews[r.ID()] = map[int64]*store.Row{}
+		for _, p := range db.All("application_previews", "application_id=?", r.ID()) {
+			previews[r.ID()][p.Int("pull_request_id")] = p
+			groups[p] = nil
+		}
+	}
+	for _, r := range services {
+		for _, t := range []string{"service_applications", "service_databases"} {
+			for _, p := range db.All(t, "service_id=?", r.ID()) {
+				parts[r.ID()] = append(parts[r.ID()], p)
+				groups[p] = nil
+				raw[p] = r.Str("docker_compose_raw")
+			}
+		}
+	}
+	for _, t := range access.DatabaseTables {
+		for _, r := range Resources(db, s, t) {
+			databases[r.UUID()] = r
+			groups[r] = nil
+		}
+	}
+	for _, c := range cs {
+		l := c.Config.Labels
+		if store.ToBool(l["com.docker.compose.oneoff"]) {
+			continue
+		}
+		var row *store.Row
+		if r := owner(l, "application", apps); r != nil {
+			row = r
+			if pr := store.ToInt(l["coolify.pullRequestId"]); pr != 0 {
+				row = previews[r.ID()][pr]
+			}
+		} else if service := owner(l, "service", services); service != nil {
+			row = servicePart(parts[service.ID()], l)
+		} else {
+			row = databases[l["com.docker.compose.service"]]
+		}
+		if row != nil {
+			groups[row] = append(groups[row], c)
+		}
+	}
+	for r, group := range groups {
+		if !complete && len(group) == 0 {
+			continue
+		}
+		if r.T.Name == "applications" && db.Exists("additional_destinations", "application_id=?", r.ID()) {
+			for _, id := range db.Ints("SELECT server_id FROM additional_destinations WHERE application_id=?", r.ID()) {
+				other := db.Find("servers", id)
+				status := "exited"
+				if other != nil && app.Functional(db, other) {
+					list, e := inspect(ctx, a, other)
+					if e != nil {
+						return e
+					}
+					var found []Container
+					for _, c := range list {
+						l := c.Config.Labels
+						if owner(l, "application", apps) == r && store.ToInt(l["coolify.pullRequestId"]) == 0 && !store.ToBool(l["com.docker.compose.oneoff"]) {
+							found = append(found, c)
+						}
+					}
+					status = composeStatus(found, raw[r], true)
+				}
+				db.Exec("UPDATE additional_destinations SET status=? WHERE application_id=? AND server_id=?", status, r.ID(), id)
+			}
+			db.Update(r, map[string]any{"status": composeStatus(group, raw[r], true)})
+			continue
+		}
+		if len(group) == 0 {
+			if complete {
+				missing(db, r)
+			}
+			continue
+		}
+		status := group[len(group)-1].status()
+		if r.T.Name == "applications" || strings.HasPrefix(r.T.Name, "service_") {
+			status = composeStatus(group, raw[r], false)
+		}
+		updateStatus(a, s, r, group, status)
+	}
+	return nil
+}
+func missing(db *store.DB, r *store.Row) {
+	values := map[string]any{"status": "exited"}
+	if r.T.Name == "applications" {
+		values["container_present"] = false
+		if r.Int("restart_count") > 0 && r.Time("last_restart_at").After(store.Now().Add(-30*time.Second)) && !strings.HasPrefix(r.Str("status"), "exited") {
+			db.Update(r, map[string]any{"status": "degraded:unhealthy"})
+			return
+		}
+	} else if strings.HasPrefix(r.Str("status"), "exited") || r.Has("restart_limit_reached") && r.Bool("restart_limit_reached") {
+		return
+	}
+	if r.Has("restart_count") && r.T.Name != "application_previews" {
+		values["restart_count"] = 0
+		values["last_restart_at"] = nil
+		values["last_restart_type"] = nil
+	}
+	if r.Has("restart_limit_reached") && r.T.Name != "application_previews" {
+		values["restart_limit_reached"] = false
+	}
+	db.Update(r, values)
+}
+func updateStatus(a *app.App, s, r *store.Row, group []Container, status string) {
+	values := map[string]any{"status": status, "last_online_at": store.Now()}
+	if r.Has("container_present") {
+		values["container_present"] = true
+	}
+	var observed, limit int64
+	running := false
+	for _, c := range group {
+		observed = max(observed, c.RestartCount)
+		running = running || c.State.Status != "exited"
+	}
+	if r.Has("max_restart_count") {
+		limit = r.Int("max_restart_count")
+	}
+	var claimed, reached bool
+	a.DB.Tx(func(db *store.DB) error {
+		current := db.Find(r.T.Name, r.ID())
+		if current == nil {
+			return nil
+		}
+		if r.Has("restart_count") {
+			prev := current.Int("restart_count")
+			count, hit := RestartCount(prev, observed, limit, false)
+			if count != prev {
+				values["restart_count"] = count
+				values["last_restart_at"] = store.Now()
+				values["last_restart_type"] = "crash"
+			}
+			reached = hit
+			if hit && !current.Bool("restart_limit_reached") {
+				claimed = true
+				values["restart_limit_reached"] = true
+			}
+		}
+		db.Update(current, values)
+		return nil
+	})
+	if !reached {
+		return
+	}
+	kind, key := "stop_application", "application"
+	switch r.T.Name {
+	case "application_previews":
+		kind, key = "stop_application_preview", "preview"
+	case "service_applications":
+		kind, key = "stop_service_application", "service_application"
+	}
+	if claimed || running && key == "application" {
+		a.Jobs.Push(kind, map[string]any{"id": r.ID(), "table": r.T.Name, "remove_container": false, key: r.ID(), "preview_deployments": false, "docker_cleanup": false, "reset_restart_count": false, "remove_containers": false})
+	}
+	if claimed {
+		a.Jobs.Push("notify", map[string]any{"team": s.Int("team_id"), "event": "application_restart_limit_reached", key: r.ID()})
+	}
+}

@@ -1,0 +1,24 @@
+- do: GET /security/keys
+  as: read
+  save: {key: 0.uuid}
+  ignore: ['*.fingerprint','*.public_key'] # generated at setup
+- do: GET /security/keys/$key
+  as: read:sensitive
+  ignore: [fingerprint,public_key,private_key] # generated at setup
+- do: GET /security/keys/$key
+  as: otherTeamRoot
+- do: GET /security/keys
+  as: write
+- GET /security/keys/absent
+- do: POST /security/keys
+  body: {name: example}
+- do: POST /security/keys
+  body: {private_key: wrong}
+- do: PATCH /security/keys/absent
+  body: {name: example}
+- do: PATCH /security/keys/$key
+  body: {name: "localhost's key", extra: true}
+- do: PATCH /security/keys/$key
+  body: {description: "The private key for the Coolify host machine (localhost)."}
+- DELETE /security/keys/$key
+- DELETE /security/keys/absent

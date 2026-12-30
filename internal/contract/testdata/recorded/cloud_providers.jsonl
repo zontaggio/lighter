@@ -1,0 +1,32 @@
+{"do":"GET /cloud-tokens","status":200,"body":[]}
+{"do":"GET /cloud-tokens","status":403,"body":{"message":"This action is unauthorized."}}
+{"do":"POST /cloud-tokens","status":422,"body":{"errors":{"extra":["This field is not allowed."],"name":["This field is required."],"provider":["The selected provider is invalid."],"token":["This field is required."]},"message":"Validation failed."}}
+{"do":"GET /cloud-tokens/missing","status":404,"body":{"message":"Cloud provider token not found."}}
+{"do":"PATCH /cloud-tokens/missing","status":404,"body":{"message":"Cloud provider token not found."}}
+{"do":"DELETE /cloud-tokens/missing","status":404,"body":{"message":"Cloud provider token not found."}}
+{"do":"POST /cloud-tokens/missing/validate","status":404,"body":{"message":"Cloud provider token not found."}}
+{"do":"GET /hetzner/locations?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Hetzner cloud provider token not found."}}
+{"do":"GET /hetzner/server-types?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Hetzner cloud provider token not found."}}
+{"do":"GET /hetzner/images?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Hetzner cloud provider token not found."}}
+{"do":"GET /hetzner/ssh-keys?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Hetzner cloud provider token not found."}}
+{"do":"GET /hetzner/firewalls?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Hetzner cloud provider token not found."}}
+{"do":"GET /hetzner/networks?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Hetzner cloud provider token not found."}}
+{"do":"GET /vultr/regions?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Vultr cloud provider token not found."}}
+{"do":"GET /vultr/plans?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Vultr cloud provider token not found."}}
+{"do":"GET /vultr/os?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Vultr cloud provider token not found."}}
+{"do":"GET /vultr/ssh-keys?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Vultr cloud provider token not found."}}
+{"do":"GET /digitalocean/regions?cloud_provider_token_uuid=missing","status":404,"body":{"message":"DigitalOcean cloud provider token not found."}}
+{"do":"GET /digitalocean/sizes?cloud_provider_token_uuid=missing","status":404,"body":{"message":"DigitalOcean cloud provider token not found."}}
+{"do":"GET /digitalocean/images?cloud_provider_token_uuid=missing","status":404,"body":{"message":"DigitalOcean cloud provider token not found."}}
+{"do":"GET /digitalocean/ssh-keys?cloud_provider_token_uuid=missing","status":404,"body":{"message":"DigitalOcean cloud provider token not found."}}
+{"do":"GET /hostinger/data-centers?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Hostinger cloud provider token not found."}}
+{"do":"GET /hostinger/catalog?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Hostinger cloud provider token not found."}}
+{"do":"GET /hostinger/templates?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Hostinger cloud provider token not found."}}
+{"do":"GET /hostinger/ssh-keys?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Hostinger cloud provider token not found."}}
+{"do":"GET /hostinger/post-install-scripts?cloud_provider_token_uuid=missing","status":404,"body":{"message":"Hostinger cloud provider token not found."}}
+{"do":"POST /servers/hetzner","status":422,"body":{"errors":{"cloud_provider_token_id":["The cloud provider token id field is required when cloud provider token uuid is not present."],"cloud_provider_token_uuid":["The cloud provider token uuid field is required when cloud provider token id is not present."],"image":["This field is required."],"location":["This field is required."],"private_key_uuid":["This field is required."],"server_type":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /servers/vultr","status":422,"body":{"errors":{"cloud_provider_token_id":["The cloud provider token id field is required when cloud provider token uuid is not present."],"cloud_provider_token_uuid":["The cloud provider token uuid field is required when cloud provider token id is not present."],"os_id":["This field is required."],"plan":["This field is required."],"private_key_uuid":["This field is required."],"region":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /servers/digitalocean","status":422,"body":{"errors":{"cloud_provider_token_id":["The cloud provider token id field is required when cloud provider token uuid is not present."],"cloud_provider_token_uuid":["The cloud provider token uuid field is required when cloud provider token id is not present."],"image":["This field is required."],"private_key_uuid":["This field is required."],"region":["This field is required."],"size":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /servers/hostinger","status":422,"body":{"errors":{"cloud_provider_token_id":["The cloud provider token id field is required when cloud provider token uuid is not present."],"cloud_provider_token_uuid":["The cloud provider token uuid field is required when cloud provider token id is not present."],"data_center_id":["This field is required."],"item_id":["This field is required."],"private_key_uuid":["This field is required."],"template_id":["This field is required."]},"message":"Validation failed."}}
+{"do":"GET /hetzner/locations","status":422,"body":{"errors":{"cloud_provider_token_id":["The cloud provider token id field is required when cloud provider token uuid is not present."],"cloud_provider_token_uuid":["The cloud provider token uuid field is required when cloud provider token id is not present."]},"message":"Validation failed."}}
+{"do":"GET /vultr/regions","status":403,"body":{"message":"Missing required permissions: read"}}
