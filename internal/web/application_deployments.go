@@ -74,7 +74,11 @@ func deploymentList(x *place) []any {
 		pull := strings.TrimPrefix(r.Str("pull_request_id"), "0")
 		t.Rows = append(t.Rows, Row{Cells: []any{Link{Label: r.Str("created_at"), URL: x.URL + "/deployment/" + r.Str("deployment_uuid")}, statusBadge(r.Str("status")), r.Str("server_name"), commitLink(x, r), r.Str("commit_message"), pull, cancelButton(x, r)}})
 	}
-	return []any{filters, t, pager(x.Ctx, page, len(rows) > size)}
+	var results any = t
+	if len(rows) == 0 {
+		results = Empty{"wind", []any{Text(t.Empty)}}
+	}
+	return []any{filters, results, pager(x.Ctx, page, len(rows) > size)}
 }
 
 func queueRow(c *api.Ctx, r *store.Row) *store.Row {

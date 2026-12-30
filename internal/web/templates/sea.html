@@ -1,0 +1,43 @@
+{{define "Empty"}}
+<div class="still">
+<svg aria-hidden="true" width="160" height="110" viewBox="0 0 160 110" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+{{if eq .Scene "raft"}}
+  <circle class="sun" cx="104" cy="29" r="11"/>
+  {{template "raft"}}
+{{else if eq .Scene "buoy"}}
+  <path d="M56 81l-6-16h60l-6 16M59 65l9-11h24l9 11M70 54l5-20h10l5 20M75 34V23h10v11M72 34h16M80 23v-6"/>
+  <path class="sun" d="M53 70h54l-2 6H55zM78 26h4v5h-4z"/>
+  <path stroke="var(--accent)" d="M62 28h6m24 0h6M65 17l4 4m22 0 4-4"/>
+{{else if eq .Scene "net"}}
+  <path d="M31 81l10-55m88 55-10-55M40 32q40 21 80 0M38 39q42 23 84 0Q80 111 38 39Z"/>
+  <path opacity=".65" d="M49 44l21 29m-7-25 19 27m-6-25 16 22m-3-22 12 17m-1-20 8 12m-3-15L83 74m9-25L74 74m4-23L65 70m0-21-8 13"/>
+  <g class="sun"><circle cx="51" cy="37" r="4"/><circle cx="80" cy="42" r="4"/><circle cx="109" cy="37" r="4"/></g>
+{{else if eq .Scene "wind"}}
+  <path d="M25 43h62a12 12 0 1 0-12-12M50 53h64a8 8 0 1 0-8-8M35 63h39a7 7 0 1 1-7 7M13 53h25m57 10h11"/>
+  <path stroke="var(--accent)" d="M106 24q7 0 10 6 2-8 12-9m-92 6q5 0 8 4 1-5 7-6"/>
+{{else if eq .Scene "search"}}
+  <circle class="sun" cx="80" cy="61" r="14"/>
+  <path d="M38 81a42 42 0 0 1 84 0M62 28q10 0 17 8 3-10 16-13m10-9q6 0 9 5 2-6 9-7M22 69h27m58 0h29M72 81h16"/>
+{{else if eq .Scene "light"}}
+  <path d="M36 81l16-10 15 4 7-34h17l6 32 10-4 18 12M69 41h27v-6H69zM74 35V23h17v12M71 23l11-9 12 9zM82 14V9m0 58v8"/>
+  <path class="sun" d="M73 48l20 6 1 8-23-7zM78 26h9v6h-9z"/>
+  <path stroke="var(--accent)" d="M99 27l36-8m-36 12 36 8M65 29H39"/>
+{{end}}
+  <path d="M13 81h134M42 89h28m10 0h42m-60 8h34" opacity=".65"/>
+</svg>
+{{render .Body}}
+</div>{{end}}
+
+{{define "raft"}}
+  <path d="M56 74Q46 42 60 14M63 10Q73 37 113 48Q84 52 61 68Q53 42 63 10M63 10Q59 45 113 48M48 74v-9h8m20 9V63h12v11M36 74h78a3 3 0 0 1 0 6H36a3 3 0 0 1 0-6Z"/>
+  <path stroke="var(--accent)" d="M83 66l42 18" stroke-width="3"/>
+{{end}}
+
+{{define "coast"}}
+<svg class="coast" aria-hidden="true" viewBox="0 0 280 180" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+  <circle class="sun" cx="199" cy="73" r="26"/>
+  <path d="M40 59q7-1 11 5 3-8 11-9m2-13q5 0 8 4 2-6 8-7M173 25q9-1 15 6 3-9 13-10"/>
+  <g transform="translate(36 26) scale(1.16)">{{template "raft"}}</g>
+  <path d="M10 119h244m-94 0q35-9 62-19t43-7M20 133h43m20 0h49M226 133h16M101 144h73M42 144h22M125 155h25" opacity=".65"/>
+  <path stroke="var(--accent)" d="M186 125h30m-28 7h16m5 0h4m-18 7h8"/>
+</svg>{{end}}

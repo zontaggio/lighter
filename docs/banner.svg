@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320">
+  <rect width="1280" height="320" fill="#0d3b45"/>
+  <g transform="translate(86 44) scale(3)">
+  <path fill="#f7f3e9" d="M23 6Q31 27 55 32Q38 34 23 44Q18 23 23 6Z"/>
+  <path fill="none" stroke="#ff7a4d" stroke-width="4" stroke-linecap="round" d="M18 12Q13 28 19 50"/>
+  <path stroke="#f7f3e9" stroke-width="6" stroke-linecap="round" d="M10 50H46"/>
+  <path stroke="#ff7a4d" stroke-width="3" stroke-linecap="round" d="M32 42L53 54"/>
+  <path stroke="#ff7a4d" stroke-width="5" stroke-linecap="round" d="M47 51L54 55"/>
+  </g>
+  <text x="306" y="190" fill="#f7f3e9" font-family="system-ui,sans-serif" font-weight="700" font-size="122" letter-spacing="-5">Jangada</text>
+  <circle cx="1065" cy="213" r="62" fill="#ff7a4d"/>
+  <path fill="#10292f" d="M1108 211Q1175 206 1210 182T1280 157V230H1108Z"/>
+  <path fill="#0b6b7a" d="M0 208Q130 213 256 230T690 225Q960 201 1280 211V320H0Z"/>
+  <path fill="#10292f" d="M0 267Q185 232 415 266T887 277T1280 248V320H0Z"/>
+  <g fill="none" stroke-linecap="round">
+    <path stroke="#ff7a4d" stroke-width="5" d="M1007 217h111m-124 10h47m17 0h35m-66 11h73m-42 12h22"/>
+    <path stroke="#f7f3e9" stroke-width="3" d="M912 118q16-2 25 10q4-14 20-18m-2-23q10 0 15 7q5-10 16-11"/>
+    <path stroke="#6fc9d6" stroke-width="3" opacity=".6" d="M46 227h65m12 0h24m626 11h106m18 0h19m211 43h60m-117 12h41M368 287h45"/>
+  </g>
+</svg>

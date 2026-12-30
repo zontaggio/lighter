@@ -1,4 +1,6 @@
-# ⛵ Jangada
+![Jangada sailing at sunset](docs/banner.svg)
+
+# Jangada
 
 Deploy applications, databases, and 400 one-click services on your own servers. Jangada is [Coolify](https://coolify.io) 4.7.13
 rewritten as one Go program with SQLite: no PHP, no Postgres, no Redis, no Node.

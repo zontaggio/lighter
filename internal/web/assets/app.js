@@ -553,9 +553,7 @@ function filter(field) {
     shown += !row.hidden
   }
   const empty = box?.nextElementSibling
-  if (!empty?.dataset.text) return
-  empty.hidden = shown > 0
-  empty.textContent = shown ? '' : empty.dataset.text
+  if (empty?.hasAttribute('data-filter-empty')) empty.hidden = shown > 0
 }
 
 let searching
@@ -576,12 +574,15 @@ function search(field) {
   const hint = $('small', dialog)
   hint.hidden = !links.size
   hint.textContent = local ? 'This page · Tab for global search' : 'Everywhere · Tab for this page'
+  const empty = $('[data-no-results]', dialog)
+  empty.hidden = true
   results.replaceChildren()
   searching = setTimeout(async () => {
     const items = local ? Array.from(links, ([name,url]) => ({ name, url, note: document.title }))
       .filter(i => i.name.toLowerCase().includes(value.toLowerCase()))
       : (await send('GET', '/api/ui/search?q=' + encodeURIComponent(value))).data.items || []
     if (value !== field.value || local !== (dialog.dataset.scope === 'page')) return
+    empty.hidden = !value.trim() || items.length > 0
     results.replaceChildren(...items.map(i =>
       el('li', {}, el('a', { href: i.url, onclick: e => {
         if (!i.url.startsWith('#')) return

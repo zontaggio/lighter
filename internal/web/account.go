@@ -152,7 +152,7 @@ func (s *Server) loginPage(c *api.Ctx) *Page {
 	if s.passwordRegistration() && s.DB.Count("users", "1") == 0 {
 		goTo("/register")
 	}
-	p := &Page{Title: "Login"}
+	p := &Page{Title: "Login", Coast: true}
 	switch c.R.URL.Query().Get("notice") {
 	case "invitation":
 		p.Body = append(p.Body, Alert{"bad", "Invitation has expired or been revoked."})

@@ -29,6 +29,7 @@ type Page struct {
 	Side    []Link // pages of the open tab
 	Actions []any  // buttons beside the heading
 	Body    []any
+	Coast   bool // wide login illustration
 	Plain   bool // without the navigation: login and setup pages
 	Refresh int  // seconds between refreshes while visible
 	Live    bool // loads itself again when something of the team changes
@@ -43,6 +44,11 @@ type Link struct {
 type HTML = template.HTML
 
 type Text string
+
+type Empty struct {
+	Scene string
+	Body  []any
+}
 
 // Section groups parts under a heading.
 type Section struct {
@@ -165,6 +171,25 @@ type Cards struct {
 	Empty string
 }
 
+func (c Cards) withActions(scene string, actions ...any) []any {
+	if len(c.Items) == 0 {
+		return []any{Empty{scene, append([]any{Text(c.Empty)}, actions...)}}
+	}
+	return append([]any{c}, actions...)
+}
+
+// Put the create action by the empty message until there are cards to show.
+func (p *Page) cards(cards Cards, scene string, action any) {
+	if len(cards.Items) == 0 {
+		p.Body = cards.withActions(scene, action)
+		return
+	}
+	p.Body = []any{cards}
+	if action != nil {
+		p.Actions = append(p.Actions, action)
+	}
+}
+
 type Card struct {
 	Image            string
 	Title, URL, Name string
@@ -201,12 +226,13 @@ func init() { // render uses the templates, so they cannot be set in the declara
 }
 
 var functions = template.FuncMap{
-	"render": render,
-	"json":   func(v any) string { b, _ := json.Marshal(v); return string(b) },
-	"str":    text,
-	"kind":   func(v any) string { return reflect.TypeOf(v).Name() },
-	"slug":   slug,
-	"method": func(action string) string { m, _, _ := strings.Cut(action, " "); return m },
+	"noResults": func(message string) Empty { return Empty{"search", []any{Text(cmp.Or(message, "Nothing found"))}} },
+	"render":    render,
+	"json":      func(v any) string { b, _ := json.Marshal(v); return string(b) },
+	"str":       text,
+	"kind":      func(v any) string { return reflect.TypeOf(v).Name() },
+	"slug":      slug,
+	"method":    func(action string) string { m, _, _ := strings.Cut(action, " "); return m },
 	"path": func(action string) string {
 		_, p, _ := strings.Cut(action, " ")
 		if strings.HasPrefix(p, "/ui/") {

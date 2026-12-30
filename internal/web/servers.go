@@ -156,8 +156,9 @@ func (s *Server) serversPage(c *api.Ctx) *Page {
 		c.Fail(403, "Access denied.")
 	}
 	page := &Page{Title: "Servers", Live: true, Actions: []any{Button{Label: "Destinations", URL: "/destinations"}, Button{Label: "Fleet", URL: "/fleet"}}}
+	var add any
 	if c.Actor.DenyCreate("servers", c.Team, nil) == "" {
-		page.Actions = append(page.Actions, Button{Label: "Add server", Kind: "primary", URL: "/servers/new"})
+		add = Button{Label: "Add server", Kind: "primary", URL: "/servers/new"}
 	}
 	cards := Cards{Empty: "No servers yet."}
 	var hosts []*store.Row
@@ -181,7 +182,7 @@ func (s *Server) serversPage(c *api.Ctx) *Page {
 		}
 	}
 	dashboardCharts(c, hosts, cards.Items)
-	page.Body = []any{cards}
+	page.cards(cards, "buoy", add)
 	return page
 }
 func keyPicker(c *api.Ctx, value string) []any {

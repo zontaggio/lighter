@@ -218,3 +218,15 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 .log-panel.full { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; background: var(--bg); padding: 1rem }
 .log-panel.full .log { flex: 1; max-height: none }
 body:has(.log-panel.full) { overflow: hidden }
+
+.still { display: grid; justify-items: center; gap: .75rem; padding: 2rem 0; color: var(--muted); text-align: center }
+.still p { margin: 0; max-width: 44ch }
+.still .row { justify-content: center }
+.still svg, .coast { color: var(--link) }
+.sun { fill: var(--accent); stroke: none }
+section .still, dialog .still { padding: 0 0 .5rem }
+.coast { display: none }
+@media (min-width: 900px) {
+  .plain-page:has(.coast) { grid-template-columns: minmax(0, 34rem) 26rem; justify-content: center; gap: 5vw; padding: 0 5vw }
+  .coast { display: block; width: 100% }
+}

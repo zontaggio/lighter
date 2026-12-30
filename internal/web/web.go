@@ -136,13 +136,13 @@ func (s *Server) show(w http.ResponseWriter, r *http.Request, guest bool, v View
 				http.Redirect(w, r, string(e), http.StatusFound)
 				status = 0
 			case *app.Problem:
-				status, p = e.Status, &Page{Title: fmt.Sprintf("Error %d", e.Status), Heading: http.StatusText(e.Status), Body: []any{Text(store.String(e.Body["message"])), Button{Label: "Back to the dashboard", URL: "/"}}}
+				status, p = e.Status, &Page{Title: fmt.Sprintf("Error %d", e.Status), Heading: http.StatusText(e.Status), Body: errorBody(store.String(e.Body["message"]))}
 			default:
 				if e == http.ErrAbortHandler {
 					panic(e)
 				}
 				slog.Error("page failed", "path", r.URL.Path, "error", e, "stack", string(debug.Stack()))
-				status, p = 500, &Page{Title: "Error 500", Heading: "Something went wrong", Body: []any{Text("The reason is in the log of the program."), Button{Label: "Back to the dashboard", URL: "/"}}}
+				status, p = 500, &Page{Title: "Error 500", Heading: "Something went wrong", Body: errorBody("The reason is in the log of the program.")}
 			}
 		}()
 		s.api.SignIn(c)
@@ -221,6 +221,11 @@ func (s *Server) enter(c *api.Ctx) {
 	case c.Actor.Admin(c.Team) && at != "/onboarding" && at != "/team" && !strings.HasPrefix(at, "/invitations/") && s.DB.Exists("teams", "id = ? AND show_boarding = 1", c.Team):
 		need("/onboarding")
 	}
+}
+
+func errorBody(message string) []any {
+	back := Button{Label: "Back to the dashboard", URL: "/"}
+	return []any{Empty{"light", []any{Text(message), back}}}
 }
 
 func signedIn(c *api.Ctx) bool { return c.Session != nil && c.Session.User >= 0 }

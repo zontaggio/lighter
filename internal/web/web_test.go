@@ -1490,3 +1490,17 @@ func TestSettingsNavigation(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyScenes(t *testing.T) {
+	x := start(t)
+	x.browser().sees("/login", `class="coast" aria-hidden="true"`)
+	b := x.root()
+	b.sees("/projects", "No projects yet.", `data-opens="new-project"`)
+	for _, scene := range []string{"raft", "buoy", "net", "wind", "search", "light"} {
+		html, err := render(Empty{scene, []any{Text("No entries."), Button{Label: "Add one", URL: "/new"}}})
+		svg, _, found := strings.Cut(string(html), "</svg>")
+		if err != nil || !found || len(svg) > 1494 || !strings.Contains(svg, `aria-hidden="true"`) || strings.Count(svg, "<path") < 2 || !strings.Contains(string(html), "No entries.") || !strings.Contains(string(html), "Add one") {
+			t.Errorf("%s: %v %s", scene, err, html)
+		}
+	}
+}

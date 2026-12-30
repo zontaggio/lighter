@@ -46,18 +46,19 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 			servers.Items = append(servers.Items, Card{Title: r.Str("name"), URL: "/server/" + r.UUID(), Note: r.Str("description"), Badges: []any{serverBadge(s.DB, r)}})
 		}
 		dashboardCharts(c, hosts, servers.Items)
-		section := Section{Title: "Servers", Body: []any{servers}}
+		var actions []any
 		if len(servers.Items) == 0 && !s.DB.Exists("private_keys", "team_id=?", c.Team) {
-			section.Body = append(section.Body, Text("A private key is required to add a server."))
+			actions = append(actions, Text("A private key is required to add a server."))
 			if c.Actor.DenyCreate("private_keys", c.Team, nil) == "" {
-				section.Body = append(section.Body, Button{Label: "Add private key", URL: "/security/private-key"})
+				actions = append(actions, Button{Label: "Add private key", URL: "/security/private-key"})
 			}
 		} else if c.Actor.DenyCreate("servers", c.Team, nil) == "" {
-			section.Body = append(section.Body, Button{Label: "Add server", URL: "/servers/new/manual"})
+			actions = append(actions, Button{Label: "Add server", URL: "/servers/new/manual"})
 		}
-		p.Body = append(p.Body, section)
+		p.Body = append(p.Body, Section{Title: "Servers", Body: servers.withActions("buoy", actions...)})
 	}
-	p.Body = append([]any{Section{Title: "Projects", Body: []any{s.projectCards(c), s.newProject(c)}}}, p.Body...)
+	projects := s.projectCards(c).withActions("raft", s.newProject(c))
+	p.Body = append([]any{Section{Title: "Projects", Body: projects}}, p.Body...)
 	if stars := s.starred(c); len(stars.Items) > 0 {
 		p.Body = append([]any{Section{Title: "Starred", Body: []any{stars}}}, p.Body...)
 	}
@@ -205,7 +206,10 @@ func (s *Server) newProject(c *api.Ctx) any {
 }
 
 func (s *Server) projectsPage(c *api.Ctx) *Page {
-	return &Page{Title: "Projects", Live: true, Actions: []any{Button{Label: "Canvas", URL: "/projects/canvas"}, s.newProject(c)}, Body: []any{s.projectCards(c)}}
+	cards := s.projectCards(c)
+	page := &Page{Title: "Projects", Live: true, Actions: []any{Button{Label: "Canvas", URL: "/projects/canvas"}}}
+	page.cards(cards, "raft", s.newProject(c))
+	return page
 }
 
 func projectCrumbs(p, e *store.Row) []Link {
@@ -350,15 +354,20 @@ func (s *Server) environmentPage(c *api.Ctx) *Page {
 			page.Body = append(page.Body, Section{Title: g, Body: []any{*groups[g]}})
 		}
 	}
-	add := Button{Label: "New resource", Kind: "primary", URL: environmentURL(p, e) + "/new"}
+	var add any
 	if c.Actor.Allow("update", e) {
-		page.Actions = []any{Button{Label: "Settings", URL: environmentURL(p, e) + "/edit"}, add}
+		add = Button{Label: "New resource", Kind: "primary", URL: environmentURL(p, e) + "/new"}
+		page.Actions = []any{Button{Label: "Settings", URL: environmentURL(p, e) + "/edit"}}
+		if len(page.Body) > 0 {
+			page.Actions = append(page.Actions, add)
+		}
 		if c.Actor.Allow("update", p) {
 			page.Actions = append(page.Actions, Button{Label: "Clone", URL: environmentURL(p, e) + "/clone"})
 		}
 	}
 	if len(page.Body) == 0 {
-		page.Body = []any{Text("This environment is empty. Deploy a Git repository, a Docker image, a database, or a ready-made service.")}
+		message := Text("This environment is empty. Deploy a Git repository, a Docker image, a database, or a ready-made service.")
+		page.Body = []any{Empty{"net", []any{message, add}}}
 	}
 	page.Actions = append(page.Actions, Button{Label: "Canvas", URL: environmentURL(p, e) + "/canvas"})
 	return page
