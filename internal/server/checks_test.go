@@ -5,6 +5,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
+	"jangada/internal/sshkey"
 	"jangada/internal/store"
 	"os"
 	"strings"
@@ -179,5 +180,39 @@ func TestUnreachableCleanup(t *testing.T) {
 	a.Jobs.Drain()
 	if !app.SettingsOf(db, h).Bool("force_disabled") || app.SettingsOf(db, db.Find("servers", 0)).Bool("force_disabled") {
 		t.Error("incorrect unreachable cleanup scope")
+	}
+}
+
+func TestKeyServers(t *testing.T) {
+	a := apptest.New(t)
+	db := a.DB
+	if !KeyInUse(db, db.Find("private_keys", 0)) || KeyInUse(db, db.New("private_keys")) {
+		t.Error("missing id matched localhost")
+	}
+	key, _, _ := sshkey.Generate(0)
+	k := db.Create("private_keys", map[string]any{"name": "demo", "private_key": key, "team_id": 0})
+	if KeyInUse(db, k) {
+		t.Fatal("unreferenced key")
+	}
+	var peers []*store.Row
+	for _, ip := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"} {
+		peers = append(peers, db.Create("servers", map[string]any{"team_id": 0, "private_key_id": k.ID(), "ip": ip, "name": ip}))
+		if !KeyInUse(db, k) {
+			t.Fatal(ip)
+		}
+	}
+	db.Delete(peers[2])
+	dropped := map[int64]int{}
+	a.DropConnection = func(id int64) { dropped[id]++ }
+	key, _, _ = sshkey.Generate(0)
+	db.Update(k, map[string]any{"private_key": key})
+	db.Update(k, map[string]any{"name": "renamed"})
+	if len(dropped) != 2 || dropped[peers[0].ID()] != 1 || dropped[peers[1].ID()] != 1 {
+		t.Error(dropped)
+	}
+	db.Delete(peers[0])
+	db.Delete(peers[1])
+	if KeyInUse(db, k) {
+		t.Error("only deleted servers remain")
 	}
 }

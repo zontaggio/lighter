@@ -2,7 +2,7 @@ package web
 
 import (
 	"encoding/json"
-	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -11,6 +11,8 @@ import (
 	"jangada/internal/database"
 	"jangada/internal/store"
 )
+
+var initFilename = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
 
 func (s *Server) databasePages() {
 	s.page("/settings/backup", s.instanceBackupPage)
@@ -133,9 +135,14 @@ func dbSettings(c *api.Ctx) (int, any) {
 			if json.Unmarshal([]byte(c.Str(key)), &scripts) != nil {
 				c.Fail(422, "Invalid scripts.")
 			}
+			seen := map[string]bool{}
 			for _, script := range scripts {
 				n := script["filename"]
-				if filepath.Base(n) != n || !strings.HasSuffix(n, ".sql") || len(n) < 5 {
+				if seen[n] {
+					c.Fail(422, "A script with this filename already exists.")
+				}
+				seen[n] = true
+				if !initFilename.MatchString(n) || strings.Contains(n, "..") || n == "." {
 					c.Fail(422, "Invalid script filename.")
 				}
 			}

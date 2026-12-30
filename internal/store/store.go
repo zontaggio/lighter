@@ -31,13 +31,16 @@ type core struct {
 // repair it: the HTTP server and the job workers recover and report it. A record that is not there is a nil *Row.
 type DB struct {
 	*core
-	tx    *sql.Tx
-	after *[]func()
-	By    any // who makes the changes, for hooks. As sets it.
+	tx       *sql.Tx
+	after    *[]func()
+	rollback *[]func()
+	By       any // who makes the changes, for hooks. As sets it.
 }
 
 // As returns the same database for the changes of one actor.
-func (d *DB) As(by any) *DB { return &DB{core: d.core, tx: d.tx, after: d.after, By: by} }
+func (d *DB) As(by any) *DB {
+	return &DB{core: d.core, tx: d.tx, after: d.after, rollback: d.rollback, By: by}
+}
 
 // AfterCommit runs f when the open transaction is stored, or at once without one.
 func (d *DB) AfterCommit(f func()) {
@@ -46,6 +49,13 @@ func (d *DB) AfterCommit(f func()) {
 		return
 	}
 	*d.after = append(*d.after, f)
+}
+
+// OnRollback undoes a filesystem change made by a hook in this transaction.
+func (d *DB) OnRollback(f func()) {
+	if d.rollback != nil {
+		*d.rollback = append(*d.rollback, f)
+	}
 }
 
 type Event int
@@ -427,10 +437,17 @@ func (d *DB) transact(f func(*DB) error) (after []func(), err error) {
 	tx, err := d.write.BeginTx(context.Background(), nil)
 	check(err, "BEGIN")
 	defer tx.Rollback()
-	if err := f(&DB{core: d.core, tx: tx, after: &after, By: d.By}); err != nil {
+	var undo []func()
+	defer func() {
+		for i := len(undo) - 1; i >= 0; i-- {
+			undo[i]()
+		}
+	}()
+	if err := f(&DB{core: d.core, tx: tx, after: &after, rollback: &undo, By: d.By}); err != nil {
 		return nil, err
 	}
 	check(tx.Commit(), "COMMIT")
+	undo = nil
 	return after, nil
 }
 

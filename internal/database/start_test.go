@@ -136,6 +136,17 @@ func TestExpiredReservation(t *testing.T) {
 	}
 }
 
+func TestLegacyInitScript(t *testing.T) {
+	a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"image": "postgres:16", "postgres_password": "example", "init_scripts": []any{map[string]any{"filename": "../../legacy.sql", "content": "SELECT 1;"}}})
+	if err := Start(t.Context(), a, r); err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(f.Calls(), "\n")
+	if strings.Contains(text, "../legacy.sql") || !strings.Contains(text, "docker-entrypoint-initdb.d/legacy.sql") {
+		t.Error("script escaped initialization directory or was dropped")
+	}
+}
+
 func TestMongoHealth(t *testing.T) {
 	a, r, _ := fixture(t, "standalone_mongodbs", map[string]any{"mongo_initdb_root_password": "example"})
 	for _, mode := range []string{"", "allow", "prefer", "require", "verify-full"} {

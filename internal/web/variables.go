@@ -370,6 +370,28 @@ func parseDeveloper(raw string, shared bool) []body {
 			bad("Invalid or duplicate key.")
 		}
 		seen[key] = true
+		// Only whitespace followed by a hash outside the quoted value starts a comment.
+		var quote byte
+		if len(value) > 0 && (value[0] == 39 || value[0] == 34) {
+			quote = value[0]
+		}
+		for j := 1; j < len(value); j++ {
+			if quote != 0 {
+				if value[j] == 92 && quote == 34 {
+					j++
+					continue
+				}
+				if value[j] == quote {
+					quote = 0
+				}
+			} else if value[j] == '#' && (value[j-1] == ' ' || value[j-1] == '\t') {
+				if comment := strings.TrimSpace(value[j+1:]); comment != "" {
+					flags["comment"] = comment
+				}
+				value = strings.TrimSpace(value[:j])
+				break
+			}
+		}
 		if strings.HasPrefix(value, "\"") {
 			unquoted, err := strconv.Unquote(value)
 			if err != nil {
@@ -378,9 +400,6 @@ func parseDeveloper(raw string, shared bool) []body {
 			value = unquoted
 		} else if len(value) >= 2 && value[0] == '\'' && value[len(value)-1] == '\'' {
 			value = value[1 : len(value)-1]
-		} else if val, comment, ok := strings.Cut(value, " #"); ok {
-			value = strings.TrimSpace(val)
-			flags["comment"] = strings.TrimSpace(comment)
 		}
 		flags["key"] = key
 		flags["value"] = value

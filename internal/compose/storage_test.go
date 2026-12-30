@@ -199,3 +199,79 @@ func TestBareDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestVolumeFields(t *testing.T) {
+	p := parser{}
+	for _, tc := range []struct{ raw, src, dst, mode string }{
+		{"gitea:/data", "gitea", "/data", ""}, {" ./config:/etc/config:ro ", "./config", "/etc/config", "ro"},
+		{"${DATA:-./data}:/app/data:ro", "./data", "/app/data", "ro"}, {"${DATA:-}:/data", "${DATA}", "/data", ""},
+		{"C:/Program Files/data:/data", "C:/Program Files/data", "/data", ""}, {"D:/projects/app:/app:rw", "D:/projects/app", "/app", "rw"},
+		{"myvolume", "myvolume", "myvolume", ""}, {"source:/path:8080", "source", "/path:8080", ""}, {"data:/var/lib/docker:data:backup", "data", "/var/lib/docker:data:backup", ""},
+		{"/var/run/docker.sock:/var/run/docker.sock:ro", "/var/run/docker.sock", "/var/run/docker.sock", "ro"},
+	} {
+		src, dst, mode := splitVolume(tc.raw)
+		if p.expandSource(src, false) != tc.src || dst != tc.dst || mode != tc.mode {
+			t.Error(tc.raw, src, dst, mode)
+		}
+	}
+	for _, mode := range strings.Fields("ro rw z Z rslave rprivate rshared slave private shared cached delegated consistent ro,z") {
+		if _, target, m := splitVolume("data:/app:" + mode); target != "/app" || mode != m {
+			t.Error(mode)
+		}
+	}
+}
+
+func TestComposeValidation(t *testing.T) {
+	check := func(raw string, ok bool) {
+		t.Helper()
+		m, err := doc.ParseMap(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = Validate(m); (err == nil) != ok {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+	for _, v := range []string{"'/tmp/a;b:/app'", "'./path:/data>file'", "'/tmp/$(id):/app'", "'/tmp/`id`:/app'", "'${DATA:-/a;b}:/data'", `"/tmp/a\nb:/data"`, "{type: bind, source: '/tmp/a|id', target: /data}", "{type: bind, source: /tmp, target: '${DEST}'}", "'./safe:/data:ro;bad'"} {
+		check("services: {updater: {image: nginx, volumes: ["+v+"]}}", false)
+	}
+	for _, raw := range []string{"volumes: {}", "services: {'bad|name': {}}", "services: {'a;id': {}}", "services: {web: {networks: [bad/name]}}", "services: {web: {networks: {'bad/name': {}}}}", "services: {web: {}}\nnetworks: {shared: {name: 'bad$(id)'}}", "services: {web: {}}\nvolumes: {data: {external: true, name: 'bad;name'}}"} {
+		check(raw, false)
+	}
+	check("services: {web: {volumes: []}, db: {volumes: ['${SRC:-./data}:/data:ro'], networks: ['${NET:-main}']}}\nnetworks: {shared: {name: '${NET:-main}_default'}}\nvolumes: {data: {external: true, name: '${DATA:-name}'}}", true)
+}
+
+func TestPreviewStorage(t *testing.T) {
+	db := apptest.New(t).DB
+	project := db.Create("projects", map[string]any{"name": "test", "team_id": 0})
+	e := db.One("environments", "project_id=?", project.ID())
+	const raw = `services:
+  app:
+    image: nginx
+    volumes:
+      - ./data:/app/data
+      - type: bind
+        source: ./config/app.conf
+        target: /etc/app.conf
+        content: 'listen 8080;'
+`
+	r := db.Create("applications", map[string]any{"name": "test", "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "git_repository": "org/repo", "git_branch": "main", "build_pack": "dockercompose", "docker_compose_raw": raw})
+	dir := "/data/coolify/applications/" + r.UUID()
+	for _, pr := range []int64{7, 0, 7} {
+		m, err := Parse(db, r, pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mounts := m.Map("services").Map("app").List("volumes")
+		suffix := ""
+		if pr != 0 {
+			suffix = "-pr-7"
+		}
+		if mounts[0] != dir+"/data"+suffix+":/app/data" || mounts[1].(*doc.Map).Str("source") != dir+"/config/app.conf"+suffix {
+			t.Error(pr, mounts)
+		}
+		if db.Count("local_file_volumes", "1") != 2 || db.Count("local_file_volumes", "fs_path IN (?,?)", dir+"/data", dir+"/config/app.conf") != 2 {
+			t.Error("preview changed persisted paths")
+		}
+	}
+}

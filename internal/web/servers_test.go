@@ -65,6 +65,9 @@ func TestServerTabs(t *testing.T) {
 		b.sees(path+"/"+test.tab, "Save")
 		b.must("PATCH", apiPath+"/"+test.tab, test.data)
 	}
+	b.refused(422, "", "PATCH", apiPath+"/log-drains", body{"is_logdrain_axiom_enabled": true, "logdrain_axiom_dataset_name": "test"})
+	b.must("PATCH", apiPath+"/log-drains", body{"is_logdrain_axiom_enabled": true, "logdrain_axiom_dataset_name": "test", "logdrain_axiom_api_key": "synthetic", "logdrain_axiom_domain": "eu-central-1.aws.edge.axiom.co"})
+	b.sees(path+"/log-drains", "eu-central-1.aws.edge.axiom.co")
 	b.sees(path+"/swarm", "deprecated")
 	b.refused(422, "deprecated", "PATCH", ui+"/settings", body{"is_swarm_worker": true})
 	b.sees(path+"/terminal-access", "Allow the terminal")
@@ -339,5 +342,27 @@ func TestHostFindings(t *testing.T) {
 	_, page = b.open(path + "?search=ALIAS-b")
 	if !strings.Contains(page, "test-b") || strings.Contains(page, "test-c") {
 		t.Error("search did not match alias")
+	}
+}
+
+func TestProxyFilesAndPressure(t *testing.T) {
+	for _, name := range []string{"my-service.yaml", "app.yml", "router_config.yaml", "my-service.caddy", "app_config.caddy"} {
+		if !validDynamicName(name) {
+			t.Error(name)
+		}
+	}
+	for _, name := range []string{"config..yaml", "../app.yml", "dir/app.yml", "dir\\app.yml", "x$(id).yaml", "x;id.yaml", "a|b.yml", "a&b.yml", "a>b.yml", "x\x00.yml", "x\x60id\x60.yml"} {
+		if validDynamicName(name) {
+			t.Error(name)
+		}
+	}
+	for _, tc := range []struct {
+		metric string
+		value  float64
+		want   string
+	}{{"cpu", 0, "ok"}, {"cpu", 70, "warn"}, {"memory", 89.9, "warn"}, {"memory", 90, "bad"}, {"disk", 75, "ok"}, {"disk", 80, "warn"}, {"disk", 95, "bad"}} {
+		if pressure(tc.metric, tc.value) != tc.want {
+			t.Error(tc)
+		}
 	}
 }

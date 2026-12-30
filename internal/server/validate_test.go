@@ -21,12 +21,17 @@ func TestValidate(t *testing.T) {
 	fake := &apptest.Remote{}
 	a.Remote = fake
 	missing := true
+	missingDocker := false
 	fake.Reply = func(cmd string) remote.Result {
 		out := "ok"
 		switch cmd {
 		case "cat /etc/os-release":
 			out = "ID=alpine"
-		case "command -v jq":
+		case "command -v docker":
+			if missingDocker {
+				out = ""
+			}
+		case "command -v bash", "command -v jq":
 			if missing {
 				out = ""
 			}
@@ -45,6 +50,23 @@ func TestValidate(t *testing.T) {
 		t.Fatal(e)
 	}
 	missing = false
+	missingDocker = true
+	if err := Validate(ctx, a, s, true, 1); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(fake.Calls(), "\n")
+	for _, cmd := range []string{"apk add --no-cache git curl jq bash", "docker docker-cli-buildx docker-cli-compose", "rc-update add docker default", "rc-service docker restart"} {
+		if !strings.Contains(calls, cmd) {
+			t.Error(cmd)
+		}
+	}
+	missingDocker = false
+	updates := parseUpdates("apk", `docker-cli-compose-2.31.0-r5 x86_64 {docker-cli-compose} (Apache-2.0) [upgradable from: docker-cli-compose-2.31.0-r4]
+libcrypto3-3.3.4-r0 aarch64 {openssl} (Apache-2.0) [upgradable from: libcrypto3-3.3.3-r0]`)
+	if len(updates) != 2 || updates[0].(map[string]any)["current_version"] != "2.31.0-r4" || updates[1].(map[string]any)["package"] != "libcrypto3" {
+		t.Error(updates)
+	}
+
 	if e := Validate(ctx, a, s, false, 0); e != nil || !app.Functional(a.DB, s) || s.Bool("is_validating") || app.SettingsOf(a.DB, s).Str("compose_version") != "5.8.1" {
 		t.Fatal(e)
 	}

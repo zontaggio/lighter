@@ -304,19 +304,32 @@ func (a *App) keyHooks() {
 			panic(Invalid("private_key", "This private key already exists."))
 		}
 	})
-	write := func(d *store.DB, r *store.Row) {
-		d.AfterCommit(func() {
-			if err := a.StoreKey(r); err != nil {
-				slog.Error("store SSH key", "uuid", r.UUID(), "error", err)
+	write := func(d *store.DB, r *store.Row, created bool) {
+		if err := a.StoreKey(r); err != nil {
+			panic(fmt.Errorf("store SSH key: %w", err))
+		}
+		path := a.KeyPath(r.UUID())
+		previous := store.String(r.Original("private_key"))
+		d.OnRollback(func() {
+			var err error
+			if created {
+				err = os.Remove(path)
+			} else {
+				err = writeKey(path, previous)
 			}
-			for _, id := range a.DB.Ints("SELECT id FROM servers WHERE private_key_id = ?", r.ID()) {
+			if err != nil {
+				slog.Error("restore SSH key after rollback", "error", err)
+			}
+		})
+		d.AfterCommit(func() {
+			for _, id := range a.DB.Ints("SELECT id FROM servers WHERE private_key_id = ? AND deleted_at IS NULL", r.ID()) {
 				a.DropConnection(id)
 			}
 		})
 	}
 	a.DB.On("private_keys", func(d *store.DB, e store.Event, r *store.Row) {
 		if e == store.Created || e == store.Updated && r.Dirty("private_key") {
-			write(d, r)
+			write(d, r, e == store.Created)
 		}
 		if e == store.Deleting {
 			d.AfterCommit(func() { os.Remove(a.KeyPath(r.UUID())) })
@@ -326,15 +339,38 @@ func (a *App) keyHooks() {
 
 // StoreKey writes the key to disk, for git and ssh commands that need a file.
 func (a *App) StoreKey(r *store.Row) error {
-	path := a.KeyPath(r.UUID())
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if r.UUID() == "" || strings.ContainsAny(r.UUID(), "/\\") {
+		return fmt.Errorf("invalid key identifier")
+	}
+	return writeKey(a.KeyPath(r.UUID()), r.Str("private_key"))
+}
+
+func writeKey(path, key string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	tmp := path + ".new"
-	if err := os.WriteFile(tmp, []byte(r.Str("private_key")), 0o600); err != nil {
+	file, err := os.CreateTemp(dir, ".key-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer os.Remove(file.Name())
+	_, err = file.WriteString(key)
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	data, err := os.ReadFile(file.Name())
+	if err != nil {
+		return err
+	}
+	if string(data) != key {
+		return fmt.Errorf("SSH key verification failed")
+	}
+	return os.Rename(file.Name(), path)
 }
 
 // Domains returns the domains of an application or a part of a service, also those of its compose services.
@@ -423,11 +459,14 @@ func (a *App) applicationHooks() {
 		if r.Dirty("status") {
 			r.Set("last_online_at", store.Now())
 		}
+		if r.Dirty("noindex_domains") && !r.Dirty("fqdn") {
+			r.Set("noindex_domains", valid.NoindexDomains(r.List("noindex_domains"), Domains(r)))
+		}
 		if r.Dirty("custom_nginx_configuration") && r.Str("custom_nginx_configuration") == "" {
 			r.Set("custom_nginx_configuration", nil)
 		}
 		if r.Dirty("custom_network_aliases") {
-			r.Set("custom_network_aliases", aliases(r.Get("custom_network_aliases")))
+			r.Set("custom_network_aliases", aliases(NetworkAliases(r)))
 		}
 		if r.Stored && r.Dirty("build_pack") {
 			switch r.Original("build_pack") {
@@ -499,19 +538,19 @@ func (a *App) applicationHooks() {
 	})
 }
 
-// aliases accepts a comma-separated string or a list of network aliases.
-func aliases(v any) any {
-	list, ok := v.([]any)
-	if s, text := v.(string); text {
-		for _, p := range strings.Split(s, ",") {
-			list = append(list, p)
-		}
-	} else if !ok {
-		return nil
+// NetworkAliases reads the JSON list stored in a text column by Coolify.
+func NetworkAliases(r *store.Row) []string {
+	var names []string
+	raw := r.Str("custom_network_aliases")
+	if raw != "" && json.Unmarshal([]byte(raw), &names) != nil {
+		return strings.Split(raw, ",")
 	}
+	return names
+}
+
+func aliases(list []string) any {
 	out := []any{}
-	for _, item := range list {
-		s, _ := item.(string)
+	for _, s := range list {
 		if s = strings.ReplaceAll(strings.TrimSpace(s), " ", "-"); s != "" && !slices.Contains(out, any(s)) {
 			out = append(out, s)
 		}

@@ -638,9 +638,10 @@ func (s *Server) twoFactorSection(c *api.Ctx) Section {
 		if issuer == "" {
 			issuer = "Jangada"
 		}
+		setupURL := account.TwoFactorURL(issuer, u.Str("email"), secret)
 		out.Body = []any{Text("Scan the code with your authenticator app, and enter the code that it shows."),
-			HTML(account.QR(account.TwoFactorURL(issuer, u.Str("email"), secret))),
-			Fold{Label: "Show manual setup", Fields: []any{Field{Name: "", Label: "Setup key", Value: secret, ReadOnly: true}}},
+			HTML(account.QR(setupURL)),
+			Fold{Label: "Show manual setup", Fields: []any{Field{Name: "", Label: "Setup key", Value: secret, ReadOnly: true}, Field{Label: "Setup URL", Value: setupURL, ReadOnly: true}}},
 			Form{Action: "POST /ui/profile/two-factor/confirm", Submit: "Validate 2FA", Fields: []any{Field{Name: "code", Label: "One-time code", Required: true, Complete: "one-time-code", Mode: "numeric", Max: 6}}},
 			Button{Label: "Cancel", Kind: "plain", Action: "DELETE /ui/profile/two-factor"}}
 	default:

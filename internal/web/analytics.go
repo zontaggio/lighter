@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,7 +39,7 @@ type trafficTotals struct {
 func (t *trafficTotals) add(m body) {
 	t.requests += store.ToInt(m["requests"])
 	t.in += store.ToInt(m["bytes_in"])
-	t.out += store.ToInt(m["bytes_out"])
+	t.out += store.ToInt(cmp.Or(m["bytes_out"], m["bytesOut"]))
 	t.visitors += store.ToInt(m["unique_visitors"])
 	status, _ := m["status"].(body)
 	if status == nil {
@@ -134,16 +136,21 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 				if dim == "paths" {
 					label = store.String(m["path"])
 				}
+				label = trafficLabel(dim, label)
 				if label == "" {
 					continue
 				}
-				if groups[dim] == nil {
-					groups[dim] = map[string]*trafficTotals{}
+				group := dim
+				if dim == "useragent" && containerAgent.MatchString(strings.TrimSpace(label)) {
+					group = "container tools"
 				}
-				if groups[dim][label] == nil {
-					groups[dim][label] = &trafficTotals{}
+				if groups[group] == nil {
+					groups[group] = map[string]*trafficTotals{}
 				}
-				groups[dim][label].add(m)
+				if groups[group][label] == nil {
+					groups[group][label] = &trafficTotals{}
+				}
+				groups[group][label].add(m)
 			}
 		}
 	}
@@ -172,9 +179,66 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 		table := Table{Head: []string{settingLabel(dim), "Requests", "Bytes sent"}, Search: "Search " + dim}
 		for _, label := range labels {
 			t := group[label]
-			table.Rows = append(table.Rows, Row{Cells: []any{label, fmt.Sprint(t.requests), fmt.Sprint(t.out)}})
+			table.Rows = append(table.Rows, Row{Cells: []any{trafficCell(dim, label), fmt.Sprint(t.requests), fmt.Sprint(t.out)}})
 		}
 		parts = append(parts, Fold{Label: settingLabel(dim), Fields: []any{table}})
 	}
 	return parts
+}
+
+var containerAgent = regexp.MustCompile(`(?i)^(docker|docker-client|buildkit|containerd|podman|skopeo|cri-o)/`)
+var countryCode = regexp.MustCompile(`^[a-zA-Z]{2}$`)
+
+func trafficLabel(dim, label string) string {
+	if label == "__other__" {
+		return "Other"
+	}
+	switch dim {
+	case "device":
+		switch strings.ToLower(strings.TrimSpace(label)) {
+		case "":
+			return "Unknown"
+		case "pc":
+			return "Desktop"
+		case "smartphone", "mobilephone":
+			return "Mobile"
+		case "crawler":
+			return "Bot"
+		default:
+			return app.Headline(strings.ToLower(strings.TrimSpace(label)))
+		}
+	case "status":
+		if label == "0" {
+			return "No response status (0)"
+		}
+		if label == "" {
+			return "Unknown"
+		}
+	case "referer":
+		if !strings.Contains(label, "://") {
+			label = "//" + strings.TrimPrefix(label, "//")
+		}
+		u, err := url.Parse(label)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	}
+	return label
+}
+
+// flag is an emoji: a picture from another site would tell that site who looks at which traffic.
+func flag(code string) string {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if !countryCode.MatchString(code) {
+		return ""
+	}
+	return string([]rune{0x1F1E6 + rune(code[0]-'A'), 0x1F1E6 + rune(code[1]-'A')})
+}
+
+func trafficCell(dim, label string) any {
+	if f := flag(label); dim == "country" && f != "" {
+		return f + " " + label
+	}
+	return label
 }

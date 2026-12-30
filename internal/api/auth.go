@@ -28,6 +28,9 @@ func NewToken() string {
 
 // CreateToken stores a token and returns its text, which cannot be read again later.
 func CreateToken(db *store.DB, user, team int64, name string, abilities []string, extra map[string]any) (string, *store.Row) {
+	if abilities == nil {
+		abilities = []string{"read"}
+	}
 	secret := NewToken()
 	row := db.New("personal_access_tokens", map[string]any{"tokenable_type": app.Class("users"), "tokenable_id": user, "team_id": team, "name": name, "abilities": abilities, "token": hash(secret)}, extra)
 	db.Save(row)
@@ -70,7 +73,7 @@ func (s *Server) authenticate(c *Ctx, bearer string) (int, any) {
 	if bearer != "" {
 		token = findToken(s.App.DB, bearer)
 	}
-	if token == nil || !token.Null("paused_at") || !token.Null("expires_at") && token.Time("expires_at").Before(store.Now()) {
+	if token == nil || token.Str("tokenable_type") != app.Class("users") || !token.Null("paused_at") || !token.Null("expires_at") && token.Time("expires_at").Before(store.Now()) {
 		c.Audit("api.auth.unauthenticated", map[string]any{"reason": "Unauthenticated."}, "warning")
 		return 401, msg("Unauthenticated.")
 	}

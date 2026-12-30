@@ -69,7 +69,7 @@ func (m *maintenance) site(id, address, path string, i int) {
 	m.sites[address] = append(m.sites[address], block)
 }
 
-func (m *maintenance) custom(id, labels string) {
+func parseLabels(labels string) (map[string]string, map[string]map[string]string) {
 	tags := map[string]string{}
 	routers := map[string]map[string]string{}
 	for line := range strings.SplitSeq(labels, "\n") {
@@ -86,6 +86,11 @@ func (m *maintenance) custom(id, labels string) {
 			routers[name][strings.ToLower(match[2])] = v
 		}
 	}
+	return tags, routers
+}
+
+func (m *maintenance) custom(id, labels string) {
+	tags, routers := parseLabels(labels)
 	i := 0
 	for _, key := range slices.Sorted(maps.Keys(tags)) {
 		if caddyKey.MatchString(key) {

@@ -99,6 +99,10 @@ func LsRemote(ctx context.Context, a *app.App, r *store.Row, o Options) (Command
 	return build(ctx, a, r, o, true)
 }
 
+func usesDeployKey(r, source *store.Row) bool {
+	return r.Int("private_key_id") > 0 || !r.Null("private_key_id") && source == nil
+}
+
 func build(ctx context.Context, a *app.App, r *store.Row, o Options, ls bool) (Commands, error) {
 	id := o.UUID
 	if !valid.ContainerPattern.MatchString(id) {
@@ -120,7 +124,7 @@ func build(ctx context.Context, a *app.App, r *store.Row, o Options, ls bool) (C
 	}
 	source := app.Morph(a.DB, r, "source")
 	keyID := r.Get("private_key_id")
-	deployKey := r.Int("private_key_id") > 0 || keyID != nil && source == nil
+	deployKey := usesDeployKey(r, source)
 	if !deployKey && source == nil && !r.Null("source_id") && !r.Blank("source_type") {
 		return result, errors.New("The Git source of this application does not exist. Select a Git source on the Source page of the application, then deploy again.")
 	}

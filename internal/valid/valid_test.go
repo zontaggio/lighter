@@ -67,3 +67,19 @@ func TestNormalizeDomains(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestVolumeNamesAndPaths(t *testing.T) {
+	for _, name := range []string{"app", "app-1", "data_2", "cache.v1"} {
+		if !VolumeNamePattern.MatchString(name) || !DirectoryPattern.MatchString("/data/"+name) {
+			t.Error(name)
+		}
+	}
+	for _, s := range []string{"a;b", "a|b", "a$(id)", "a`id`", "a b", "a&b", "a>b", "a\nb", "a'b"} {
+		if VolumeNamePattern.MatchString(s) || DirectoryPattern.MatchString("/"+s) {
+			t.Error(s)
+		}
+	}
+	if !DirectoryPattern.MatchString("/") || DirectoryPattern.MatchString("../path") || VolumeNamePattern.MatchString("-flag") {
+		t.Error("path or flag")
+	}
+}

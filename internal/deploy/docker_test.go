@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"encoding/base64"
 	"slices"
 	"strings"
 	"testing"
@@ -74,6 +75,20 @@ func TestProxyAuthentication(t *testing.T) {
 	if strings.Contains(labels, r.Str("http_basic_auth_password")) {
 		t.Fatal("plaintext password in labels")
 	}
+	r.Set("custom_labels", base64.StdEncoding.EncodeToString([]byte("logging=promtail\ncom.example.team=web\ntraefik.http.routers.main.rule=Host(`old.example.org`)\ntraefik.http.routers.main.tls=true\ncaddy_0=https://old.example.org")))
+	s.Set("is_container_label_readonly_enabled", false)
+	if d.coolify().Str("COOLIFY_URL") != "https://old.example.org" {
+		t.Fatal("manual labels ignored")
+	}
+	d.pr = 7
+	d.name += "-pr-7"
+	d.domains = "https://pr-7.example.org"
+	labels = strings.Join(d.labels(), "\n")
+	for _, want := range []string{"com.example.team=web", "logging=promtail", "http-basic-auth-" + d.name + ".basicauth.users=reader:", "Host(`pr-7.example.org`)"} {
+		if strings.Contains(labels, "old.example.org") || !strings.Contains(labels, want) {
+			t.Errorf("bad preview labels for %s", want)
+		}
+	}
 }
 
 func TestSwarmRollout(t *testing.T) {
@@ -131,5 +146,59 @@ func TestCaddyVersionAndDrains(t *testing.T) {
 	db.Update(s, map[string]any{"is_logdrain_custom_enabled": true})
 	if logDrain(s).Str("driver") != "fluentd" {
 		t.Fatal("fluentd precedence")
+	}
+}
+
+func TestDeploymentValues(t *testing.T) {
+	a, r := setup(t)
+	s := a.DB.One("application_settings", "application_id=?", r.ID())
+	d := deployment{r: r, s: s, id: "deploy", uuid: "app", branch: "main"}
+	for _, tc := range []struct{ domains, version, url, host string }{
+		{"https://a.test:8080,https://b.test:9000", "3", "https://a.test,https://b.test", "a.test,b.test"},
+		{"https://,http://x.test/admin", "3", "http://x.test/admin", "x.test"},
+		{"http://x.test/admin", "2", "x.test", "http://x.test/admin"},
+		{"https://", "3", "", ""},
+	} {
+		d.domains = tc.domains
+		r.Set("compose_parsing_version", tc.version)
+		v := d.coolify()
+		if v.Str("COOLIFY_URL") != tc.url || v.Str("COOLIFY_FQDN") != tc.host || v.Str("COOLIFY_BRANCH") != "main" || tc.url == "" && v.Has("COOLIFY_URL") {
+			t.Error(tc, v)
+		}
+	}
+	for _, tc := range []struct {
+		pr                     int64
+		commit, registry, want string
+	}{
+		{0, "abc", "", "app:abc"}, {7, "abc", "", "app:pr-7-abc"}, {7, "def", "", "app:pr-7-def"}, {7, "HEAD", "", "app:pr-7-deploy"}, {7, "def", "repo/app", "repo/app:pr-7-def"}, {7, strings.Repeat("a/b ", 70), "", "app:pr-7-" + strings.Repeat("a-b-", 30) + "a-b"},
+	} {
+		d.pr, d.commit = tc.pr, tc.commit
+		r.Set("docker_registry_image_name", tc.registry)
+		if got := d.imageName(false, tc.commit); got != tc.want {
+			t.Error(got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		pr                       int64
+		consistent, rolled, want bool
+	}{
+		{0, false, false, true}, {0, false, true, false}, {0, true, false, false}, {7, false, false, false},
+	} {
+		s.Set("is_consistent_container_name_enabled", tc.consistent)
+		d.pr, d.rolledOut = tc.pr, tc.rolled
+		file := a.DB.New("local_file_volumes", map[string]any{"fs_path": "/data/a.conf", "is_preview_suffix_enabled": true})
+		if strings.HasSuffix(d.filePath(file), "-pr-7") != (tc.pr == 7) || file.Str("fs_path") != "/data/a.conf" {
+			t.Error(tc, "preview file path")
+		}
+		file.Set("is_preview_suffix_enabled", false)
+		if d.filePath(file) != "/data/a.conf" {
+			t.Fatal("shared file")
+		}
+		for _, name := range []string{"", "custom"} {
+			s.Set("custom_internal_name", name)
+			if d.removeFailedContainer() != tc.want {
+				t.Error(tc, name)
+			}
+		}
 	}
 }

@@ -61,6 +61,7 @@ func LoadCompose(ctx context.Context, a *app.App, r *store.Row) (string, error) 
 	return raw, nil
 }
 
+var forkFileFlag = regexp.MustCompile(`(?:^|\s)(?:-[^-\s]*f|--(?:file|env-file|project-directory)(?:=|\s|$))`)
 var customCompose = regexp.MustCompile(`^docker compose (?:up|build|pull)(?: [a-zA-Z0-9_.=-]+)*$`)
 
 func (d *deployment) fork() bool {
@@ -95,6 +96,9 @@ func (d *deployment) composePack() {
 	if err != nil || parsed.Map("services").Len() == 0 || strings.Contains(raw, "!override") || strings.Contains(raw, "!reset") {
 		fail("Invalid Docker Compose file.")
 	}
+	if err := compose.Validate(parsed); err != nil {
+		fail(err.Error())
+	}
 	if d.fork() {
 		if parsed.Has("include") {
 			fail("External Compose files not allowed in previews.")
@@ -125,7 +129,7 @@ func (d *deployment) composePack() {
 			prefix += k + "=" + remote.Quote(val) + " "
 		}
 	}
-	build := []string{"COOLIFY_URL=" + env.Bash(d.domains), "COOLIFY_FQDN=" + env.Bash(d.builtins.Str("COOLIFY_FQDN"))}
+	build := []string{"COOLIFY_URL=" + env.Bash(d.builtins.Str("COOLIFY_URL")), "COOLIFY_FQDN=" + env.Bash(d.builtins.Str("COOLIFY_FQDN"))}
 	d.serviceNames = doc.New()
 	for _, name := range services.Keys() {
 		key := "SERVICE_NAME_" + strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(name))
@@ -224,6 +228,9 @@ func (d *deployment) composePack() {
 		buildCmd += " --no-cache"
 	}
 	if custom := d.r.Str("docker_compose_custom_build_command"); custom != "" {
+		if d.q.Bool("force_rebuild") && !noCacheFlag.MatchString(custom) {
+			custom = buildOptions(custom, "--no-cache")
+		}
 		buildCmd = d.custom(custom, file, "/artifacts/build-time.env")
 	}
 	if d.reuseCompose(services, fingerprint) {
@@ -278,9 +285,68 @@ func (d *deployment) composePack() {
 	d.log("New container started.", "stdout", "")
 }
 
+var (
+	composeCommand     = regexp.MustCompile(`docker\s+compose`)
+	composeFileFlag    = regexp.MustCompile(`(?:^|\s)(?:-f(?:[=\s./~]|$)|--file(?:=|\s))`)
+	composeEnvFlag     = regexp.MustCompile(`(?:^|\s)--env-file(?:=|\s)`)
+	composeProjectFlag = regexp.MustCompile(`(?:^|\s)--project-directory(?:=|\s)`)
+	composeBuild       = regexp.MustCompile(` (?:builder build|buildx build|build)(?:\s|$)`)
+	noCacheFlag        = regexp.MustCompile(`(?:^|\s)--no-cache(?:[\s=]|$)`)
+)
+
 func (d *deployment) custom(cmd, file, envFile string) string {
-	return "cd " + d.work + " && " + strings.Replace(cmd, "docker compose ", "docker compose -f "+file+" --env-file "+envFile+" --project-directory "+d.work+" ", 1)
+	return "cd " + d.work + " && " + composeFlags(cmd, file, envFile, d.work)
 }
+
+func composeFlags(cmd, file, envFile, work string) string {
+	if loc := composeCommand.FindStringIndex(cmd); loc != nil {
+		flags := ""
+		if !composeFileFlag.MatchString(cmd) {
+			flags += " -f " + file
+		}
+		if !composeEnvFlag.MatchString(cmd) {
+			flags += " --env-file " + envFile
+		}
+		if work != "" && !composeProjectFlag.MatchString(cmd) {
+			flags += " --project-directory " + work
+		}
+		cmd = cmd[:loc[0]] + "docker compose" + flags + cmd[loc[1]:]
+	}
+	return cmd
+}
+
+// ComposePreview shows the saved command with generated paths but never
+// includes a build variable's value.
+func ComposePreview(db *store.DB, r *store.Row, build bool) string {
+	cmd, envFile := r.Str("docker_compose_custom_start_command"), "{workdir}/.env"
+	if build {
+		cmd, envFile = r.Str("docker_compose_custom_build_command"), "/artifacts/build-time.env"
+	}
+	if cmd == "" {
+		return ""
+	}
+	file := "." + path.Join("/", r.Str("base_directory"), r.Str("docker_compose_location"))
+	cmd = composeFlags(cmd, file, envFile, "")
+	if build && !db.One("application_settings", "application_id=?", r.ID()).Bool("use_build_secrets") {
+		var args []string
+		for _, v := range db.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=0 AND is_buildtime=1 ORDER BY id", app.Class("applications"), r.ID()) {
+			if k := v.Str("key"); variableKey.MatchString(k) {
+				args = append(args, "--build-arg "+remote.Quote(k))
+			}
+		}
+		cmd = buildOptions(cmd, strings.Join(args, " "))
+	}
+	return cmd
+}
+
+func buildOptions(cmd, options string) string {
+	if loc := composeBuild.FindStringIndex(cmd); loc != nil && strings.TrimSpace(options) != "" {
+		end := loc[0] + len(strings.TrimRight(cmd[loc[0]:loc[1]], " \t\n\r"))
+		return cmd[:end] + " " + options + cmd[end:]
+	}
+	return cmd
+}
+
 func (d *deployment) checkPaths(paths []string) {
 	var args []string
 	for _, p := range paths {

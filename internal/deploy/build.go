@@ -58,7 +58,7 @@ func (d *deployment) checkout(o git.Options) {
 	if err != nil {
 		fail(err.Error())
 	}
-	d.call(d.builder, cmd.Commands, false)
+	d.execute(d.builder, cmd.Commands, false, remote.Tries)
 	d.saveHosts(d.helper("cat /root/.ssh/coolify_git_" + d.id + ".known_hosts"))
 	if d.work != d.root {
 		check := d.helper("root=$(realpath " + d.root + ") && dir=" + d.work + ` && while [ ! -e "$dir" ] && [ ! -L "$dir" ]; do dir=$(dirname "$dir"); done && real=$(realpath "$dir") && case "$real/" in "$root"/*) echo inside ;; *) echo outside ;; esac`)
@@ -67,7 +67,7 @@ func (d *deployment) checkout(o git.Options) {
 		}
 	}
 	d.workdir()
-	message := d.helper("cd " + d.root + " && git log -1 " + remote.Quote(d.commit) + " --pretty=%B")
+	message := d.call(d.builder, "docker exec "+d.id+" bash -c "+remote.Quote("cd "+d.root+" && git log -1 "+remote.Quote(d.commit)+" --pretty=%B"), true)
 	d.a.DB.Update(d.q, map[string]any{"commit_message": optional(env.RedactText(message, d.known, d.locked))})
 }
 
@@ -96,6 +96,17 @@ func (d *deployment) cached() bool {
 	return last != nil && last.Map("configuration_snapshot") != nil && Diff(last.Map("configuration_snapshot"), Snapshot(d.a, d.a.DB, d.r))["requires_build"] == false
 }
 
+// A pull request must never change the production health check.
+func (d *deployment) readHealth(file string) {
+	if d.pr != 0 || d.pack != "dockerfile" {
+		return
+	}
+	DockerHealth(d.r, d.helper("cat "+file))
+	if d.r.Dirty("custom_healthcheck_found", "health_check_interval", "health_check_timeout", "health_check_retries", "health_check_start_period") {
+		d.a.DB.Save(d.r)
+	}
+}
+
 func (d *deployment) build() {
 	inline := !d.r.Blank("dockerfile") && d.pack == "dockerfile"
 	var o git.Options
@@ -103,17 +114,7 @@ func (d *deployment) build() {
 	if !inline && (!d.additional || d.r.Blank("docker_registry_image_name")) {
 		o = d.resolve()
 	}
-	tag := strings.ReplaceAll(d.commit, "/", "-")
-	if inline {
-		tag = "latest"
-	} else if d.pr != 0 {
-		if initialCommit == "HEAD" {
-			tag = d.id
-		}
-		tag = fmt.Sprintf("pr-%d-%s", d.pr, tag)
-	}
-	tag = tag[:min(128, len(tag))]
-	d.image = cmp.Or(d.r.Str("docker_registry_image_name"), d.uuid) + ":" + tag
+	d.image = d.imageName(inline, initialCommit)
 	if !safeImage.MatchString(d.image) {
 		fail("Invalid image name.")
 	}
@@ -151,8 +152,8 @@ func (d *deployment) build() {
 	}
 	if inline {
 		d.helper(write(file, d.r.Str("dockerfile")))
-	} else if d.pack == "dockerfile" && d.pr == 0 {
-		d.helper("cat " + file)
+	} else {
+		d.readHealth(file)
 	}
 	var lines []string
 	for _, k := range vars.Keys() {
@@ -307,7 +308,9 @@ func pretty(m *doc.Map) string { b, _ := json.MarshalIndent(m, "", "    "); retu
 func flags(vars *doc.Map) string {
 	var args string
 	for _, k := range vars.Keys() {
-		args += " --env " + remote.Quote(k+"="+vars.Str(k))
+		if vars.Str(k) != "" {
+			args += " --env " + remote.Quote(k+"="+vars.Str(k))
+		}
 	}
 	return args
 }
@@ -335,7 +338,7 @@ func (d *deployment) plan(control, vars *doc.Map) *doc.Map {
 		plan.Set("variables", m)
 	}
 	for _, k := range vars.Keys() {
-		if !d.s.Bool("use_build_secrets") {
+		if !d.s.Bool("use_build_secrets") && vars.Str(k) != "" {
 			m.Set(k, vars.Str(k))
 		}
 	}
@@ -451,3 +454,19 @@ const nginx = `server {
         internal;
     }
 }`
+
+var tagUnsafe = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
+
+func (d *deployment) imageName(inline bool, initialCommit string) string {
+	tag := strings.ReplaceAll(d.commit, "/", "-")
+	if inline {
+		tag = "latest"
+	} else if d.pr != 0 {
+		if initialCommit == "HEAD" {
+			tag = d.id
+		}
+		tag = fmt.Sprintf("pr-%d-%s", d.pr, tagUnsafe.ReplaceAllString(tag, "-"))
+	}
+	tag = tag[:min(128, len(tag))]
+	return cmp.Or(d.r.Str("docker_registry_image_name"), d.uuid) + ":" + tag
+}

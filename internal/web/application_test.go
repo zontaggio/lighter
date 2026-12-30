@@ -45,6 +45,9 @@ func TestApplicationConfiguration(t *testing.T) {
 	for _, tc := range []struct{ pack, field string }{{"nixpacks", "Install command"}, {"railpack", "Build command"}, {"static", "Publish directory"}, {"dockerfile", "Dockerfile location"}, {"dockercompose", "Load compose"}} {
 		b.must("PATCH", apiPath, body{"build_pack": tc.pack})
 		b.sees(path, tc.field)
+		if tc.pack == "dockerfile" {
+			b.sees(path, "/Dockerfile")
+		}
 	}
 	b.refused(422, "Invalid Docker Compose", "PATCH", ui+"/compose", body{"docker_compose_raw": "foo: bar"})
 	b.must("PATCH", ui+"/compose", body{"docker_compose_raw": "services:\n  api.test:\n    image: nginx\n  db:\n    image: postgres"})
@@ -267,5 +270,110 @@ func TestApplicationDestinationsAndRollback(t *testing.T) {
 	b.must("PATCH", "/ui/applications/"+r.UUID()+"/maintenance", body{"is_maintenance_enabled": true, "maintenance_page": "down for maintenance"})
 	if calls := strings.Join(x.app.Remote.(*apptest.Remote).Calls(), "\n"); !strings.Contains(calls, "down for maintenance") || !strings.Contains(calls, "coolify-maintenance.yaml") {
 		t.Fatal("no proxy configuration")
+	}
+}
+
+func TestApplicationFormValues(t *testing.T) {
+	x := start(t)
+	x.app.Remote = &apptest.Remote{}
+	b := x.root()
+	path := x.resources()["application"]
+	db := x.app.DB
+	r := db.One("applications", "1")
+	db.Update(r, body{"build_pack": "railpack", "git_repository": "https://git.example.org/org/app", "source_id": nil, "private_key_id": nil})
+	api := "/v1/applications/" + r.UUID()
+	b.must("PATCH", api, body{"git_https_username": "user", "git_https_password": "private-value"})
+	if status, page := b.open(path + "/source"); status != 200 || strings.Contains(page, "private-value") || db.Find("applications", r.ID()).Str("git_https_password") != "private-value" {
+		t.Error("HTTPS password")
+	}
+	if _, page := b.open(path + "/source"); strings.Contains(page, "Deploy key") {
+		t.Error("missing deploy key shown")
+	}
+	b.must("PATCH", api, body{"domains": "https://app.example.org"})
+	b.must("PATCH", api, body{"build_pack": "dockercompose"})
+	if db.Find("applications", r.ID()).Str("fqdn") != "https://app.example.org" {
+		t.Error("lost domains when switching to Compose")
+	}
+	b.must("PATCH", api, body{"build_pack": "railpack"})
+	const manual = "label=ação"
+	b.must("PATCH", api, body{"is_container_label_readonly_enabled": false, "custom_labels": base64.StdEncoding.EncodeToString([]byte(manual)), "custom_network_aliases": "api.internal,api.local"})
+	b.sees(path, manual, "api.internal,api.local", "Watch paths")
+	db.Update(r, body{"source_id": 0, "source_type": app.Class("github_apps")})
+	if _, page := b.open(path); strings.Contains(page, "Watch paths") {
+		t.Error("public source has watch paths")
+	}
+	db.Update(r, body{"source_id": nil, "source_type": nil, "private_key_id": 0})
+	b.sees(path, "Watch paths")
+	b.sees(path+"/source", "Deploy key", "localhost")
+	b.must("PATCH", api, body{"git_branch": "next"})
+	if db.Find("applications", r.ID()).Str("git_branch") != "next" {
+		t.Error("branch")
+	}
+	b.sees(path+"/domains", `data-when="http_basic_auth_hash_algorithm=bcrypt"`, `data-when="http_basic_auth_hash_algorithm=argon2id"`)
+	b.sees(path+"/advanced", "Stop grace period")
+	for _, key := range []string{"install_command", "build_command", "start_command"} {
+		db.Update(r, body{key: "legacy; command"})
+		b.must("PATCH", api, body{key: "legacy; command", "build_pack": "nixpacks"})
+		b.refused(422, "", "PATCH", api, body{key: "changed; command"})
+		if db.Find("applications", r.ID()).Str(key) != "legacy; command" {
+			t.Error(key)
+		}
+	}
+	b.must("PATCH", api, body{"domains": "https://one.example.org,https://two.example.org"})
+	b.sees(path+"/domains", "Prevent search engine indexing")
+	b.must("PATCH", api, body{"noindex_domains": []string{"https://ONE.example.org", "https://unrelated.example.org"}})
+	b.must("PATCH", api, body{"name": "Other"})
+	if got := db.Find("applications", r.ID()).List("noindex_domains"); len(got) != 1 || got[0] != "https://one.example.org" {
+		t.Error(got)
+	}
+	b.must("PATCH", api, body{"domains": "https://two.example.org"})
+	if len(db.Find("applications", r.ID()).List("noindex_domains")) != 0 {
+		t.Error("stale indexing flags")
+	}
+}
+
+func TestApplicationNotices(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	path := x.resources()["application"]
+	db := x.app.DB
+	r := db.One("applications", "1")
+	db.Update(r, body{"build_pack": "railpack", "ports_exposes": "8080"})
+	settings := db.One("application_settings", "application_id=?", r.ID())
+	if environmentPort(db, r, false) != 0 {
+		t.Error("missing port")
+	}
+	for preview, value := range map[bool]string{true: "9000", false: " 3000 "} {
+		data := body{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "key": "PORT", "value": value, "is_preview": preview}
+		if old := db.One("environment_variables", "resourceable_id=? AND key='PORT' AND is_preview=?", r.ID(), preview); old != nil {
+			db.Update(old, data)
+		} else {
+			db.Create("environment_variables", data)
+		}
+	}
+	if environmentPort(db, r, false) != 3000 || environmentPort(db, r, true) != 9000 {
+		t.Fatal("preview port")
+	}
+	for _, managed := range []bool{true, false} {
+		db.Update(settings, body{"is_container_label_readonly_enabled": managed})
+		if _, html := b.open(path); strings.Contains(html, "PORT mismatch detected") != managed {
+			t.Error(managed)
+		}
+	}
+	db.Update(db.One("environment_variables", "key='PORT' AND is_preview=0"), body{"value": "not a port"})
+	if environmentPort(db, r, false) != 0 {
+		t.Error("invalid port")
+	}
+	x.app.UpdateSettings(body{"is_api_enabled": false})
+	for _, p := range []string{"/security/api-tokens", path + "/webhooks"} {
+		b.sees(p, "API access is turned off", "Enable API access", "/settings/advanced")
+	}
+	b.must("POST", "/ui/tokens", body{"description": "MCP", "permissions": []any{"read"}, "scope_mode": "team", "expires_in": "7"})
+	u := x.user("reader@example.org")
+	member := x.login(u.Str("email"), rootPassword)
+	member.sees("/security/api-tokens", "Ask an instance admin to enable API access.")
+	x.app.UpdateSettings(body{"is_api_enabled": true})
+	if _, html := b.open(path + "/webhooks"); strings.Contains(html, "API access is turned off") {
+		t.Error("notice remained")
 	}
 }

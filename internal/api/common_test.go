@@ -8,10 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 	"jangada/internal/resource"
+	"jangada/internal/sshkey"
 	"jangada/internal/store"
 	"net/http"
 )
@@ -400,4 +402,152 @@ func TestTaskAccessAndAudit(t *testing.T) {
 			t.Fatal("schedule audit")
 		}
 	}
+}
+
+func TestPreviewNumbers(t *testing.T) {
+	f := commonFixture(t, "applications")
+	path := f.path
+	f.path = "/api/v1/deploy"
+	for _, field := range []string{"pr", "pull_request_id"} {
+		f.call("POST", "", `{"uuid":"`+f.row.UUID()+`","`+field+`":2147483648}`, 400)
+	}
+	out := f.call("POST", "", `{"uuid":"`+f.row.UUID()+`","pr":2147483647}`, 200)
+	raw, _ := json.Marshal(out)
+	if !strings.Contains(string(raw), "Pull request 2147483647 not found") {
+		t.Error(out)
+	}
+	f.path = path + "/previews"
+	f.call("GET", "/2147483648", "", 422)
+	f.call("POST", "", `{"pull_request_id":2147483648}`, 422)
+	f.call("POST", "", `{"pull_request_id":2147483647,"docker_tag":"latest","instant_deploy":false}`, 201)
+	f.call("GET", "/2147483647", "", 200)
+}
+
+func TestTokenValidity(t *testing.T) {
+	f := commonFixture(t, "applications")
+	for _, tc := range []struct {
+		fields map[string]any
+		status int
+	}{
+		{map[string]any{"paused_at": store.Now()}, 401},
+		{map[string]any{"expires_at": store.Now().AddDate(0, 0, -1)}, 401},
+		{map[string]any{"expires_at": store.Now().AddDate(0, 0, 1)}, 200},
+		{map[string]any{"tokenable_type": app.Class("teams")}, 401},
+	} {
+		f.token, _ = CreateToken(f.DB, 0, 0, "check", []string{"read"}, tc.fields)
+		f.call("GET", "", "", tc.status)
+	}
+}
+
+func TestKeyUpdates(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.path = "/api/v1/security/keys"
+	team := f.DB.Create("teams", map[string]any{"name": "other"})
+	key, _, err := sshkey.Generate(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := f.DB.Create("private_keys", map[string]any{"team_id": team.ID(), "name": "other", "private_key": key})
+	f.call("PATCH", "/"+other.UUID(), `{"name":"wrong"}`, 404)
+	data, _ := json.Marshal(map[string]string{"private_key": key})
+	id := f.call("POST", "", string(data), 201).(map[string]any)["uuid"].(string)
+	f.call("POST", "", string(data), 422)
+	f.call("PATCH", "/"+id, string(data), 201)
+	f.call("PATCH", "/"+id, `{"name":"renamed"}`, 201)
+	f.call("PATCH", "/"+id, `{"private_key":"invalid"}`, 422)
+	saved := f.DB.One("private_keys", "uuid=?", id)
+	if saved.Str("name") != "renamed" || saved.Str("fingerprint") != other.Str("fingerprint") {
+		t.Error("key or name changed")
+	}
+	next, _, err := sshkey.Generate(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ = json.Marshal(map[string]string{"private_key": next})
+	f.call("PATCH", "/"+id, string(data), 201)
+	if f.DB.Find("private_keys", saved.ID()).Str("fingerprint") != sshkey.Fingerprint(next) {
+		t.Error("key not updated")
+	}
+}
+
+func TestAPIDenied(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.path = "/api/v1/"
+	for _, tc := range []struct {
+		enabled   bool
+		ips, path string
+	}{
+		{false, "", "version"}, {true, "203.0.113.0/", "version"}, {true, "203.0.113.0/abc", "version"}, {true, "198.51.100.1", "disable"},
+	} {
+		f.UpdateSettings(map[string]any{"is_api_enabled": tc.enabled, "allowed_ips": tc.ips})
+		out := f.call("GET", tc.path, "", 403).(map[string]any)
+		if out["success"] != false {
+			t.Error(out)
+		}
+	}
+	f.UpdateSettings(map[string]any{"allowed_ips": "203.0.113.0/,192.0.2.0/24"})
+	f.call("GET", "projects", "", 200)
+}
+
+func TestProjectDatabases(t *testing.T) {
+	f := commonFixture(t, "applications")
+	db := f.DB
+	env := db.Find("environments", f.row.Get("environment_id"))
+	if env.Str("name") != "production" || db.Count("environments", "project_id=?", env.Get("project_id")) != 1 {
+		t.Fatal("default environments")
+	}
+	other := db.Create("teams", map[string]any{"name": "other"})
+	db.Create("team_user", map[string]any{"user_id": 0, "team_id": other.ID(), "role": "owner"})
+	ours := f.token
+	theirs, _ := CreateToken(db, 0, other.ID(), "other", []string{"root"}, nil)
+	f.path = "/api/v1/databases"
+	f.call("GET", "/unknown", "", 404)
+	seen := map[string]bool{}
+	for _, table := range access.DatabaseTables {
+		data := map[string]any{"name": table, "environment_id": env.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "image": "fixture"}
+		for _, key := range strings.Fields(DatabaseFields[strings.TrimPrefix(app.Snake(table), "standalone_")]) {
+			if strings.HasSuffix(key, "password") && key != "redis_password" {
+				data[key] = "fixture"
+			}
+		}
+		r := db.Create(table, data)
+		seen[r.UUID()] = true
+		f.token = theirs
+		f.call("GET", "/"+r.UUID(), "", 404)
+		f.token = ours
+		if f.call("GET", "/"+r.UUID(), "", 200).(map[string]any)["uuid"] != r.UUID() {
+			t.Fatal(table)
+		}
+	}
+	for _, item := range f.call("GET", "", "", 200).([]any) {
+		delete(seen, item.(map[string]any)["uuid"].(string))
+	}
+	if len(seen) != 0 {
+		t.Fatal("databases lost across tables", len(seen))
+	}
+}
+
+func TestTokenRoleChanges(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	user := d.Create("users", map[string]any{"name": "member", "email": "reader@example.org", "password": "x"})
+	d.Create("team_user", map[string]any{"user_id": user.ID(), "team_id": 0, "role": "admin"})
+	f.path = "/api/v1/projects"
+	for _, ability := range []string{"", "root", "*", "write", "deploy", "read:sensitive"} {
+		var permissions []string
+		if ability != "" {
+			permissions = []string{ability}
+		}
+		f.token, _ = CreateToken(d, user.ID(), 0, "test", permissions, nil)
+		d.Exec("UPDATE team_user SET role='member' WHERE user_id=?", user.ID())
+		if ability == "" {
+			f.call("GET", "", "", 200)
+		} else {
+			f.call("GET", "", "", 403)
+		}
+		f.call("POST", "", `{"name":"refused"}`, 403)
+	}
+	d.Exec("DELETE FROM team_user WHERE user_id=?", user.ID())
+	f.call("GET", "", "", 401)
+	f.call("POST", "", `{"name":"removed"}`, 401)
 }

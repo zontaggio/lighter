@@ -92,8 +92,16 @@ func (d *deployment) command(key string) {
 	d.host("docker exec " + name + " sh -c " + remote.Quote(cmd))
 }
 
+func (d *deployment) stopGrace() int64 {
+	seconds := d.s.Int("stop_grace_period")
+	if seconds < 1 || seconds > 3600 {
+		return 30
+	}
+	return seconds
+}
+
 func (d *deployment) stop(name string) {
-	d.call(d.server, "docker stop --time=30 "+remote.Quote(name), true)
+	d.call(d.server, fmt.Sprintf("docker stop --time=%d %s", d.stopGrace(), remote.Quote(name)), true)
 	d.call(d.server, remove(name), true)
 }
 func (d *deployment) inspectLabels(image string) {
@@ -207,20 +215,15 @@ func (d *deployment) roll() {
 }
 func (d *deployment) health() {
 	name := remote.Quote(d.container)
-	d.a.Remote.Sleep(time.Duration(d.r.Int("health_check_start_period")) * time.Second)
-	for range max(1, d.r.Int("health_check_retries")) {
+	if waitHealthy(d.r, time.Now, d.a.Remote.Sleep, func() string {
 		state := d.host("docker inspect --format='{{json .State.Health.Status}}' " + name)
 		d.call(d.server, "docker inspect --format='{{json .State.Health.Log}}' "+name, true)
-		if strings.Trim(state, "\"") == "healthy" {
-			return
-		}
-		if strings.Trim(state, "\"") == "unhealthy" {
-			break
-		}
-		d.a.Remote.Sleep(time.Duration(d.r.Int("health_check_interval")) * time.Second)
+		return strings.Trim(state, "\"")
+	}) {
+		return
 	}
 	d.call(d.server, "timeout -k 5s 30s docker logs -n 100 "+name, true)
-	d.call(d.server, "docker stop --time=30 "+name, true)
+	d.call(d.server, fmt.Sprintf("docker stop --time=%d %s", d.stopGrace(), name), true)
 	fail("Container is unhealthy.")
 }
 

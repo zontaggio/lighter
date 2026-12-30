@@ -120,7 +120,11 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 	}
 	step(2)
 	var missing []string
-	for _, cmd := range []string{"git", "curl", "jq"} {
+	prerequisites := []string{"git", "curl", "jq"}
+	if os == "alpine" {
+		prerequisites = append(prerequisites, "bash")
+	}
+	for _, cmd := range prerequisites {
 		if out, _ := remote.RunRaw(ctx, a.Remote, s, "command -v "+cmd); out == "" {
 			missing = append(missing, cmd)
 		}
@@ -133,7 +137,7 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 		if attempt >= 3 {
 			return errors.New(prefix + "could not be installed after 3 attempts. Please install them manually before continuing.")
 		}
-		return installAndRetry(map[string]string{"alpine": "apk add --no-cache", "arch": "pacman -Sy --noconfirm", "sles": "zypper --non-interactive install", "debian": "apt-get update && apt-get install -y", "rhel": "dnf install -y"}[os] + " git curl jq")
+		return installAndRetry(map[string]string{"alpine": "apk add --no-cache", "arch": "pacman -Sy --noconfirm", "sles": "zypper --non-interactive install", "debian": "apt-get update && apt-get install -y", "rhel": "dnf install -y"}[os] + " " + strings.Join(prerequisites, " "))
 	}
 	step(3)
 	binary, _ := remote.RunRaw(ctx, a.Remote, s, "command -v docker")
@@ -148,7 +152,7 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 		}
 		cmd := "curl -fsSL https://get.docker.com | sh"
 		if os == "alpine" {
-			cmd = "apk add --no-cache docker docker-cli-compose && rc-update add docker default && service docker start"
+			cmd = "apk add --no-cache docker docker-cli-buildx docker-cli-compose && rc-update add docker default && rc-service docker restart"
 		} else if os == "arch" {
 			cmd = "pacman -Sy --noconfirm docker docker-compose && systemctl enable --now docker"
 		}

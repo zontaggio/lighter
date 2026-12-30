@@ -23,12 +23,19 @@ func TestFluentBit(t *testing.T) {
 	st := app.SettingsOf(a.DB, h)
 	fake := &apptest.Remote{}
 	a.Remote = fake
-	a.DB.Update(st, map[string]any{"is_logdrain_axiom_enabled": true, "logdrain_axiom_dataset_name": "test", "logdrain_axiom_api_key": "simulated-value"})
+	if st.Str("logdrain_axiom_domain") != "us-east-1.aws.edge.axiom.co" {
+		t.Fatal("Axiom default")
+	}
+	a.DB.Update(st, map[string]any{"logdrain_axiom_domain": nil, "is_logdrain_axiom_enabled": true, "logdrain_axiom_dataset_name": "test", "logdrain_axiom_api_key": "simulated-value"})
 	if e := syncDrain(t.Context(), a, h); e != nil {
 		t.Fatal(e)
 	}
 	calls := strings.Join(fake.Calls(), "\n")
 	if !strings.Contains(calls, "pull --quiet") || !strings.Contains(calls, "<<< AXIOM_DOMAIN=us-east-1.aws.edge.axiom.co") || strings.Index(calls, "docker rm") < strings.Index(calls, "pull --quiet") {
 		t.Fatal("drain startup")
+	}
+	a.DB.Update(st, map[string]any{"logdrain_axiom_domain": "eu-central-1.aws.edge.axiom.co"})
+	if e := syncDrain(t.Context(), a, h); e != nil || !strings.Contains(strings.Join(fake.Calls(), "\n"), "AXIOM_DOMAIN=eu-central-1.aws.edge.axiom.co") {
+		t.Fatal("Axiom region", e)
 	}
 }

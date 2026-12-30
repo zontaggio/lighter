@@ -213,7 +213,7 @@ func (s *Server) write(c *api.Ctx, status int, p *Page) {
 	}
 	h := c.W.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Cache-Control", "no-store")
+	h.Set("Cache-Control", "private, no-cache, no-store, no-transform")
 	send(c.W, c.R, status, b.Bytes())
 }
 

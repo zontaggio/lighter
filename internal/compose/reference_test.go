@@ -342,6 +342,8 @@ func TestDatabaseService(t *testing.T) {
 		{"pgvector/pgvector:pg16", "{}", true},
 		{"supabase/postgres:17", "{}", true},
 		{"postgrest/postgrest", "ports: [5432]", false},
+		{"postgrest/postgrest:v12", "{}", false}, {"registry.example.org/postgrest/postgrest:v12", "{}", false}, {"supabase/postgres-meta:latest", "{}", false},
+		{"postgres:16", "{}", true}, {"registry.example.org/library/postgres:16", "{}", true}, {"mariadb", "{}", true}, {"mongo", "{}", true}, {"mysql", "{}", true}, {"redis", "{}", true},
 		{"postgres-exporter", "{}", false},
 		{"postgres:16", "healthcheck: {test: [CMD, curl, localhost/health]}", false},
 		{"mysql", "depends_on: {redis: {}}\nenvironment: [APP_KEY=test]", false},
@@ -377,6 +379,37 @@ func TestLegacyPort(t *testing.T) {
 		}
 		if LegacyPort(raw, saved.Set("image", "other")) != "" {
 			t.Fatal("reused a different image's port")
+		}
+	}
+}
+
+func TestComposeImageTags(t *testing.T) {
+	db := apptest.New(t).DB
+	project := db.Create("projects", map[string]any{"name": "test", "team_id": 0})
+	e := db.One("environments", "project_id=?", project.ID())
+	const raw = `services:
+  web: {build: .}
+  worker: {build: ./worker}
+  api: {build: ., image: 'custom:tag'}
+  redis: {image: 'redis:alpine'}
+`
+	r := db.Create("applications", map[string]any{"name": "test", "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "git_repository": "org/repo", "git_branch": "main", "build_pack": "dockercompose", "docker_compose_raw": raw})
+	for _, tc := range []struct {
+		commit, tag string
+		pr          int64
+	}{{"abc123", "abc123", 0}, {"", "", 0}, {"abc123", "pr-42", 42}, {strings.Repeat("x", 150), strings.Repeat("x", 128), 0}} {
+		m, err := ParseCommit(db, r, tc.pr, tc.commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		services := m.Map("services")
+		for name, want := range map[string]string{"web": "", "worker": "", "api": "custom:tag", "redis": "redis:alpine"} {
+			if want == "" && tc.tag != "" {
+				want = r.UUID() + "_" + name + ":" + tc.tag
+			}
+			if got := services.Map(name).Str("image"); got != want {
+				t.Error(name, got, want)
+			}
 		}
 	}
 }

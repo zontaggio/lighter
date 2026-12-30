@@ -159,7 +159,7 @@ func Locate(db *store.DB, r *store.Row) (Place, bool) {
 		return Place{}, false
 	}
 	if r.T.Name == "projects" {
-		return Place{Team: r.Int("team_id"), Project: r.ID()}, true
+		return Place{Team: r.Int("team_id"), Project: r.ID()}, !r.Null("team_id")
 	}
 	p := Place{}
 	if r.T.Name == "environments" {
@@ -265,6 +265,9 @@ func (a *Actor) Layers(team int64) []*Layer {
 
 // Can tells whether the actor has the level on the record.
 func (a *Actor) Can(level Level, r *store.Row) bool {
+	if level == "" {
+		return false
+	}
 	at, ok := Locate(a.DB, r)
 	return ok && a.at(level, at)
 }

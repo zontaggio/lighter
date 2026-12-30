@@ -14,12 +14,13 @@ func TestTrafficAnalytics(t *testing.T) {
 	b.sees("/analytics", "No traffic data")
 	x.app.DB.Exec("UPDATE server_settings SET is_reachable=1,is_traffic_analytics_enabled=1,traffic_ip_mode='off'")
 	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
-		return remote.Result{Stdout: `{"overview":{"requests":100,"status":{"s4xx":2,"s5xx":1},"bytes_in":8,"bytes_out":22,"latency":{"p95":0.23}},"paths":[{"path":"/docs","requests":40}],"breakdowns":{"country":[{"value":"BR","requests":20}],"ip":[{"value":"hidden-address"}]},"series":[{"bucket":10000,"requests":50}]}`}
+		return remote.Result{Stdout: `{"overview":{"requests":100,"status":{"s4xx":2,"s5xx":1},"bytes_in":8,"bytes_out":22,"latency":{"p95":0.23}},"paths":[{"path":"/docs","requests":40}],"breakdowns":{"referer":[{"value":"https://www.example.com/one","requests":7,"bytesOut":700},{"value":"http://example.com/two","requests":3,"bytesOut":300}],"country":[{"value":"BR","requests":20}],"ip":[{"value":"hidden-address"}]},"series":[{"bucket":10000,"requests":50}]}`}
 	}}
 	x.app.Remote = fake
 	b.sees("/?range=7d", `data-refresh="60"`, "30 bytes", "3.00%", "View analytics")
 	for _, path := range []string{"", pages["server"], pages["application"], pages["service"]} {
-		b.sees(path+"/analytics?range=30d", `data-refresh="60"`, "0.23 ms", "/docs", "Traffic over time", "BR")
+		b.sees(path+"/analytics?range=30d", `data-refresh="60"`, "0.23 ms", "/docs", "Traffic over time", "🇧🇷 BR", "1000")
+		b.sees(path+"/analytics?range=30d", "0.23 ms", "/docs", "Traffic over time", "🇧🇷 BR", "1000")
 	}
 	_, page := b.open("/analytics")
 	if strings.Contains(page, "hidden-address") {
@@ -50,5 +51,35 @@ func TestTrafficAccess(t *testing.T) {
 	x.app.Remote = &apptest.Remote{Reply: func(string) remote.Result { t.Error("former member triggered remote traffic"); return remote.Result{} }}
 	if _, page := b.open("/analytics"); strings.Contains(page, "Traffic unavailable for localhost") {
 		t.Fatal("former member can still see team traffic")
+	}
+}
+
+func TestTrafficLabels(t *testing.T) {
+	if flag(" de ") != "🇩🇪" {
+		t.Error("country flag")
+	}
+	for _, tc := range []struct{ dim, raw, want string }{
+		{"device", "pc", "Desktop"}, {"device", "smartphone", "Mobile"}, {"device", "mobilephone", "Mobile"}, {"device", "crawler", "Bot"}, {"device", "tablet", "Tablet"}, {"device", "", "Unknown"},
+		{"status", "0", "No response status (0)"}, {"status", "200", "200"}, {"status", "", "Unknown"}, {"status", "__other__", "Other"}, {"path", "0", "0"},
+		{"referer", "https://www.example.com/search?q=x", "example.com"}, {"referer", "http://news.example.com", "news.example.com"}, {"referer", "example.com", "example.com"}, {"referer", "", ""},
+	} {
+		if got := trafficLabel(tc.dim, tc.raw); got != tc.want {
+			t.Error(tc, got)
+		}
+	}
+	for _, agent := range strings.Fields("docker docker-client buildkit containerd podman skopeo cri-o Docker") {
+		if !containerAgent.MatchString(agent + "/1.0") {
+			t.Error(agent)
+		}
+	}
+	for _, agent := range []string{"docker", "curl/8.5 docker/1", "dockerd/29.6.2", ""} {
+		if containerAgent.MatchString(agent) {
+			t.Error(agent)
+		}
+	}
+	for _, invalid := range []string{"ZZZ", "", "a1", "../"} {
+		if trafficCell("country", invalid) != invalid {
+			t.Error(invalid)
+		}
 	}
 }

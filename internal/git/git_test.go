@@ -101,6 +101,13 @@ func TestImport(t *testing.T) {
 	if strings.Contains(cmd.Commands, "host/.extraHeader") {
 		t.Fatal("credential sent to entire host")
 	}
+	r.Set("source_id", 9876)
+	r.Set("source_type", "App\\Models\\GithubApp")
+	if _, err := Import(t.Context(), a, r, o); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatal(err)
+	}
+	r.Set("source_id", nil)
+	r.Set("source_type", nil)
 	r.Set("git_repository", "-foo'bar")
 	cmd, err = LsRemote(t.Context(), a, r, o)
 	if err != nil || !strings.Contains(cmd.Commands, `ls-remote -- '-foo'\''bar'`) {
@@ -244,6 +251,65 @@ func TestSourceKeyCommands(t *testing.T) {
 		for _, s := range []string{" -p 2222 -o Port=2222 ", "echo 'Checking out " + branch + "'", "git fetch origin " + branch + " && git checkout 'pr-7-coolify'", "-o IdentitiesOnly=yes"} {
 			if !strings.Contains(clone.Commands, s) {
 				t.Errorf("%s missing %q", tc.table, s)
+			}
+		}
+	}
+}
+
+func TestRepositoryLinks(t *testing.T) {
+	db := apptest.New(t).DB
+	src := db.Find("github_apps", 0)
+	r := db.New("applications", map[string]any{"git_branch": "main", "base_directory": "/"})
+	for _, tc := range []struct {
+		key    any
+		source *store.Row
+		deploy bool
+	}{
+		{1, nil, true}, {1, src, true}, {nil, src, false}, {0, src, false}, {0, nil, true}, {nil, nil, false},
+	} {
+		r.Set("private_key_id", tc.key)
+		if usesDeployKey(r, tc.source) != tc.deploy {
+			t.Error(tc)
+		}
+	}
+	const base = "https://git.example.com/org/repo"
+	for _, tc := range []struct {
+		raw    string
+		source *store.Row
+		url    string
+	}{
+		{"org/repo", src, "https://github.com/org/repo"},
+		{"git@git.example.com:org/repo.git", nil, base},
+		{"custom-user@git.example.com:2222/org/repo.git", nil, base},
+		{"custom-user@git.example.com:org/repo.git", src, base},
+		{"ssh://git@git.example.com:2222/org/repo.git", nil, base},
+		{"https://user:fixture@git.example.com/org/repo.git", src, base},
+	} {
+		r.Set("git_repository", tc.raw)
+		want := Links{tc.url + "/tree/main/", tc.url + "/commits/main", tc.url + "/settings/hooks", tc.url + "/commit/abc1234"}
+		if got := RepositoryLinks(r, tc.source, "abc1234"); got != want {
+			t.Error(got, want)
+		}
+	}
+	for _, raw := range []string{"https://", "example.org/a/b", "git://example.org/a/b", "ftp://example.org/a/b", "org/repo"} {
+		r.Set("git_repository", raw)
+		if got := RepositoryLinks(r, nil, "abcd"); got != (Links{}) {
+			t.Error(raw, got)
+		}
+	}
+	for _, host := range []string{"bitbucket.org", "github.com"} {
+		raw := "https://" + host + "/org/repo.git"
+		r.Set("git_repository", raw)
+		segment := "/commit/"
+		if host == "bitbucket.org" {
+			segment = "/commits/"
+		}
+		if got := RepositoryLinks(r, nil, "abc1234"); got != (Links{raw, raw, raw, strings.TrimSuffix(raw, ".git") + segment + "abc1234"}) {
+			t.Error(got)
+		}
+		for _, bad := range []string{"main", "HEAD", "123", "abc1234?", "a/b", strings.Repeat("a", 65)} {
+			if RepositoryLinks(r, nil, bad).Commit != "" {
+				t.Error(bad)
 			}
 		}
 	}

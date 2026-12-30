@@ -116,3 +116,15 @@ func TestDeveloperDirectives(t *testing.T) {
 	}
 	b.refused(422, "", "POST", "/ui/variables/team/current", body{"variables": "# coolify: buildtime=false\nA=x"})
 }
+
+func TestEnvironmentCommentsAndQuotes(t *testing.T) {
+	for _, tc := range []struct{ value, want, comment string }{
+		{"simple", "simple", ""}, {"", "", ""}, {"value=a=b", "value=a=b", ""}, {"value #", "value", ""}, {"value#hash # note # next", "value#hash", "note # next"},
+		{" \tvalue \t# note", "value", "note"}, {`" secret # text " # note`, " secret # text ", "note"}, {`' secret' # note`, " secret", "note"}, {`"test\" #test" # tail`, `test" #test`, "tail"},
+	} {
+		out := parseDeveloper("# ignored\n\nKEY="+tc.value+"\r\n", false)
+		if len(out) != 1 || out[0]["value"] != tc.want || text(out[0]["comment"]) != tc.comment {
+			t.Error(tc, out)
+		}
+	}
+}

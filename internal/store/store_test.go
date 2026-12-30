@@ -113,6 +113,18 @@ func TestReencrypt(t *testing.T) {
 	}
 }
 
+func TestPublicIDs(t *testing.T) {
+	seen := map[string]bool{}
+	for range 100 {
+		for n, id := range map[int]string{24: NewID(), 32: RandomString(32, idLetters)} {
+			if len(id) != n || seen[id] || strings.Trim(id, idLetters) != "" {
+				t.Fatal(id)
+			}
+			seen[id] = true
+		}
+	}
+}
+
 // Both response encoders must omit encrypted values even when a new column
 // wasn't explicitly marked hidden in the imported schema.
 func TestEncryptedColumns(t *testing.T) {

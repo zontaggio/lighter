@@ -118,6 +118,17 @@ func (s *Server) tokenForm(c *api.Ctx, t *store.Row, options []scope) Form {
 	return f
 }
 
+func apiNotice(c *api.Ctx) []any {
+	if c.Settings().Bool("is_api_enabled") {
+		return nil
+	}
+	notice := []any{Alert{"warn", "API access is turned off. API tokens can still be used with MCP when it is enabled."}}
+	if c.Actor.InstanceAdmin() {
+		return append(notice, Button{Label: "Enable API access", URL: "/settings/advanced"})
+	}
+	return append(notice, Text("Ask an instance admin to enable API access."))
+}
+
 func (s *Server) tokensPage(c *api.Ctx) *Page {
 	options := s.scopes(c)
 	labels := map[string]string{}
@@ -126,9 +137,7 @@ func (s *Server) tokensPage(c *api.Ctx) *Page {
 	}
 	p := &Page{Title: "API tokens", Tabs: s.securityTabs(c), Heading: "Keys and tokens",
 		Actions: []any{Button{Label: "New token", Kind: "primary", Opens: "new-token"}}}
-	if !s.Settings().Bool("is_api_enabled") {
-		p.Body = append(p.Body, Alert{"warn", "The API is disabled in the settings of the instance, so tokens do not work."})
-	}
+	p.Body = append(p.Body, apiNotice(c)...)
 	t := Table{Head: []string{"Description", "Permissions", "Access", "Last used", "Expires", ""}, Search: "Search tokens", Empty: "No API tokens yet."}
 	for _, r := range s.DB.All("personal_access_tokens", "tokenable_type = ? AND tokenable_id = ? AND team_id = ? ORDER BY id DESC", app.Class("users"), c.Actor.User.ID(), c.Team) {
 		id, name := r.Str("id"), r.Str("name")

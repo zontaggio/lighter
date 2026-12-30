@@ -94,7 +94,9 @@ func variable(a *app.App, r *store.Row, key, value string, more ...string) *stor
 func TestValues(t *testing.T) {
 	a, db := setup(t)
 	e := New(a.DB, db)
-	e.Fetch = func(*store.Row) (map[string]string, error) { return map[string]string{"ONE": "$1'"}, nil }
+	e.Fetch = func(*store.Row) (map[string]string, error) {
+		return map[string]string{"ONE": "$1'", "JSON": `{"password":"$ecret"}`, "ARRAY": `["value # not a comment"]`, "QUOTE": `{"password":"it's $ecret"}`}, nil
+	}
 	real := func(value string) any { return e.Real(variable(a, db, store.RandomString(9, "ABC"), value), true, nil) }
 	for value, want := range map[string]string{
 		"{{team.KEY}}/{{ project.KEY }}": "from team/from project", "{{environment.KEY}} {{server.KEY}}": "from environment from server",
@@ -134,6 +136,11 @@ func TestValues(t *testing.T) {
 	} {
 		if got := compose(variable(a, db, "C"+string(rune('0'+i)), c.value, c.more...)); got != c.want {
 			t.Errorf("%q gives %q, want %q", c.value, got, c.want)
+		}
+	}
+	for key, want := range map[string]string{"JSON": `'{"password":"$ecret"}'`, "ARRAY": `'["value # not a comment"]'`, "QUOTE": `"{\"password\":\"it's $$ecret\"}"`} {
+		if got, _, err := e.ForDotenv(variable(a, db, key, "{{vault."+key+"}}")); err != nil || got != want {
+			t.Error(key, got, err)
 		}
 	}
 	if got, _, _ := e.ForDotenv(variable(a, db, "D", "{{vault.ONE}}")); got != `"$$1'"` {

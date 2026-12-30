@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"go.yaml.in/yaml/v3"
 	"jangada/internal/app"
 	"jangada/internal/doc"
 	"jangada/internal/store"
@@ -87,7 +88,53 @@ func trafficConfig(a *app.App, h *store.Row, raw string, enable bool) (string, [
 		}
 		svc.Set("volumes", mounts)
 	}
-	return doc.Dump(cfg, 12, 2), remembered, nil
+	out := doc.Dump(cfg, 12, 2)
+	if strings.Contains(raw, "!reset") || strings.Contains(raw, "!override") {
+		var before, after yaml.Node
+		if err := yaml.Unmarshal([]byte(raw), &before); err != nil {
+			return "", nil, err
+		}
+		if err := yaml.Unmarshal([]byte(out), &after); err != nil {
+			return "", nil, err
+		}
+		copyMergeTags(before.Content[0], after.Content[0])
+		data, err := yaml.Marshal(&after)
+		return string(data), remembered, err
+	}
+	return out, remembered, nil
+}
+
+// Compose applies these tags when combining files. A reset on a populated
+// list would discard the flags or volumes just added.
+func copyMergeTags(from, to *yaml.Node) {
+	if from.Kind == yaml.SequenceNode && len(from.Content) == 0 && len(to.Content) == 0 {
+		*to = *from
+		return
+	}
+	if from.Kind != to.Kind {
+		return
+	}
+	if from.Tag == "!override" || from.Tag == "!reset" {
+		if from.Kind == yaml.ScalarNode {
+			*to = *from
+			return
+		}
+		if from.Tag != "!reset" || len(to.Content) == 0 {
+			to.Tag = from.Tag
+		}
+	}
+	if from.Kind != yaml.MappingNode {
+		return
+	}
+	byKey := make(map[string]*yaml.Node)
+	for i := 0; i < len(from.Content); i += 2 {
+		byKey[from.Content[i].Value] = from.Content[i+1]
+	}
+	for i := 0; i < len(to.Content); i += 2 {
+		if old := byKey[to.Content[i].Value]; old != nil {
+			copyMergeTags(old, to.Content[i+1])
+		}
+	}
 }
 
 func ConfigureTraffic(ctx context.Context, a *app.App, h *store.Row, values map[string]any) error {

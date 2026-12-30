@@ -13,6 +13,7 @@ import (
 
 	"encoding/json"
 	"jangada/internal/app"
+	"jangada/internal/compose"
 	"jangada/internal/deploy"
 	"jangada/internal/doc"
 	"jangada/internal/git"
@@ -56,6 +57,9 @@ func showApplication(c *Ctx, r *store.Row, detail bool) store.Show {
 	secrets := c.CanReadSecrets(r)
 	out := c.Show(r, "id", "domain_port_overrides", "domain_dns_statuses")
 	out.Secrets = secrets
+	if aliases := app.NetworkAliases(r); len(aliases) > 0 {
+		r.With("custom_network_aliases", strings.Join(aliases, ","))
+	}
 	if !secrets {
 		r.With("git_repository", withoutGitCredentials(r.Str("git_repository")))
 		out.Except["private_key_id"] = true
@@ -146,7 +150,9 @@ var slugSep = regexp.MustCompile(`[^a-z0-9]+`)
 func saveApplication(c *Ctx, kind string) (int, any) {
 	create := kind != ""
 	instant := c.Bool("instant_deploy", false)
-	if instant && c.Session == nil && !can(c.Actor.Token, "deploy") && !can(c.Actor.Token, "root") {
+	// PHP treats nonempty strings other than "0" as true before validating the request.
+	flag, _ := c.In["instant_deploy"].(string)
+	if (instant || flag != "" && flag != "0") && c.Session == nil && !can(c.Actor.Token, "deploy") && !can(c.Actor.Token, "root") {
 		c.Fail(403, "Missing required permissions: deploy")
 	}
 	c.NeedJSON()
@@ -206,6 +212,15 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 			}
 		}
 		checkApplication(c, nil, rules, kind == "dockerfile" || kind == "dockerimage")
+		if c.Filled("docker_compose_raw") {
+			m, err := doc.ParseMap(c.Str("docker_compose_raw"))
+			if err != nil {
+				panic(app.Invalid("docker_compose_raw", "Invalid Docker Compose file."))
+			}
+			if err := compose.Validate(m); err != nil {
+				panic(app.Invalid("docker_compose_raw", err.Error()))
+			}
+		}
 	} else {
 		r = c.Application(c.Param("uuid"))
 		c.Authorize("update", r)
@@ -231,6 +246,14 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 			}
 			return repositoryErrors(v)
 		}}
+		// Settings forms can send unchanged commands saved before stricter validation.
+		if c.Session != nil {
+			for _, k := range []string{"install_command", "build_command", "start_command"} {
+				if v, ok := c.In[k].(string); ok && v == r.Str(k) {
+					delete(c.In, k)
+				}
+			}
+		}
 		checkApplication(c, applicationFields, rules, false)
 	}
 	if c.Filled("ports_mappings") {
@@ -296,20 +319,30 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 			}
 			r.Set(k, strings.ReplaceAll(string(store.AppendJSON(nil, domains)), "/", `\/`))
 		case k == "custom_labels" || k == "dockerfile" || k == "custom_nginx_configuration":
+			if !create && k == "dockerfile" && r.Blank(k) {
+				panic(app.Invalid(k, "The dockerfile can only be updated for applications created from a Dockerfile."))
+			}
 			if v == nil {
 				r.Set(k, nil)
 				continue
 			}
 			b, err := base64.StdEncoding.DecodeString(c.Str(k))
-			if err != nil || !utf8.Valid(b) {
+			if err != nil || !utf8.Valid(b) || k == "dockerfile" && strings.TrimSpace(string(b)) == "" {
 				panic(app.Invalid(k, "The "+k+" should be base64 encoded."))
 			}
-			r.Set(k, string(b))
+			if k == "custom_labels" {
+				r.Set(k, base64.StdEncoding.EncodeToString(b))
+			} else {
+				r.Set(k, string(b))
+			}
 		case r.Has(k):
 			r.Set(k, v)
 		case c.DB.Table("application_settings").Has(k):
 			settings[k] = v
 		}
+	}
+	if c.Has("dockerfile") {
+		deploy.DockerHealth(r, r.Str("dockerfile"))
 	}
 	if c.Filled("custom_internal_name") && !c.Has("is_consistent_container_name_enabled") {
 		settings["is_consistent_container_name_enabled"] = true
@@ -378,6 +411,16 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		s := d.One("application_settings", "application_id = ?", r.ID())
 		if len(settings) > 0 {
 			d.Update(s, settings)
+		}
+		if !create && s.Bool("is_container_label_readonly_enabled") && server != nil && server.Map("proxy")["type"] != "NONE" {
+			for _, key := range strings.Fields("domains noindex_domains ports_exposes redirect is_force_https_enabled is_gzip_enabled is_stripprefix_enabled is_permanent_redirect_enabled traefik_certificate_resolver is_container_label_readonly_enabled is_http_basic_auth_enabled http_basic_auth_username http_basic_auth_password http_basic_auth_hash_algorithm http_basic_auth_bcrypt_cost http_basic_auth_argon2id_memory_cost http_basic_auth_argon2id_time_cost") {
+				if c.Has(key) {
+					if dest := app.Morph(d, r, "destination"); dest != nil {
+						d.Update(r, map[string]any{"custom_labels": deploy.ApplicationLabels(d, r, dest)})
+					}
+					break
+				}
+			}
 		}
 		values := store.Show{Row: r, Secrets: true, Except: map[string]bool{"config_hash": true, "updated_at": true, "last_online_at": true}}.ToMap()
 		values["settings"] = s
@@ -464,6 +507,7 @@ func applicationSource(c *Ctx, r *store.Row, kind string) {
 		verifySourceRepository(c, r, s)
 	case kind == "public":
 		if sshRepo.MatchString(repo) {
+			repo, _ = git.Convert(repo)
 			host, p, _ := strings.Cut(repo, ":")
 			_, host, _ = strings.Cut(host, "@")
 			repo = "https://" + host + "/" + p

@@ -162,6 +162,7 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 func resourceWebhooks(x *place) []any {
 	base := account.BaseURL(x.App)
 	parts := []any{Section{Title: "Deploy webhook", Note: Text("Send a POST request with a bearer token that has the deploy permission."), Body: []any{Text(base + "/api/v1/deploy?uuid=" + x.Row.UUID() + "&force=false")}}}
+	parts = append(apiNotice(x.Ctx), parts...)
 	if x.Kind != "application" || x.Row.Str("build_pack") == "dockerimage" || !x.Row.Blank("dockerfile") {
 		return parts
 	}

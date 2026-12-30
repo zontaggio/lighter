@@ -2,7 +2,7 @@ package web
 
 import (
 	"encoding/json"
-	"net/url"
+
 	"strings"
 	"time"
 
@@ -29,24 +29,11 @@ func commitLink(x *place, q *store.Row) any {
 	if commit == "" || commit == "HEAD" || !gitApp(x) {
 		return commit
 	}
-	raw := x.Row.Str("git_repository")
-	host, segment := "", "/commit/"
-	if src := app.Morph(x.DB, x.Row, "source"); src != nil {
-		host = src.Str("html_url")
-		if src.T.Name == "gitlab_apps" {
-			segment = "/-/commit/"
-		}
-	} else if u, err := url.Parse(raw); err == nil && u.Host != "" {
-		host = u.Scheme + "://" + u.Host
-		if u.Hostname() == "bitbucket.org" {
-			segment = "/commits/"
-		}
-	}
-	u, err := url.Parse(host)
-	if err != nil || u.Host == "" || u.User != nil || u.Scheme != "https" && u.Scheme != "http" {
+	links := git.RepositoryLinks(x.Row, app.Morph(x.DB, x.Row, "source"), commit)
+	if links.Commit == "" {
 		return commit
 	}
-	return Link{Label: commit[:min(8, len(commit))], URL: strings.TrimRight(host, "/") + "/" + git.RepositoryPath(raw) + segment + url.PathEscape(commit)}
+	return Link{Label: commit[:min(8, len(commit))], URL: links.Commit}
 }
 func deploymentList(x *place) []any {
 	q := x.R.URL.Query()

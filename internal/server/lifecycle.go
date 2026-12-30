@@ -4,11 +4,10 @@ import (
 	"context"
 	"fmt"
 	"jangada/internal/app"
+	"jangada/internal/doc"
 	"jangada/internal/remote"
 	"jangada/internal/store"
-	"regexp"
 	"strings"
-	"time"
 )
 
 func buildOnly(settings *store.Row) bool {
@@ -42,30 +41,20 @@ func CheckProxy(ctx context.Context, a *app.App, s *store.Row, manual bool) (boo
 	if e != nil {
 		return false, e
 	}
-	ports, e := ProxyPorts(config)
+	ports, configured, e := proxyPorts(config)
 	if e != nil {
 		return false, e
 	}
-	for p, host := range ports {
-		filter := ""
-		if host != "" {
-			filter = " | grep -E " + remote.Quote(`(^|[[:space:]])(0\.0\.0\.0|\*|\[::\]|::|\[?`+regexp.QuoteMeta(host)+`\]?):`)
+	if p := portConflict(ctx, a.Remote, s, ports); p != 0 {
+		if manual {
+			return false, fmt.Errorf("Port %d is in use.", p)
 		}
-		script := fmt.Sprintf(`if docker inspect coolify-proxy --format '{{json .NetworkSettings.Ports}}' 2>/dev/null | grep -q '"%d/tcp"'; then exit 0; fi
-if command -v ss >/dev/null; then ss -Htln 2>/dev/null | grep ':%d '%s
-elif command -v netstat >/dev/null; then netstat -tln | grep LISTEN | grep ':%d '%s
-else cat /proc/net/tcp /proc/net/tcp6 | grep -E '^ *[0-9]+: [0-9A-F]+:%04X [0-9A-F]+:[0-9A-F]+ 0A '; fi && echo 'port_conflict|'`, p, p, filter, p, filter, p)
-		check, cancel := context.WithTimeout(ctx, 15*time.Second)
-		out := remote.Try(check, a.Remote, s, "sh -c "+remote.Quote(script))
-		cancel()
-		if strings.Contains(out, "port_conflict|") {
-			if manual {
-				return false, fmt.Errorf("Port %d is in use.", p)
-			}
-			return false, nil
-		}
+		return false, nil
 	}
-	return len(ports) > 0 || strings.Contains(config, "/udp"), nil
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return configured, nil
 }
 func StartProxy(ctx context.Context, a *app.App, s *store.Row, force bool) error {
 	settings := app.SettingsOf(a.DB, s)
@@ -86,27 +75,26 @@ func StartProxy(ctx context.Context, a *app.App, s *store.Row, force bool) error
 	path := strings.TrimSuffix(ProxyPath(a, s), "/")
 	file := remote.Quote(path + "/docker-compose.yml")
 	commands := []string{"mkdir -p " + remote.Quote(path+"/dynamic")}
-	if settings.Bool("is_swarm_manager") {
+	overlay := settings.Bool("is_swarm_manager")
+	nets := proxyNetworks(a.DB, s, overlay)
+	if overlay {
+		for _, n := range nets.Keys() {
+			safe := remote.Quote(n)
+			commands = append(commands, "docker network inspect "+safe+" >/dev/null 2>&1 || docker network create --driver overlay --attachable "+safe+" >/dev/null")
+		}
 		commands = append(commands, "docker stack deploy --detach=true -c "+file+" coolify-proxy")
+		for _, n := range nets.Keys() {
+			if store.ToBool(nets.Get(n)) {
+				commands = append(commands, "docker network connect "+remote.Quote(n)+" coolify-proxy || true")
+			}
+		}
 	} else {
 		commands = append(commands, "echo 'import /dynamic/*.caddy' | tee "+remote.Quote(path+"/dynamic/Caddyfile")+" > /dev/null", "docker compose -f "+file+" pull", "docker stop -t 30 coolify-proxy 2>/dev/null || true", "docker rm -f coolify-proxy 2>/dev/null || true")
 		if ProxyType(s) != "TRAEFIK" {
 			commands = append(commands, "docker rm -f coolify-proxy-logrotate 2>/dev/null || true")
 		}
-		nets := networks(a.DB, s, false)
-		for _, service := range a.DB.All("services", "server_id=?", s.ID()) {
-			nets.Set(service.UUID(), true)
-		}
-		for _, r := range Resources(a.DB, s, "applications") {
-			if r.Str("build_pack") == "dockercompose" {
-				nets.Set(r.UUID(), true)
-				for _, p := range a.DB.All("application_previews", "application_id=? AND status LIKE 'running%'", r.ID()) {
-					nets.Set(r.UUID()+"-"+p.Str("pull_request_id"), true)
-				}
-			}
-		}
 		for _, n := range nets.Keys() {
-			commands = append(commands, "sh -c "+remote.Quote("net="+remote.Quote(n)+"\n"+ensureBridge))
+			commands = append(commands, bridgeCommand(n))
 		}
 		commands = append(commands, "docker compose -f "+file+" up -d --wait --remove-orphans", "sh -c "+remote.Quote(connect))
 	}
@@ -124,6 +112,30 @@ func StartProxy(ctx context.Context, a *app.App, s *store.Row, force bool) error
 	}
 	return e
 }
+
+// Fetch the replacement before interrupting a working proxy.
+func restartProxy(ctx context.Context, a *app.App, s *store.Row) error {
+	settings := app.SettingsOf(a.DB, s)
+	if ProxyType(s) == "NONE" || ProxyType(s) == "" || buildOnly(settings) {
+		return nil
+	}
+	config, err := GetProxyConfiguration(ctx, a, s, false)
+	if err != nil {
+		return err
+	}
+	if err := SaveProxy(ctx, a, s, config); err != nil {
+		return err
+	}
+	file := remote.Quote(strings.TrimRight(ProxyPath(a, s), "/") + "/docker-compose.yml")
+	if _, err := remote.Run(ctx, a.Remote, s, "docker compose -f "+file+" pull"); err != nil {
+		return err
+	}
+	if err := StopProxy(ctx, a, s, false, 30); err != nil {
+		return err
+	}
+	return StartProxy(ctx, a, s, false)
+}
+
 func StopProxy(ctx context.Context, a *app.App, s *store.Row, force bool, timeout int64) error {
 	SetProxy(a.DB, s, map[string]any{"status": "stopping"})
 	name := "coolify-proxy"
@@ -139,7 +151,65 @@ func StopProxy(ctx context.Context, a *app.App, s *store.Row, force bool, timeou
 	return e
 }
 
+// Service and application networks may need to exist before their containers start.
+// Only connect running resources to the swarm proxy.
+func proxyNetworks(db *store.DB, s *store.Row, overlay bool) *doc.Map {
+	nets := doc.New()
+	add := func(name string, running bool) {
+		if networkName.MatchString(name) && name != "default" && name != "none" && name != "bridge" && name != "host" {
+			nets.Set(name, running || store.ToBool(nets.Get(name)))
+		}
+	}
+	for _, n := range networks(db, s, overlay).Keys() {
+		add(n, true)
+	}
+	for _, r := range db.All("services", "server_id=?", s.ID()) {
+		running := !overlay || db.Exists("service_applications", "service_id=? AND status LIKE 'running%'", r.ID()) || db.Exists("service_databases", "service_id=? AND status LIKE 'running%'", r.ID())
+		cfg, err := doc.ParseMap(r.Str("docker_compose_raw"))
+		if err != nil {
+			add(r.UUID(), running)
+			continue
+		}
+		external := cfg.Map("networks")
+		needsNetwork := external.Len() > 0
+		services := cfg.Map("services")
+		for _, key := range services.Keys() {
+			mode := services.Map(key).Str("network_mode")
+			if mode != "host" && !strings.HasPrefix(mode, "service:") && !strings.HasPrefix(mode, "container:") {
+				needsNetwork = true
+				break
+			}
+		}
+		if needsNetwork {
+			add(r.UUID(), running)
+		}
+		for _, key := range external.Keys() {
+			net := external.Map(key)
+			if store.ToBool(net.Get("external")) {
+				if net.Has("name") {
+					key = net.Str("name")
+				}
+				add(key, running)
+			}
+		}
+	}
+	for _, r := range Resources(db, s, "applications") {
+		if r.Str("build_pack") != "dockercompose" {
+			continue
+		}
+		add(r.UUID(), strings.HasPrefix(r.Str("status"), "running"))
+		for _, p := range db.All("application_previews", "application_id=? AND status LIKE 'running%'", r.ID()) {
+			add(r.UUID()+"-"+p.Str("pull_request_id"), true)
+		}
+	}
+	return nets
+}
+
+func bridgeCommand(n string) string {
+	return "sh -c " + remote.Quote("net="+remote.Quote(n)+"\n"+ensureBridge)
+}
+
 func ConnectNetwork(ctx context.Context, a *app.App, s *store.Row, n string) {
 	safe := remote.Quote(n)
-	remote.Try(ctx, a.Remote, s, "sh -c "+remote.Quote("net="+safe+"\n"+ensureBridge), "docker network connect --gw-priority -1 "+safe+" coolify-proxy >/dev/null 2>&1 || docker network connect "+safe+" coolify-proxy >/dev/null 2>&1 || true")
+	remote.Try(ctx, a.Remote, s, bridgeCommand(n), "docker network connect --gw-priority -1 "+safe+" coolify-proxy >/dev/null 2>&1 || docker network connect "+safe+" coolify-proxy >/dev/null 2>&1 || true")
 }

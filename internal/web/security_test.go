@@ -22,7 +22,10 @@ func TestCredentialPages(t *testing.T) {
 	if _, html := b.open("/security/private-key"); strings.Contains(html, "BEGIN OPENSSH") {
 		t.Fatal("private key in markup")
 	}
-	b.sees("/security/private-key/"+id, "Deploy SSH", "Reveal private key")
+	if code, location := b.open("/security/private-key/" + id); code != 302 || location != "/security/private-key" {
+		t.Fatal(code, location)
+	}
+	b.sees("/security/private-key/"+id+"/details", "Deploy SSH", "Reveal private key")
 	reveal := "/ui/security/keys/" + id + "/reveal"
 	b.refused(422, "incorrect", "POST", reveal, body{"password": "incorrect"})
 	if show := b.must("POST", reveal, body{"password": rootPassword})["show"].(map[string]any); strings.TrimSpace(show["value"].(string)) != strings.TrimSpace(key) {
@@ -160,4 +163,50 @@ func TestZoneSyncPage(t *testing.T) {
 	if out["zones_count"] != float64(1) || d.Count("dns_provider_zones", "name='example.com'") != 1 {
 		t.Fatal(out)
 	}
+}
+
+func TestKeyAudit(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	db := x.app.DB
+	result := b.must("POST", "/ui/security/generate-key", body{"name": "Deploy", "type": "ed25519"})
+	id := result["uuid"].(string)
+	r := db.ByUUID("private_keys", id)
+	path := "/v1/security/keys/" + id
+	check := func(event string, count int64) {
+		t.Helper()
+		if n := db.Count("audit_events", "event=?", "ui.private_key."+event); n != count {
+			t.Errorf("%s: got %d, want %d", event, n, count)
+		}
+	}
+	check("created", 1)
+	b.must("PATCH", path, body{"description": "", "name": "Deploy"})
+	check("updated", 0)
+	key, _, _ := sshkey.Generate(0)
+	b.must("PATCH", path, body{"private_key": key})
+	check("updated", 1)
+	row := db.One("audit_events", "event='ui.private_key.updated'")
+	if row == nil {
+		t.Fatal("missing audit event")
+	}
+	fields := db.Value("SELECT json_extract(metadata,'$.changed_fields') FROM audit_events WHERE id=?", row.ID())
+	if values, _ := fields.(string); !strings.Contains(values, "private_key") || !strings.Contains(values, "fingerprint") || strings.Contains(row.Str("metadata"), "PRIVATE KEY") {
+		t.Error("incorrect key metadata")
+	}
+	for range 5 {
+		b.refused(422, "incorrect", "POST", "/ui/security/keys/"+id+"/reveal", body{"password": "wrong"})
+	}
+	b.refused(429, "", "POST", "/ui/security/keys/"+id+"/reveal", body{"password": rootPassword})
+	check("revealed", 0)
+	check("reveal_failed", 5)
+	source := db.Create("github_apps", body{"team_id": 0, "name": "Deploy source", "api_url": "https://api.github.com", "html_url": "https://github.com", "private_key_id": r.ID()})
+	b.sees("/security/private-key", "Deploy source", "/source/github/"+source.UUID())
+	b.refused(422, "in use", "DELETE", path, nil)
+	db.Update(source, body{"private_key_id": nil})
+	peer := db.Create("servers", body{"team_id": 0, "private_key_id": r.ID(), "ip": "192.0.2.1", "name": "peer"})
+	b.refused(422, "in use", "DELETE", path, nil)
+	db.Delete(peer)
+	b.must("DELETE", path, nil)
+	check("deleted", 1)
 }

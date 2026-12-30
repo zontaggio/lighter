@@ -224,6 +224,46 @@ func TestSourceCallbacks(t *testing.T) {
 	}
 }
 
+func TestPreviewIdentity(t *testing.T) {
+	f := commonFixture(t, "applications")
+	s := f.DB.One("application_settings", "application_id=?", f.row.ID())
+	s.Set("is_preview_deployments_enabled", true)
+	for _, tc := range []struct {
+		src, dst, target any
+		public, allow    bool
+	}{
+		{int64(55), int64(55), int64(55), false, true}, {int64(999), int64(55), int64(55), false, false}, {int64(999), int64(55), int64(55), true, true}, {nil, int64(55), int64(55), true, false}, {int64(55), nil, int64(55), true, false}, {int64(55), int64(55), nil, true, false}, {"", int64(55), int64(55), true, false}, {int64(55), int64(55), int64(999), true, false},
+	} {
+		s.Set("is_pr_deployments_public_enabled", tc.public)
+		for _, provider := range []string{"gitlab", "gitea", "bitbucket"} {
+			type data = map[string]any
+			payload := data{
+				"action": "opened", "number": int64(2),
+				"repository":        data{"id": tc.target, "uuid": tc.target},
+				"project":           data{"id": tc.target},
+				"object_attributes": data{"action": "opened", "iid": int64(2), "source_project_id": tc.src, "target_project_id": tc.dst},
+				"pull_request":      data{"head": data{"repo": data{"id": tc.src}}, "base": data{"repo": data{"id": tc.dst}}},
+				"pullrequest":       data{"id": int64(2), "source": data{"repository": data{"uuid": tc.src}}, "destination": data{"repository": data{"uuid": tc.dst}}},
+			}
+			d := delivery{App: f.App, provider: provider, event: "pullrequest:created", payload: payload}
+			if provider == "gitea" && tc.src == tc.dst && tc.src != nil && tc.src != "" {
+				head := payload["pull_request"].(data)["head"].(data)
+				head["ref"] = "refs/pull/2/head"
+				d.readPR()
+				if d.pr["same"] == true {
+					t.Fatal("trusted AGit pull request")
+				}
+				delete(head, "ref")
+			}
+			d.readPR()
+			d.pr["skip"] = true
+			if (d.pullRequest(f.row, s) != nil) != tc.allow {
+				t.Error(provider, tc, d.pr)
+			}
+		}
+	}
+}
+
 func TestWebhookSignatures(t *testing.T) {
 	for _, provider := range []string{"github", "gitlab", "gitea", "bitbucket"} {
 		d := delivery{provider: provider, raw: []byte("fixture")}

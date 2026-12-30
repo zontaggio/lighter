@@ -185,6 +185,8 @@ func TestLegacyDashboard(t *testing.T) {
 	const config = `services:
   traefik:
     # keep this
+    expose: !reset []
+    ports: !override [80:80]
     labels:
       - 'traefik.enable=true'
       - traefik.http.routers.traefik.entrypoints=http
@@ -196,11 +198,75 @@ func TestLegacyDashboard(t *testing.T) {
       - traefik.enable=true
 `
 	fixed := LegacyDashboard(config)
-	if strings.Contains(fixed, "api@internal") || !strings.Contains(fixed, "# keep this") || !strings.Contains(fixed, "'traefik.enable=false'") || strings.Count(fixed, "traefik.enable=true") != 1 {
+	if strings.Contains(fixed, "api@internal") || !strings.Contains(fixed, "# keep this") || !strings.Contains(fixed, "!override") || !strings.Contains(fixed, "!reset") || !strings.Contains(fixed, "'traefik.enable=false'") || strings.Count(fixed, "traefik.enable=true") != 1 {
 		t.Error(fixed)
 	}
 	custom := strings.Replace(config, "coolify.managed=true", "traefik.http.routers.custom.rule=Host(example.org)", 1)
 	if LegacyDashboard(custom) != custom || LegacyDashboard(fixed) != fixed {
 		t.Fatal("rewrote custom dashboard")
+	}
+}
+
+func TestSentinelResourceOwnership(t *testing.T) {
+	a := apptest.New(t)
+	a.Remote = &apptest.Remote{}
+	for _, name := range []string{"notify", "stop_application"} {
+		a.Jobs.Register(name, app.Kind{})
+	}
+	d := a.DB
+	s := d.Find("servers", 0)
+	project := d.Create("projects", map[string]any{"team_id": 0, "name": "project"})
+	e := d.One("environments", "project_id=?", project.ID())
+	type data = map[string]any
+	r := d.Create("applications", data{"name": "web", "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "git_repository": "example", "git_branch": "main", "build_pack": "dockerfile", "max_restart_count": 3})
+	preview := d.Create("application_previews", data{"application_id": r.ID(), "pull_request_id": 42, "pull_request_html_url": "https://example.org/pull/42", "max_restart_count": 3})
+	other := d.Create("servers", data{"name": "other", "team_id": 0, "ip": "other", "private_key_id": 0})
+	d.Update(app.SettingsOf(d, other), data{"is_reachable": true, "is_usable": true})
+	d.Create("additional_destinations", data{"application_id": r.ID(), "server_id": other.ID(), "standalone_docker_id": d.One("standalone_dockers", "server_id=?", other.ID()).ID()})
+	push := func(serverID int64, labels data, state string, count int64) {
+		labels["coolify.managed"] = true
+		j := app.Job{Context: t.Context(), Args: data{"containers": []any{data{"state": state, "health_status": "healthy", "restart_count": count, "labels": labels}}}}
+		if err := pushServerUpdate(a, j, d.Find("servers", serverID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	labels := data{"coolify.applicationUuid": r.UUID()}
+	push(other.ID(), labels, "running", 4)
+	push(other.ID(), data{"coolify.applicationUuid": r.UUID(), "coolify.pullRequestId": "42"}, "running", 5)
+	if d.Find("applications", r.ID()).Int("restart_count") != 0 || d.Find("application_previews", preview.ID()).Bool("restart_limit_reached") {
+		t.Fatal("secondary server changed primary")
+	}
+	push(0, labels, "running", 3)
+	push(0, labels, "restarting", 5)
+	push(0, labels, "exited", 5)
+	if d.Value("SELECT count(*) FROM jobs WHERE kind='notify'") != int64(1) || d.Value("SELECT count(*) FROM jobs WHERE kind='stop_application'") != int64(2) {
+		t.Fatal(d.Rows("SELECT kind FROM jobs"))
+	}
+	svc := d.Create("services", data{"docker_compose_raw": "services: {}", "name": "demo", "environment_id": e.ID(), "server_id": 0, "destination_type": app.Class("standalone_dockers"), "destination_id": 0})
+	part := d.Create("service_applications", data{"service_id": svc.ID(), "name": "web"})
+	push(0, data{"coolify.serviceId": svc.ID(), "coolify.service.subId": ""}, "running", 0)
+	if d.Find("service_applications", part.ID()).Str("status") == "running:healthy" {
+		t.Fatal("missing ID")
+	}
+	for _, l := range []data{{"coolify.serviceUuid": svc.UUID(), "coolify.service.subUuid": part.UUID()}, {"coolify.serviceId": 999, "coolify.service.subId": 999, "com.docker.compose.project": svc.UUID(), "com.docker.compose.service": "web"}} {
+		d.Update(part, data{"status": "exited"})
+		push(0, l, "running", 0)
+		if d.Find("service_applications", part.ID()).Str("status") != "running:healthy" {
+			t.Error(l)
+		}
+	}
+	db := d.Create("standalone_postgresqls", data{"name": "database", "postgres_password": "fixture", "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "status": "running:healthy", "last_online_at": "2025-01-01 00:00:00"})
+	d.Update(db, data{"last_online_at": "2025-01-01 00:00:00"})
+	push(0, data{"com.docker.compose.service": db.UUID()}, "running", 0)
+	if d.Find(db.T.Name, db.ID()).Time("last_online_at").Year() != 2025 {
+		t.Error("unnecessary heartbeat")
+	}
+	for _, complete := range []bool{false, true} {
+		if err := applyContainers(t.Context(), a, s, nil, complete); err != nil {
+			t.Fatal(err)
+		}
+		if (d.Find(db.T.Name, db.ID()).Str("status") == "exited") != complete {
+			t.Error(complete)
+		}
 	}
 }

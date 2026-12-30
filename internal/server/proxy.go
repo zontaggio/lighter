@@ -7,10 +7,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
-	"net/netip"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"jangada/internal/app"
@@ -91,6 +90,7 @@ func DefaultProxy(a *app.App, s *store.Row) string {
 		if logs {
 			flags = append(flags, logFlags...)
 		}
+		flags = append(flags, customProxyCommands(s)...)
 		traefik.Set("command", flags)
 		if overlay {
 			traefik.Delete("container_name")
@@ -108,79 +108,6 @@ func DefaultProxy(a *app.App, s *store.Row) string {
 	return doc.Dump(config.Set("networks", nets).Set("services", services), 12, 2)
 }
 
-func ProxyPorts(config string) (map[int]string, error) {
-	m, err := doc.ParseMap(config)
-	if err != nil {
-		return nil, errors.New("The proxy configuration must contain valid YAML.")
-	}
-	invalid := errors.New("Proxy ports must use Docker Compose port syntax with ports from 1 through 65535.")
-	ports := map[int]string{}
-	services := m.Map("services")
-	for _, name := range services.Keys() {
-		svc := services.Map(name)
-		if svc.Has("ports") && svc.List("ports") == nil {
-			return nil, invalid
-		}
-		for _, v := range svc.List("ports") {
-			var host, published, target, protocol string
-			if p, ok := v.(*doc.Map); ok {
-				host, published, target, protocol = p.Str("host_ip"), p.Str("published"), p.Str("target"), p.Str("protocol")
-			} else {
-				spec, proto, _ := strings.Cut(doc.Text(v), "/")
-				protocol = proto
-				i := strings.LastIndex(spec, ":")
-				target = spec[i+1:]
-				if i >= 0 {
-					left := spec[:i]
-					j := strings.LastIndex(left, ":")
-					published = left[j+1:]
-					if j >= 0 {
-						host = strings.Trim(left[:j], "[]")
-					}
-				}
-			}
-			if host != "" {
-				ip, e := netip.ParseAddr(host)
-				if e != nil {
-					return nil, invalid
-				}
-				if ip.IsUnspecified() {
-					host = ""
-				}
-			}
-			if protocol != "" && protocol != "tcp" && protocol != "udp" && protocol != "sctp" {
-				return nil, invalid
-			}
-			for i, part := range []string{target, published} {
-				if i == 1 && part == "" {
-					continue
-				}
-				start, end, r := strings.Cut(part, "-")
-				n, e := strconv.Atoi(start)
-				last := n
-				if e != nil || n < 1 {
-					return nil, invalid
-				}
-				if r {
-					last, e = strconv.Atoi(end)
-				}
-				if e != nil || last < n || last > 65535 {
-					return nil, invalid
-				}
-				if i == 1 && (protocol == "" || protocol == "tcp") {
-					for p := n; p <= last; p++ {
-						if old, ok := ports[p]; ok && old != host {
-							ports[p] = ""
-						} else {
-							ports[p] = host
-						}
-					}
-				}
-			}
-		}
-	}
-	return ports, nil
-}
 func proxyHash(config string) string {
 	return fmt.Sprintf("%x", md5.Sum([]byte(base64.StdEncoding.EncodeToString([]byte(config)))))
 }
@@ -236,6 +163,7 @@ func GetProxyConfiguration(ctx context.Context, a *app.App, s *store.Row, force 
 			return config, nil
 		}
 	}
+	slog.Warn("Proxy configuration regenerated to defaults", "server_id", s.ID(), "forced", force)
 	config := DefaultProxy(a, s)
 	if config == "" {
 		return "", errors.New("Could not get or generate proxy configuration")
@@ -245,4 +173,33 @@ func GetProxyConfiguration(ctx context.Context, a *app.App, s *store.Row, force 
 
 func logRotation(path string) *doc.Map {
 	return doc.New("container_name", "coolify-proxy-logrotate", "image", "alpine:3.24", "restart", "unless-stopped", "network_mode", "none", "volumes", []string{path + ":/traefik"}, "labels", []string{"coolify.managed=true"}, "entrypoint", []string{"/bin/sh", "-c", strings.ReplaceAll(rotate, "$", "$$")})
+}
+
+func customProxyCommands(s *store.Row) []string {
+	if ProxyType(s) != "TRAEFIK" {
+		return nil
+	}
+	cfg, err := doc.ParseMap(store.String(s.Map("proxy")["last_saved_proxy_configuration"]))
+	if err != nil {
+		return nil
+	}
+	defaults := strings.Fields(`--ping= --api. --entrypoints.http.address= --entrypoints.https.address=
+ --entrypoints.http.http.encodequerysemicolons= --entryPoints.http.http2.maxConcurrentStreams=
+ --entrypoints.https.http.encodequerysemicolons= --entryPoints.https.http2.maxConcurrentStreams=
+ --entrypoints.https.http3 --providers.file. --certificatesresolvers. --providers.docker --providers.swarm --log.level= --accesslog.`)
+	var custom []string
+commands:
+	for _, v := range cfg.Map("services").Map("traefik").List("command") {
+		flag, ok := v.(string)
+		if !ok || flag == "" || flag == "--accesslog=true" {
+			continue
+		}
+		for _, p := range defaults {
+			if strings.HasPrefix(flag, p) {
+				continue commands
+			}
+		}
+		custom = append(custom, flag)
+	}
+	return custom
 }

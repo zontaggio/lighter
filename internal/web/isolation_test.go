@@ -262,6 +262,10 @@ func TestIsolation(t *testing.T) {
 	}
 	refused := func(c client, what, method, path, url string) {
 		status, text := call(c, method, url, input(method, path))
+		// The legacy URL is an unconditional redirect, even for nonexistent keys.
+		if path == "/security/private-key/{uuid}" && method == "GET" && status == 302 && strings.TrimSpace(text) == `<a href="/security/private-key">Found</a>.` {
+			return
+		}
 		if status != 404 && status != 403 && status != 405 {
 			t.Errorf("%s: %s %s = %d %.200s", what, method, path, status, text)
 		}

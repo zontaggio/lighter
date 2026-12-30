@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -19,6 +20,11 @@ func TestDatabasePages(t *testing.T) {
 	api := "/v1/databases/" + r.UUID()
 	b.sees(p, "secret-word", "Internal URL")
 	b.must("PATCH", api, body{"description": "updated"})
+	for _, name := range []string{"../other.sql", "a\\b.sql", "a..b.sql", "a b.sql", "a*.sql", "a;id.sql", "a|id.sql", "a&b.sql", "a>b.sql", "$(id).sql", "`id`.sql", "a\x00.sql"} {
+		data, _ := json.Marshal([]body{{"filename": name, "content": "SELECT 1;"}})
+		b.refused(422, "Invalid script filename", "PATCH", "/ui/databases/"+r.UUID()+"/settings", body{"init_scripts": string(data)})
+	}
+	b.must("PATCH", "/ui/databases/"+r.UUID()+"/settings", body{"init_scripts": `[{"filename":"01_schema.sql","content":"SELECT 1;"},{"filename":"init-script.sh","content":"true"}]`})
 	b.must("PATCH", "/ui/databases/"+r.UUID()+"/settings", body{"postgres_conf": "work_mem = '8MB'", "init_scripts": `[{"filename":"init.sql","content":"SELECT 1;"}]`, "enable_ssl": true})
 	b.sees(p, "work_mem", "init.sql", "Regenerate SSL certificate")
 	b.sees(p+"/healthcheck", "health_check_interval")

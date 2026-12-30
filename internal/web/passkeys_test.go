@@ -38,6 +38,10 @@ func TestPasskeys(t *testing.T) {
 		options := b.must("GET", path+"/options", nil)["options"].(body)
 		if kind == "create" {
 			response["userHandle"] = options["user"].(body)["id"]
+			raw, err := base64.RawURLEncoding.DecodeString(response["userHandle"].(string))
+			if err != nil || len(raw) != 64 || string(raw) != x.web.sign("passkey:0") {
+				t.Error("passkey handle")
+			}
 		}
 		raw, _ := json.Marshal(body{"type": "webauthn." + kind, "origin": origin, "challenge": options["challenge"]})
 		response["clientDataJSON"] = enc(raw)

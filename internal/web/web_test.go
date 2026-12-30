@@ -434,6 +434,9 @@ func TestTeamNeedsTwoFactor(t *testing.T) {
 	root.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	root.must("POST", "/ui/profile/two-factor", nil)
 	_, page := root.open("/two-factor-required")
+	if !strings.Contains(page, "otpauth://totp/") || !strings.Contains(page, "&amp;issuer=") || strings.Contains(page, "&amp;amp;issuer=") {
+		t.Error("incorrect escaping in setup URL")
+	}
 	if !regexp.MustCompile(`<svg[^>]+aria-label="QR code"`).MatchString(page) {
 		t.Error("the page has no QR code")
 	}
@@ -756,6 +759,72 @@ func TestReminders(t *testing.T) {
 	}
 }
 
+func TestTokenEditor(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	b.sees("/security/api-tokens", "New token")
+	form := body{"description": "Example", "permissions": []any{"read", "deploy"}, "scope_mode": "team", "expires_in": "8"}
+	b.refused(422, "", "POST", "/ui/tokens", form)
+	form["expires_in"] = "7"
+	b.must("POST", "/ui/tokens", form)
+	token := x.app.DB.One("personal_access_tokens", "name = ?", "Example")
+	if token.Time("expires_at").Before(time.Now().AddDate(0, 0, 6)) || !slices.Equal(token.List("abilities"), []any{"deploy", "read"}) {
+		t.Fatal("expiration or order")
+	}
+	path := "/ui/tokens/" + token.Str("id")
+	b.sees("/security/api-tokens", "Edit", "Example")
+	form["description"], form["permissions"], form["expires_in"] = "Updated", []any{"delete"}, nil
+	b.must("PATCH", path, form)
+	b.must("POST", path+"/pause", nil)
+	b.sees("/security/api-tokens", "Resume", "Updated")
+	b.must("POST", path+"/resume", nil)
+	token = x.app.DB.Find("personal_access_tokens", token.ID())
+	if !token.Null("paused_at") || !token.Null("expires_at") || len(token.List("abilities")) != 1 || token.List("abilities")[0] != "delete" {
+		t.Error("saved token")
+	}
+}
+
+func TestTokenOwnership(t *testing.T) {
+	x := start(t)
+	db := x.app.DB
+	root := x.root()
+	u := x.user("member@example.org")
+	other := db.One("team_user", "user_id=?", u.ID()).Int("team_id")
+	db.Exec("DELETE FROM team_user WHERE user_id=?", u.ID())
+	db.Create("team_user", body{"user_id": u.ID(), "team_id": 0, "role": "member"})
+	member := x.login(u.Str("email"), rootPassword)
+	form := body{"description": "fixture token", "scope_mode": "team", "expires_in": "7", "canUseRootPermissions": true}
+	for _, ability := range []string{"root", "write", "read:sensitive", "delete", "deploy", "*", "invalid", "read"} {
+		form["permissions"] = []any{ability}
+		switch ability {
+		case "read":
+			member.must("POST", "/ui/tokens", form)
+		case "*", "invalid":
+			member.refused(422, "", "POST", "/ui/tokens", form)
+		default:
+			member.refused(400, "", "POST", "/ui/tokens", form)
+		}
+	}
+	member.sees("/security/api-tokens", "fixture token")
+	mine := db.One("personal_access_tokens", "name='fixture token'")
+	_, foreign := api.CreateToken(db, u.ID(), other, "foreign token", nil, nil)
+	if _, html := member.open("/security/api-tokens"); strings.Contains(html, "foreign token") {
+		t.Fatal("foreign token listed")
+	}
+	for _, action := range []string{"DELETE", "PATCH"} {
+		root.refused(404, "", action, "/ui/tokens/"+mine.Str("id"), form)
+		member.refused(404, "", action, "/ui/tokens/"+foreign.Str("id"), form)
+	}
+	member.must("DELETE", "/ui/tokens/"+mine.Str("id"), nil)
+	if _, html := member.open("/security/api-tokens"); strings.Contains(html, "fixture token") {
+		t.Fatal("revoked token listed")
+	}
+	for _, abilities := range [][]any{{"root"}, {"write", "deploy"}, {"read", "write", "deploy"}} {
+		form["permissions"] = abilities
+		root.must("POST", "/ui/tokens", form)
+	}
+}
+
 func TestCloudBoarding(t *testing.T) {
 	x := start(t)
 	b := x.root()
@@ -1047,5 +1116,35 @@ func TestSecondInvitation(t *testing.T) {
 	invite := account.Invite(x.app, d, first, u.Str("email"), "member", "link", nil)
 	if strings.Contains(invite.Str("link"), "token=") {
 		t.Error("unexpected link token")
+	}
+}
+
+func TestAdminDeletion(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	add := func(name, role string) *store.Row {
+		u := x.user(name + "@example.com")
+		if role != "" {
+			d.Exec("INSERT INTO team_user (team_id,user_id,role) VALUES (0,?,?)", u.ID(), role)
+			d.Update(u, body{"current_team_id": 0})
+		}
+		return u
+	}
+	owner, admin := add("owner", "owner"), add("admin", "admin")
+	for _, u := range []*store.Row{admin, owner} {
+		b := x.login(u.Str("email"), rootPassword)
+		b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+		b.refused(400, "root user cannot", "DELETE", "/ui/users/0", nil)
+		b.refused(400, "your own account", "DELETE", "/ui/users/"+u.Str("id"), nil)
+		if u == admin {
+			b.refused(403, "higher role", "DELETE", "/ui/users/"+owner.Str("id"), nil)
+		}
+		for _, role := range []string{"admin", "member", ""} {
+			target := add(u.Str("name")+"-target-"+role, role)
+			b.must("DELETE", "/ui/users/"+target.Str("id"), nil)
+			if d.Find("users", target.ID()) != nil {
+				t.Error("not removed", role)
+			}
+		}
 	}
 }

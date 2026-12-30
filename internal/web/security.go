@@ -20,7 +20,8 @@ func (s *Server) securityPages() {
 	s.page("/security/cloud-init-scripts", s.scriptPage)
 	s.page("/security/cloud-init-scripts/{uuid}", s.scriptPage)
 	s.page("/security/private-key", s.keysPage)
-	s.page("/security/private-key/{uuid}", s.keyPage)
+	s.page("/security/private-key/{uuid}", func(*api.Ctx) *Page { return goTo("/security/private-key") })
+	s.page("/security/private-key/{uuid}/details", s.keyPage)
 	s.api.UI("POST /security/keys/{uuid}/reveal", api.Ready, revealKey)
 	s.api.UI("POST /security/generate-key", api.Ready, func(c *api.Ctx) (int, any) {
 		wholeTeam(c)
@@ -38,7 +39,6 @@ func (s *Server) securityPages() {
 			panic(err)
 		}
 		r := c.DB.Create("private_keys", body{"name": c.Str("name"), "description": c.In["description"], "team_id": c.Team, "private_key": key})
-		c.Audit("ui.private_key.created", body{"team_id": c.Team, "private_key_uuid": r.UUID()})
 		return 201, body{"uuid": r.UUID(), "show": body{"title": "Public key", "text": "Add this key to the server or Git provider.", "label": "Public key", "value": public}}
 	})
 	s.page("/security/cloud-tokens", s.cloudTokensPage)
@@ -63,11 +63,15 @@ func (s *Server) keysPage(c *api.Ctx) *Page {
 	}
 	table := Table{Head: []string{"Name", "Fingerprint", "Used by", ""}, Search: "Search private keys", Empty: "No private keys."}
 	for _, k := range c.DB.All("private_keys", "team_id=? ORDER BY name", c.Team) {
-		var used []string
+		var used []any
 		for _, name := range strings.Fields("servers applications s3_storages github_apps gitlab_apps gitea_apps") {
 			for _, r := range c.DB.All(name, "private_key_id=?", k.ID()) {
 				if team, ok := c.TeamOf(c.DB, r); ok && team == c.Team && c.Actor.Allow("view", r) {
-					used = append(used, r.Str("name"))
+					if provider, ok := strings.CutSuffix(name, "_apps"); ok {
+						used = append(used, Link{Label: r.Str("name"), URL: "/source/" + provider + "/" + r.UUID()})
+					} else {
+						used = append(used, r.Str("name"))
+					}
 				} else {
 					used = append(used, "Another resource")
 				}
@@ -75,7 +79,7 @@ func (s *Server) keysPage(c *api.Ctx) *Page {
 		}
 		id := "key-" + k.UUID()
 		path := "/security/keys/" + k.UUID()
-		actions := []any{Button{Label: "Details", URL: "/security/private-key/" + k.UUID()}, Button{Label: "Edit", Opens: id}}
+		actions := []any{Button{Label: "Details", URL: "/security/private-key/" + k.UUID() + "/details"}, Button{Label: "Edit", Opens: id}}
 		if c.DB.Exists("servers", "team_id=? AND private_key_id=?", c.Team, k.ID()) {
 			menu := Menu{Label: "Rotate key"}
 			for _, kind := range []string{"ed25519", "rsa"} {
@@ -86,7 +90,7 @@ func (s *Server) keysPage(c *api.Ctx) *Page {
 		if !server.KeyInUse(c.DB, k) {
 			actions = append(actions, Button{Label: "Delete", Kind: "danger", Action: "DELETE " + path, Confirm: &Confirm{Title: "Delete private key?", Text: k.Str("name"), Password: true}})
 		}
-		table.Rows = append(table.Rows, Row{Find: k.Str("name"), Cells: []any{k.Str("name"), k.Str("fingerprint"), strings.Join(used, ", "), actions}})
+		table.Rows = append(table.Rows, Row{Find: k.Str("name"), Cells: []any{k.Str("name"), k.Str("fingerprint"), used, actions}})
 		p.Body = append(p.Body, Dialog{ID: id, Title: "Edit Private Key", Wide: true, Body: []any{Form{Action: "PATCH " + path, Submit: "Save", Done: "Private key updated.", Fields: []any{Field{Name: "name", Label: "Name", Value: k.Str("name")}, Field{Name: "description", Label: "Description", Value: k.Str("description")}, Field{Name: "private_key", Label: "Replace private key", Type: "code", Help: "Leave empty to keep the current key."}}}, Facts{{"Public key", sshkey.Public(k.Str("private_key"))}}}})
 	}
 	p.Body = append(p.Body, table)

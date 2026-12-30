@@ -378,6 +378,17 @@ func (s *Server) metrics(x *place) []any {
 	}
 	return out
 }
+func pressure(metric string, percent float64) string {
+	switch {
+	case percent >= 90:
+		return "bad"
+	case percent >= 80 || metric != "disk" && percent >= 70:
+		return "warn"
+	default:
+		return "ok"
+	}
+}
+
 func (s *Server) fleet(c *api.Ctx) *Page {
 	if !c.Actor.WholeTeam(c.Team) {
 		c.Fail(403, "Access denied.")
@@ -393,7 +404,11 @@ func (s *Server) fleet(c *api.Ctx) *Page {
 		if err != nil {
 			cells = append(cells, Badge{"Offline", "warn"}, "", "", "")
 		} else {
-			cells = append(cells, fmt.Sprint(m["cpu"], "%"), m["memUsed"], fmt.Sprint(m["diskPercent"], "%"), m["load1"])
+			memory := float64(0)
+			if total := store.ToInt(m["memTotal"]); total > 0 {
+				memory = 100 * float64(store.ToInt(m["memUsed"])) / float64(total)
+			}
+			cells = append(cells, Badge{fmt.Sprint(m["cpu"], "%"), pressure("cpu", float64(store.ToInt(m["cpu"])))}, Badge{store.String(m["memUsed"]), pressure("memory", memory)}, Badge{fmt.Sprint(m["diskPercent"], "%"), pressure("disk", float64(store.ToInt(m["diskPercent"])))}, m["load1"])
 		}
 		table.Rows = append(table.Rows, Row{Cells: cells})
 	}

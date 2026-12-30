@@ -60,7 +60,7 @@ func (p *parser) validateNames() error {
 		if !validNetwork(name) {
 			return networkError("network name field", name, "", true)
 		}
-		if m := networkRef.FindStringSubmatch(name); m != nil && m[0] == name && m[1] != "" && p.pr == 0 {
+		if m := networkRef.FindStringSubmatch(name); m != nil && m[0] == name && m[1] != "" && p.pr == 0 && p.db != nil {
 			value := ""
 			if m[2] == "-" {
 				value = m[3]
@@ -93,4 +93,37 @@ func networkError(context, name, service string, variables bool) error {
 		extra = ", and can use variables such as ${NETWORK:-default}"
 	}
 	return fmt.Errorf("Invalid Docker Compose %s %q%s. Network names must start with an alphanumeric character and contain only alphanumeric characters, dots, hyphens, and underscores%s.", context, name, location, extra)
+}
+
+// Validate checks a newly submitted document before it replaces the saved
+// version. The parser also validates paths after substituting stored variables.
+func Validate(m *doc.Map) error {
+	p := parser{services: m.Map("services"), networks: m.Map("networks"), volumes: m.Map("volumes")}
+	if p.services == nil {
+		return fmt.Errorf("Docker Compose file must contain a \"services\" section")
+	}
+	for _, name := range p.services.Keys() {
+		if !safeName.MatchString(name) {
+			return unsafe("service name", name)
+		}
+		s := p.services.Map(name)
+		if s == nil {
+			return fmt.Errorf("Invalid Docker Compose service: %s", name)
+		}
+		for _, v := range s.List("volumes") {
+			var source, target string
+			if long, ok := v.(*doc.Map); ok {
+				source, target = long.Str("source"), long.Str("target")
+				if source == "" && long.Str("type") == "bind" && long.Has("content") {
+					return fmt.Errorf("Service %s: Invalid Docker volume definition (array syntax): A bind volume with content needs a source path.", name)
+				}
+			} else {
+				source, target, _ = splitVolume(doc.Text(v))
+			}
+			if err := validateMount(source, target); err != nil {
+				return fmt.Errorf("Service %s: %w", name, err)
+			}
+		}
+	}
+	return p.validateNames()
 }

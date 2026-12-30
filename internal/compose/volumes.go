@@ -26,20 +26,11 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 		long, _ := v.(*doc.Map)
 		source, target, rest := long.Str("source"), long.Str("target"), ""
 		if long == nil {
-			raw := doc.Text(v)
-			depth := 0
-			for j, c := range raw {
-				if c == '{' {
-					depth++
-				}
-				if c == '}' {
-					depth--
-				}
-				if c == ':' && depth == 0 {
-					source, rest = raw[:j], raw[j:]
-					target, _, _ = strings.Cut(raw[j+1:], ":")
-					break
-				}
+			var mode string
+			source, target, mode = splitVolume(doc.Text(v))
+			rest = ":" + target
+			if mode != "" {
+				rest += ":" + mode
 			}
 		}
 		if source == "" {
@@ -85,11 +76,8 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 				}
 			}
 		}
-		if strings.ContainsAny(source, ";&|\x60<>\n\r\x00") || strings.Contains(source, "$(") {
-			return unsafe("volume source", source)
-		}
-		if strings.ContainsAny(target, ";&|\x60<>\n\r\x00$") {
-			return unsafe("volume target", target)
+		if err := validateMount(source, target); err != nil {
+			return err
 		}
 		if source == "/var/run/docker.sock" || source == "/etc/localtime" || source == "/etc/timezone" {
 			continue
@@ -285,4 +273,59 @@ func (p *parser) externalWarning(decl *doc.Map, source, legacy string) {
 		}
 	}
 
+}
+
+// Separate the mount fields without splitting variable defaults or drive letters.
+func splitVolume(raw string) (source, target, mode string) {
+	raw = strings.TrimSpace(raw)
+	first, last, depth := -1, -1, 0
+	for i, c := range raw {
+		switch c {
+		case '{':
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+			}
+		case ':':
+			if depth != 0 {
+				continue
+			}
+			if first < 0 {
+				first = i
+			} else if first == 1 && drive.MatchString(raw) {
+				first = i
+			} else {
+				last = i
+			}
+		}
+	}
+	if first < 0 {
+		return raw, raw, ""
+	}
+	source, target = raw[:first], raw[first+1:]
+	if last > first {
+		for _, part := range strings.Split(raw[last+1:], ",") {
+			switch strings.TrimSpace(part) {
+			case "ro", "rw", "z", "Z", "rslave", "rprivate", "rshared", "slave", "private", "shared", "cached", "delegated", "consistent":
+			default:
+				return source, target, ""
+			}
+		}
+		target, mode = raw[first+1:last], raw[last+1:]
+	}
+	return
+}
+
+var drive = regexp.MustCompile(`^[A-Za-z]:`)
+
+func validateMount(source, target string) error {
+	const forbidden = ";&|\x60<>\n\r\t\x00"
+	if strings.ContainsAny(source, forbidden) || strings.Contains(source, "$(") {
+		return unsafe("volume source", source)
+	}
+	if strings.ContainsAny(target, forbidden+"$") {
+		return unsafe("volume target", target)
+	}
+	return nil
 }

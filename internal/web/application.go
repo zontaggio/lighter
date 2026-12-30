@@ -2,6 +2,8 @@ package web
 
 import (
 	"encoding/base64"
+	"slices"
+	"strconv"
 	"strings"
 
 	"jangada/internal/api"
@@ -10,6 +12,7 @@ import (
 	"jangada/internal/deploy"
 	"jangada/internal/doc"
 	"jangada/internal/env"
+	"jangada/internal/git"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -77,13 +80,28 @@ func appForm(x *place, title, names string) Form {
 				field.Value = nil
 			}
 			switch key {
+			case "dockerfile_location":
+				if row.Blank(key) {
+					field.Value = "/Dockerfile"
+				}
 			case "build_pack":
 				field.Type = "select"
 				field.Options = buildPacks
 			case "is_build_server_enabled":
 				field.Name = "use_build_server"
 				field.Disabled = x.Actor.DenyCreate("build_servers", x.Team, x.Row) != ""
+			case "http_basic_auth_bcrypt_cost":
+				field.When = "http_basic_auth_hash_algorithm=bcrypt"
+			case "http_basic_auth_argon2id_memory_cost", "http_basic_auth_argon2id_time_cost":
+				field.When = "http_basic_auth_hash_algorithm=argon2id"
+			case "custom_network_aliases":
+				field.Value = strings.Join(app.NetworkAliases(row), ",")
 			case "dockerfile", "custom_labels", "custom_nginx_configuration":
+				if key == "custom_labels" {
+					if raw, err := base64.StdEncoding.DecodeString(row.Str(key)); err == nil {
+						field.Value = string(raw)
+					}
+				}
 				field.Type = "code"
 				field.Base64 = true
 			case "docker_compose_raw", "maintenance_page":
@@ -104,11 +122,27 @@ func appForm(x *place, title, names string) Form {
 	return f
 }
 
+func environmentPort(db *store.DB, r *store.Row, preview bool) int {
+	v := db.One("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=? AND key='PORT'", app.Class("applications"), r.ID(), preview)
+	if v == nil || v.Bool("is_shown_once") {
+		return 0
+	}
+	value, ok := env.New(db, r).Local(v)
+	if !ok {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(value))
+	return n
+}
+
 func generalApp(x *place) []any {
 	r := x.Row
 	names := "name description"
 	if gitApp(x) {
-		names += " build_pack base_directory watch_paths"
+		names += " build_pack base_directory"
+		if src := app.Morph(x.DB, r, "source"); src == nil || !src.Bool("is_public") {
+			names += " watch_paths"
+		}
 	}
 	switch r.Str("build_pack") {
 	case "nixpacks", "railpack":
@@ -133,7 +167,18 @@ func generalApp(x *place) []any {
 	}
 	names += " pre_deployment_command pre_deployment_command_container post_deployment_command post_deployment_command_container"
 	out := []any{appForm(x, "General", names)}
+	if r.Str("build_pack") != "dockercompose" && x.can("viewSensitive") && x.DB.One("application_settings", "application_id=?", r.ID()).Bool("is_container_label_readonly_enabled") {
+		if port := environmentPort(x.DB, r, false); port > 0 && !slices.Contains(strings.Split(r.Str("ports_exposes"), ","), strconv.Itoa(port)) {
+			out = append(out, Alert{"warn", "PORT mismatch detected. The PORT environment variable does not match any exposed port."})
+		}
+	}
 	if r.Str("build_pack") == "dockercompose" && x.can("viewSensitive") {
+		if cmd := deploy.ComposePreview(x.DB, r, true); cmd != "" {
+			out = append(out, Facts{{"Build command preview", cmd}})
+		}
+		if cmd := deploy.ComposePreview(x.DB, r, false); cmd != "" {
+			out = append(out, Facts{{"Start command preview", cmd}})
+		}
 		f := appForm(x, "Docker Compose", "docker_compose_raw")
 		f.Action = "PATCH /ui" + x.API + "/compose"
 		f.Note = "A deployment checks out the Compose file from Git again."
@@ -168,6 +213,9 @@ func saveCompose(c *api.Ctx) (int, any) {
 	if len(raw) > 5<<20 || err != nil || m.Map("services").Len() == 0 {
 		c.Fail(422, "Invalid Docker Compose file.")
 	}
+	if err := compose.Validate(m); err != nil {
+		c.Fail(422, err.Error())
+	}
 	err = c.DB.Tx(func(d *store.DB) error {
 		env.Authorize(d, r, r.Str("docker_compose_raw"), raw, "docker_compose_raw")
 		d.Update(r, body{"docker_compose_raw": raw})
@@ -201,14 +249,26 @@ func sourceApp(x *place) []any {
 		names += " git_https_username git_https_password"
 	}
 	f := appForm(x, "Git Source", names)
-	if src := app.Morph(x.DB, x.Row, "source"); src != nil {
+	src := app.Morph(x.DB, x.Row, "source")
+	if src != nil {
 		f.Note = src.Str("name")
+	}
+	if x.can("viewSensitive") {
+		links := git.RepositoryLinks(x.Row, src, "")
+		if links.Branch != "" {
+			f.Fields = append(f.Fields, Link{Label: "Branch", URL: links.Branch}, Link{Label: "Commits", URL: links.Commits}, Link{Label: "Webhooks", URL: links.Hooks})
+		}
 	}
 	if x.can("update") && x.Row.Null("private_key_id") && x.Actor.DenyCreate("credentials", x.Team, x.Row) == "" {
 		for _, provider := range []string{"github_app", "gitea_app"} {
 			if keys := sourceOptions(x.Ctx, provider); len(keys) > 0 {
 				f.Fields = append(f.Fields, Field{Name: provider + "_uuid", Label: headline(provider), Type: "select", Options: keys})
 			}
+		}
+	}
+	if !x.Row.Null("private_key_id") && x.can("viewSensitive") {
+		if key := x.DB.One("private_keys", "id=? AND team_id=?", x.Row.Get("private_key_id"), x.Team); key != nil && x.Actor.Allow("view", key) {
+			return []any{Facts{{"Deploy key", key.Str("name")}}, f}
 		}
 	}
 	return []any{f}

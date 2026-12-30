@@ -27,7 +27,6 @@ func (s *Server) keyRoutes() {
 
 		}
 		c.DB.Delete(k)
-		c.Audit("api.private_key.deleted", map[string]any{"team_id": c.Team, "private_key_uuid": k.UUID(), "private_key_name": k.Str("name")})
 		return 200, msg("Private Key deleted.")
 	})
 }
@@ -73,20 +72,17 @@ func saveKey(c *Ctx) (int, any) {
 		}
 		values["private_key"] = key
 	}
-	event := "updated"
 	if create {
 		values["team_id"] = c.Team
 		if !c.Filled("name") {
 			values["name"] = "key-" + store.NewID()
 		}
-		if !c.Filled("description") {
+		if c.Session == nil && !c.Filled("description") {
 			values["description"] = "Created by Coolify via API"
 		}
 		k = c.DB.Create("private_keys", values)
-		event = "created"
 	} else {
 		c.DB.Update(k, values)
 	}
-	c.Audit("api.private_key."+event, map[string]any{"team_id": c.Team, "private_key_uuid": k.UUID(), "private_key_name": k.Str("name")})
 	return 201, map[string]any{"uuid": k.UUID()}
 }

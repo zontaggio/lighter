@@ -221,3 +221,112 @@ func TestTeamQueueCleanup(t *testing.T) {
 		t.Fatal(fake.Calls())
 	}
 }
+
+type importRunner struct {
+	logCode int
+	remote.Runner
+	calls []string
+	drops int
+	code  int
+}
+
+func (r *importRunner) Do(_ context.Context, c remote.Call) (remote.Result, error) {
+	r.calls = append(r.calls, c.Script)
+	if strings.Contains(c.Script, "git clone") && r.drops > 0 {
+		r.drops--
+		return remote.Result{}, &remote.Lost{Err: fmt.Errorf("connection lost")}
+	}
+	switch {
+	case strings.Contains(c.Script, "cat /artifacts/deploy/Dockerfile"):
+		return remote.Result{Stdout: "FROM example\nHEALTHCHECK --interval=12s CMD true"}, nil
+	case strings.Contains(c.Script, "nixpacks plan"):
+		return remote.Result{Stdout: `{"phases":{"setup":{}}}`}, nil
+	case strings.Contains(c.Script, "git log -1"):
+		return remote.Result{Code: r.logCode, Stdout: "parent commit"}, nil
+	case strings.Contains(c.Script, "git ls-remote"):
+		return remote.Result{Stdout: strings.Repeat("a", 40) + "\trefs/heads/main"}, nil
+	case strings.Contains(c.Script, "realpath"):
+		return remote.Result{Stdout: "inside"}, nil
+	}
+	return remote.Result{Code: r.code}, nil
+}
+
+func TestImportRetry(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{})
+	s := a.DB.Find("servers", 0)
+	d := deployment{a: a, r: r, q: a.DB.One(queues, ""), ctx: t.Context(), builder: s, server: s, id: "deploy", root: "/artifacts/deploy"}
+	for _, tc := range []struct {
+		drops, code, calls int
+		failed             bool
+	}{{1, 0, 3, false}, {0, 1, 1, true}, {3, 0, 5, true}} {
+		runner := &importRunner{drops: tc.drops, code: tc.code}
+		a.Remote = runner
+		func() {
+			defer func() {
+				if _, failed := recover().(abort); failed != tc.failed {
+					t.Error(tc)
+				}
+			}()
+			d.execute(s, "git clone", false, remote.Tries)
+		}()
+		if len(runner.calls) != tc.calls || tc.calls > 1 && (!strings.Contains(runner.calls[1], "pkill git; rm -rf") || !strings.Contains(runner.calls[1], d.root)) {
+			t.Error(tc, runner.calls)
+		}
+	}
+	runner := &importRunner{}
+	a.Remote = runner
+	d.additional = true
+	d.commit = "abc"
+	d.r.Set("docker_registry_image_name", "repo/app")
+	d.work = d.root
+	d.build()
+	if !strings.Contains(strings.Join(runner.calls, "\n"), "docker pull") {
+		t.Error(runner.calls)
+	}
+}
+
+func TestCheckoutCommit(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	db.Update(r, map[string]any{"git_repository": "https://example.test/team/app.git"})
+	for _, commit := range []string{"HEAD", "  ", "pinned"} {
+		Queue(a, db, r, Options{Commit: commit, ForceRebuild: true})
+		q := db.One(queues, "status='in_progress'")
+		s := db.Find("servers", 0)
+		d := deployment{ctx: t.Context(), a: a, q: q, r: r, server: s, builder: s, root: "/artifacts/deploy", work: "/artifacts/deploy/submodule", id: "deploy", branch: "main", commit: q.Str("commit")}
+		runner := &importRunner{}
+		a.Remote = runner
+		o := d.resolve()
+		if commit == "pinned" && o.Commit != "pinned" || commit != "pinned" && o.Commit != strings.Repeat("a", 40) {
+			t.Fatal(commit, o.Commit)
+		}
+		for _, code := range []int{0, 1} {
+			runner.calls = nil
+			runner.logCode = code
+			d.checkout(o)
+			last := runner.calls[len(runner.calls)-1]
+			if !strings.Contains(last, "cd /artifacts/deploy && git log -1") || db.Find(queues, q.ID()).Null("commit_message") != (code == 1) {
+				t.Error(last, code)
+			}
+		}
+		db.Update(q, map[string]any{"status": "finished"})
+	}
+}
+
+func TestPreviewHealth(t *testing.T) {
+	a, r := setup(t)
+	Queue(a, a.DB, r, Options{})
+	s := a.DB.Find("servers", 0)
+	runner := &importRunner{}
+	a.Remote = runner
+	d := deployment{a: a, r: r, q: a.DB.One(queues, ""), ctx: t.Context(), builder: s, server: s, id: "deploy", root: "/artifacts/deploy", pack: "dockerfile", pr: 42}
+	for _, pr := range []int64{42, 0} {
+		d.pr = pr
+		d.readHealth("/artifacts/deploy/Dockerfile")
+		saved := a.DB.Find("applications", r.ID())
+		if saved.Bool("custom_healthcheck_found") != (pr == 0) || (saved.Int("health_check_interval") == 12) != (pr == 0) {
+			t.Fatal(pr, runner.calls)
+		}
+	}
+}

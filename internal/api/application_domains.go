@@ -23,7 +23,23 @@ func checkApplicationDomains(c *Ctx, d *store.DB, r *store.Row) {
 	if c.Bool("force_domain_override", false) || !c.Has("domains") && !c.Has("docker_compose_domains") {
 		return
 	}
-	CheckResourceDomains(c, d, r.UUID(), app.Domains(r))
+	domains := app.Domains(r)
+	seen := map[string]bool{}
+	for _, raw := range domains {
+		key := applicationDomainKey(raw)
+		if seen[key] {
+			field := "domains"
+			if c.Has("docker_compose_domains") {
+				field = "docker_compose_domains"
+			}
+			if r.Stored {
+				panic(app.Invalid(field, "The same domain cannot be configured more than once."))
+			}
+			panic(app.Invalid(field, "The current request contains conflicting URLs: "+raw+" Use force_domain_override=true to proceed."))
+		}
+		seen[key] = true
+	}
+	CheckResourceDomains(c, d, r.UUID(), domains)
 }
 
 func CheckResourceDomains(c *Ctx, d *store.DB, uuid string, domains []string) {

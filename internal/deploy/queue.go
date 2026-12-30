@@ -67,12 +67,9 @@ func Queue(a *app.App, db *store.DB, application *store.Row, o Options) (result 
 			o.Commit = last.Str("commit")
 		}
 	}
-	commit := strings.TrimSpace(cmp.Or(o.Commit, application.Str("git_commit_sha"), "HEAD"))
-	if strings.HasPrefix(commit, "-") {
-		panic(app.Fail(400, "Invalid deployment commit: must not start with a hyphen."))
-	}
-	if !ref.MatchString(commit) {
-		panic(app.Fail(400, "Invalid deployment commit: contains disallowed characters. Only alphanumeric characters, dots, hyphens, underscores, and slashes are allowed."))
+	commit := cmp.Or(strings.TrimSpace(cmp.Or(o.Commit, application.Str("git_commit_sha"))), "HEAD")
+	if why := invalidCommit(commit); why != "" {
+		panic(app.Fail(400, why))
 	}
 	e := db.Find("environments", application.Get("environment_id"))
 	project := db.Find("projects", e.Get("project_id"))
@@ -191,9 +188,27 @@ func leastBusy(d *store.DB, servers []*store.Row, free bool) *store.Row {
 	return best
 }
 
+func invalidCommit(commit string) string {
+	if strings.HasPrefix(commit, "-") {
+		return "Invalid deployment commit: must not start with a hyphen."
+	}
+	if !ref.MatchString(commit) {
+		return "Invalid deployment commit: contains disallowed characters. Only alphanumeric characters, dots, hyphens, underscores, and slashes are allowed."
+	}
+	return ""
+}
+
 // start runs inside the writer transaction so admission and reservation are one decision.
 func start(a *app.App, d *store.DB, q *store.Row, force bool) bool {
 	if q == nil || q.Str("status") != "queued" {
+		return false
+	}
+	if why := invalidCommit(q.Str("commit")); why != "" {
+		d.Update(q, map[string]any{"status": "failed", "finished_at": store.Now()})
+		appendLog(d, q, "Deployment could not be started: "+why, "stderr", nil, false, 1)
+		if r := d.Find("applications", q.Get("application_id")); r != nil {
+			finish(a, d, q, r)
+		}
 		return false
 	}
 	if !force {

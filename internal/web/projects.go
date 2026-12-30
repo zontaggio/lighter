@@ -131,7 +131,8 @@ func (s *Server) projectCards(c *api.Ctx) Cards {
 		}
 	}
 	for _, p := range s.visible(c, "projects", "team_id = ? ORDER BY name COLLATE NOCASE", c.Team) {
-		envs := s.visible(c, "environments", "project_id = ? ORDER BY id", p.ID())
+		envs := s.visible(c, "environments", `project_id = ? ORDER BY CASE lower(name)
+ WHEN 'production' THEN 0 WHEN 'staging' THEN 1 WHEN 'development' THEN 2 ELSE 3 END, name COLLATE NOCASE`, p.ID())
 		url := "/project/" + p.UUID()
 		if len(envs) == 1 {
 			url += "/environment/" + envs[0].UUID()
@@ -188,7 +189,8 @@ func environmentURL(p, e *store.Row) string {
 func (s *Server) projectPage(c *api.Ctx) *Page {
 	p := c.Project(c.Param("project"))
 	c.Authorize("view", p)
-	envs := s.visible(c, "environments", "project_id = ? ORDER BY id", p.ID())
+	envs := s.visible(c, "environments", `project_id = ? ORDER BY CASE lower(name)
+ WHEN 'production' THEN 0 WHEN 'staging' THEN 1 WHEN 'development' THEN 2 ELSE 3 END, name COLLATE NOCASE`, p.ID())
 	if c.R.URL.Query().Has("first") && len(envs) > 0 {
 		goTo(environmentURL(p, envs[0]))
 	}

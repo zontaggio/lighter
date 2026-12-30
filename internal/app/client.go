@@ -73,12 +73,25 @@ func ClientIP(r *http.Request) string {
 			}
 		}
 	}
+	if client, err := netip.ParseAddr(r.Header.Get("CF-Connecting-IP")); err == nil && client.Zone() == "" && Cloudflare(peer) {
+		return client.Unmap().String()
+	}
 	return peer.String()
 }
 
 // Secure tells whether the browser uses HTTPS, also in front of a local reverse proxy.
 func Secure(r *http.Request) bool {
 	return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+}
+
+// Cloudflare reports whether a connection comes from a Cloudflare edge.
+func Cloudflare(ip netip.Addr) bool {
+	for _, s := range strings.Fields("173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32") {
+		if netip.MustParsePrefix(s).Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // SSLip resolves a hostname for the generated domain, preferring an IPv4 address.

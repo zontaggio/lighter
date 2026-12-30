@@ -123,3 +123,53 @@ func TestHostKeys(t *testing.T) {
 		t.Fatal("did not pin first host key")
 	}
 }
+
+func TestQueuedCommit(t *testing.T) {
+	for _, force := range []bool{true, false} {
+		a, r := setup(t)
+		a.Jobs.Register("notify", app.Kind{})
+		db := a.DB
+		for _, commit := range []string{"first", "second", "third"} {
+			Queue(a, db, r, Options{Commit: commit, ForceRebuild: true})
+		}
+		bad := db.One(queues, "\x60commit\x60='second'")
+		db.Update(bad, map[string]any{"commit": "$(id)"})
+		db.Update(db.One(queues, "status='in_progress'"), map[string]any{"status": "finished"})
+		if force && StartQueued(a, bad.ID(), true) {
+			t.Fatal("forced invalid commit")
+		}
+		NextAfterCancel(a, db.Find("servers", 0), r)
+		bad = db.Find(queues, bad.ID())
+		if bad.Str("status") != "failed" || !strings.Contains(bad.Str("logs"), "Deployment could not be started: Invalid deployment commit") || db.Value("SELECT count(*) FROM jobs WHERE kind='notify'") != int64(1) || db.One(queues, "status='in_progress'").Str("commit") != "third" {
+			t.Fatal(force, bad.Str("status"), bad.Str("logs"))
+		}
+	}
+}
+
+func TestAdditionalQueue(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	s := db.Create("servers", map[string]any{"name": "other", "team_id": 0, "private_key_id": 0, "ip": "other"})
+	db.Update(db.One("server_settings", "server_id=?", s.ID()), map[string]any{"concurrent_builds": 1})
+	Queue(a, db, r, Options{Commit: "first"})
+	Queue(a, db, r, Options{Commit: "second", ForceRebuild: true})
+	next := db.One(queues, "status='queued'")
+	db.Update(next, map[string]any{"server_id": s.ID()})
+	db.Update(db.One(queues, "status='in_progress'"), map[string]any{"status": "finished"})
+	NextAfterCancel(a, db.Find("servers", 0), r)
+	if db.Find(queues, next.ID()).Str("status") != "in_progress" {
+		t.Fatal("additional queue stalled")
+	}
+	Queue(a, db, r, Options{Commit: "third", ForceRebuild: true})
+	other := db.One(queues, "status='queued'")
+	db.Update(other, map[string]any{"server_id": s.ID(), "pull_request_id": 7})
+	NextAfterCancel(a, s, nil)
+	if db.Find(queues, other.ID()).Str("status") != "queued" {
+		t.Fatal("exceeded additional server limit")
+	}
+	db.Update(next, map[string]any{"status": "finished"})
+	NextAfterCancel(a, s, nil)
+	if db.Find(queues, other.ID()).Str("status") != "in_progress" {
+		t.Fatal("next deployment stalled")
+	}
+}

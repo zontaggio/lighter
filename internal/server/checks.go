@@ -150,6 +150,9 @@ func registerChecks(a *app.App) {
 	}
 }
 func KeyInUse(db *store.DB, k *store.Row) bool {
+	if k == nil || k.Null("id") {
+		return false
+	}
 	for _, table := range []string{"servers", "applications", "s3_storages", "github_apps", "gitlab_apps", "gitea_apps"} {
 		if db.Exists(table, "private_key_id=?", k.ID()) {
 			return true

@@ -110,7 +110,7 @@ func DomainErrors(value any) []string {
 			errs = append(errs, fmt.Sprintf("Invalid URL scheme: %s for URL: %s. Only http and https are supported.", u.Scheme, raw))
 			continue
 		}
-		if u.Hostname() == "" {
+		if u.Hostname() == "" || strings.Contains(u.Hostname(), "*") {
 			errs = append(errs, "Invalid URL: "+raw)
 			continue
 		}

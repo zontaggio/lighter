@@ -232,3 +232,32 @@ func TestReadOnlyCommonTabs(t *testing.T) {
 	viewer.refused(403, "", "POST", base+"/scheduled-tasks/"+task.UUID()+"/execute", body{})
 	viewer.refused(403, "", "POST", base+"/tags", body{"tag_name": "foreign"})
 }
+
+func TestEnvironmentOrder(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	p := x.app.DB.Create("projects", body{"team_id": 0, "name": "ordered"})
+	for _, name := range []string{"deprecated", "staging", "qa", "development", "demo"} {
+		x.app.DB.Create("environments", body{"project_id": p.ID(), "name": name})
+	}
+	path := "/project/" + p.UUID()
+	_, page := b.open(path)
+	for _, name := range []string{"production", "staging", "development", "demo", "deprecated", "qa"} {
+		var found bool
+		_, page, found = strings.Cut(page, "Open "+name)
+		if !found {
+			t.Fatal(name)
+		}
+	}
+	for _, route := range []string{path, "/api/v1/projects"} {
+		res, err := b.http.Get(b.url + route)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		cache := res.Header.Get("Cache-Control")
+		if strings.Contains(cache, "no-transform") != (route == path) || route == path && (!strings.Contains(cache, "private") || !strings.Contains(cache, "no-cache")) {
+			t.Error(route, cache)
+		}
+	}
+}

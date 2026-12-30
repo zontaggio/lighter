@@ -67,10 +67,7 @@ func Register(a *app.App) {
 		"get_containers_status":       func(j app.Job, s *store.Row) error { return GetContainersStatus(j.Context, a, s) },
 		"docker_cleanup":              func(j app.Job, s *store.Row) error { return cleanup(a, j, s) },
 		"restart_proxy": func(j app.Job, s *store.Row) error {
-			if err := StopProxy(j.Context, a, s, false, 30); err != nil {
-				return err
-			}
-			return StartProxy(j.Context, a, s, false)
+			return restartProxy(j.Context, a, s)
 		},
 		"start_proxy": func(j app.Job, s *store.Row) error { return StartProxy(j.Context, a, s, j.Bool("force")) },
 		"stop_proxy":  func(j app.Job, s *store.Row) error { return StopProxy(j.Context, a, s, true, 30) },
@@ -375,7 +372,11 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 				}
 				db.Exec("UPDATE additional_destinations SET status=? WHERE application_id=? AND server_id=?", status, r.ID(), id)
 			}
-			db.Update(r, map[string]any{"status": composeStatus(group, raw[r], true)})
+			if len(group) == 0 {
+				missing(db, r)
+			} else {
+				updateStatus(a, s, r, group, composeStatus(group, raw[r], true))
+			}
 			continue
 		}
 		if len(group) == 0 {
@@ -396,6 +397,10 @@ func missing(db *store.DB, r *store.Row) {
 	values := map[string]any{"status": "exited"}
 	if r.T.Name == "applications" {
 		values["container_present"] = false
+		if r.Bool("restart_limit_reached") && strings.HasPrefix(r.Str("status"), "exited") {
+			db.Update(r, values)
+			return
+		}
 		if r.Int("restart_count") > 0 && r.Time("last_restart_at").After(store.Now().Add(-30*time.Second)) && !strings.HasPrefix(r.Str("status"), "exited") {
 			db.Update(r, map[string]any{"status": "degraded:unhealthy"})
 			return
@@ -414,6 +419,9 @@ func missing(db *store.DB, r *store.Row) {
 	db.Update(r, values)
 }
 func updateStatus(a *app.App, s, r *store.Row, group []Container, status string) {
+	if strings.HasPrefix(r.T.Name, "standalone_") && r.Str("status") == status {
+		return
+	}
 	values := map[string]any{"status": status, "last_online_at": store.Now()}
 	if r.Has("container_present") {
 		values["container_present"] = true

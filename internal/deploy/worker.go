@@ -32,12 +32,12 @@ type deployment struct {
 	branch, domains, port, compose       string
 	pr                                   int64
 
-	vars                                      []*store.Row
-	values                                    *env.Env
-	known, locked                             []string
-	builtins, serviceNames                    *doc.Map
-	batch                                     int
-	persisted, skipCleanup, additional, swarm bool
+	vars                                                 []*store.Row
+	values                                               *env.Env
+	known, locked                                        []string
+	builtins, serviceNames                               *doc.Map
+	batch                                                int
+	persisted, skipCleanup, additional, swarm, rolledOut bool
 }
 
 func Register(a *app.App) {
@@ -107,7 +107,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	if q.Str("status") != "queued" && q.Str("status") != "in_progress" {
 		return nil
 	}
-	d := &deployment{ctx: ctx, a: a, q: q, r: r, server: server, builder: server, id: q.Str("deployment_uuid"), uuid: r.UUID(), pack: r.Str("build_pack"), commit: q.Str("commit"), pr: q.Int("pull_request_id"), branch: r.Str("git_branch"), domains: r.Str("fqdn")}
+	d := &deployment{ctx: ctx, a: a, q: q, r: r, server: server, builder: server, id: q.Str("deployment_uuid"), uuid: r.UUID(), pack: r.Str("build_pack"), commit: cmp.Or(strings.TrimSpace(q.Str("commit")), "HEAD"), pr: q.Int("pull_request_id"), branch: r.Str("git_branch"), domains: r.Str("fqdn")}
 	d.environment = db.Find("environments", r.Get("environment_id"))
 	d.project = db.Find("projects", d.environment.Get("project_id"))
 	d.s = db.One("application_settings", "application_id = ?", r.ID())
@@ -129,6 +129,9 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 		d.preview = db.One("application_previews", "application_id = ? AND pull_request_id = ?", r.ID(), d.pr)
 		d.name += fmt.Sprintf("-pr-%d", d.pr)
 		d.container = d.name
+		if d.s.Bool("is_consistent_container_name_enabled") && !d.s.Blank("custom_internal_name") {
+			d.container = fmt.Sprintf("%s-pr-%d", d.s.Str("custom_internal_name"), d.pr)
+		}
 		d.branch = fmt.Sprintf("pull/%d/head", d.pr)
 		if q.Str("git_type") == "gitlab" {
 			d.branch = fmt.Sprintf("merge-requests/%d/head", d.pr)
@@ -170,7 +173,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 				}
 			}
 			remote.Try(context.WithoutCancel(ctx), a.Remote, d.builder, "docker stop --time=30 "+remote.Quote(d.id))
-			if err != nil && d.pr == 0 && d.pack != "dockercompose" && !d.s.Bool("is_consistent_container_name_enabled") {
+			if err != nil && d.removeFailedContainer() {
 				remote.Try(context.WithoutCancel(ctx), a.Remote, d.builder, remove(d.container))
 			}
 		}
@@ -284,6 +287,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	d.runtime()
 	d.push()
 	d.roll()
+	d.rolledOut = true
 	d.command("post_deployment_command")
 	return nil
 }
@@ -295,10 +299,19 @@ func (d *deployment) log(text, kind, cmd string) {
 	clean := func(s string) string { return env.RedactText(s, d.known, d.locked) }
 	appendLog(d.a.DB, d.q, clean(text), kind, optional(clean(cmd)), cmd != "", d.batch)
 }
+func (d *deployment) removeFailedContainer() bool {
+	return !d.rolledOut && d.pr == 0 && d.pack != "dockercompose" && !d.s.Bool("is_consistent_container_name_enabled")
+}
+
 func (d *deployment) call(server *store.Row, cmd string, optional bool) string {
+	return d.execute(server, cmd, optional, 1)
+}
+
+func (d *deployment) execute(server *store.Row, cmd string, optional bool, attempts int) string {
 	if d.ctx.Err() != nil || d.a.DB.Value("SELECT status FROM application_deployment_queues WHERE id = ?", d.q.ID()) != "in_progress" {
 		fail("Deployment cancelled.")
 	}
+	displayCommand := cmd
 	if user := server.Str("user"); user != "" && user != "root" {
 		cmd = remote.SudoCommand(cmd, user)
 	}
@@ -339,6 +352,11 @@ func (d *deployment) call(server *store.Row, cmd string, optional bool) string {
 		}
 	}
 	if err != nil {
+		var lost *remote.Lost
+		if attempts > 1 && d.ctx.Err() == nil && errors.As(err, &lost) {
+			d.helper("pkill git; rm -rf " + remote.Quote(d.root))
+			return d.execute(server, displayCommand, optional, attempts-1)
+		}
 		if optional {
 			return ""
 		}
@@ -372,10 +390,12 @@ func (d *deployment) prepare() {
 		probe("docker network inspect " + remote.Quote(d.network) + " -f '{{json .Containers}}' ")
 	}
 	probe("docker version --format '{{.Server.Version}}'")
-	probe("docker buildx version >/dev/null 2>&1 && echo 'available' || echo 'not-available'")
+	if probe("docker buildx version >/dev/null 2>&1 && echo 'available' || echo 'not-available'") == "not-available" && d.pack == "railpack" {
+		fail("Railpack requires Docker Buildx on the build server.")
+	}
 	if d.pack == "dockercompose" && d.fork() {
 		for _, key := range []string{"docker_compose_custom_start_command", "docker_compose_custom_build_command"} {
-			if cmd := d.r.Str(key); cmd != "" && (!customCompose.MatchString(cmd) || strings.Contains(cmd, " -f") || strings.Contains(cmd, "--file") || strings.Contains(cmd, "--env-file")) {
+			if cmd := d.r.Str(key); cmd != "" && (!customCompose.MatchString(cmd) || forkFileFlag.MatchString(cmd)) {
 				fail("Unsafe custom command for a fork.")
 			}
 		}

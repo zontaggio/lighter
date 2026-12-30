@@ -39,8 +39,18 @@ func (a *Actor) Deny(ability string, r *store.Row) string {
 		return yes(a.Can(levelOf[ability], r))
 	case "applications", "services":
 		return a.resource(ability, r, map[string]string{"applications": "application", "services": "service"}[table])
-	case "application_settings":
-		return a.Deny(ability, a.DB.Find("applications", r.Get("application_id")))
+	case "application_settings", "application_previews":
+		if r.Null("application_id") || ability == "deploy" && table == "application_settings" {
+			return denied
+		}
+		parent := a.DB.Find("applications", r.Get("application_id"))
+		if parent == nil {
+			return denied
+		}
+		if table == "application_previews" {
+			return a.resource(ability, parent, "preview")
+		}
+		return yes(a.Can(levelOf[ability], parent))
 	case "service_applications", "service_databases":
 		return a.Deny(ability, a.DB.Find("services", r.Get("service_id")))
 	case "environment_variables":
@@ -144,7 +154,7 @@ func (a *Actor) Deny(ability string, r *store.Row) string {
 	case "instance_settings":
 		return yes(a.InstanceAdmin())
 	case "personal_access_tokens":
-		return yes(a.User != nil && r.Int("tokenable_id") == a.User.ID() && a.Member(team))
+		return yes(a.User != nil && r.Str("tokenable_type") == `App\Models\User` && !r.Null("tokenable_id") && r.Int("tokenable_id") == a.User.ID() && a.Member(team))
 	}
 	if slices.Contains(DatabaseTables, table) {
 		if r.Has("id") && r.ID() == 0 { // the database of the instance itself
@@ -196,7 +206,7 @@ func (a *Actor) DenyCreate(table string, team int64, parent *store.Row) string {
 	switch table {
 	case "projects", "environments", "applications", "services", "databases", "tags":
 		ok = parent != nil && a.Can(Write, parent) || parent == nil && a.CanTeam(Write, team)
-	case "teams":
+	case "teams", "personal_access_tokens":
 		ok = true
 	case "credentials":
 		if !a.CanTeam(Write, team) {

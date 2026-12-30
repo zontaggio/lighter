@@ -6,10 +6,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,6 +63,14 @@ func TestSeed(t *testing.T) {
 			t.Errorf("%s has %d rows, want %d", table, n, want)
 		}
 	}
+	peer := d.Create("servers", map[string]any{"name": "peer", "ip": "192.0.2.1", "team_id": 0, "private_key_id": 0})
+	jobs := d.Value("SELECT COUNT(*) FROM jobs")
+	a.Remote = nil
+	a.seed()
+	if CA(d, peer.ID()) != nil || jobs != d.Value("SELECT COUNT(*) FROM jobs") {
+		t.Error("seed contacted existing servers")
+	}
+
 }
 
 func TestHooks(t *testing.T) {
@@ -131,6 +141,70 @@ func TestJobsRetryAndRunOnce(t *testing.T) {
 	}
 }
 
+func TestClientAddress(t *testing.T) {
+	for _, tc := range []struct{ peer, forward, edge, want string }{
+		{"192.0.2.1", "198.51.100.1", "203.0.113.1", "192.0.2.1"},
+		{"127.0.0.1", "198.51.100.1", "203.0.113.1", "198.51.100.1"},
+		{"127.0.0.1", "192.0.2.1, 104.16.0.1", "203.0.113.1", "203.0.113.1"},
+		{"104.16.0.1", "", "invalid", "104.16.0.1"},
+		{"2606:4700::1", "", "2001:db8::1", "2001:db8::1"},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = tc.peer
+		r.Header.Set("X-Forwarded-For", tc.forward)
+		r.Header.Set("CF-Connecting-IP", tc.edge)
+		if got := ClientIP(r); got != tc.want {
+			t.Errorf("%v: %s", tc, got)
+		}
+	}
+}
+
+func TestAuditGitURLs(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://user:example@git.example.org/org/repo.git": "https://git.example.org/org/repo.git",
+		"git@example.org:org/repo.git":                      "git@example.org:org/repo.git",
+	} {
+		if got := Redact(url, "git_repository"); got != want {
+			t.Errorf("%s: %v", url, got)
+		}
+	}
+}
+
+func TestAuditWindows(t *testing.T) {
+	a := start(t)
+	by := &By{IP: "192.0.2.1"}
+	db := a.DB.As(by)
+	for _, tc := range []struct {
+		event, key string
+		window     time.Duration
+	}{
+		{"webhook.sentinel.signature_failed", "reason", 5 * time.Minute}, {"api.auth.unauthenticated", "reason", 5 * time.Minute}, {"auth.user.login_failed", "attempted_email", time.Minute}, {"auth.oauth.callback_failed", "reason", time.Minute}, {"webhook.github.signature_failed", "github_app_id", 5 * time.Minute}, {"webhook.gitlab.signature_failed", "application_uuid", 5 * time.Minute}, {"ui.application.updated", "application_uuid", 0},
+	} {
+		data := map[string]any{tc.key: "one"}
+		if repeatWindow(tc.event, data) != tc.window {
+			t.Error(tc.event)
+		}
+		for _, v := range []string{"one", "one", "two"} {
+			data[tc.key] = v
+			a.Audit(db, tc.event, data)
+		}
+		want := int64(2)
+		if tc.window == 0 {
+			want = 3
+		}
+		if got := db.Count("audit_events", "event=?", tc.event); got != want {
+			t.Error(tc.event, got)
+		}
+		for _, w := range a.Limits.hits {
+			w.until = time.Now().Add(-time.Second)
+		}
+		a.Audit(db, tc.event, data)
+		if db.Count("audit_events", "event=?", tc.event) != want+1 {
+			t.Error("expired", tc.event)
+		}
+	}
+}
+
 func TestCertificateNames(t *testing.T) {
 	for _, v := range []string{"a$b", "abc\ndef", "abc\n", "[abc]", "a = b", "", strings.Repeat("a", 65)} {
 		if _, _, e := certificate(v, nil, time.Hour, nil, nil); e == nil || e.Error() != "Invalid certificate common name." {
@@ -178,6 +252,43 @@ func TestDatabaseRegistry(t *testing.T) {
 	}
 }
 
+func TestAuditHeartbeat(t *testing.T) {
+	a := start(t)
+	d := a.DB.As(&By{Actor: &access.Actor{DB: a.DB, User: a.DB.Find("users", 0)}})
+	team := d.Create("teams", map[string]any{"name": "team"})
+	p := d.Create("projects", map[string]any{"name": "project", "team_id": team.ID()})
+	r := d.Create("applications", map[string]any{"name": "app", "environment_id": d.One("environments", "project_id=?", p.ID()).ID(), "build_pack": "dockerimage", "git_repository": "", "git_branch": ""})
+	before := d.Count("audit_events", "1")
+	d.Update(r, map[string]any{"status": "running", "restart_count": 2, "domain_dns_statuses": map[string]any{"example.org": "ok"}, "container_present": true})
+	d.Update(d.Find("servers", 0), map[string]any{"is_validating": true, "unreachable_count": 1, "sentinel_updated_at": store.Now()})
+	if d.Count("audit_events", "1") != before {
+		t.Error("heartbeat audited")
+	}
+	d.Update(r, map[string]any{"name": "new", "git_https_password": "sample"})
+	if !d.Exists("audit_events", "team_id=? AND event='ui.application.updated' AND changes NOT LIKE '%sample%'", team.ID()) {
+		t.Error("missing change or password exposed")
+	}
+	before = d.Count("audit_events", "1")
+	d.Update(r, map[string]any{"name": "new", "git_https_password": "sample", "restart_count": "2"})
+	if d.Count("audit_events", "1") != before {
+		t.Error("unchanged values audited")
+	}
+}
+
+func TestSettingsBetweenJobs(t *testing.T) {
+	a := start(t)
+	var seen []string
+	a.Jobs.Register("observe_settings", Kind{Run: func(j Job) error { seen = append(seen, a.Settings().Str("instance_name")); return nil }})
+	for _, name := range []string{"before", "after"} {
+		a.UpdateSettings(map[string]any{"instance_name": name})
+		a.Jobs.Push("observe_settings", nil)
+		a.Jobs.Drain()
+	}
+	if len(seen) != 2 || seen[0] != "before" || seen[1] != "after" {
+		t.Fatal(seen)
+	}
+}
+
 func TestSSLip(t *testing.T) {
 	for host, label := range map[string]string{"188.245.12.182": "188.245.12.182", "2a01:4f8:c016:bd23::1": "2a01-4f8-c016-bd23--1", "localhost": "127.0.0.1", "coolify-test.invalid": "coolify-test.invalid", "host.docker.internal": "203.0.113.1"} {
 		if got := SSLip(host, "203.0.113.1"); got != "http://"+label+".sslip.io" {
@@ -196,5 +307,72 @@ func TestWeakRootPassword(t *testing.T) {
 	defer a.Close()
 	if a.DB.Find("users", 0) != nil || !slices.Contains(StrongPassword("Password"), "The password field must contain at least one symbol.") {
 		t.Fatal("weak root password")
+	}
+}
+
+func TestKeyStorage(t *testing.T) {
+	a := start(t)
+	db := a.DB
+	a.DataDir = t.TempDir()
+	key, _, _ := sshkey.Generate(0)
+	create := func(d *store.DB) *store.Row {
+		return d.Create("private_keys", map[string]any{"team_id": 0, "name": "test", "private_key": key})
+	}
+	blocked := filepath.Join(a.DataDir, "ssh")
+	if err := os.WriteFile(blocked, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("accepted unwritable storage")
+			}
+		}()
+		create(db)
+	}()
+	if db.Exists("private_keys", "name='test'") {
+		t.Fatal("kept key without file")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	var path string
+	stop := errors.New("rollback")
+	db.Tx(func(d *store.DB) error { path = a.KeyPath(create(d).UUID()); return stop })
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("file survived rollback", err)
+	}
+	k := create(db)
+	path = a.KeyPath(k.UUID())
+	check := func() {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		st, e := os.Stat(path)
+		if err != nil || e != nil || st.Mode().Perm() != 0600 || string(data) != db.Find("private_keys", k.ID()).Str("private_key") {
+			t.Fatal("key copy inconsistent", err, e)
+		}
+	}
+	check()
+	next, _, _ := sshkey.Generate(0)
+	db.Tx(func(d *store.DB) error {
+		d.Update(d.Find("private_keys", k.ID()), map[string]any{"private_key": next})
+		return stop
+	})
+	check()
+	db.Update(k, map[string]any{"private_key": next})
+	check()
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if err := writeKey(path, sshkey.Format(next)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	check()
+	db.Delete(k)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 }

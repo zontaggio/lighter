@@ -88,6 +88,10 @@ func (s *Server) saveCA(c *api.Ctx) (int, any) {
 
 var dynamicName = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,240}\.(yml|yaml|toml|caddy|conf)$`)
 
+func validDynamicName(name string) bool {
+	return dynamicName.MatchString(name) && !strings.Contains(name, "..")
+}
+
 func dynamicDir(a *app.App, h *store.Row) string {
 	return strings.TrimRight(server.ProxyPath(a, h), "/") + "/dynamic"
 }
@@ -101,7 +105,7 @@ func (s *Server) dynamicProxy(x *place) []any {
 	var out []any
 	total := 0
 	for name := range strings.SplitSeq(names, "\n") {
-		if !dynamicName.MatchString(name) {
+		if !validDynamicName(name) {
 			continue
 		}
 		if !x.can("update") {
@@ -130,7 +134,7 @@ func (s *Server) saveDynamic(c *api.Ctx) (int, any) {
 		c.Fail(422, "Validate this server first.")
 	}
 	name := c.Str("name")
-	if !dynamicName.MatchString(name) {
+	if !validDynamicName(name) {
 		c.Fail(422, "Invalid configuration file name.")
 	}
 	dir := dynamicDir(c.App, h)

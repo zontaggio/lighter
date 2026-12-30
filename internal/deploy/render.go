@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -45,12 +46,53 @@ func (d *deployment) forkVariables() []*store.Row {
 	})
 }
 
+var hostRule = regexp.MustCompile("(?i)Host\\([`\"]([a-z0-9.-]+)[`\"]\\)")
+
 func (d *deployment) coolify() *doc.Map {
-	var hosts []string
-	for _, domain := range valid.DomainList(d.domains) {
-		hosts = append(hosts, valid.SplitURL(domain).Host)
+	domains := valid.DomainList(d.domains)
+	if d.pr == 0 && !d.s.Bool("is_container_label_readonly_enabled") && !d.r.Blank("custom_labels") {
+		raw, _ := base64.StdEncoding.DecodeString(d.r.Str("custom_labels"))
+		tags, routers := parseLabels(string(raw))
+		var manual []string
+		for _, name := range slices.Sorted(maps.Keys(routers)) {
+			attrs := routers[name]
+			scheme := "http://"
+			if attrs["tls"] == "true" || attrs["tls.certresolver"] != "" {
+				scheme = "https://"
+			}
+			for _, match := range hostRule.FindAllStringSubmatch(attrs["rule"], -1) {
+				manual = append(manual, scheme+match[1])
+			}
+		}
+		if len(manual) == 0 {
+			for _, key := range slices.Sorted(maps.Keys(tags)) {
+				if caddyKey.MatchString(key) {
+					manual = append(manual, tags[key])
+				}
+			}
+		}
+		if len(manual) > 0 {
+			domains = manual
+		}
 	}
-	return doc.New("COOLIFY_URL", d.domains, "COOLIFY_FQDN", strings.Join(hosts, ","), "COOLIFY_BRANCH", d.branch, "COOLIFY_RESOURCE_UUID", d.uuid)
+	var urls, hosts []string
+	for _, domain := range domains {
+		p := valid.SplitURL(domain)
+		if p.Host == "" {
+			continue
+		}
+		p.Port = ""
+		urls = append(urls, p.String())
+		hosts = append(hosts, p.Host)
+	}
+	if d.r.Int("compose_parsing_version") < 3 && !d.r.Blank("compose_parsing_version") {
+		urls, hosts = hosts, urls
+	}
+	m := doc.New()
+	if len(urls) > 0 || d.domains == "" {
+		m.Set("COOLIFY_URL", strings.Join(urls, ",")).Set("COOLIFY_FQDN", strings.Join(hosts, ","))
+	}
+	return m.Set("COOLIFY_BRANCH", d.branch).Set("COOLIFY_RESOURCE_UUID", d.uuid)
 }
 
 func (d *deployment) runtime() {
@@ -103,9 +145,7 @@ func (d *deployment) generate() string {
 	r := d.r
 	aliases := []string{d.container}
 	if d.pr == 0 {
-		for _, v := range r.List("custom_network_aliases") {
-			aliases = append(aliases, store.String(v))
-		}
+		aliases = append(aliases, app.NetworkAliases(r)...)
 	}
 	cpus, _ := strconv.ParseFloat(r.Str("limits_cpus"), 64)
 	svc := doc.New("image", d.image, "container_name", d.container, "restart", "unless-stopped", "expose", strings.Split(cmp.Or(r.Str("ports_exposes"), d.port), ","), "networks", doc.New(d.network, doc.New("aliases", aliases)),
@@ -119,7 +159,7 @@ func (d *deployment) generate() string {
 		svc.Set("healthcheck", doc.New("test", []string{"CMD-SHELL", cmd}, "interval", r.Str("health_check_interval")+"s", "timeout", r.Str("health_check_timeout")+"s", "retries", r.Int("health_check_retries"), "start_period", r.Str("health_check_start_period")+"s"))
 	}
 	if seconds := d.s.Int("stop_grace_period"); seconds > 0 {
-		svc.Set("stop_grace_period", fmt.Sprintf("%ds", seconds))
+		svc.Set("stop_grace_period", fmt.Sprintf("%ds", d.stopGrace()))
 	}
 	if cpuset := d.r.Str("limits_cpuset"); cpuset != "" {
 		svc.Set("cpuset", cpuset)
@@ -375,13 +415,23 @@ func (d *deployment) proxyLabels(db *store.DB) []string {
 }
 func (d *deployment) labels() []string {
 	labels := d.proxyLabels(d.a.DB)
-	if custom, err := base64.StdEncoding.DecodeString(d.r.Str("custom_labels")); err == nil && len(custom) > 0 && d.pr == 0 {
-		labels = strings.Split(strings.TrimSpace(string(custom)), "\n")
-		if d.additional {
-			primary := d.a.DB.Find("standalone_dockers", d.r.Get("destination_id"))
-			for i, label := range labels {
-				if primary != nil && label == "caddy_ingress_network="+primary.Str("network") {
-					labels[i] = "caddy_ingress_network=" + d.network
+	if custom, err := base64.StdEncoding.DecodeString(d.r.Str("custom_labels")); err == nil && len(custom) > 0 {
+		if d.pr != 0 {
+			for line := range strings.SplitSeq(string(custom), "\n") {
+				line = strings.TrimSpace(line)
+				k, _, ok := strings.Cut(strings.ToLower(line), "=")
+				if ok && !strings.HasPrefix(k, "traefik.") && !strings.HasPrefix(k, "caddy") && !strings.HasPrefix(k, "coolify.") {
+					labels = append(labels, line)
+				}
+			}
+		} else {
+			labels = strings.Split(strings.TrimSpace(string(custom)), "\n")
+			if d.additional {
+				primary := d.a.DB.Find("standalone_dockers", d.r.Get("destination_id"))
+				for i, label := range labels {
+					if primary != nil && label == "caddy_ingress_network="+primary.Str("network") {
+						labels[i] = "caddy_ingress_network=" + d.network
+					}
 				}
 			}
 		}

@@ -9,7 +9,9 @@ import (
 )
 
 func (d *deployment) railpack(vars, control *doc.Map) string {
-	d.helper("DOCKER_CONFIG=/root/.docker docker buildx version >/dev/null 2>&1 && echo available || echo not-available")
+	if d.helper("DOCKER_CONFIG=/root/.docker docker buildx version >/dev/null 2>&1 && echo available || echo not-available") == "not-available" {
+		fail("Railpack requires Docker Buildx in the helper container.")
+	}
 	file := d.work + "/railpack.json"
 	option := ""
 	state := d.helper("if [ ! -f " + file + ` ]; then echo missing; else case "$(realpath ` + file + `)" in "$(realpath ` + d.root + `)"/*) echo exists ;; *) echo outside ;; esac; fi`)
@@ -38,6 +40,9 @@ func (d *deployment) railpack(vars, control *doc.Map) string {
 		d.helper("rm -f " + dst + " && " + write(dst, pretty(m)))
 		option = " --config-file '.coolify/railpack.generated.json'"
 	}
+	if command := d.r.Str("install_command"); command != "" {
+		control.Set("RAILPACK_INSTALL_CMD", command)
+	}
 	key := "RAILPACK_DEPLOY_APT_PACKAGES"
 	pkgs := strings.Fields(control.Str(key))
 	if !slices.Contains(pkgs, "...") {
@@ -56,7 +61,13 @@ func (d *deployment) railpack(vars, control *doc.Map) string {
 	for _, k := range vars.Keys() {
 		control.Set(k, vars.Str(k))
 	}
-	d.helper("railpack prepare" + flags(control) + option + " --plan-out /artifacts/railpack-plan.json " + d.work)
+	cmd := "railpack prepare"
+	for _, key := range []string{"build", "start"} {
+		if val := d.r.Str(key + "_command"); val != "" {
+			cmd += " --" + key + "-cmd " + remote.Quote(val)
+		}
+	}
+	d.helper(cmd + flags(control) + option + " --plan-out /artifacts/railpack-plan.json " + d.work)
 	d.helper("cat /artifacts/railpack-plan.json")
 	args := "--build-arg cache-key=" + remote.Quote(d.uuid)
 	if d.q.Bool("force_rebuild") {

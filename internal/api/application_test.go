@@ -1,0 +1,389 @@
+package api
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/remote"
+	"jangada/internal/store"
+)
+
+func TestApplicationPatch(t *testing.T) {
+	f := commonFixture(t, "applications")
+	get := func() *store.Row { return f.DB.Find("applications", f.row.ID()) }
+	settings := func() *store.Row { return f.DB.One("application_settings", "application_id=?", f.row.ID()) }
+	patch := func(k string, v any, status int) {
+		data, _ := json.Marshal(map[string]any{k: v})
+		f.call("PATCH", "", string(data), status)
+	}
+	for _, key := range strings.Fields("is_auto_deploy_enabled is_preview_deployments_enabled include_source_commit_in_build use_build_secrets is_static is_git_shallow_clone_enabled is_preserve_repository_enabled is_git_submodules_enabled is_git_lfs_enabled is_pr_deployments_public_enabled") {
+		for _, v := range []bool{true, false} {
+			patch(key, v, 200)
+			patch(key, "invalid", 422)
+			if settings().Bool(key) != v {
+				t.Error(key, v)
+			}
+		}
+	}
+	for key, values := range map[string][]any{
+		"ports_mappings":             {"8080:80", "8080:80/udp", "8080:80/sctp", "8000-8010:8000-8010", "127.0.0.1:8080:80", "[::1]::80", "53:53/tcp,53:53/udp", "127.0.0.1:8080:80,10.0.0.1:8080:80", "127.0.0.1::80,127.0.0.1::81", nil},
+		"git_branch":                 {"feature/safe-branch_1.2.3"},
+		"health_check_type":          {"cmd", "http"},
+		"health_check_command":       {"pg_isready"},
+		"docker_registry_image_name": {"registry.example.com:5000/team/app"},
+		"docker_registry_image_tag":  {"v1.2.3"},
+	} {
+		for _, v := range values {
+			patch(key, v, 200)
+			if get().Get(key) != v {
+				t.Error(key, get().Get(key), v)
+			}
+		}
+	}
+	for key, values := range map[string][]string{
+		"ports_mappings":             {"8080", "8080:80/icmp", "8080:80;id", "8080:80,8080:81", "8080:80,8080:81/tcp", "127.0.0.1:8080:80,127.0.0.1:8080:81"},
+		"git_branch":                 {"feature/`id`", "HEAD", "a..b", "bad.lock"},
+		"health_check_type":          {"invalid"},
+		"health_check_command":       {"pg_isready; id", strings.Repeat("a", 1001)},
+		"docker_registry_image_name": {"team/image$(id)"},
+		"docker_registry_image_tag":  {"latest$(id)"},
+		"domains":                    {"https://*.example.com"},
+		"git_repository":             {"--upload-pack", "-u/x", "/root/.ssh", "git@github.com:org/repo.git;id"},
+		"custom_nginx_configuration": {"not base64"},
+		"dockerfile":                 {"invalid", base64.StdEncoding.EncodeToString([]byte("FROM scratch"))},
+	} {
+		for _, v := range values {
+			patch(key, v, 422)
+			if get().Has(key) && get().Str(key) == v {
+				t.Error(key, v)
+			}
+		}
+	}
+	f.call("PATCH", "", `{"custom_internal_name":"test","is_consistent_container_name_enabled":false}`, 422)
+	for _, key := range []string{"stop_grace_period", "traefik_certificate_resolver"} {
+		for _, v := range []any{nil, ""} {
+			patch(key, v, 200)
+			if !settings().Null(key) {
+				t.Error(key, "not cleared")
+			}
+		}
+	}
+	for _, v := range []int64{1, 300, 3600} {
+		patch("stop_grace_period", v, 200)
+		if settings().Int("stop_grace_period") != v {
+			t.Error("stop period", v)
+		}
+	}
+	for _, v := range []any{0, -1, 3601, "10abc", 1.9} {
+		patch("stop_grace_period", v, 422)
+	}
+	patch("traefik_certificate_resolver", "custom-issuer", 200)
+	patch("traefik_certificate_resolver", "bad resolver", 422)
+	if settings().Str("traefik_certificate_resolver") != "custom-issuer" {
+		t.Error("resolver changed")
+	}
+	patch("git_repository", "git@github.com:org/other-repo.git", 200)
+	f.DB.Update(f.row, map[string]any{"git_repository": "legacy value"})
+	patch("git_repository", "legacy value", 200)
+	patch("custom_internal_name", "test", 200)
+	if !settings().Bool("is_consistent_container_name_enabled") {
+		t.Error("inconsistent name")
+	}
+	for _, value := range []any{nil, ""} {
+		patch("custom_internal_name", value, 200)
+	}
+	for _, key := range []string{"dockerfile", "custom_nginx_configuration"} {
+		f.DB.Update(f.row, map[string]any{"build_pack": "dockerfile", "dockerfile": "FROM scratch", "custom_healthcheck_found": true, "health_check_interval": 30})
+		text := "FROM nginx:alpine\n"
+		patch(key, base64.StdEncoding.EncodeToString([]byte(text)), 200)
+		if get().Str(key) != text {
+			t.Error(key)
+		}
+		if key == "dockerfile" {
+			if get().Bool("custom_healthcheck_found") || get().Int("health_check_interval") != 5 {
+				t.Error("stale Dockerfile healthcheck")
+			}
+			patch(key, text, 422)
+		} else {
+			patch(key, nil, 200)
+			if !get().Null(key) {
+				t.Error("not cleared")
+			}
+		}
+	}
+}
+
+func TestPublicRepositories(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.path = "/api/v1/applications/public"
+	e := f.DB.Find("environments", f.row.Get("environment_id"))
+	in := map[string]any{"project_uuid": f.DB.Find("projects", e.Get("project_id")).UUID(), "environment_uuid": e.UUID(), "server_uuid": f.DB.Find("servers", 0).UUID(), "build_pack": "railpack", "git_branch": "main", "ports_exposes": "3000", "autogenerate_domain": false, "use_build_secrets": true}
+	for repo, want := range map[string]string{
+		"custom-user@git.example.com:2222/org/repo.git":       "https://git.example.com/org/repo.git",
+		"custom-user@git.example.com:org/repo.git":            "https://git.example.com/org/repo.git",
+		"ssh://custom-user@git.example.com:2222/org/repo.git": "https://git.example.com/org/repo.git",
+		"https://gitlab.com/org/repo":                         "https://gitlab.com/org/repo",
+		"https://github.com/org/repo":                         "org/repo",
+	} {
+		in["git_repository"] = repo
+		data, _ := json.Marshal(in)
+		id := f.call("POST", "", string(data), 201).(map[string]any)["uuid"]
+		r := f.DB.One("applications", "uuid=?", id)
+		if r.Str("git_repository") != want || want == "org/repo" && (r.Str("source_type") != app.Class("github_apps") || r.Int("source_id") != 0) {
+			t.Error(repo, r.Str("git_repository"))
+		}
+		if !f.DB.One("application_settings", "application_id=?", r.ID()).Bool("use_build_secrets") {
+			t.Error("secrets off")
+		}
+	}
+}
+
+func TestGitCredentialVisibility(t *testing.T) {
+	f := commonFixture(t, "applications")
+	const plain = "https://git.example.org/org/repo"
+	const full = "https://user:example@git.example.org/org/repo"
+	f.DB.Update(f.row, map[string]any{"build_pack": "railpack", "git_repository": full})
+	for _, sensitive := range []bool{false, true} {
+		abilities := []string{"read", "write"}
+		want := plain
+		if sensitive {
+			abilities = append(abilities, "read:sensitive")
+			want = full
+		}
+		f.token, _ = CreateToken(f.DB, 0, 0, "test", abilities, nil)
+		if got := f.call("GET", "", "", 200).(map[string]any)["git_repository"]; got != want {
+			t.Error("visibility", sensitive)
+		}
+		f.call("PATCH", "", `{"git_repository":"`+plain+`"}`, 200)
+		if (f.DB.Find("applications", f.row.ID()).Str("git_repository") == plain) != sensitive {
+			t.Error("round trip", sensitive)
+		}
+	}
+}
+
+func TestApplicationDomains(t *testing.T) {
+	f := commonFixture(t, "applications")
+	for _, input := range []string{`"https://one.example.org"`, `""`, `"https://two.example.org"`, "null"} {
+		f.call("PATCH", "", `{"domains":`+input+`}`, 200)
+		if got := f.DB.Find("applications", f.row.ID()); got.Blank("fqdn") != (input == "null" || input == `""`) {
+			t.Error(input)
+		}
+	}
+	f.call("PATCH", "", `{"domains":"https://*.example.org","force_domain_override":true}`, 422)
+	f.call("PATCH", "", `{"domains":"https://shared.example.org"}`, 200)
+	e := f.DB.Find("environments", f.row.Get("environment_id"))
+	f.path = "/api/v1/applications/public"
+	in := map[string]any{"project_uuid": f.DB.Find("projects", e.Get("project_id")).UUID(), "environment_uuid": e.UUID(), "server_uuid": f.DB.Find("servers", 0).UUID(), "build_pack": "dockercompose", "git_repository": "https://github.com/org/repo", "git_branch": "main", "ports_exposes": "3000", "autogenerate_domain": false}
+	for _, tc := range []struct {
+		domain    string
+		duplicate bool
+		status    int
+	}{{"https://shared.example.org", false, 409}, {"https://duplicate.example.org", true, 422}} {
+		entries := []map[string]string{{"name": "web", "domain": tc.domain}}
+		if tc.duplicate {
+			entries = append(entries, map[string]string{"name": "worker", "domain": tc.domain})
+		}
+		in["docker_compose_domains"] = entries
+		for _, force := range []bool{false, true} {
+			in["force_domain_override"] = force
+			data, _ := json.Marshal(in)
+			if force {
+				f.call("POST", "", string(data), 201)
+			} else {
+				f.call("POST", "", string(data), tc.status)
+			}
+		}
+	}
+}
+
+func TestManagedLabels(t *testing.T) {
+	f := commonFixture(t, "applications")
+	labels := func() string {
+		raw, err := base64.StdEncoding.DecodeString(f.DB.Find("applications", f.row.ID()).Str("custom_labels"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	for _, tc := range []struct {
+		patch, match string
+		present      bool
+	}{
+		{`{"domains":"https://www.example.org,https://example.org","ports_exposes":"80","is_container_label_readonly_enabled":true,"is_force_https_enabled":true}`, "loadbalancer.server.port=80", true},
+		{`{"ports_exposes":"9000"}`, "loadbalancer.server.port=9000", true},
+		{`{"redirect":"non-www"}`, "to-non-www.redirectregex", true},
+		{`{"is_permanent_redirect_enabled":false}`, "{uri} permanent", false},
+		{`{"is_permanent_redirect_enabled":true}`, "{uri} permanent", true},
+		{`{"is_permanent_redirect_enabled":true}`, "redirect-to-https-permanent.redirectscheme.permanent=true", true},
+		{`{"is_force_https_enabled":false}`, "middlewares=redirect-to-https", false},
+	} {
+		f.call("PATCH", "", tc.patch, 200)
+		if strings.Contains(labels(), tc.match) != tc.present {
+			t.Errorf("%s: %s", tc.patch, labels())
+		}
+	}
+	const manual = "label=ação"
+	f.call("PATCH", "", `{"is_container_label_readonly_enabled":false,"custom_labels":"`+base64.StdEncoding.EncodeToString([]byte(manual))+`"}`, 200)
+	f.call("PATCH", "", `{"redirect":"www","ports_exposes":"85"}`, 200)
+	if labels() != manual {
+		t.Error("lost manual labels")
+	}
+}
+
+func TestRollbackTag(t *testing.T) {
+	f := commonFixture(t, "applications")
+	const name = "registry.example.org:5000/org/app"
+	f.DB.Update(f.row, map[string]any{"docker_registry_image_name": name})
+	f.DB.Exec("UPDATE server_settings SET is_usable=1,is_reachable=1")
+	for suffix, want := range map[string]any{":release": "release", "@sha256:" + strings.Repeat("a", 64): nil} {
+		f.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if strings.Contains(cmd, "docker ps") {
+				return remote.Result{Stdout: `{"ID":"123","State":"running","Image":"` + name + suffix + `"}`}
+			}
+			return remote.Result{}
+		}}
+		if got := f.call("GET", "/rollback-images", "", 200).(map[string]any)["current"]; got != want {
+			t.Error(suffix, got)
+		}
+	}
+}
+
+func TestApplicationTransitions(t *testing.T) {
+	f := commonFixture(t, "applications")
+	pr := f.DB.Create("application_previews", map[string]any{"application_id": f.row.ID(), "pull_request_id": 12, "pull_request_html_url": "https://example.org/pull/12", "is_same_repository": true})
+	f.call("PATCH", "", `{"name":"renamed"}`, 200)
+	if !f.DB.Find("application_previews", pr.ID()).Bool("is_same_repository") {
+		t.Error("name reset trust")
+	}
+	f.call("PATCH", "", `{"git_repository":"https://github.com/org/new"}`, 200)
+	if f.DB.Find("application_previews", pr.ID()).Bool("is_same_repository") {
+		t.Error("trust persisted")
+	}
+	for _, pack := range []string{"nixpacks", "static", "railpack"} {
+		for from, fields := range map[string]map[string]any{
+			"dockerfile":    {"dockerfile": "FROM scratch", "dockerfile_location": "/other", "dockerfile_target_build": "stage", "custom_healthcheck_found": true},
+			"dockercompose": {"docker_compose_raw": "services: {}", "docker_compose": "services: {}", "docker_compose_domains": "{}"},
+		} {
+			fields["build_pack"] = from
+			f.DB.Update(f.row, fields)
+			delete(fields, "build_pack")
+			f.DB.Update(f.row, map[string]any{"build_pack": pack})
+			for k := range fields {
+				if !f.row.Null(k) && !(k == "custom_healthcheck_found" && !f.row.Bool(k)) {
+					t.Error(from, pack, k)
+				}
+			}
+		}
+	}
+}
+
+func TestPathIdentifiers(t *testing.T) {
+	f := commonFixture(t, "applications")
+	db := f.DB
+	e := db.Find("environments", f.row.Get("environment_id"))
+	p := db.Find("projects", e.Get("project_id"))
+	s := db.Find("servers", 0)
+	f.path = "/api/v1/"
+	for path, r := range map[string]*store.Row{"projects/": p, "servers/": s} {
+		if got := f.call("GET", path+r.UUID()+"?uuid=unrelated", "", 200).(map[string]any)["uuid"]; got != r.UUID() {
+			t.Error(path, got)
+		}
+	}
+	target := db.Create("environments", map[string]any{"name": "staging", "project_id": p.ID()})
+	f.call("DELETE", "projects/"+p.UUID()+"/environments/"+target.UUID(), `{"environment_name_or_uuid":"`+e.UUID()+`"}`, 200)
+	if db.Find("environments", target.ID()) != nil || db.Find("environments", e.ID()) == nil {
+		t.Error("wrong environment deleted")
+	}
+}
+
+func TestApplicationComposeSubmission(t *testing.T) {
+	f := commonFixture(t, "applications")
+	e := f.DB.Find("environments", f.row.Get("environment_id"))
+	in := map[string]any{"project_uuid": f.DB.Find("projects", e.Get("project_id")).UUID(), "environment_uuid": e.UUID(), "server_uuid": f.DB.Find("servers", 0).UUID(), "build_pack": "dockercompose", "git_repository": "https://github.com/org/repo", "git_branch": "main", "ports_exposes": "3000"}
+	f.path = "/api/v1/applications/"
+	for _, raw := range []string{"services: {'web;id': {image: nginx}}", "services: {web: {volumes: ['./a;id:/app']}}", "services: {web: {}}\nnetworks: {edge: {name: 'bad$(id)'}}"} {
+		in["docker_compose_raw"] = raw
+		data, _ := json.Marshal(in)
+		f.call("POST", "public", string(data), 422)
+	}
+	if f.DB.Count("applications", "1") != 1 {
+		t.Fatal("unsafe compose stored")
+	}
+	in["docker_compose_raw"] = "services: {web: {image: nginx}}"
+	data, _ := json.Marshal(in)
+	id := f.call("POST", "public", string(data), 201).(map[string]any)["uuid"].(string)
+	f.call("PATCH", id, `{"docker_compose_raw":"services: {}"}`, 422)
+	if r := f.DB.One("applications", "uuid=?", id); !r.Blank("fqdn") || r.Str("docker_compose_raw") != in["docker_compose_raw"] {
+		t.Error("unexpected domain or content")
+	}
+}
+
+func TestPreviewVariables(t *testing.T) {
+	f := commonFixture(t, "applications")
+	for _, key := range []string{"DEFAULT_FLAGS", "BUILD_ONLY", "RUNTIME_ONLY"} {
+		values := map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": f.row.ID(), "key": key, "value": "ok"}
+		if key != "DEFAULT_FLAGS" {
+			values["is_runtime"] = key == "RUNTIME_ONLY"
+			values["is_buildtime"] = key == "BUILD_ONLY"
+		}
+		f.DB.Create("environment_variables", values)
+		v := f.DB.One("environment_variables", "key=? AND is_preview=1", key)
+		if v == nil || v.Bool("is_runtime") != (key != "BUILD_ONLY") || v.Bool("is_buildtime") != (key != "RUNTIME_ONLY") {
+			t.Error(key)
+		}
+	}
+}
+
+func TestPreviewContainers(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.Remote = &apptest.Remote{Reply: func(string) remote.Result {
+		return remote.Result{Stdout: `{"ID":"base","Labels":"coolify.pullRequestId=0"}
+{"ID":"legacy"}
+{"ID":"one","Labels":"coolify.pullRequestId=1"}
+{"ID":"twelve","Labels":"coolify.pullRequestId=12"}
+{"ID":"forty","Labels":"a.coolify.pullRequestId=0,a=x,coolify.pullRequestId=0,coolify.pullRequestId=42"}`}
+	}}
+	for pr, want := range map[int64]string{0: "base legacy", 1: "one", 12: "twelve", 10: "", 42: "forty", -1: "base legacy one twelve forty"} {
+		items, err := appContainers(t.Context(), f.App, f.DB.Find("servers", 0), f.row, pr)
+		var ids []string
+		for _, item := range items {
+			ids = append(ids, item.ID)
+		}
+		if err != nil || strings.Join(ids, " ") != want {
+			t.Error(pr, err, ids)
+		}
+	}
+}
+
+func TestDeployPermissions(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.token, _ = CreateToken(f.DB, 0, 0, "write", []string{"write"}, nil)
+	f.call("PATCH", "", `{"name":"saved"}`, 200)
+	for _, flag := range []string{"true", `"false"`, "1"} {
+		f.call("PATCH", "", `{"name":"refused","instant_deploy":`+flag+"}", 403)
+	}
+	f.call("POST", "/start", "", 403)
+	if f.DB.Find("applications", f.row.ID()).Str("name") != "saved" || f.DB.Count("application_deployment_queues", "") != 0 {
+		t.Fatal("partially applied deployment")
+	}
+	for _, route := range strings.Fields("applications/public applications/private-github-app applications/private-deploy-key applications/dockerfile applications/dockerimage services databases/postgresql databases/mysql databases/mariadb databases/mongodb databases/redis databases/clickhouse databases/dragonfly databases/keydb databases/sqlite") {
+		f.path = "/api/v1/" + route
+		f.call("POST", "", `{"instant_deploy":true}`, 403)
+	}
+}
+
+func TestAdditionalStatus(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.row.Set("status", "running:healthy")
+	dest := f.DB.Create("additional_destinations", map[string]any{"application_id": f.row.ID(), "server_id": 0, "standalone_docker_id": 0})
+	for status, want := range map[string]string{"running": "running:healthy", "running:unhealthy": "running:unhealthy", "exited": "degraded:healthy"} {
+		f.DB.Update(dest, map[string]any{"status": status})
+		if got := applicationStatus(f.DB, f.row); got != want {
+			t.Error(status, got)
+		}
+	}
+}
