@@ -214,7 +214,7 @@ func (v variableSet) panel(preview bool) Section {
 		title = "Shared Variables"
 	}
 	section := Section{Title: title}
-	t := Table{Head: []string{"Key", "Value", "Comment", ""}, Search: "Search variables", Empty: "No environment variables."}
+	t := Table{Head: []string{"Key", "Value", "Comment", ""}, Empty: "No environment variables."}
 	var refs []string
 	if v.write {
 		ids := map[string]int64{"team": v.Team}
@@ -295,7 +295,7 @@ func (v variableSet) panel(preview bool) Section {
 			}
 		}
 		for _, key := range []string{"literal", "multiline", "buildtime", "runtime"} {
-			if q.Get(key) != "" && r.Has("is_"+key) && !r.Bool("is_"+key) {
+			if store.ToBool(q.Get(key)) && r.Has("is_"+key) && !r.Bool("is_"+key) {
 				return true
 			}
 		}
@@ -782,17 +782,26 @@ func (v variableSet) filters() Query {
 	q := v.R.URL.Query()
 	fields := []any{Field{Name: "search", Label: "Search variables", Value: q.Get("search")}, appSelect("sort", "Order", cmp.Or(q.Get("sort"), "default"), "default asc desc"), Field{Name: "per_page", Type: "number", Label: "Per page", Value: within(q.Get("per_page"), 1, 100, 10)}}
 	if v.kind == "application" {
-		fields = append(fields, appSelect("environment", "Environment", q.Get("environment"), "all production preview"))
+		fields = append(fields, variableFilter("environment", "Environment", q.Get("environment"), "all production preview"))
 	}
+	var more []any
 	flags := "literal multiline"
 	if v.table == "environment_variables" {
-		fields = append(fields, appSelect("type", "Type", q.Get("type"), "all managed user"))
+		more = append(more, variableFilter("type", "Type", q.Get("type"), "all managed user"))
 		flags += " buildtime runtime"
 	}
 	for _, flag := range strings.Fields(flags) {
-		fields = append(fields, Field{Name: flag, Type: "check", Label: app.Headline(flag), Value: q.Get(flag) != ""})
+		more = append(more, Field{Name: flag, Type: "check", Label: app.Headline(flag), Value: store.ToBool(q.Get(flag))})
 	}
-	return Query{Fields: fields}
+	return Query{Fields: append(fields, Fold{Label: "More filters", Fields: more})}
+}
+
+func variableFilter(name, label, value, options string) Field {
+	f := appSelect(name, label, cmp.Or(value, "all"), options)
+	for i := range f.Options {
+		f.Options[i].Label = app.Headline(f.Options[i].Value)
+	}
+	return f
 }
 
 func (s *Server) sharedUsage(c *api.Ctx) Table {

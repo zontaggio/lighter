@@ -195,7 +195,7 @@ func retentionFields(fields []any, b *store.Row, prefix string) []any {
 		for _, key := range []string{"amount", "days", "max_storage"} {
 			values = append(values, dbFields(b, prefix+"retention_"+key+"_"+dest+":number")...)
 		}
-		fields = append(fields, Fold{Label: "Retention " + dest, Fields: values})
+		fields = append(fields, Fold{Label: map[string]string{"locally": "Retention on this server", "s3": "Retention on S3"}[dest], Fields: values})
 	}
 	return fields
 }

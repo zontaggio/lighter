@@ -41,8 +41,9 @@ body > nav > .brand { margin-bottom: .75rem }
 body > nav > .team > button { width: 100%; text-align: left; background: #ffffff12; border-color: #ffffff26; color: inherit; overflow: hidden; text-overflow: ellipsis }
 .body { min-width: 0 }
 .body > header { display: flex; align-items: center; gap: .75rem; padding: .6rem 1.5rem; border-bottom: 1px solid var(--line) }
-.crumbs { list-style: none; display: flex; flex-wrap: wrap; margin: 0 auto 0 0; padding: 0; gap: .4rem; min-width: 0 }
+.crumbs { align-items: baseline; list-style: none; display: flex; flex-wrap: wrap; margin: 0 auto 0 0; padding: 0; gap: .4rem; min-width: 0 }
 .crumbs li + li::before { content: "/"; color: var(--muted); margin-right: .4rem }
+.crumbs .menu > button { padding: 0 .35rem; border: 0 }
 .crumbs a { text-decoration: none }
 .burger { display: none }
 .body > header button { white-space: nowrap }
@@ -69,7 +70,7 @@ button:disabled { opacity: .55; cursor: not-allowed }
 .field { margin-bottom: .9rem; max-width: 46rem }
 .field > label, .field > span, legend { display: block; font-weight: 550; margin-bottom: .2rem }
 .field small { display: block; margin-top: .2rem }
-input:not([type=checkbox]), textarea { font: inherit; width: 100%; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: .4rem .6rem }
+input:not([type=checkbox]), textarea, select { font: inherit; width: 100%; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: .4rem .6rem }
 textarea.code { font-family: var(--mono); font-size: .88rem; tab-size: 2 }
 input:read-only, textarea:read-only { color: var(--muted) }
 [aria-invalid=true] { border-color: var(--bad) !important }
@@ -84,7 +85,7 @@ fieldset { border: 0; padding: 0; margin: 0 }
 [data-fold]::before { content: "▸ " } [data-fold][aria-expanded=true]::before { content: "▾ " }
 
 .menu, .listbox { position: relative }
-.listbox > button { width: 100%; text-align: left; background: var(--bg) }
+.listbox > button { overflow-wrap: anywhere; width: 100%; text-align: left; background: var(--bg) }
 .listbox > button::after { content: "▾"; float: right; color: var(--muted) }
 .menu > div, .listbox > ul { position: absolute; z-index: 5; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 10px 30px #0003; padding: .3rem; margin: 4px 0 0; min-width: 13rem; max-height: 20rem; overflow: auto }
 .menu > div { right: 0 }
@@ -103,7 +104,7 @@ dialog.wide { width: min(64rem, 96vw) }
 dialog::backdrop { background: #04141999 }
 dialog > header { display: flex; justify-content: space-between; gap: 1rem; margin-bottom: .75rem }
 dialog > header h2 { font-size: 1.15rem }
-dialog .field:has([aria-expanded=true]) { margin-bottom: 9rem }
+form > button:has(+ .field), form > button:has(+ [data-when]) { margin-bottom: .9rem }
 #search { padding: .5rem; margin-top: 12vh }
 .results { list-style: none; margin: .4rem 0 0; padding: 0 }
 .results a { display: block; padding: .4rem .6rem; border-radius: 6px; text-decoration: none; color: inherit }
@@ -162,6 +163,8 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 .menu > div > .check { display: grid; padding: .35rem .6rem }
 .listbox.many > .chips { position: static; border: 0; box-shadow: none; padding: 0; display: flex; flex-wrap: wrap; gap: .3rem }
 .chips > button { font-size: .85rem; padding: .1rem .5rem; border-radius: 99px }
+.query > .field { margin: 0; min-width: 0 }
+.query > .fold { grid-column: 1 / -1 }
 .query { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem }
 .codes { columns: 2; padding: 0; list-style: none; font-family: var(--mono) }
 .button.wide, button.wide { display: block; width: 100%; margin: .4rem 0 }
@@ -177,8 +180,9 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 .side a { padding: .3rem .6rem; border-radius: 6px; color: var(--muted); text-decoration: none }
 .side a:hover { color: var(--text) }
 .side a[aria-current] { background: var(--panel); color: var(--text); font-weight: 550 }
-.logtools { display: flex; gap: .5rem; margin-bottom: .5rem }
-.logtools input { max-width: 22rem }
+.logtools { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-bottom: .5rem }
+.logtools input { flex: 1 1 10rem; min-width: 8rem; max-width: 22rem }
+.logtools :is(button, .button, select) { padding: .35rem .6rem }
 @media (max-width: 800px) { .sided { grid-template-columns: minmax(0, 1fr) } .side { flex-flow: row; overflow-x: auto; position: static; max-height: none; white-space: nowrap }
   .tabs { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap } }
 .picture { border-radius: 50%; vertical-align: middle; margin-inline-end: .4rem } .avatar .picture { margin: 0 }
@@ -192,8 +196,9 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 [data-theme=custom] body > nav { color: var(--side-text) }
 [data-theme=custom] body > nav > a[aria-current] { background: var(--selected); color: var(--selected-text) }
 [data-theme=custom] :is(button,.button).primary { color: var(--main-text) }
-.logtools { flex-wrap: wrap; align-items: center }
+
 .logtools select { width: auto }
+.logtools .menu > div { right: auto }
 .log.runtime-log { height: 65vh; padding: 0; white-space: pre; text-align: left; overflow-anchor: none }
 .log-line { display: block; height: 22px; line-height: 22px; width: max-content; min-width: 100% }
 .log-line b { cursor: pointer; color: inherit; opacity: .75 }

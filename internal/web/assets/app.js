@@ -486,10 +486,9 @@ document.addEventListener('change', e => {
 })
 
 function query(form) {
-  location.search = new URLSearchParams(Object.entries(values(form)).filter(([, v]) => v !== ''))
+  location.search = new URLSearchParams(Object.entries(values(form)).filter(([, v]) => v !== '' && v !== false))
 }
 
-// conditions shows the fields that depend on the value of another one.
 function composePaths(base, file, fallback = 'docker-compose.yaml') {
   const parts = value => value.split('/').filter(Boolean).join('/')
   const dir = parts(base), path = parts(file) || fallback
@@ -523,6 +522,7 @@ function repositoryPaths(form) {
   update()
 }
 
+// Show the fields that depend on the value of another one.
 function conditions(form) {
   const now = values(form)
   for (const box of $$('[data-when]', form)) {
@@ -630,7 +630,7 @@ function positionList(button, height = innerHeight, width = innerWidth) {
 }
 
 function followList(event) {
-  const button = $('.listbox > [aria-expanded=true]')
+  const button = $('.listbox > [aria-expanded=true], .logtools .menu > [aria-expanded=true]')
   if (button && event.target !== button.nextElementSibling) positionList(button)
 }
 addEventListener('scroll', followList, true)
@@ -680,7 +680,7 @@ document.addEventListener('click', e => {
     list.hidden = t.getAttribute('aria-expanded') === 'true'
     t.setAttribute('aria-expanded', !list.hidden)
     if (!list.hidden) {
-      if (list.matches('[role=listbox]')) positionList(t)
+      if (list.matches('[role=listbox]') || t.closest('.logtools')) positionList(t)
       const filter = $('[data-project-filter]', list)
       if (filter) {
         filter.value = ''
@@ -958,7 +958,12 @@ function logViewer(log, tools) {
   const times = url.searchParams.has('times')
   if (url.pathname === '/logs') {
     url.searchParams.set('download', '1')
-    tools.append(el('a', { textContent: 'Download all logs', href: url.href, download: 'logs.txt' }))
+    const save = $('[data-logsave]', tools)
+    const menu = el('div', { className: 'menu' })
+    save.replaceWith(menu)
+    save.textContent = 'Download visible logs'
+    menu.append(el('button', { type: 'button', ariaExpanded: 'false', textContent: 'Download ▾' }),
+      el('div', { hidden: true }, save, el('a', { className: 'button', textContent: 'Download all logs', href: url.href, download: 'logs.txt' })))
   }
   const resize = new ResizeObserver(schedule)
   resize.observe(log)
@@ -1087,6 +1092,10 @@ function codeEditor(area) {
 }
 
 function start(root = document) {
+  for (const tab of $$('.tabs [aria-current], .side [aria-current]', root)) {
+    const nav = tab.parentElement
+    if (nav.scrollWidth > nav.clientWidth) nav.scrollLeft += tab.getBoundingClientRect().left - nav.getBoundingClientRect().left - (nav.clientWidth - tab.offsetWidth) / 2
+  }
   $$('[data-insert]', root).forEach(select => select.onchange = () => {
     const field = document.getElementById(select.dataset.insert)
     field.setRangeText(select.value, field.selectionStart, field.selectionEnd, 'end')

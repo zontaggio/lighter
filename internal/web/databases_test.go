@@ -243,7 +243,7 @@ func TestVolumeBackupPages(t *testing.T) {
 		owner := db.One(kind+"s", "1=1")
 		v := db.Create("local_persistent_volumes", body{"name": "example", "mount_path": "/example", "resource_id": owner.ID(), "resource_type": app.Class(owner.T.Name)})
 		p := pages[kind] + "/volume-backups"
-		b.sees(p, "/example", "Retention locally")
+		b.sees(p, "/example", "Retention on this server", "Retention on S3")
 		target := owner
 		if kind == "service" {
 			target = db.Create("service_applications", body{"name": "app", "image": "nginx", "service_id": owner.ID()})

@@ -8,7 +8,7 @@ const $ = sel => sel === '#toasts' ? box : sel === '.chips' ? { replaceChildren(
   sel === ':scope > button' || sel === '[data-list="ids"] > button' ? trigger : null
 const $$ = sel => sel === '[aria-selected=true]' ? options : []
 const ctx = { $, $$, el, CSS: { escape: s => s }, Event, document: { body: { append() {} } }, setTimeout: fn => timers.push(fn) }
-for (const name of ['positionList', 'checkedActions', 'composePaths', 'clonePrompt', 'savedPalette', 'codeEditor', 'chips', 'explain', 'toast', 'shut']) {
+for (const name of ['query', 'positionList', 'checkedActions', 'composePaths', 'clonePrompt', 'savedPalette', 'codeEditor', 'chips', 'explain', 'toast', 'shut']) {
   const start = source.indexOf('function ' + name + '(')
   assert(start >= 0)
   require('node:vm').runInNewContext(source.slice(start, source.indexOf('\n}', start) + 2), ctx)
@@ -99,3 +99,7 @@ anchor.bottom = 100
 ctx.positionList(listButton, 550, 500)
 assert.equal(listPanel.style.top, '104px')
 assert.equal(listPanel.style.bottom, 'auto')
+
+Object.assign(ctx, { location: {}, URLSearchParams, values: () => ({ search: 'PORT', literal: false, runtime: true }) })
+ctx.query({})
+assert.equal(ctx.location.search.toString(), 'search=PORT&runtime=true')

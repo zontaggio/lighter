@@ -31,7 +31,7 @@
 {{define "Field"}}{{with .When}}<div data-when="{{.}}">{{end}}{{template "field" .}}{{if .When}}</div>{{end}}{{end}}
 
 {{define "field"}}{{$id := id}}{{$f := .}}
-{{- if eq .Type "scan"}}<div><button type="button" data-scan="{{.Value}}">Smart Scan</button><div aria-live="polite"></div></div>
+{{- if eq .Type "scan"}}<div class="field"><button type="button" data-scan="{{.Value}}">Smart Scan</button><div aria-live="polite"></div></div>
 {{- else if eq .Type "hidden"}}<input type="hidden" name="{{.Name}}" value="{{str .Value}}">
 {{- else if eq .Type "check"}}<div class="field check"><input type="checkbox" id="{{$id}}" name="{{.Name}}"{{if eq (str .Value) "1" "true"}} checked{{end}}{{if .Disabled}} disabled{{end}}{{with .Help}} aria-describedby="{{$id}}h"{{end}}><label for="{{$id}}">{{.Label}}</label>{{with .Help}}<small id="{{$id}}h">{{.}}</small>{{end}}</div>
 {{- else if eq .Type "select"}}{{template "listbox" .}}

@@ -14,6 +14,9 @@ function el(tag, props, ...children) {
 }
 const log = el('pre', { dataset: { source: '/logs' }, scrollTop: 0, clientHeight: 440, scrollHeight: 10000 })
 const tools = el('div')
+let menu
+const save = el('button', { replaceWith(node) { menu = node } })
+selectors.set('[data-logsave]', save)
 const search = el('input')
 selectors.set('input', search)
 selectors.set('[data-logfilter]', search)
@@ -27,6 +30,12 @@ const context = {
 const start = js.indexOf("document.addEventListener('keydown', e => {\n  if ((e.ctrlKey")
 vm.runInNewContext(js.slice(start, js.indexOf("\n})", start) + 3), context)
 const add = vm.runInNewContext(js.slice(js.indexOf('function logViewer('), js.indexOf('function follow(log)')) + 'logViewer', context)(log, tools)
+const [toggle, choices] = menu.children
+assert.equal(toggle.ariaExpanded, 'false')
+assert.ok(choices.hidden)
+assert.equal(choices.children[0], save)
+assert.equal(typeof save.onclick, 'function')
+assert.equal(choices.children[1].href, 'https://example.test/logs?download=1')
 add({ text: Array.from({ length: 50000 }, (_, i) => 'info entry ' + i).join('\n') })
 frame()
 const [level, view, count] = tools.children
