@@ -189,7 +189,7 @@ func scanReport(x *place) []any {
 		base := x.URL + "/vulnerabilities/sbom/" + scan.UUID() + "/"
 		parts = append(parts, Button{Label: scan.Str("image_ref") + " · CycloneDX", URL: base + "cyclonedx"}, Button{Label: scan.Str("image_ref") + " · SPDX", URL: base + "spdx"})
 		if sbom.Bool("packages_truncated") {
-			parts = append(parts, Alert{"warn", "Package list truncated for " + scan.Str("image_ref")})
+			parts = append(parts, Alert{Kind: "warn", Text: "Package list truncated for " + scan.Str("image_ref")})
 		}
 		for _, item := range sbom.List("packages") {
 			pkg, _ := item.(body)

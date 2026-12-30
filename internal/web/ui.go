@@ -82,7 +82,7 @@ type Field struct {
 	ID          string
 	Autofocus   bool
 	Name, Label string
-	Type        string // text (default), password, email, number, area, code, check, select (one of a list), list (some of a list), many (checkboxes), abilities, hidden, file
+	Type        string // text (default), password, email, number, area, code, check, select (one of a list), list (some of a list), many (checkboxes), abilities, choice (one of a few), looks (one of the themes), hidden, file
 	Value       any
 	Options     []Option
 	Suggestions []string
@@ -164,7 +164,8 @@ type Table struct {
 	Head   []string
 	Rows   []Row
 	Empty  string
-	Search string // the label of a filter field
+	Search string // the label of a filter field, for a table with rows
+	Keep   bool   // show the filter field without rows too
 }
 
 type Row struct {
@@ -246,15 +247,8 @@ type Meta []any
 // Columns puts what people look at now and then beside the main part, when there is room.
 type Columns struct{ Main, Aside []any }
 
-// Pulse says in one sentence how everything is.
-type Pulse struct {
-	Kind, Icon, Title, Text string
-	Shares                  []Share
-}
-type Share struct {
-	Kind  string
-	Count int
-}
+// Pulse says in one sentence how everything is, with the weather to it: "ok", "bad", or "" for a calm sea without sun.
+type Pulse struct{ Kind, Title, Text string }
 
 // Feed is what happened, the newest first.
 type Feed []Happened
@@ -295,7 +289,16 @@ type Fact struct {
 	Value any
 }
 
-type Alert struct{ Kind, Text string }
+type Alert struct {
+	Kind, Text string
+	Action     any
+}
+
+// Hint is one line that can go away.
+type Hint struct {
+	Title, Text     string
+	Action, Dismiss any
+}
 
 // Log shows lines of text and follows a source of new ones.
 type Log struct {
@@ -336,6 +339,55 @@ var functions = template.FuncMap{
 	"icon":   icon,
 	"iconOf": iconOf,
 	"id":     func() string { return fmt.Sprintf("f%d", ids.Add(1)) },
+}
+
+// ready gives the last cells icons in place of words where everybody knows the icon. The words stay for screen readers.
+func (t Table) ready() Table {
+	quiet := func(b Button) Button {
+		if slices.Contains([]string{"Edit", "Delete", "Copy value", "Download"}, b.Label) && b.Off == "" {
+			b.Kind, b.Title = strings.TrimSpace("icon "+strings.TrimPrefix(b.Kind, "link")), cmp.Or(b.Title, b.Label)
+		}
+		return b
+	}
+	t.Rows = slices.Clone(t.Rows)
+	for i, row := range t.Rows {
+		if len(row.Cells) < 2 {
+			continue
+		}
+		row.Cells = slices.Clone(row.Cells)
+		last := &row.Cells[len(row.Cells)-1]
+		switch v := (*last).(type) {
+		case Button:
+			*last = quiet(v)
+		case []any:
+			v = slices.Clone(v)
+			for j, item := range v {
+				switch b := item.(type) {
+				case Button:
+					v[j] = quiet(b)
+				case Link:
+					if b.Label == "Edit" {
+						v[j] = quiet(Button{Label: b.Label, URL: b.URL})
+					}
+				}
+			}
+			*last = v
+		}
+		t.Rows[i] = row
+	}
+	return t
+}
+
+// ready writes the name of a text filter into its field.
+func (q Query) ready() Query {
+	q.Fields = slices.Clone(q.Fields)
+	for i, item := range q.Fields {
+		if f, ok := item.(Field); ok && f.Type == "" {
+			f.Placeholder = cmp.Or(f.Placeholder, f.Label)
+			q.Fields[i] = f
+		}
+	}
+	return q
 }
 
 func text(v any) string {
@@ -504,6 +556,10 @@ func render(part any) (template.HTML, error) {
 		}
 		part = p
 	case Form:
+		part = p.ready()
+	case Table:
+		part = p.ready()
+	case Query:
 		part = p.ready()
 	}
 	name := reflect.TypeOf(part)

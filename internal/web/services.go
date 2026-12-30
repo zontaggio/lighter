@@ -105,7 +105,9 @@ func (s *Server) serviceGeneral(x *place) []any {
 				}
 				f.Fields = append(f.Fields, a)
 			}
-			out = append(out, f)
+			if len(f.Fields) > 0 {
+				out = append(out, f)
+			}
 		}
 	}
 	table := Table{Head: []string{"Container", "Image", "Status", "Ports"}}

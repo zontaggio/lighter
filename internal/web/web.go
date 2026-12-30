@@ -252,7 +252,8 @@ type frame struct {
 	Style                               template.CSS
 	Initial, Avatar, TeamAvatar         string
 	Teams                               []Button
-	Nav, Projects                       []Link
+	Nav                                 []menuGroup
+	Projects                            []Link
 	Notice, NewTeam, Deployments        any
 	CanDeleteTeam                       bool
 }
@@ -291,6 +292,14 @@ func (s *Server) write(c *api.Ctx, status int, p *Page) {
 	api.Send(c.W, c.R, status, b.Bytes())
 }
 
+// menuGroup is an entry of the main menu, or a name with entries below it.
+type menuGroup struct {
+	Link
+	Below []Link
+	Open  bool
+}
+
+// nav is an entry of the main menu. One without an address starts a group, which has all entries up to the next one.
 type nav struct {
 	label, url string
 	show       func(c *api.Ctx) bool
@@ -322,12 +331,15 @@ var (
 		{"Team", "/team", everyone, nil},
 		{"Tags", "/tags", whole, nil},
 		{"Settings", "/settings", root, nil},
-		{"Help", "/help", everyone, nil},
 	}
 )
 
 func (s *Server) navigation(c *api.Ctx, f *frame) {
 	at := c.R.URL.Path
+	var open []string // the groups that this person left open
+	if cookie, err := c.R.Cookie("menu"); err == nil {
+		open = strings.Split(cookie.Value, ".")
+	}
 	f.CanDeleteTeam = c.Team > 0 && c.Actor.Role(c.Team) == "owner"
 	for _, n := range menu {
 		if !n.show(c) {
@@ -337,8 +349,18 @@ func (s *Server) navigation(c *api.Ctx, f *frame) {
 		for _, p := range n.also {
 			active = active || strings.HasPrefix(at, p)
 		}
-		f.Nav = append(f.Nav, Link{n.label, n.url, active})
+		link := Link{n.label, n.url, active}
+		switch last := len(f.Nav) - 1; {
+		case n.url == "":
+			f.Nav = append(f.Nav, menuGroup{Link: link, Open: slices.Contains(open, slug(n.label))})
+		case last >= 0 && f.Nav[last].URL == "":
+			f.Nav[last].Below = append(f.Nav[last].Below, link)
+			f.Nav[last].Open = f.Nav[last].Open || active
+		default:
+			f.Nav = append(f.Nav, menuGroup{Link: link})
+		}
 	}
+	f.Nav = slices.DeleteFunc(f.Nav, func(g menuGroup) bool { return g.URL == "" && g.Below == nil })
 	f.Deployments = s.deploymentMenu(c)
 	f.Avatar = pictureURL(c, c.Actor.User)
 	f.UserName = c.Actor.User.Str("name")

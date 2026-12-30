@@ -322,7 +322,7 @@ func TestVariableFiltersAndExternalMounts(t *testing.T) {
 	b.sees(path+"&developer=1&search=TWO", "ONE=first", "TWO=second")
 	b.sees(path+"&page=2", "Page 2 of 2", "Previous")
 	b.sees(path+"&literal=false&multiline=false&buildtime=false&runtime=false", "Page 1 of 2", "More filters", `data-value="all" aria-selected="true">All`)
-	if _, html := b.open(path); strings.Contains(html, `placeholder="Search variables"`) {
+	if _, html := b.open(path); strings.Contains(html, "data-filter") {
 		t.Error("duplicate table filter")
 	}
 	for _, filter := range []string{"literal=true", "search=TWO"} {

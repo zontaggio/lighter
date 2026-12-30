@@ -88,7 +88,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 		page.Heading = title
 		var list Tiles
 		if len(rows) == 0 {
-			page.Body = []any{Alert{"warn", "No usable " + field + " found."}}
+			page.Body = []any{Alert{Kind: "warn", Text: "No usable " + field + " found."}}
 		}
 		for _, r := range rows {
 			if q.Get(field) == r.UUID() {
@@ -217,7 +217,7 @@ func repositoryList(c *api.Ctx, provider, uuid string, repo, branch *Field) []an
 	page := within(q.Get("page"), 1, git.PickerPages(src), 1)
 	rows, _, more, err := git.Repositories(c.R.Context(), c.App, src, page)
 	if err != nil {
-		return []any{Alert{"warn", "Unable to load repositories. Enter the repository path below."}}
+		return []any{Alert{Kind: "warn", Text: "Unable to load repositories. Enter the repository path below."}}
 	}
 	t := Table{Search: "Search repositories", Empty: "No repositories found."}
 	for _, row := range rows {

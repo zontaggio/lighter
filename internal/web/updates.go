@@ -75,7 +75,7 @@ func (s *Server) updatesPage(c *api.Ctx) *Page {
 		p.Body = append(p.Body, Text("Latest version "+latest))
 	}
 	if r.Bool("new_version_available") {
-		p.Body = append(p.Body, Alert{"warn", "A new version is available."})
+		p.Body = append(p.Body, Alert{Kind: "warn", Text: "A new version is available."})
 	}
 	if u := schedule.UpgradeStatus(s.DataDir, app.Version, r.Str("auto_update_target_version")); u.Status != "" {
 		p.Body = append(p.Body, Text(u.Message))

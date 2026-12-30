@@ -163,7 +163,7 @@ func (s *Server) advancedPage(c *api.Ctx) *Page {
 	}
 	access := auto("API", flag("is_api_enabled", "API access", ""), flag("is_mcp_server_enabled", "MCP server", ""), Field{Name: "allowed_ips", Label: "Addresses that can use the API", Value: r.Str("allowed_ips"), Placeholder: "192.168.1.0/24,10.0.0.5", Help: "IP addresses or ranges, separated by commas. Empty means every address."})
 	if r.Bool("is_api_enabled") && r.Blank("allowed_ips") {
-		access.Body = append(access.Body, Alert{"warn", "API access is open to every source. Set allowed addresses to restrict access."})
+		access.Body = append(access.Body, Alert{Kind: "warn", Text: "API access is open to every source. Set allowed addresses to restrict access."})
 	}
 	return s.settingsTabs(c, &Page{Body: []any{
 		auto("Interface", flag("is_sponsorship_popup_enabled", "Sponsorship popup", ""), flag("do_not_track", "Do not track", "")),

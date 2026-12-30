@@ -155,7 +155,7 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 	action := "/ui/sources/" + provider + "/" + r.UUID()
 	p := &Page{Title: r.Str("name"), Note: gitNames[provider] + " · " + r.Str("html_url"), Crumbs: []Link{{Label: "Sources", URL: "/sources"}}}
 	if provider == "github" && edit && c.Session.Data["github_source"] == r.UUID() {
-		p.Body = append(p.Body, Alert{"warning", c.Session.Data["github_warning"]})
+		p.Body = append(p.Body, Alert{Kind: "warn", Text: c.Session.Data["github_warning"]})
 		delete(c.Session.Data, "github_source")
 		delete(c.Session.Data, "github_warning")
 		s.api.Sessions.Save(c.Session)
@@ -188,7 +188,7 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 		facts := Facts{}
 		var notes []any
 		missing := func(what string, list []string) any {
-			return Alert{"info", "Not ready for " + what + ". Update the App on GitHub, then refresh the permissions. Missing: " + strings.Join(list, "; ") + "."}
+			return Alert{Text: "Not ready for " + what + ". Update the App on GitHub, then refresh the permissions. Missing: " + strings.Join(list, "; ") + "."}
 		}
 		if provider == "github" {
 			for _, k := range strings.Fields("contents metadata pull_requests administration deployments actions organization_self_hosted_runners") {
@@ -227,7 +227,7 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 		if edit {
 			p.Body = append(p.Body, Form{Title: "General", Action: "PATCH " + action, Fields: sourceFields(c, provider, r, false), Submit: "Save", Done: "Source updated."})
 			if provider == "github" && !publicWebhook(c.App) {
-				p.Body = append(p.Body, Alert{"warning", "Set a public domain or public IP address so GitHub can deliver webhooks."})
+				p.Body = append(p.Body, Alert{Kind: "warn", Text: "Set a public domain or public IP address so GitHub can deliver webhooks."})
 			}
 			if provider == "github" && r.Blank("app_id") {
 				p.Body = append(p.Body, Form{Title: "Register GitHub App", Action: "POST " + action + "/manifest", Submit: "Register now", Fields: []any{Field{Name: "previews", Type: "check", Label: "Preview deployments"}, Field{Name: "deployments", Type: "check", Label: "Deployment statuses"}, Field{Name: "administration", Type: "check", Label: "Repository administration"}, Field{Name: "runners", Type: "check", Label: "GitHub Actions runners"}}})

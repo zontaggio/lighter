@@ -163,21 +163,21 @@ func (s *Server) loginPage(c *api.Ctx) *Page {
 	p := &Page{Title: "Login", Coast: true}
 	switch c.R.URL.Query().Get("notice") {
 	case "invitation":
-		p.Body = append(p.Body, Alert{"bad", "Invitation has expired or been revoked."})
+		p.Body = append(p.Body, Alert{Kind: "bad", Text: "Invitation has expired or been revoked."})
 	case "reset":
-		p.Body = append(p.Body, Alert{"ok", "Your password has been reset. Log in with the new one."})
+		p.Body = append(p.Body, Alert{Kind: "ok", Text: "Your password has been reset. Log in with the new one."})
 	case "callback":
-		p.Body = append(p.Body, Alert{"bad", "Failed to process callback from login provider."})
+		p.Body = append(p.Body, Alert{Kind: "bad", Text: "Failed to process callback from login provider."})
 	case "linked":
-		p.Body = append(p.Body, Alert{"bad", "This account already uses another sign-in method. Sign in with that method."})
+		p.Body = append(p.Body, Alert{Kind: "bad", Text: "This account already uses another sign-in method. Sign in with that method."})
 	case "used":
-		p.Body = append(p.Body, Alert{"bad", "An invitation created this account, and it is already in use. Sign in with its password, or reset the password with the email link, then sign in with this provider. If email is not set up, ask your administrator."})
+		p.Body = append(p.Body, Alert{Kind: "bad", Text: "An invitation created this account, and it is already in use. Sign in with its password, or reset the password with the email link, then sign in with this provider. If email is not set up, ask your administrator."})
 	case "unverified":
-		p.Body = append(p.Body, Alert{"bad", "Your sign-in provider did not verify your email address. Verify it with the provider and try again."})
+		p.Body = append(p.Body, Alert{Kind: "bad", Text: "Your sign-in provider did not verify your email address. Verify it with the provider and try again."})
 	case "registration":
-		p.Body = append(p.Body, Alert{"bad", "Registration is disabled. Please contact the administrator."})
+		p.Body = append(p.Body, Alert{Kind: "bad", Text: "Registration is disabled. Please contact the administrator."})
 	case "oauth":
-		p.Body = append(p.Body, Alert{"bad", "Sign-in with this provider failed. Contact your administrator if the problem continues."})
+		p.Body = append(p.Body, Alert{Kind: "bad", Text: "Sign-in with this provider failed. Contact your administrator if the problem continues."})
 	}
 	p.Body = append(p.Body, Form{Action: "POST /ui/login", Submit: "Login", Then: "/", Fields: []any{
 		Field{Name: "email", Label: "Email", Type: "email", Required: true, Complete: "username webauthn"},
@@ -353,10 +353,10 @@ func (s *Server) registerPage(c *api.Ctx) *Page {
 	if s.DB.Count("users", "1") == 0 {
 		p.Title = "Create the root account"
 		if why := s.rootWindow(); why != "" {
-			p.Body = []any{Alert{"bad", why}}
+			p.Body = []any{Alert{Kind: "bad", Text: why}}
 			return p
 		}
-		p.Body = append(p.Body, Alert{"", "This account controls the instance and every server of the root team."})
+		p.Body = append(p.Body, Alert{Kind: "", Text: "This account controls the instance and every server of the root team."})
 	}
 	p.Body = append(p.Body, Form{Action: "POST /ui/register", Submit: "Create account", Then: "/", Fields: append([]any{
 		Field{Name: "name", Label: "Name", Required: true, Complete: "name"},
@@ -413,7 +413,7 @@ const mailOff = "Password reset is unavailable because transactional email (SMTP
 func (s *Server) forgotPage(c *api.Ctx) *Page {
 	p := &Page{Title: "Password recovery"}
 	if !account.MailOn(s.App) {
-		p.Body = []any{Alert{"warn", mailOff}}
+		p.Body = []any{Alert{Kind: "warn", Text: mailOff}}
 	} else {
 		p.Body = []any{Form{Action: "POST /ui/forgot-password", Submit: "Send password reset email", Then: "-",
 			Done:   "If an account exists with this email address, you will receive a password reset link shortly.",

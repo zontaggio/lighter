@@ -178,7 +178,7 @@ func (l dashboardSection) section(title string, cards Cards, scene string, actio
 	if l.more {
 		actions = append(actions, Button{Label: "All " + l.name, URL: "/" + l.name})
 	}
-	return Section{Title: title, Tools: l.controls, Body: append([]any{cards}, actions...)}
+	return Section{Title: title, Tools: append([]any{l.controls}, actions...), Body: []any{cards}}
 }
 
 func serverBadge(db *store.DB, r *store.Row) Badge {
@@ -252,10 +252,7 @@ func (s *Server) dashboardDeployments(c *api.Ctx) []any {
 		case "finished":
 			badge.Label = "Success"
 		}
-		note := badge.Label + " · " + store.String(r[8])
-		if server := store.String(r[2]); server != "" {
-			note += " · " + server
-		}
+		note := store.String(r[8])
 		*target = append(*target, Happened{badge, name, note, ago(store.ParseTime(store.String(r[9])))})
 	}
 	var sections []any
@@ -305,7 +302,7 @@ func (s *Server) projectCards(c *api.Ctx, list *dashboardSection, all map[int64]
 			if len(envs) == 1 {
 				target += "/new"
 			}
-			card.Badges = []any{Button{Label: "Add resource", Kind: "plain", Name: "Add resource to " + p.Str("name"), URL: target}}
+			card.Badges = []any{Button{Label: "Add resource", Kind: "icon", Title: "Add resource", Name: "Add resource to " + p.Str("name"), URL: target}}
 		}
 		cards.Items = append(cards.Items, card)
 	}

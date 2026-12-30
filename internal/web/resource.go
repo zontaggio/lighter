@@ -211,14 +211,15 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 		}
 	}
 	page.Note = note
-	if kind == "application" && x.Row.Str("build_pack") == "nixpacks" {
-		page.Body = append([]any{Alert{"warn", "Nixpacks is deprecated and receives maintenance updates only. Railpack is its recommended successor."}}, page.Body...)
+	if kind == "application" && x.Row.Str("build_pack") == "nixpacks" && now.Group == config {
+		old := Alert{Kind: "warn", Text: "Nixpacks is deprecated and receives maintenance updates only. Railpack is its recommended successor."}
 		if x.can("update") {
-			page.Actions = append(page.Actions, Button{Label: "Switch to Railpack", Action: "PATCH " + x.API, Body: body{"build_pack": "railpack"}, Done: "Build pack changed to Railpack."})
+			old.Action = Button{Label: "Switch to Railpack", Action: "PATCH " + x.API, Body: body{"build_pack": "railpack"}, Done: "Build pack changed to Railpack."}
 		}
+		page.Body = append([]any{old}, page.Body...)
 	}
 	if kind == "application" && x.Row.Bool("restart_limit_reached") {
-		page.Body = append([]any{Alert{"warn", "Restart limit reached. Check the application logs before retrying."}}, page.Body...)
+		page.Body = append([]any{Alert{Kind: "warn", Text: "Restart limit reached. Check the application logs before retrying."}}, page.Body...)
 	}
 	if x.can("deploy") {
 		page.Actions = append(s.lifecycle(x), page.Actions...)
@@ -325,11 +326,11 @@ func (s *Server) resourceContainers(x *place, purpose string) (out []container, 
 	}
 	for _, server := range servers {
 		if server == nil || server.Int("team_id") != x.Team || !app.Functional(s.DB, server) {
-			problems = append(problems, Alert{"warn", "The server is not reachable, so its containers are not in the list."})
+			problems = append(problems, Alert{Kind: "warn", Text: "The server is not reachable, so its containers are not in the list."})
 			continue
 		}
 		if purpose == "terminal" && (!terminal.Allowed(s.DB, x.Actor, server) || !terminal.Enabled(s.DB, server)) {
-			problems = append(problems, Alert{"warn", "Terminal access is disabled on this server."})
+			problems = append(problems, Alert{Kind: "warn", Text: "Terminal access is disabled on this server."})
 			continue
 		}
 		ps := "docker ps"
@@ -350,7 +351,7 @@ func (s *Server) resourceContainers(x *place, purpose string) (out []container, 
 			if logs {
 				message = "Could not load containers on " + message
 			}
-			problems = append(problems, Alert{"bad", message})
+			problems = append(problems, Alert{Kind: "bad", Text: message})
 			continue
 		}
 		for line := range strings.Lines(list) {
@@ -402,7 +403,7 @@ func containerLists(x *place, ps, format string) []string {
 func (s *Server) terminalTab(x *place) []any {
 	if x.Kind == "server" {
 		if !terminal.Enabled(s.DB, x.Row) {
-			return []any{Alert{"warn", "Terminal access is disabled on this server."}}
+			return []any{Alert{Kind: "warn", Text: "Terminal access is disabled on this server."}}
 		}
 		return []any{terminalOf(x.Row.UUID(), []Option{{Value: x.Row.UUID(), Label: x.Row.Str("name")}}, false)}
 	}
@@ -427,7 +428,7 @@ func (s *Server) dangerTab(x *place) []any {
 	name := x.Row.Str("name")
 	var body []any
 	if server := app.ServerOf(s.DB, x.Row); server == nil || !app.Functional(s.DB, server) {
-		body = append(body, Alert{"warn", "The server is not reachable, so nothing on it can be stopped or removed. Its containers, volumes, networks, and files stay there and can start again when the server is back."})
+		body = append(body, Alert{Kind: "warn", Text: "The server is not reachable, so nothing on it can be stopped or removed. Its containers, volumes, networks, and files stay there and can start again when the server is back."})
 	}
 	remove := Button{Label: "Delete " + x.Kind, Kind: "danger", Action: "DELETE " + x.API, Then: environmentURL(x.P, x.E), Done: "The " + x.Kind + " is being deleted.", Confirm: &Confirm{
 		Title: "Delete " + x.Kind + "?", Text: "This cannot be undone.", Points: []string{"The containers stop.", "This resource and the Docker resources selected below will be deleted."},
@@ -462,7 +463,7 @@ func (s *Server) resourceDetails(x *place) []any {
 	add("Server", host)
 	var out []any
 	if x.Kind == "database" && database.ConfigurationChanged(x.App, x.Row, false) || x.Kind == "service" && service.ConfigurationChanged(x.App, x.Row, false) {
-		out = append(out, Alert{"warn", "Configuration changed since the last deployment."})
+		out = append(out, Alert{Kind: "warn", Text: "Configuration changed since the last deployment."})
 	}
 	if x.Kind == "service" {
 		for _, part := range service.Parts(x.DB, x.Row) {
@@ -511,7 +512,7 @@ func requiredVariables(x *place, out []any) []any {
 		}
 	}
 	if len(missing) > 0 {
-		out = append(out, Alert{"warn", "Missing required variables: " + strings.Join(missing, ", ")})
+		out = append(out, Alert{Kind: "warn", Text: "Missing required variables: " + strings.Join(missing, ", ")})
 	}
 	return out
 }

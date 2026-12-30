@@ -150,7 +150,7 @@ func (s *Server) filesTab(x *place) []any {
 	}
 	key := target.Server.UUID() + ":" + target.Name
 	if selected := q.Get("target"); selected != "" && selected != key {
-		return append(parts, Alert{"warn", "Container is not running."}, Link{Label: "Retry", URL: x.URL + "/files"})
+		return append(parts, Alert{Kind: "warn", Text: "Container is not running."}, Link{Label: "Retry", URL: x.URL + "/files"})
 	}
 	dir := q.Get("path")
 	if dir == "" {
@@ -193,23 +193,23 @@ func (s *Server) filesTab(x *place) []any {
 		} else if d.URL != "" {
 			parts = append(parts, Button{Label: "Download", URL: d.URL})
 		} else {
-			parts = append(parts, Alert{"bad", d.Message})
+			parts = append(parts, Alert{Kind: "bad", Text: d.Message})
 		}
 	}
 	if name := q.Get("edit"); name != "" {
 		cleanFile(x.Ctx, name)
 		data, err := run("test ! -L " + remote.Quote(root+name) + " && test -f " + remote.Quote(root+name) + " && head -c 5242881 -- " + remote.Quote(root+name))
 		if err != nil || len(data) > 5<<20 || strings.IndexByte(data, 0) >= 0 || !utf8.ValidString(data) {
-			return append(parts, Alert{"warn", "Choose a readable text file up to 5 MiB."})
+			return append(parts, Alert{Kind: "warn", Text: "Choose a readable text file up to 5 MiB."})
 		}
 		return append(parts, Button{Label: "Close", URL: link}, form("save", "Save", name, Field{Name: "value", Type: "code", Label: name, Value: data, Help: "Language: " + fileLanguage(name)}))
 	}
 	raw, err := run("cd " + remote.Quote(root+dir) + ` && for f in .[!.]* ..?* *; do [ -e "$f" ] || [ -L "$f" ] || continue; stat -c '%a %s %u %g %F' -- "$f" && printf '%s\0' "$f"; done`)
 	if err != nil {
 		if root != "" {
-			return append(parts, Alert{"bad", "The container has no shell and the file helper could not open this directory. Check that the server can pull the helper image."})
+			return append(parts, Alert{Kind: "bad", Text: "The container has no shell and the file helper could not open this directory. Check that the server can pull the helper image."})
 		}
-		return append(parts, Alert{"bad", "Cannot list the directory."})
+		return append(parts, Alert{Kind: "bad", Text: "Cannot list the directory."})
 	}
 	rows := Table{Head: []string{"Name", "Permissions", "Owner", "Group", "Bytes", "Actions"}, Search: "Filter files", Empty: "Empty directory."}
 	for i, entry := range fileEntries(raw) {

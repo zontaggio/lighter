@@ -64,7 +64,12 @@ to `internal/api/routes.go`.
   shows a log that `/logs` or `s.followCommand` streams, and `terminalOf` shows a terminal.
 - Space and one line keep things apart, not boxes: `Cards` and `Table` are rows, a `Section` has no border, and `Tiles` offer
   choices. A setting is a row with its name and help on the left and its value on the right; `app.css` does that alone.
-- Menus, tabs, and buttons get the icon of their label from `icons.txt`, so one word looks the same everywhere. An icon only
+- A page starts quiet. One button is `primary`, the others in the header have no border, and *Save* gets its color when something
+  changed. Say a thing once: a state that is as expected, an empty field, or a value from the title does not need its own line.
+- The main menu shows what people open each day. The rest waits in the groups of `menu` in `web.go`, and an open group stays open.
+- A theme is one rule `[data-look=name]` in `app.css` with a color for day and night, and one line in `preferences`
+  (`appearance.go`). All other colors are mixed from these. `TestThemes` computes whether people can read it.
+- The main menu, tabs, and buttons get the icon of their label from `icons.txt`, so one word looks the same everywhere. The menu beside a page is text. An icon only
   decorates: words or a name say the same. `assets/icons.svg` holds the symbols, from [Lucide](https://lucide.dev); `TestIcons`
   fails for a name that is not there.
 - Use the labels, titles, and messages of upstream: `upstream/e2e/ui` finds elements by role and name.

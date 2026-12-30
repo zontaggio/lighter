@@ -95,7 +95,7 @@ func imageSize(size string) string {
 func hostImages(x *place) []any {
 	images, usage, err := server.DockerImages(x.R.Context(), x.App, x.Row)
 	if err != nil {
-		return []any{Alert{"warn", "Could not list Docker images."}}
+		return []any{Alert{Kind: "warn", Text: "Could not list Docker images."}}
 	}
 	t := Table{Head: []string{"Repository", "Tag", "Image ID", "Created", "Size", "Containers", ""}, Empty: "No images found."}
 	var values [][]string

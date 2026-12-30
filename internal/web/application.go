@@ -190,7 +190,7 @@ func generalApp(x *place) []any {
 	out := []any{appForm(x, "General", names)}
 	if r.Str("build_pack") != "dockercompose" && x.can("viewSensitive") && x.DB.One("application_settings", "application_id=?", r.ID()).Bool("is_container_label_readonly_enabled") {
 		if port := environmentPort(x.DB, r, false); port > 0 && !slices.Contains(strings.Split(r.Str("ports_exposes"), ","), strconv.Itoa(port)) {
-			out = append(out, Alert{"warn", "PORT mismatch detected. The PORT environment variable does not match any exposed port."})
+			out = append(out, Alert{Kind: "warn", Text: "PORT mismatch detected. The PORT environment variable does not match any exposed port."})
 		}
 	}
 	if r.Str("build_pack") == "dockercompose" && x.can("viewSensitive") {

@@ -759,7 +759,7 @@ func TestAppearance(t *testing.T) {
 	siteURL, _ := url.Parse(b.url)
 	b.http.Jar.SetCookies(siteURL, []*http.Cookie{{Name: "theme", Value: "custom"}, {Name: "accent", Value: "purple"}})
 	b.sees("/profile", "--accent:#6b16ed", "--main-text:#fff")
-	b.sees("/profile/appearance", "Color theme", "UI scale", "Navigation style", "Share code", "Chart times")
+	b.sees("/profile/appearance", "Theme", "Light or dark", "UI scale", "Navigation style", "Share code", "Chart times")
 	b.refused(422, "hex", "PATCH", "/ui/profile/appearance", body{"share": "red,blue,green,white"})
 	b.must("PATCH", "/ui/profile/appearance", body{"console": "nord", "scale": "90", "width": "full", "times": "utc", "share": "#123456,#234567,#345678,#456789"})
 	b.sees("/profile", `data-console="nord"`, `data-scale="90"`, `data-theme="custom"`, `data-width="full"`, `data-chart-times="utc"`, "--bg:#456789")

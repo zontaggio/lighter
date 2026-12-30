@@ -13,7 +13,7 @@ import (
 func hostFindings(x *place) []any {
 	var out []any
 	if imagescan.HostScanRuns(x.App, x.Row) {
-		out = append(out, Alert{"info", "A scan is running."})
+		out = append(out, Alert{Text: "A scan is running."})
 	} else if x.can("update") {
 		out = append(out, Button{Label: "Scan now", Action: "POST /ui/image-scanning/server/" + x.Row.UUID() + "/scan", Done: "Scan started"})
 	}
@@ -28,10 +28,10 @@ func hostFindings(x *place) []any {
 		Field{Name: "sort", Label: "Sort by", Type: "select", Value: q.Get("sort"), Options: []Option{{Value: "severity", Label: "Severity"}, {Value: "package", Label: "Package"}, {Value: "id", Label: "ID"}}},
 		Field{Name: "other", Label: "Show other kernels", Type: "check", Value: store.ToBool(q.Get("other"))}}})
 	if !scan.Blank("error_code") {
-		out = append(out, Alert{"warn", imagescan.Message(scan.Str("error_code"), scan.Map("error_context"))})
+		out = append(out, Alert{Kind: "warn", Text: imagescan.Message(scan.Str("error_code"), scan.Map("error_context"))})
 	}
 	if scan.Bool("findings_truncated") {
-		out = append(out, Alert{"warn", "The scanner returned a partial list."})
+		out = append(out, Alert{Kind: "warn", Text: "The scanner returned a partial list."})
 	}
 	table := Table{Head: []string{"ID", "Severity", "Package", "Installed", "Fixed in", "Title", ""}, Empty: "No matching findings."}
 	data := app.SettingsOf(x.DB, x.Row).Map("patch_check_result")
@@ -72,9 +72,9 @@ func hostFindings(x *place) []any {
 		table.Rows = append(table.Rows, Row{Cells: []any{r["display_id"], r["severity"], name, version, fixed, r["title"], update}})
 	}
 	if boot := server.BootKernel(data); rebootFixes > 0 {
-		out = append(out, Alert{"warn", "The server runs kernel " + kernel + ", which has " + plural(int64(rebootFixes), "finding") + " of this list. The fixed kernel " + boot + " is installed and starts at the next reboot."})
+		out = append(out, Alert{Kind: "warn", Text: "The server runs kernel " + kernel + ", which has " + plural(int64(rebootFixes), "finding") + " of this list. The fixed kernel " + boot + " is installed and starts at the next reboot."})
 	} else if boot != "" && kernel != "" && boot != kernel {
-		out = append(out, Alert{"info", "Kernel " + boot + " is installed and starts after a reboot. The server now runs " + kernel + "."})
+		out = append(out, Alert{Text: "Kernel " + boot + " is installed and starts after a reboot. The server now runs " + kernel + "."})
 	}
 	if len(rows) > 0 {
 		out = append(out, exportMenu(x.Ctx, x.URL+"/security/host-vulnerabilities", len(rows), "finding"))

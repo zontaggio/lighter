@@ -214,7 +214,7 @@ func backupForm(x *place, b *store.Row, action string, volume bool) Form {
 	}
 	options := storageOptions(x.Ctx)
 	if len(options) == 0 && b.Bool("save_s3") {
-		fields = append(fields, Alert{"warn", "No validated S3 storage is available."})
+		fields = append(fields, Alert{Kind: "warn", Text: "No validated S3 storage is available."})
 	}
 	var selected []string
 	if b.ID() > 0 {
@@ -348,7 +348,7 @@ func backupSection(x *place, b *store.Row, path string, volume bool) Section {
 	if !b.Bool("save_s3") {
 		section.Body = append(section.Body, Text("Local only"))
 	} else if len(database.Destinations(x.DB, b)) == 0 {
-		section.Body = append(section.Body, Alert{"warn", "Unavailable"})
+		section.Body = append(section.Body, Alert{Kind: "warn", Text: "Unavailable"})
 	}
 	if x.can("update") && x.can("deploy") {
 		btn := Button{Label: "Backup Now", Action: "PATCH " + path, Body: body{"backup_now": true}}
@@ -569,7 +569,7 @@ func (s *Server) archivePage(c *api.Ctx) *Page {
 			c.Fail(404, "Backup not found.")
 		}
 		if d.URL == "" {
-			return &Page{Title: "Download failed", Body: []any{Alert{"bad", d.Message}, Button{Label: "Download directly", URL: c.R.URL.Path}}}
+			return &Page{Title: "Download failed", Body: []any{Alert{Kind: "bad", Text: d.Message}, Button{Label: "Download directly", URL: c.R.URL.Path}}}
 		}
 		http.Redirect(c.W, c.R, d.URL, http.StatusFound)
 		return nil

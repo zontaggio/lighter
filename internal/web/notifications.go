@@ -107,7 +107,7 @@ func (s *Server) notificationPage(c *api.Ctx, ch string) *Page {
 			keys = append(keys, col.Name)
 		}
 		if r.Int("failure_count") > 0 {
-			p.Body = append(p.Body, Alert{"warn", "Delivery failures: " + r.Str("failure_count") + ". Saving changes resets this count."})
+			p.Body = append(p.Body, Alert{Kind: "warn", Text: "Delivery failures: " + r.Str("failure_count") + ". Saving changes resets this count."})
 		}
 	}
 	path := c.R.URL.Path

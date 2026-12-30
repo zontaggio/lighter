@@ -56,7 +56,7 @@ func cloudFields(c *api.Ctx, page *Page, provider string, selected *store.Row, f
 		if selected != nil {
 			rows, err := server.CloudList(c.R.Context(), c.App, selected, def.collection, "")
 			if err != nil {
-				page.Body = append(page.Body, Alert{"warn", "Could not load " + f.Label + "."})
+				page.Body = append(page.Body, Alert{Kind: "warn", Text: "Could not load " + f.Label + "."})
 			}
 			if provider == "hostinger" && def.collection == "catalog" {
 				rows = server.HostingerPrices(rows)

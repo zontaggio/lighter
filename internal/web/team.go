@@ -301,7 +301,7 @@ func (s *Server) usersPage(c *api.Ctx) *Page {
 	if !c.Actor.InstanceAdmin() {
 		goTo("/")
 	}
-	t := Table{Head: []string{"Name", "Email", "Teams", ""}, Search: "Search users", Empty: "No users found"}
+	t := Table{Head: []string{"Name", "Email", "Teams", ""}, Search: "Search users", Keep: true, Empty: "No users found"}
 	for _, r := range s.DB.Rows("SELECT u.id, u.name, u.email, (SELECT group_concat(t.name, ', ') FROM teams t JOIN team_user m ON m.team_id = t.id WHERE m.user_id = u.id) FROM users u WHERE u.id != ? ORDER BY u.name, u.id", c.Actor.User.ID()) {
 		name := store.String(r[1])
 		t.Rows = append(t.Rows, Row{Cells: []any{name, r[2], r[3], Button{Label: "Delete", Name: "Delete " + name, Kind: "danger", Action: "DELETE /ui/users/" + store.String(r[0]),

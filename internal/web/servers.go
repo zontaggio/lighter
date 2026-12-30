@@ -49,7 +49,7 @@ func (s *Server) serverPages() {
 			}
 		}
 		if len(page.Body) == 0 {
-			page.Body = []any{Alert{"info", "No servers available."}}
+			page.Body = []any{Alert{Text: "No servers available."}}
 		} else {
 			page.Body = append([]any{Section{Title: "Multi-server login", Body: []any{registryLogin("/ui/registries", Field{Name: "servers", Label: "Servers", Type: "list", Options: hosts})}}}, page.Body...)
 		}
@@ -163,7 +163,7 @@ func (s *Server) serversPage(c *api.Ctx) *Page {
 	if !c.Actor.WholeTeam(c.Team) {
 		c.Fail(403, "Access denied.")
 	}
-	page := &Page{Title: "Servers", Live: true, Actions: []any{Button{Label: "Destinations", URL: "/destinations"}, Button{Label: "Fleet", URL: "/fleet"}}}
+	page := &Page{Title: "Servers", Live: true}
 	var add any
 	if c.Actor.DenyCreate("servers", c.Team, nil) == "" {
 		add = Button{Label: "Add server", Kind: "primary", URL: "/servers/new"}
@@ -206,8 +206,9 @@ func (s *Server) serversPage(c *api.Ctx) *Page {
 	dashboardCharts(c, hosts, cards.Items)
 	page.cards(cards, "buoy", add)
 	if len(cards.Items) > 0 {
-		list := dashboardSection{view: view, controls: Query{Fields: []any{Field{Name: "view", Label: "View", Type: "select", Value: view, Options: []Option{{Value: "table", Label: "List"}, {Value: "grid", Label: "Grid"}}}}}}
-		page.Body = []any{list.section(plural(int64(len(cards.Items)), "server"), cards, "buoy")}
+		cards.Grid = view == "grid"
+		page.Body = []any{cards}
+		page.Actions = append(page.Actions, Query{Fields: []any{Field{Name: "view", Label: "View", Type: "select", Value: view, Options: []Option{{Value: "table", Label: "List"}, {Value: "grid", Label: "Grid"}}}}})
 	}
 	return page
 }
@@ -266,14 +267,14 @@ func (s *Server) serverGeneral(x *place) []any {
 	}
 	if server.Transferred(h) {
 		transfer, _ := h.Map("server_metadata")["transfer"].(map[string]any)
-		out := []any{Alert{"warn", "This server is managed by another instance. " + store.String(transfer["target_instance_url"])}}
+		out := []any{Alert{Kind: "warn", Text: "This server is managed by another instance. " + store.String(transfer["target_instance_url"])}}
 		out = append(out, Form{Action: "PATCH " + x.API, Fields: []any{Field{Name: "name", Label: "Name", Value: h.Str("name")}, Field{Name: "description", Label: "Description", Value: h.Str("description")}}})
 		if x.can("transfer") {
 			out = append(out, Button{Label: "Take management", Action: "POST /ui" + x.URL + "/claim", Confirm: &Confirm{Title: "Take management of this server?", Text: "The previous instance will stop managing it when it reads the ownership marker."}})
 		}
 		return out
 	}
-	validate := Button{Label: "Validate connection", Kind: "primary", Action: "POST /ui/server/" + h.UUID() + "/validate"}
+	validate := Button{Label: "Validate connection", Action: "POST /ui/server/" + h.UUID() + "/validate"}
 	if app.Functional(x.DB, h) {
 		validate.Label = "Revalidate connection"
 	}
@@ -300,9 +301,13 @@ func (s *Server) serverGeneral(x *place) []any {
 	}
 	server.RefreshCloud(x.App, h)
 	out := powerButton(x)
-	out = append(out, validate, Facts{{"Docker", st.Str("docker_version")}, {"Compose", st.Str("compose_version")}}, Form{Action: "PATCH " + x.API, Fields: fields, Submit: "Save"})
-	if len(details) > 0 {
-		out = append(out, details)
+	form := Form{Action: "PATCH " + x.API, Fields: fields, Submit: "Save"}
+	details = append(Facts{{"Docker", st.Str("docker_version")}, {"Compose", st.Str("compose_version")}}, details...)
+	if app.Functional(x.DB, h) {
+		out = append(out, form, details, validate)
+	} else {
+		validate.Kind = "primary"
+		out = append(out, validate, form, details)
 	}
 	if gpus, _ := h.Map("server_metadata")["gpus"].([]any); len(gpus) > 0 {
 		out = append(out, Section{Title: "GPUs", Body: gpuList(h)})
@@ -331,7 +336,7 @@ func gpuList(h *store.Row) []any {
 	if store.ToBool(meta["nvidia_container_toolkit"]) {
 		return []any{t}
 	}
-	return []any{t, Alert{"warn", "NVIDIA Container Toolkit not found. Containers cannot use these GPUs until you install it and restart Docker."}, Link{Label: "Install guide", URL: "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html"}}
+	return []any{t, Alert{Kind: "warn", Text: "NVIDIA Container Toolkit not found. Containers cannot use these GPUs until you install it and restart Docker."}, Link{Label: "Install guide", URL: "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html"}}
 }
 
 func (s *Server) destinationsPage(c *api.Ctx) *Page {

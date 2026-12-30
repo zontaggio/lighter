@@ -34,7 +34,7 @@ func (s *Server) serverTabs() {
 		label := headline(name) + " logs"
 		s.tab("server", headline(name), label, name+"/logs", serverAdmin, func(x *place) []any {
 			if !app.Functional(x.DB, x.Row) {
-				return []any{Alert{"warn", "Validate the server first."}}
+				return []any{Alert{Kind: "warn", Text: "Validate the server first."}}
 			}
 			if name == "sentinel" && !server.SentinelEnabled(x.Row, app.SettingsOf(x.DB, x.Row)) {
 				return []any{Text("Sentinel is unavailable on this server.")}
@@ -116,7 +116,7 @@ func (s *Server) serverTabs() {
 					return []any{Text("Sentinel is unavailable on this server.")}
 				}
 				if problem := server.SentinelProblem(x.App, x.Row); problem != "" {
-					out = append(out, Alert{"warn", store.String(problem)})
+					out = append(out, Alert{Kind: "warn", Text: store.String(problem)})
 				}
 				out = append(out, hostButton(x, "Start Sentinel", "start_sentinel"), hostButton(x, "Stop Sentinel", "stop_sentinel"), hostButton(x, "Restore defaults", "restore_sentinel"))
 				interval := st.Int("sentinel_push_interval_seconds")
@@ -125,7 +125,7 @@ func (s *Server) serverTabs() {
 				case waiting && time.Since(x.Row.Time("sentinel_waiting_since")) < time.Duration(max(30, interval+30))*time.Second:
 					out = append(out, Text("Waiting for the first Sentinel report."))
 				case waiting || time.Since(x.Row.Time("sentinel_updated_at")) > time.Duration(max(120, interval*3))*time.Second:
-					out = append(out, Alert{"warn", "Sentinel has not reported within the expected interval."}, Button{Label: "Open Sentinel logs", URL: x.URL + "/sentinel/logs"})
+					out = append(out, Alert{Kind: "warn", Text: "Sentinel has not reported within the expected interval."}, Button{Label: "Open Sentinel logs", URL: x.URL + "/sentinel/logs"})
 					if x.Row.ID() == 0 {
 						out = append(out, Text("Sync Sentinel to recreate it on the Docker network of this instance."))
 					} else if endpoint := st.Str("sentinel_custom_url"); endpoint != "" {
@@ -135,7 +135,7 @@ func (s *Server) serverTabs() {
 					out = append(out, Text("Sentinel is in sync."))
 				}
 				if x.Row.ID() != 0 && strings.HasPrefix(st.Str("sentinel_custom_url"), "http://") {
-					out = append(out, Alert{"warn", "Sentinel reports over plain HTTP."})
+					out = append(out, Alert{Kind: "warn", Text: "Sentinel reports over plain HTTP."})
 				}
 			}
 			return out
@@ -378,7 +378,7 @@ func (s *Server) hostAdvanced(x *place) []any {
 func (s *Server) serverKey(x *place) []any {
 	k := x.DB.Find("private_keys", x.Row.Get("private_key_id"))
 	if k == nil {
-		return []any{Alert{"warn", "No private key assigned."}}
+		return []any{Alert{Kind: "warn", Text: "No private key assigned."}}
 	}
 	facts := Facts{{"Fingerprint", k.Str("fingerprint")}}
 	if status := server.Rotation(x.DB, x.Row, nil); status != "" {
@@ -444,7 +444,7 @@ func (s *Server) serverResources(x *place) []any {
 			other := Table{Head: []string{"Unmanaged container", "Image", "Status"}, Empty: "No unmanaged containers."}
 			rows, err := server.Unmanaged(x.R.Context(), x.App, x.Row)
 			if err != nil {
-				return append(out, Alert{"warn", "Could not list unmanaged containers."})
+				return append(out, Alert{Kind: "warn", Text: "Could not list unmanaged containers."})
 			}
 			for _, r := range rows {
 				other.Rows = append(other.Rows, Row{Cells: []any{r.Names, r.Image, statusBadge(r.State)}})
@@ -483,7 +483,7 @@ func hourly(expr string) bool {
 
 func (s *Server) hostPatches(x *place) []any {
 	if !app.Functional(x.DB, x.Row) {
-		return []any{Alert{"warn", "Jangada cannot reach this server. Validate it first."}}
+		return []any{Alert{Kind: "warn", Text: "Jangada cannot reach this server. Validate it first."}}
 	}
 	st := app.SettingsOf(x.DB, x.Row)
 	data := st.Map("patch_check_result")
@@ -493,12 +493,12 @@ func (s *Server) hostPatches(x *place) []any {
 	checking := server.PatchCheckRuns(x.DB, x.Row)
 	var out []any
 	if checking {
-		out = append(out, HTML(`<span data-poll="5" hidden></span>`), Alert{"info", "Jangada checks the installed packages. This can take several minutes."})
+		out = append(out, HTML(`<span data-poll="5" hidden></span>`), Alert{Text: "Jangada checks the installed packages. This can take several minutes."})
 	} else {
 		out = append(out, Button{Label: "Check for updates", Action: "POST /ui" + x.URL + "/jobs/server_patch_check"})
 	}
 	if st.Str("patch_check_error") != "" {
-		out = append(out, Alert{"bad", "Could not check for updates. " + st.Str("patch_check_error")})
+		out = append(out, Alert{Kind: "bad", Text: "Could not check for updates. " + st.Str("patch_check_error")})
 	}
 	facts := Facts{{"Last checked", moment(st.Time("patch_checked_at"))}, {"Updates", len(updates)}}
 	if data["security_updates"] != nil {
@@ -510,7 +510,7 @@ func (s *Server) hostPatches(x *place) []any {
 	}
 	out = append(out, facts)
 	if release := store.String(data["newer_release"]); release != "" {
-		out = append(out, Alert{"info", "Amazon Linux " + release + " is available. The server stays on its installed release, so the updates here come from that release only. Read the release notes, then run dnf upgrade --releasever=" + release + " on the server."})
+		out = append(out, Alert{Text: "Amazon Linux " + release + " is available. The server stays on its installed release, so the updates here come from that release only. Read the release notes, then run dnf upgrade --releasever=" + release + " on the server."})
 	}
 	out = append(out, Form{Action: "PATCH /ui" + x.URL + "/settings", Fields: []any{
 		Field{Name: "patch_check_frequency", Label: "Check frequency", Placeholder: "weekly", Value: st.Str("patch_check_frequency"), Help: "A cron expression, or daily, weekly, monthly. Without a value the check runs every Sunday."},
@@ -614,7 +614,7 @@ func (s *Server) patchTable(x *place, updates []any, manager string) Section {
 }
 func (s *Server) hostTransfer(x *place) []any {
 	if x.Row.ID() == 0 {
-		return []any{Alert{"warn", "The local server cannot be transferred."}}
+		return []any{Alert{Kind: "warn", Text: "The local server cannot be transferred."}}
 	}
 	meta := x.Row.Map("server_metadata")
 	transfer, _ := meta["transfer"].(map[string]any)
@@ -631,23 +631,23 @@ func (s *Server) hostTransfer(x *place) []any {
 	out := []any{state}
 	if conflict, _ := transfer["owner_marker_conflict"].(map[string]any); conflict != nil && !away {
 		owner := cmp.Or(store.String(conflict["instance_url"]), "an unknown instance")
-		out = append(out, Alert{"warn", "Another instance may claim this server. The owner file on the server names a claim of " + owner + ", but it is older than the claim of this instance or its URL is not valid, so this instance keeps managing the server. If you did not transfer the server, check who can write files on it."})
+		out = append(out, Alert{Kind: "warn", Text: "Another instance may claim this server. The owner file on the server names a claim of " + owner + ", but it is older than the claim of this instance or its URL is not valid, so this instance keeps managing the server. If you did not transfer the server, check who can write files on it."})
 	}
 	out = append(out, transferSteps(x)...)
 	target := store.String(migration["target_url"])
 	switch migration["status"] {
 	case "running":
-		out = append(out, Alert{"info", "The server is being transferred to " + target + ". You can leave this page; the transfer continues in the background."})
+		out = append(out, Alert{Text: "The server is being transferred to " + target + ". You can leave this page; the transfer continues in the background."})
 	case "failed":
 		title := "Transfer failed. "
 		if migration["phase"] == "checks" {
 			title = "A check failed. The transfer did not start. "
 		}
-		out = append(out, Alert{"bad", title + store.String(migration["error"])})
+		out = append(out, Alert{Kind: "bad", Text: title + store.String(migration["error"])})
 	case "unknown":
-		out = append(out, Alert{"warn", "Transfer result unknown. The transfer stopped before this instance could confirm the result. Check whether " + target + " manages this server. If it does, call POST /api/v1/servers/" + x.Row.UUID() + "/transfer/complete on this instance. If it does not, transfer again."})
+		out = append(out, Alert{Kind: "warn", Text: "Transfer result unknown. The transfer stopped before this instance could confirm the result. Check whether " + target + " manages this server. If it does, call POST /api/v1/servers/" + x.Row.UUID() + "/transfer/complete on this instance. If it does not, transfer again."})
 	case "succeeded":
-		out = append(out, Alert{"ok", target + " now manages this server. Automations are disabled on this instance."})
+		out = append(out, Alert{Kind: "ok", Text: target + " now manages this server. Automations are disabled on this instance."})
 		var steps []any
 		if address := store.String(migration["target_server_url"]); server.Linkable(address) {
 			steps = append(steps, Button{Label: "Open the server on the target", URL: address})
@@ -662,7 +662,7 @@ func (s *Server) hostTransfer(x *place) []any {
 		out = append(out, steps...)
 	}
 	for _, warning := range list(migration["warnings"]) {
-		out = append(out, Alert{"warn", store.String(warning)})
+		out = append(out, Alert{Kind: "warn", Text: store.String(warning)})
 	}
 	var lines strings.Builder
 	for _, raw := range list(migration["log"]) {
@@ -677,14 +677,14 @@ func (s *Server) hostTransfer(x *place) []any {
 	}
 	if away {
 		if back, _ := transfer["transfer_back"].(map[string]any); back != nil {
-			out = append(out, Alert{"info", store.String(back["from"]) + " started the transfer back at " + store.String(back["requested_at"]) + ". When it finishes, this instance manages the server again. If it does not, read the transfer log of the server on the other instance."})
+			out = append(out, Alert{Text: store.String(back["from"]) + " started the transfer back at " + store.String(back["requested_at"]) + ". When it finishes, this instance manages the server again. If it does not, read the transfer log of the server on the other instance."})
 		}
 		// The transfer back sends a token of this team, so an address that was only read from the server is not suggested.
 		manager := store.String(transfer["target_instance_url"])
 		if store.ToBool(transfer["claimed_by_marker"]) || server.TargetError(manager) != "" {
 			manager = ""
 		}
-		return append(out, Alert{"warn", "This instance sends a new API token of your team to the other instance. Continue only if you trust it."}, Form{Title: "Transfer back", Note: "Undo the transfer. The instance that manages the server now transfers it back here, with all changes made there. This archive is replaced only when the import here succeeds, and the other instance keeps an archive. If the other instance is lost, use Take management on the server page.", Action: "POST /ui" + x.URL + "/transfer-back", Fields: []any{
+		return append(out, Alert{Kind: "warn", Text: "This instance sends a new API token of your team to the other instance. Continue only if you trust it."}, Form{Title: "Transfer back", Note: "Undo the transfer. The instance that manages the server now transfers it back here, with all changes made there. This archive is replaced only when the import here succeeds, and the other instance keeps an archive. If the other instance is lost, use Take management on the server page.", Action: "POST /ui" + x.URL + "/transfer-back", Fields: []any{
 			Field{Name: "manager_url", Label: "Instance that manages the server now", Value: manager, Placeholder: "https://jangada.example.com", Required: true},
 			Field{Name: "manager_token", Label: "API token of that instance", Type: "password", Required: true, Help: "A token with root, or with read:sensitive and write, from an admin or owner of that instance."},
 			Field{Name: "instance_url", Label: "URL of this instance", Value: s.instanceURL(), Required: true, Help: "The other instance reaches this instance here, with a token that expires in one hour."},
@@ -693,7 +693,7 @@ func (s *Server) hostTransfer(x *place) []any {
 	if migration["status"] == "running" {
 		return out
 	}
-	return append(out, Alert{"warn", "All secrets of this server and its resources are sent to the target instance: private keys, credentials, and every environment variable value, also locked ones. Continue only if you trust that instance."}, Form{Title: "Move to another instance", Note: "This exports the server with its resources and imports it on the target, which then manages it. The containers keep running, and this instance stops managing the server. The server, the target, and the token are checked first; if a check fails, nothing is changed.", Action: "POST " + x.API + "/migrate", Fields: []any{
+	return append(out, Alert{Kind: "warn", Text: "All secrets of this server and its resources are sent to the target instance: private keys, credentials, and every environment variable value, also locked ones. Continue only if you trust that instance."}, Form{Title: "Move to another instance", Note: "This exports the server with its resources and imports it on the target, which then manages it. The containers keep running, and this instance stops managing the server. The server, the target, and the token are checked first; if a check fails, nothing is changed.", Action: "POST " + x.API + "/migrate", Fields: []any{
 		Field{Name: "target_url", Label: "Target URL", Placeholder: "https://jangada.example.com", Required: true, Help: "It must use https."},
 		Field{Name: "target_token", Label: "Target API token", Type: "password", Required: true, Help: "A token of the target with root, or with write and deploy. It is used only for this transfer."},
 	}, Submit: "Start transfer"})
@@ -747,7 +747,7 @@ func powerButton(x *place) []any {
 	if !server.PoweredOff(x.Row) || server.Transferred(x.Row) {
 		return nil
 	}
-	return []any{Alert{"warn", "This server is powered off at its cloud provider."}, hostButton(x, "Power on", "power_on")}
+	return []any{Alert{Kind: "warn", Text: "This server is powered off at its cloud provider."}, hostButton(x, "Power on", "power_on")}
 }
 
 // traefikDashboard links to the dashboard when the saved proxy configuration opens it.
@@ -760,11 +760,11 @@ func (s *Server) hostRegistries(x *place) []any {
 	path := x.API + "/registries"
 	out := []any{registryLogin(path)}
 	if !app.Functional(x.DB, x.Row) {
-		return append(out, Alert{"warn", "Validate the server to read its registry logins."})
+		return append(out, Alert{Kind: "warn", Text: "Validate the server to read its registry logins."})
 	}
 	raw, e := remote.Run(x.R.Context(), s.Remote, x.Row, `cat "$HOME/.docker/config.json" 2>/dev/null || true`)
 	if e != nil {
-		return append(out, Alert{"warn", "Cannot read Docker configuration."})
+		return append(out, Alert{Kind: "warn", Text: "Cannot read Docker configuration."})
 	}
 	table := Table{Head: []string{"Registry", "Username", "Actions"}, Empty: "No registry logins."}
 	for _, r := range api.RegistryRows(raw) {
@@ -790,11 +790,11 @@ func (s *Server) proxyPage(x *place) []any {
 		return out
 	}
 	for _, text := range server.TraefikWarnings(x.App, h) {
-		out = append(out, Alert{"warn", text})
+		out = append(out, Alert{Kind: "warn", Text: text})
 	}
 	config := store.String(proxy["last_saved_proxy_configuration"])
 	if kind.Value == "CADDY" && server.OutdatedCaddy(config) {
-		out = append(out, Alert{"warn", "Update caddy-docker-proxy to version 2.9 or later."})
+		out = append(out, Alert{Kind: "warn", Text: "Update caddy-docker-proxy to version 2.9 or later."})
 	}
 	if link, ok := traefikDashboard(h); ok {
 		out = append(out, link)
@@ -807,7 +807,7 @@ func (s *Server) proxyPage(x *place) []any {
 	case "running", "starting":
 		if proxy["status"] == "running" {
 			if saved := store.String(proxy["last_saved_settings"]); saved != "" && saved != store.String(proxy["last_applied_settings"]) {
-				out = append(out, Alert{"warn", "Restart the proxy to apply configuration changes."})
+				out = append(out, Alert{Kind: "warn", Text: "Restart the proxy to apply configuration changes."})
 			}
 			out = append(out, Button{Label: "Restart proxy", Action: "POST " + path + "/restart", Confirm: &Confirm{Title: "Restart proxy?"}})
 		}
@@ -845,7 +845,7 @@ func (s *Server) metrics(x *place) []any {
 	client := server.SentinelClient{App: x.App, Server: host}
 	series, err := client.Charts(x.R.Context(), uuid, minutes)
 	if err != nil {
-		return append(out, Alert{"warn", "Could not load metrics."})
+		return append(out, Alert{Kind: "warn", Text: "Could not load metrics."})
 	}
 	charts := []Chart{{Label: "CPU", Unit: "%"}, {Label: "Memory", Unit: "%"}, {Label: "Root disk", Unit: "%"}, {Label: "Load"}, {Label: "Received", Unit: "bytes/s"}, {Label: "Sent", Unit: "bytes/s"}}
 	if uuid != "" {
@@ -858,7 +858,7 @@ func (s *Server) metrics(x *place) []any {
 		if chart.Series, ok = series[names[i]]; ok {
 			out = append(out, chart)
 		} else {
-			out = append(out, Alert{"warn", "Could not load " + chart.Label + "."})
+			out = append(out, Alert{Kind: "warn", Text: "Could not load " + chart.Label + "."})
 		}
 	}
 	return out
@@ -1070,10 +1070,11 @@ func (s *Server) fleet(c *api.Ctx) *Page {
 	if containers && len(values) > 0 {
 		containerLabels(c, table, values)
 	}
-	out := []any{Link{Label: "Servers", URL: "/fleet"}, Link{Label: "Containers", URL: "/fleet?tab=containers"}}
+	page := &Page{Title: "Metrics", Live: true, Tabs: []Link{{"Servers", "/metrics", !containers}, {"Containers", "/metrics?tab=containers", containers}}}
+	var out []any
 	if !containers && len(values) == 0 && c.Actor.Admin(c.Team) {
 		if n := len(eligibleHosts(c)); n > 0 {
-			out = append(out, Button{Label: fmt.Sprintf("Enable metrics on %d servers", n), Action: "POST /ui/fleet/metrics"})
+			out = append(out, Button{Label: fmt.Sprintf("Enable metrics on %d servers", n), Kind: "primary", Action: "POST /ui/fleet/metrics"})
 		}
 	}
 	if !containers && len(values) > 0 {
@@ -1096,8 +1097,8 @@ func (s *Server) fleet(c *api.Ctx) *Page {
 			}
 		}
 	}
-	out = append(out, metricRefresh(c.R.URL, false)...)
-	return &Page{Title: "Fleet", Live: true, Body: append(out, inventory(q, table, columns, values)...)}
+	page.Body = append(append(out, inventory(q, table, columns, values)...), metricRefresh(c.R.URL, false)...)
+	return page
 }
 
 func (s *Server) finishTransfer(c *api.Ctx) (int, any) {

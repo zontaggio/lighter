@@ -97,7 +97,7 @@ func databaseGeneral(x *place) []any {
 	if name == "" {
 		return fields
 	}
-	out := []any{Alert{"bad", "The current data is not in the data volume. In older versions a file mount removed the data volume, so this database keeps its data in the unnamed Docker volume " + name + ". A start or restart is blocked, because it would use the data volume and the current data would seem lost."}}
+	out := []any{Alert{Kind: "bad", Text: "The current data is not in the data volume. In older versions a file mount removed the data volume, so this database keeps its data in the unnamed Docker volume " + name + ". A start or restart is blocked, because it would use the data volume and the current data would seem lost."}}
 	if x.can("update") {
 		out = append(out, Button{Label: "Keep current data", Action: "POST /ui/databases/" + x.Row.UUID() + "/operation/keep-data", Confirm: &Confirm{Title: "Keep current data?", Points: []string{"The unnamed volume " + name + " becomes the data volume of this database.", "Starts and restarts are allowed again and keep the current data.", "The previous data volume stays on the server and is not used any more."}, Button: "Keep current data"}})
 	}

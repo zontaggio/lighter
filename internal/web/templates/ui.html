@@ -5,15 +5,15 @@
 {{define "LiveStatus"}}<span data-status-for="{{.UUID}}">{{render .Content}}</span>{{end}}
 {{define "Badge"}}<span class="badge {{.Kind}}"{{with .Hint}} title="{{.}}"{{end}}>{{.Icon}}{{.Short}}</span>{{end}}
 
-{{define "Alert"}}<div class="note {{.Kind}}" role="note">{{.Icon}}<span>{{.Text}}</span></div>{{end}}
+{{define "Alert"}}<div class="note {{.Kind}}" role="note">{{.Icon}}<span>{{.Text}}</span>{{render .Action}}</div>{{end}}
 
 {{define "Section"}}<section class="{{.Kind}}">{{if .Title}}<header><h2>{{.Title}}</h2>{{render .Tools}}</header>{{end}}{{with .Note}}<div class="muted">{{render .}}</div>{{end}}{{render .Body}}</section>{{end}}
 
-{{define "Facts"}}<dl>{{range .}}<div><dt>{{.Name}}</dt><dd>{{render .Value}}</dd></div>{{end}}</dl>{{end}}
+{{define "Facts"}}<dl>{{range .}}{{$name := .Name}}{{with render .Value}}<div><dt>{{$name}}</dt><dd>{{.}}</dd></div>{{end}}{{end}}</dl>{{end}}
 
 {{define "Button"}}
 {{- if .URL}}<a class="button {{.Kind}}" href="{{.URL}}"{{with .Name}} aria-label="{{.}}"{{end}}{{with .Title}} title="{{.}}"{{end}}>{{.Sign}}{{template "Picture" .Image}}{{.Label}}</a>
-{{- else}}<button type="button" class="{{.Kind}}"{{template "act" .}}>{{.Sign}}{{template "Picture" .Image}}{{if eq .Kind "icon"}}<span>{{.Label}}</span>{{else}}{{.Label}}{{end}}</button>{{end}}{{end}}
+{{- else}}<button type="button" class="{{.Kind}}"{{template "act" .}}>{{.Sign}}{{template "Picture" .Image}}{{if hasPfx .Kind "icon"}}<span>{{.Label}}</span>{{else}}{{.Label}}{{end}}</button>{{end}}{{end}}
 
 {{define "act"}}{{with .Name}} aria-label="{{.}}"{{end}}{{with .Title}} title="{{.}}"{{end}}{{if .Off}} disabled title="{{.Off}}"{{end}}{{with .Opens}} data-opens="{{.}}"{{end}}{{with .Copy}} data-copy="{{.}}"{{end}}
 {{- if .Action}} data-method="{{method .Action}}" data-action="{{path .Action}}"{{with .Body}} data-body="{{json .}}"{{end}}{{end}}
@@ -36,6 +36,7 @@
 {{- else if eq .Type "hidden"}}<input type="hidden" name="{{.Name}}" value="{{str .Value}}">
 {{- else if eq .Type "check"}}<div class="field check"><input type="checkbox" id="{{$id}}" name="{{.Name}}"{{if eq (str .Value) "1" "true"}} checked{{end}}{{if .Disabled}} disabled{{end}}{{with .Help}} aria-describedby="{{$id}}h"{{end}}><label for="{{$id}}">{{.Label}}</label>{{with .Help}}<small id="{{$id}}h">{{.}}</small>{{end}}</div>
 {{- else if eq .Type "select"}}{{template "listbox" .}}
+{{- else if eq .Type "choice" "looks"}}<div class="field {{.Type}}" role="radiogroup" aria-labelledby="{{$id}}"><span id="{{$id}}">{{.Label}}</span><div>{{range .Options}}<label{{if eq $f.Type "looks"}} data-look="{{.Value}}"{{end}}><input type="radio" name="{{$f.Name}}" value="{{.Value}}"{{if eq (str $f.Value) .Value}} checked{{end}}>{{if eq $f.Type "looks"}}{{template "seascape"}}{{end}}<span>{{.Label}}</span>{{with .Note}}<small>{{.}}</small>{{end}}</label>{{end}}</div></div>
 {{- else if eq .Type "list"}}<div class="field listbox many" data-list="{{.Name}}"><span aria-hidden="true">{{.Label}}</span><button type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="{{.Label}}"{{if .Disabled}} disabled{{end}}>{{or .Placeholder "Choose…"}}</button><ul role="listbox" aria-multiselectable="true" aria-label="{{.Label}}" hidden>{{range .Options}}{{if .Header}}<li role="presentation" class="head">{{.Label}}</li>{{else}}<li role="option" tabindex="-1" data-value="{{.Value}}" aria-selected="{{has $f.Value .Value}}">{{.Label}}</li>{{end}}{{end}}</ul><div class="chips"></div>{{with .Help}}<small>{{.}}</small>{{end}}</div>
 {{- else if eq .Type "abilities"}}<div class="field menu many" data-many="{{.Name}}" data-abilities><button type="button" aria-haspopup="true" aria-expanded="false"></button><div hidden>{{range .Options}}{{$o := id}}<div class="check"><input type="checkbox" id="{{$o}}" value="{{.Value}}"{{if has $f.Value .Value}} checked{{end}} aria-describedby="{{$o}}n"><label for="{{$o}}">{{.Label}}</label><small id="{{$o}}n">{{.Note}}</small></div>{{end}}</div></div>
 {{- else if eq .Type "many"}}<fieldset class="field" data-many="{{.Name}}"><legend>{{.Label}}</legend>{{range .Options}}{{$o := id}}<div class="check"><input type="checkbox" id="{{$o}}" value="{{.Value}}"{{if has $f.Value .Value}} checked{{end}}{{if $f.Disabled}} disabled{{end}}><label for="{{$o}}">{{.Label}}</label>{{with .Note}}<small>{{.}}</small>{{end}}</div>{{end}}{{with .Help}}<small>{{.}}</small>{{end}}</fieldset>
@@ -50,7 +51,7 @@
 
 {{define "listbox"}}{{$id := id}}{{$v := str .Value}}{{$shown := .Placeholder}}{{range .Options}}{{if eq .Value $v}}{{$shown = .Label}}{{end}}{{end}}<div class="field listbox"><span id="{{$id}}l">{{.Label}}</span><input type="hidden" name="{{.Name}}" value="{{$v}}"{{if .Disabled}} disabled{{end}}><button type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="{{$id}}l"{{if .Disabled}} disabled{{end}}>{{or $shown "Select…"}}</button><ul role="listbox" aria-labelledby="{{$id}}l" hidden>{{range .Options}}{{if .Header}}<li role="presentation" class="head">{{.Label}}</li>{{else}}<li role="option" tabindex="-1" data-value="{{.Value}}" aria-selected="{{eq .Value $v}}"{{if .Note}} aria-label="{{.Label}}"{{end}}>{{.Label}}{{with .Note}}<small>{{.}}</small>{{end}}</li>{{end}}{{end}}</ul>{{with .Help}}<small>{{.}}</small>{{end}}</div>{{end}}
 
-{{define "Table"}}{{$id := id}}{{if .Search}}<div class="field search"><input type="search" id="{{$id}}" aria-label="{{.Search}}" placeholder="{{.Search}}" data-filter></div>{{end}}
+{{define "Table"}}{{$id := id}}{{if and .Search (or .Rows .Keep)}}<div class="field search"><input type="search" id="{{$id}}" aria-label="{{.Search}}" placeholder="{{.Search}}" data-filter></div>{{end}}
 {{- if .Rows}}<div class="scroll"><table>{{if .Head}}<thead><tr>{{range .Head}}<th scope="col">{{.}}</th>{{end}}</tr></thead>{{end}}<tbody>{{$n := len .Head}}{{range .Rows}}{{if .Group}}<tr class="group"><th scope="rowgroup" colspan="{{$n}}">{{.Group}}</th></tr>{{else}}<tr{{with .Find}} data-find="{{.}}"{{end}}>{{range .Cells}}<td>{{render .}}</td>{{end}}</tr>{{end}}{{end}}</tbody></table></div>{{if .Search}}<div hidden data-filter-empty>{{template "Empty" (noResults .Empty)}}</div>{{end}}{{else}}<p class="empty">{{.Empty}}</p>{{end}}{{end}}
 
 {{define "Cards"}}{{if .Items}}<ul class="cards{{if .Grid}} grid{{end}}">{{range .Items}}<li><span class="tile">{{.Sign}}</span><a href="{{.URL}}"{{with .Name}} aria-label="{{.}}"{{end}}><strong>{{.Title}}</strong>{{with .Note}}<span class="muted">{{render .}}</span>{{end}}</a>{{with .Marks}}<span class="marks">{{range .}}<span class="mark {{.Kind}}" title="{{.Title}}">{{.Logo}}</span>{{end}}</span>{{end}}{{render .Badges}}</li>{{end}}</ul>{{else}}<p class="empty">{{.Empty}}</p>{{end}}{{end}}
@@ -83,10 +84,11 @@
 
 {{define "Columns"}}<div class="columns"><div>{{render .Main}}</div><aside>{{render .Aside}}</aside></div>{{end}}
 
-{{define "Pulse"}}<section class="pulse {{.Kind}}">{{icon .Icon}}<div><h2>{{.Title}}</h2><p class="muted">{{.Text}}</p></div>
-{{if .Shares}}<div class="shares" role="img" aria-label="{{.Text}}">{{range .Shares}}<i class="{{.Kind}}" style="flex-grow:{{.Count}}"></i>{{end}}</div>{{end}}</section>{{end}}
+{{define "Pulse"}}<section class="pulse">{{template "weather" .Kind}}<div><h2>{{.Title}}</h2><p class="muted">{{.Text}}</p></div></section>{{end}}
 
-{{define "Feed"}}<ul class="feed">{{range .}}<li class="{{.State.Kind}}">{{.State.Icon}}<div>{{render .Title}}<small>{{.Note}}</small></div><small>{{render .Time}}</small></li>{{end}}</ul>{{end}}
+{{define "Hint"}}<section class="hint"><div><h2>{{.Title}}</h2><p>{{.Text}}</p></div>{{render .Action}}{{render .Dismiss}}</section>{{end}}
+
+{{define "Feed"}}<ul class="feed">{{range .}}<li class="{{.State.Kind}}"><span title="{{.State.Label}}">{{.State.Icon}}<span class="unseen">{{.State.Label}}</span></span><div>{{render .Title}}<small>{{.Note}}</small></div><small>{{render .Time}}</small></li>{{end}}</ul>{{end}}
 
 {{define "Steps"}}<ol class="guide">{{range .}}<li class="{{.State}}">{{if eq .State "done"}}{{icon "check"}}{{else}}{{icon .Icon}}{{end}}<div><strong>{{.Title}}</strong><span class="muted">{{.Note}}</span></div>{{if eq .State "now"}}{{render .Action}}{{end}}</li>{{end}}</ol>{{end}}
 

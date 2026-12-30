@@ -162,7 +162,7 @@ func (s *Server) dynamicProxy(x *place) []any {
 		file := remote.Quote(path + "/" + name)
 		content, e := remote.RunRaw(x.R.Context(), x.Remote, x.Row, "test ! -L "+file+" && test -f "+file+" && head -c 1048577 "+file)
 		if e != nil || len(content) > 1<<20 || total+len(content) > 5<<20 {
-			out = append(out, Alert{"warn", "Cannot preview " + name})
+			out = append(out, Alert{Kind: "warn", Text: "Cannot preview " + name})
 			continue
 		}
 		total += len(content)
@@ -218,11 +218,11 @@ func (s *Server) proxyCertificates(x *place) []any {
 	certs, backups, err := server.ProxyCertificates(x.R.Context(), x.App, x.Row)
 	var out []any
 	if err != nil {
-		out = append(out, Alert{"warn", err.Error()})
+		out = append(out, Alert{Kind: "warn", Text: err.Error()})
 	}
 	admin := serverAdmin(x)
 	if store.ToBool(x.Row.Map("proxy")["certificates_restart_required"]) {
-		out = append(out, Alert{"warn", "Restart the proxy to apply certificate changes."})
+		out = append(out, Alert{Kind: "warn", Text: "Restart the proxy to apply certificate changes."})
 		if admin {
 			out = append(out, Button{Label: "Restart proxy", Action: "POST " + x.API + "/proxy/restart"})
 		}

@@ -242,7 +242,9 @@ async function refresh(force) {
   if (!force && busy()) return refreshStatus(document, next)
   document.body.append($('#toasts'))
   $$('dialog[open]').forEach(d => d.close())
-  for (const sel of ['main', '.crumbs', 'body > nav', '.body > header > .menu']) {
+  for (const { name, value } of next.documentElement.attributes) document.documentElement.setAttribute(name, value)
+  for (const name of ['style', 'data-theme']) if (!next.documentElement.hasAttribute(name)) document.documentElement.removeAttribute(name)
+  for (const sel of ['main', 'body > nav', '.body > header']) {
     const old = $(sel), now = $(sel, next)
     if (old && now) old.replaceWith(now)
   }
@@ -274,7 +276,7 @@ const initial = new WeakMap()
 function values(form) {
   const out = {}
   for (const f of $$('[name]', form)) {
-    if (f.disabled || f.type === 'file') continue
+    if (f.disabled || f.type === 'file' || f.type === 'radio' && !f.checked) continue
     out[f.name] = f.type === 'checkbox' ? f.checked : f.type === 'number' ? (f.value === '' ? null : Number(f.value)) : f.value
   }
   for (const group of $$('[data-many]', form)) out[group.dataset.many] = $$('input:checked', group).map(i => i.value)
@@ -522,6 +524,7 @@ document.addEventListener('submit', e => {
 document.addEventListener('input', e => {
   const form = e.target.form
   if (form?.dataset.action && !form.closest('dialog')) dirty = true
+  if (form?.dataset.action) form.dataset.dirty = ''
   if (e.target.dataset.submits && e.target.value.length >= e.target.dataset.submits) submit(form)
   const field = e.target
   if (field.dataset.check) {
@@ -558,6 +561,7 @@ document.addEventListener('change', e => {
   const form = e.target.closest('form')
   if (e.target.closest('[data-abilities]')) abilities(e.target)
   if (!form) return
+  form.dataset.dirty = ''
   conditions(form)
   if (e.target.name === 'docker_registry_image_name' && form.dataset.action?.endsWith('/applications/dockerimage')) splitImageName(e.target, form.elements.docker_registry_image_tag)
   const style = form.elements.use_path_style_endpoint
@@ -685,6 +689,7 @@ function toggle(option) {
   chips(option.closest('.listbox'))
   const form = option.closest('form')
   if (form && 'query' in form.dataset) return query(form)
+  if (form) form.dataset.dirty = ''
   dirty = true
 }
 
@@ -803,7 +808,7 @@ function shut(except) {
 }
 
 document.addEventListener('click', e => {
-  const t = e.target.closest('button, a, [role=option]')
+  const t = e.target.closest('button, a, summary, [role=option]')
   const opener = t?.matches('.menu > button, .listbox > button') ? t : null
   if (!e.target.closest('[aria-expanded=true] + *')) shut(opener)
   if (!t) return
@@ -850,6 +855,9 @@ document.addEventListener('click', e => {
   }
   if (t.matches('[role=option]')) return choose(t)
   if (t.closest('.menu')) shut()
+  if (t.matches('nav summary')) setTimeout(() => {
+    document.cookie = 'menu=' + $$('nav details[open]').map(group => group.dataset.menu).join('.') + ';path=/;max-age=31536000;samesite=lax'
+  })
   if ('close' in d) t.closest('dialog').close()
   if (d.copy) copyFrom(d.copy, d.done)
   if ('nav' in d && document.body.classList.toggle('nav-open')) $('body > nav a')?.focus()

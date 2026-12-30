@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -14,8 +15,16 @@ import (
 )
 
 var preferences = []Field{
-	{Name: "console", Label: "Console theme", Options: []Option{{Value: "default", Label: "Default"}, {Value: "light", Label: "Light"}, {Value: "nord", Label: "Nord"}, {Value: "dracula", Label: "Dracula"}}},
-	{Name: "theme", Label: "Color theme", Options: []Option{{Value: "system", Label: "System"}, {Value: "light", Label: "Light"}, {Value: "dark", Label: "Dark"}, {Value: "custom", Label: "Custom"}}},
+	{Name: "look", Label: "Theme", Type: "looks", Options: []Option{
+		{Value: "jangada", Label: "Jangada", Note: "Sea and coral"},
+		{Value: "farol", Label: "Farol", Note: "Black, white, and one light"},
+		{Value: "areia", Label: "Areia", Note: "Warm like paper"},
+		{Value: "mangue", Label: "Mangue", Note: "Quiet green"},
+		{Value: "buganvilia", Label: "Buganvília", Note: "Pink in bloom"},
+		{Value: "crepusculo", Label: "Crepúsculo", Note: "Violet at dusk"},
+		{Value: "abissal", Label: "Abissal", Note: "Deep blue, black at night"}}},
+	{Name: "theme", Label: "Light or dark", Options: []Option{{Value: "system", Label: "System"}, {Value: "light", Label: "Light"}, {Value: "dark", Label: "Dark"}, {Value: "custom", Label: "Custom"}}},
+	{Name: "console", Label: "Console theme", Options: []Option{{Value: "default", Label: "Of the theme"}, {Value: "light", Label: "Light"}, {Value: "nord", Label: "Nord"}, {Value: "dracula", Label: "Dracula"}}},
 	{Name: "scale", Label: "UI scale", Options: []Option{{Value: "100", Label: "100%"}, {Value: "90", Label: "90%"}, {Value: "80", Label: "80%"}}},
 	{Name: "width", Label: "Page width", Options: []Option{{Value: "centered", Label: "Centered"}, {Value: "full", Label: "Full width"}}},
 	{Name: "navigation", Label: "Navigation style", Options: []Option{{Value: "default", Label: "Default"}, {Value: "floating", Label: "Floating"}}},
@@ -76,7 +85,7 @@ func customStyle(values map[string]string) template.CSS {
 	if dark(values["background"]) {
 		scheme = "dark"
 	}
-	return template.CSS(fmt.Sprintf("color-scheme:%s;--bg:%s;--side:%s;--side-text:%s;--selected:%s;--selected-text:%s;--accent:%s;--main:%s;--main-text:%s", scheme, values["background"], values["sidebar"], ink(values["sidebar"]), values["selected"], ink(values["selected"]), values["accent"], values["accent"], ink(values["accent"])))
+	return template.CSS(fmt.Sprintf("--link:color-mix(in srgb,var(--accent) 55%%,var(--text));color-scheme:%s;--bg:%s;--side:%s;--side-text:%s;--selected:%s;--selected-text:%s;--accent:%s;--main:%s;--main-text:%s", scheme, values["background"], values["sidebar"], ink(values["sidebar"]), values["selected"], ink(values["selected"]), values["accent"], values["accent"], ink(values["accent"])))
 }
 
 func profileTabs(c *api.Ctx) []Link {
@@ -84,9 +93,12 @@ func profileTabs(c *api.Ctx) []Link {
 }
 func (s *Server) appearancePage(c *api.Ctx) *Page {
 	values := appearance(c)
-	f := Form{Action: "PATCH /ui/profile/appearance", Submit: "Save", Then: "/profile/appearance"}
+	f := Form{Action: "PATCH /ui/profile/appearance", Auto: true}
 	for _, field := range preferences {
-		field.Type, field.Value = "select", values[field.Name]
+		field.Type, field.Value = cmp.Or(field.Type, "choice"), values[field.Name]
+		if field.Name == "look" && values["theme"] == "custom" {
+			field.Value = "" // a person's own colors are in place of the theme
+		}
 		f.Fields = append(f.Fields, field)
 	}
 	code := []string{}
@@ -107,6 +119,9 @@ func (s *Server) saveAppearance(c *api.Ctx) (int, any) {
 			panic(app.Invalid(f.Name, "The selected value is invalid."))
 		}
 		values[f.Name] = c.Str(f.Name)
+	}
+	if c.Has("look") && !c.Has("theme") && values["theme"] == "custom" {
+		values["theme"] = "system"
 	}
 	if c.Filled("share") || c.Filled("preset") {
 		code := c.Str("share")

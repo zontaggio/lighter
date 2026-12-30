@@ -103,11 +103,11 @@ func (s *Server) overview(c *api.Ctx, all map[int64][]running, hosts []*store.Ro
 		return nil
 	}
 	sortCards(trouble.Items)
-	p := Pulse{Kind: "ok", Icon: "circle-check", Title: "Everything is running", Shares: []Share{{"ok", count.up}, {"bad", count.wrong}, {"", count.stopped}}}
+	p := Pulse{Kind: "ok", Title: "Everything is running"}
 	if n := len(trouble.Items); n > 0 {
-		p.Kind, p.Icon, p.Title = "bad", "triangle-alert", plural(int64(n), "thing")+" "+map[bool]string{true: "needs", false: "need"}[n == 1]+" your attention"
+		p.Kind, p.Title = "bad", plural(int64(n), "thing")+" "+map[bool]string{true: "needs", false: "need"}[n == 1]+" your attention"
 	} else if count.up == 0 {
-		p.Kind, p.Icon, p.Title = "", "circle-stop", "Nothing is running"
+		p.Kind, p.Title = "", "Nothing is running"
 	} else if count.stopped > 0 {
 		p.Title = "Everything you started is running"
 	}

@@ -84,7 +84,7 @@ func runnerTab(x *place) []any {
 	var out []any
 	if !app.BuildOnly(app.SettingsOf(x.DB, x.Row)) {
 		if cfg.Stored && cfg.Bool("is_enabled") {
-			out = append(out, Alert{"warn", "Runners share this server with your resources."})
+			out = append(out, Alert{Kind: "warn", Text: "Runners share this server with your resources."})
 		} else {
 			form.Fields = append(form.Fields, Field{Name: "confirm_shared", Type: "check", Label: "Allow runners to share this server with your resources"})
 		}

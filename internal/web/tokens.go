@@ -122,7 +122,7 @@ func apiNotice(c *api.Ctx) []any {
 	if c.Settings().Bool("is_api_enabled") {
 		return nil
 	}
-	notice := []any{Alert{"warn", "API access is turned off. API tokens can still be used with MCP when it is enabled."}}
+	notice := []any{Alert{Kind: "warn", Text: "API access is turned off. API tokens can still be used with MCP when it is enabled."}}
 	if c.Actor.InstanceAdmin() {
 		return append(notice, Button{Label: "Enable API access", URL: "/settings/advanced"})
 	}

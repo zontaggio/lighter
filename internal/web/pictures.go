@@ -93,7 +93,7 @@ func pictureURL(c *api.Ctx, r *store.Row) string {
 
 func pictureEditor(c *api.Ctx, r *store.Row, action string) Section {
 	field, _, title := picturePath(r)
-	section := Section{Title: title}
+	section := Section{}
 	if src := pictureURL(c, r); src != "" {
 		section.Body = append(section.Body, Picture(src), Button{Label: "Remove", Action: "DELETE /ui" + action, Done: title + " removed."})
 	}

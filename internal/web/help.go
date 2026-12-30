@@ -43,12 +43,11 @@ func (s *Server) reminders(c *api.Ctx) []any {
 		if _, err := c.R.Cookie("dismiss-" + key); err == nil && key != "release" {
 			return
 		}
-		section := Section{Title: title, Note: Text(note)}
+		hint := Hint{Title: title, Text: note, Dismiss: Button{Label: "Dismiss", Name: "Dismiss " + title, Title: "Dismiss", Kind: "icon", Action: "POST /ui/reminders/" + key}}
 		if link.URL != "" {
-			section.Body = append(section.Body, link)
+			hint.Action = link
 		}
-		section.Body = append(section.Body, Button{Label: "Dismiss", Name: "Dismiss " + title, Action: "POST /ui/reminders/" + key})
-		out = append(out, section)
+		out = append(out, hint)
 	}
 	if notice, ok := app.Announcements[app.Version]; ok && !s.DB.Exists("user_changelog_reads", "user_id=? AND release_tag=?", c.Actor.User.ID(), "announcement:"+app.Version) {
 		const action = "POST /ui/reminders/release"

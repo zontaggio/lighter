@@ -3,6 +3,7 @@ package web
 import (
 	"cmp"
 	"encoding/json"
+	"html/template"
 	"net/url"
 	"strings"
 	"time"
@@ -30,11 +31,12 @@ func commitLink(x *place, commit string) any {
 	if commit == "" || commit == "HEAD" || !gitApp(x) {
 		return commit
 	}
+	short := commit[:min(8, len(commit))]
 	links := git.RepositoryLinks(x.Row, app.Morph(x.DB, x.Row, "source"), commit)
 	if links.Commit == "" {
-		return commit
+		return HTML(`<span title="` + template.HTMLEscapeString(commit) + `">` + template.HTMLEscapeString(short) + `</span>`)
 	}
-	return Link{Label: commit[:min(8, len(commit))], URL: links.Commit}
+	return Link{Label: short, URL: links.Commit}
 }
 func deploymentList(x *place) []any {
 	q := x.R.URL.Query()
@@ -140,16 +142,16 @@ func deploymentDetail(x *place) []any {
 		out = append(out, Button{Label: "Deploy anyway", Kind: "danger", Action: "POST /ui" + x.API + "/deployment/" + q.Str("deployment_uuid") + "/retry", Then: x.URL + "/deployment/{deployment_uuid}", Confirm: &Confirm{Title: "Deploy anyway?", Text: "This deployment will skip the image scan gate.", Button: "Deploy anyway"}})
 	}
 	if store.ToBool(gate["blocked"]) && x.can("deploy") && !x.can("update") {
-		out = append(out, Alert{"warn", "Ask someone with write access to review this deployment."})
+		out = append(out, Alert{Kind: "warn", Text: "Ask someone with write access to review this deployment."})
 	}
 	if !x.can("viewSensitive") {
 		return out
 	}
 	if q.Str("status") == "failed" && strings.Contains(q.Str("logs"), deploy.GitHostHint) {
-		out = append(out, Alert{"warn", deploy.GitHostHint}, Link{Label: "Review SSH host keys", URL: x.URL + "/source"})
+		out = append(out, Alert{Kind: "warn", Text: deploy.GitHostHint}, Link{Label: "Review SSH host keys", URL: x.URL + "/source"})
 	}
 	if reason := text(gate["headline_plain"]); reason != "" {
-		out = append(out, Alert{"warn", reason})
+		out = append(out, Alert{Kind: "warn", Text: reason})
 	}
 	if next, ok := gate["action"].(body); ok {
 		out = append(out, Text(text(next["sentence"])))

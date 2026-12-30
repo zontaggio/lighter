@@ -195,9 +195,9 @@ func securityCard(x *place, result imagescan.Result) []any {
 	running, failed := imagescan.ProgressOf(x.App, x.Row)
 	if running != nil {
 		stage := strings.ReplaceAll(running.Stage, "_", " ")
-		out = append(out, Alert{"info", "A scan is running: " + stage + "."})
+		out = append(out, Alert{Text: "A scan is running: " + stage + "."})
 	} else if failed != nil {
-		out = append(out, Alert{"warn", failed.Message})
+		out = append(out, Alert{Kind: "warn", Text: failed.Message})
 	}
 	switch {
 	case result.Off != nil:
@@ -341,7 +341,7 @@ func scannerCard(x *place) []any {
 	out := []any{facts}
 	get := Button{Label: "Get scanner", Action: "POST " + path, Done: "Jangada is getting the scanner."}
 	if now.State == "failed" {
-		out = append(out, Alert{"warn", "Jangada could not get the scanner. It failed at: " + strings.ReplaceAll(now.Failed, "_", " ") + "."})
+		out = append(out, Alert{Kind: "warn", Text: "Jangada could not get the scanner. It failed at: " + strings.ReplaceAll(now.Failed, "_", " ") + "."})
 		get.Label = "Try again"
 	}
 	if now.State == "" || now.State == "failed" {

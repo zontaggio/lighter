@@ -159,7 +159,7 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 		if scope != nil {
 			message = "Collection is disabled. Enable Sentinel traffic analytics for this server to start collecting request analytics."
 		}
-		return []any{Query{Fields: fields}, Alert{"", "Traffic analytics is not enabled"}, Text(message)}
+		return []any{Query{Fields: fields}, Alert{Kind: "", Text: "Traffic analytics is not enabled"}, Text(message)}
 	}
 	if !compact && scope != nil && scope.T.Name == "services" && c.R.Header.Get("Sec-Fetch-Mode") == "navigate" {
 		return []any{TrafficLoading{}}
@@ -174,7 +174,7 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 		client := server.SentinelClient{App: c.App, Server: r}
 		bundles, err := client.TrafficDashboards(c.R.Context(), key, span)
 		if err != nil || len(bundles) == 0 {
-			parts = append(parts, Alert{"warn", "Traffic unavailable for " + r.Str("name") + "."})
+			parts = append(parts, Alert{Kind: "warn", Text: "Traffic unavailable for " + r.Str("name") + "."})
 			continue
 		}
 		for _, bundle := range bundles {
