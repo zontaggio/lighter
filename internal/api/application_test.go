@@ -99,6 +99,14 @@ func TestApplicationPatch(t *testing.T) {
 	for _, v := range []any{0, -1, 3601, "10abc", 1.9} {
 		patch("stop_grace_period", v, 422)
 	}
+	patch("domains", "https://labels.example.org", 200)
+	for _, resolver := range []string{"custom-issuer", "none"} {
+		patch("traefik_certificate_resolver", resolver, 200)
+		labels, _ := base64.StdEncoding.DecodeString(get().Str("custom_labels"))
+		if strings.Contains(string(labels), "certresolver="+resolver) != (resolver != "none") || strings.Contains(string(labels), "certresolver=letsencrypt") {
+			t.Error("labels of the old resolver", string(labels))
+		}
+	}
 	patch("traefik_certificate_resolver", "custom-issuer", 200)
 	patch("traefik_certificate_resolver", "bad resolver", 422)
 	if settings().Str("traefik_certificate_resolver") != "custom-issuer" {

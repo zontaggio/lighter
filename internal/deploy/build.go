@@ -19,10 +19,14 @@ import (
 	"jangada/internal/git"
 	"jangada/internal/imagescan"
 	"jangada/internal/remote"
+	"jangada/internal/valid"
 )
 
 var sha = regexp.MustCompile(`(?m)^([a-fA-F0-9]{40,64})\s`)
-var variableKey = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+var legacyKey = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+var unsafeKey = regexp.MustCompile(`[^A-Za-z0-9_]`)
+
+const nixpacksPlan = "the Nixpacks plan"
 
 func (d *deployment) resolve() git.Options {
 	d.refreshGitHubRepository()
@@ -197,15 +201,23 @@ func (d *deployment) build() {
 			expanded[k] = d.values.Interpolates(v, vars.Str(k))
 		}
 	}
-	var lines []string
+	var lines, dotted []string
 	for _, k := range vars.Keys() {
 		value := env.Bash(vars.Str(k))
 		if expanded[k] {
 			value = env.BashExpanded(vars.Str(k))
 		}
-		lines = append(lines, k+"="+value)
+		if valid.ShellEnvKeyPattern.MatchString(k) {
+			lines = append(lines, k+"="+value)
+		} else {
+			dotted = append(dotted, k+"="+value)
+		}
 	}
 	d.helper(write("/artifacts/build-time.env", strings.Join(lines, "\n")))
+	if d.launcher = len(dotted) > 0; d.launcher {
+		// A shell cannot assign names with dots, so env passes them.
+		d.helper(write(buildLauncher, "set -a\nsource /artifacts/build-time.env\nset +a\nexport DOCKER_CONFIG=/root/.docker\nexec env "+strings.Join(dotted, " ")+` "$@"`+"\n"))
+	}
 	d.compose = d.generate()
 	production := d.image
 	static := d.s.Bool("is_static") && (d.pack == "nixpacks" || d.pack == "railpack" || d.pack == "dockerfile")
@@ -251,8 +263,8 @@ func (d *deployment) buildEnv() (*doc.Map, *doc.Map) {
 		if !v.Bool("is_buildtime") && !(d.pack == "railpack" && strings.HasPrefix(k, "RAILPACK_")) || d.serviceNames.Has(k) {
 			continue
 		}
-		if !variableKey.MatchString(k) {
-			fail("Invalid build argument name.")
+		if !d.buildKey(k, v.Bool("is_runtime")) {
+			continue
 		}
 		val, ok, err := d.values.Value(v)
 		if err != nil {
@@ -290,6 +302,72 @@ func (d *deployment) hash(vars *doc.Map) string {
 	h := hmac.New(sha256.New, []byte(d.a.AppKey))
 	h.Write([]byte(strings.Join(keys, "|")))
 	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+const buildLauncher = "/artifacts/run-with-build-time-env"
+
+// buildKey reports whether the build can use a variable name, and explains in the log why not.
+func (d *deployment) buildKey(k string, runtime bool) bool {
+	builder := map[string]string{"nixpacks": "Nixpacks", "railpack": "Railpack"}[d.pack]
+	note := " It is skipped during the build."
+	if runtime {
+		note = " It is skipped during the build, but is still passed to the container."
+	}
+	switch {
+	case valid.ShellEnvKeyPattern.MatchString(k), builder == "" && valid.EnvKeyPattern.MatchString(k):
+		return true
+	case valid.EnvKeyPattern.MatchString(k):
+		d.log("Build-time variable "+displayKey(k)+" has a dot in its name, which "+builder+" cannot pass to the build."+note, "stderr", "")
+		d.suggestKey(k)
+		d.log("If the build needs the value, rename the variable. Otherwise, disable \"Available at Buildtime\" for it.", "stdout", "")
+	case legacyKey.MatchString(k):
+		d.log("Build-time variable "+displayKey(k)+" uses a name that new variables cannot use."+note, "stderr", "")
+		d.suggestKey(k)
+	default:
+		d.invalidKey(k, "the deployment environment")
+	}
+	return false
+}
+
+func (d *deployment) invalidKey(k, origin string) {
+	reason := "Invalid environment variable name from " + origin + ": " + displayKey(k)
+	d.log(reason, "stderr", "")
+	d.log("Build-time variable names must start with a letter or underscore and contain only letters, numbers, underscores, and dots.", "stderr", "")
+	if origin == nixpacksPlan {
+		d.log("How to fix: open nixpacks.toml, rename the key in the [variables] section to a plain name like MY_VARIABLE (no spaces, shell syntax, or command substitutions), then commit, push, and redeploy.", "stdout", "")
+		d.log("Docs: https://nixpacks.com/docs/configuration/file", "stdout", "")
+	} else {
+		d.log("How to fix: rename the variable to use only letters, numbers, and underscores, then redeploy.", "stdout", "")
+	}
+	fail(reason)
+}
+
+func (d *deployment) suggestKey(k string) {
+	name := unsafeKey.ReplaceAllString(k, "_")
+	if name[0] >= '0' && name[0] <= '9' {
+		name = "_" + name
+	}
+	d.log("Suggested name: "+displayKey(name), "stdout", "")
+}
+
+// displayKey shows control characters as escapes and cuts long names.
+func displayKey(k string) string {
+	if k == "" {
+		return "(empty)"
+	}
+	k = strings.Trim(strconv.Quote(k), `"`)
+	if r := []rune(k); len(r) > 80 {
+		k = string(r[:80]) + "..."
+	}
+	return k
+}
+
+// buildShell runs a command with the build-time variables in its environment.
+func (d *deployment) buildShell(cmd string) string {
+	if d.launcher {
+		return "cd " + d.work + " && bash " + buildLauncher + " /bin/bash -c " + remote.Quote(cmd)
+	}
+	return d.sourceEnv() + cmd
 }
 
 func (d *deployment) sourceEnv() string {
@@ -348,14 +426,14 @@ func (d *deployment) dockerBuild(file string, vars, plan *doc.Map) string {
 	if d.q.Bool("force_rebuild") || d.s.Bool("disable_build_cache") {
 		space += "--no-cache "
 	}
-	return d.sourceEnv() + "DOCKER_BUILDKIT=1 docker build " + space + d.hosts + "--network host -f " + file + " --progress plain -t " + d.image + " " + strings.Join(args, " ") + " " + d.work
+	return d.buildShell("DOCKER_BUILDKIT=1 docker build " + space + d.hosts + "--network host -f " + file + " --progress plain -t " + d.image + " " + strings.Join(args, " ") + " " + d.work)
 }
 
 func pretty(m *doc.Map) string { b, _ := json.MarshalIndent(m, "", "    "); return string(b) }
 func flags(vars *doc.Map) string {
 	var args string
 	for _, k := range vars.Keys() {
-		if !variableKey.MatchString(k) {
+		if !valid.ShellEnvKeyPattern.MatchString(k) {
 			fail("Invalid build argument name.")
 		}
 		if vars.Str(k) != "" {
@@ -386,6 +464,16 @@ func (d *deployment) plan(control, vars *doc.Map) *doc.Map {
 	if m == nil {
 		m = doc.New()
 		plan.Set("variables", m)
+	}
+	for _, k := range slices.Clone(m.Keys()) {
+		switch {
+		case valid.ShellEnvKeyPattern.MatchString(k):
+		case valid.EnvKeyPattern.MatchString(k):
+			d.buildKey(k, false)
+			m.Delete(k)
+		default:
+			d.invalidKey(k, nixpacksPlan)
+		}
 	}
 	for _, k := range vars.Keys() {
 		if !d.s.Bool("use_build_secrets") && vars.Str(k) != "" {

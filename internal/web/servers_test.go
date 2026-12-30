@@ -1905,3 +1905,78 @@ func TestServerKeyChange(t *testing.T) {
 	}
 	b.sees("/server/"+h.UUID()+"/private-key", "It is tested before it is saved.")
 }
+
+// The GPUs of a server show on its page and beside the GPU settings of its applications.
+func TestDetectedGPUs(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	b := x.root()
+	d := x.app.DB
+	h := d.Find("servers", 0)
+	toolkit := ""
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "docker version"):
+			return remote.Result{Stdout: `{"Server":{"Version":"29.1.1"}}`}
+		case strings.Contains(cmd, "nvidia-smi"):
+			return remote.Result{Stdout: "---ARCH---\nx86_64\n---GPUS---\n0, GPU-1a2b, 81559, NVIDIA H100\n---NVIDIA_TOOLKIT---\n" + toolkit}
+		}
+		return remote.Result{}
+	}}
+	page := pages["application"] + "/advanced"
+	refresh := "/ui/server/" + h.UUID() + "/jobs/server_connection_check"
+	d.Exec("UPDATE server_settings SET is_reachable=0,is_usable=0")
+	b.sees(page, "Detected GPUs on "+h.Str("name"), "Not checked yet")
+	if _, html := b.open(page); strings.Contains(html, refresh) {
+		t.Error("offers a refresh of a server that is not validated")
+	}
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	b.sees(page, "Refresh GPUs", refresh)
+	b.must("POST", refresh, body{})
+	x.app.Jobs.Drain()
+	for _, path := range []string{page, "/server/" + h.UUID()} {
+		b.sees(path, "NVIDIA H100", "79.6 GB", "GPU-1a2b", "NVIDIA Container Toolkit not found")
+	}
+	toolkit = "/usr/bin/nvidia-ctk"
+	b.must("POST", refresh, body{})
+	x.app.Jobs.Drain()
+	if _, html := b.open(page); !strings.Contains(html, "NVIDIA H100") || strings.Contains(html, "Toolkit not found") {
+		t.Error("toolkit warning")
+	}
+	user := x.member("gpu@example.test", nil)
+	if _, html := user.open(page); strings.Contains(html, "Refresh GPUs") {
+		t.Error("a member can refresh the server")
+	}
+	d.Update(h, body{"server_metadata": body{"arch": "x86_64", "gpus": []any{}}})
+	b.sees(page, "No NVIDIA GPU found")
+}
+
+// The daily cleanup finishes a deletion that stopped, and leaves a new one to its own job, which knows what to remove.
+func TestStuckServerDeletion(t *testing.T) {
+	x := start(t)
+	x.resources()
+	d := x.app.DB
+	h := d.Create("servers", body{"name": "host", "team_id": 0, "private_key_id": 0, "ip": "192.0.2.145"})
+	svc := d.One("services", "1")
+	d.Update(svc, body{"server_id": h.ID(), "destination_id": d.One("standalone_dockers", "server_id=?", h.ID()).ID()})
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	d.Delete(h)
+	for _, step := range []struct {
+		hours time.Duration
+		gone  bool
+	}{{23, false}, {25, true}} {
+		d.Exec("UPDATE servers SET deleted_at=? WHERE id=?", store.Now().Add(-step.hours*time.Hour), h.ID())
+		fake := &apptest.Remote{}
+		x.app.Remote = fake
+		x.app.Jobs.Push("cleanup_stucked_resources", nil)
+		for range 3 {
+			x.app.Jobs.Drain()
+			d.Exec("UPDATE jobs SET run_at=0")
+		}
+		server := d.Value("SELECT 1 FROM servers WHERE id=?", h.ID()) == nil
+		service := d.Value("SELECT 1 FROM services WHERE id=?", svc.ID()) == nil
+		if server != step.gone || service != step.gone || strings.Contains(strings.Join(fake.Calls(), "\n"), svc.UUID()) {
+			t.Error(int(step.hours), server, service)
+		}
+	}
+}

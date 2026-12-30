@@ -19,6 +19,15 @@ func WithDeleted(d *store.DB, table string, id int64) *store.Row {
 	return d.One(table, "id = ? AND (deleted_at IS NULL OR deleted_at IS NOT NULL)", id)
 }
 
+// leaving reports whether the server of a resource is being deleted. That job also deletes the resource.
+func leaving(d *store.DB, r *store.Row) bool {
+	id := r.Int("server_id")
+	if dest := app.Morph(d, r, "destination"); dest != nil {
+		id = dest.Int("server_id")
+	}
+	return d.Value("SELECT 1 FROM servers WHERE id=? AND deleted_at IS NOT NULL", id) != nil
+}
+
 func CleanupStuckedResources(a *app.App) {
 	d := a.DB
 	if a.Jobs.Has("cleanup_helper_containers") {
@@ -61,7 +70,7 @@ func CleanupStuckedResources(a *app.App) {
 			if table == "application_previews" {
 				orphan = orphan || d.Find("applications", r.Get("application_id")) == nil
 			} else {
-				orphan = orphan || d.Find("environments", r.Get("environment_id")) == nil || app.ServerOf(d, r) == nil
+				orphan = orphan || d.Find("environments", r.Get("environment_id")) == nil || app.ServerOf(d, r) == nil && !leaving(d, r)
 			}
 			if orphan {
 				if d.Value("SELECT 1 FROM jobs WHERE kind = 'delete_resource' AND json_extract(args,'$.table') = ? AND json_extract(args,'$.id') = ?", table, r.ID()) != nil {

@@ -4,11 +4,13 @@
 //	go run ./tools/parity upstream > PARITY.md
 //
 // An operation counts when a test got a success answer for it. Every other part is a file of upstream, and a line
-// in docs/parity/*.txt names the tests that prove it, or says why it is not here:
+// in docs/parity/*.txt names the tests that prove it, or says why it is not here. A file of tests with more cases
+// than ours is only partly covered, and its line says what no test here shows:
 //
 //	Livewire/Project/Database/Import.php = TestImportPage TestRestore
 //	Livewire/Subscription/Index.php = not here: sells Coolify Cloud
 //	tests/Feature/ApplicationRedirectTest.php = TestRedirect
+//	tests/Feature/OauthControllerTest.php = partly TestOIDC TestOAuthGitlab: callback errors of each provider
 package main
 
 import (
@@ -38,7 +40,7 @@ func main() {
 
 	have, miss := operations(filepath.Join(upstream, "openapi.yaml"), lines(log))
 	fmt.Printf("# Parity with Coolify 4.7.13\n\nMade by `go run ./tools/parity upstream`. A part counts only when a passing test covers it.\n\n")
-	fmt.Printf("| Part | Covered | Not covered | Left out |\n|---|---:|---:|---:|\n| API operations | %d | %d | 0 |\n", len(have), len(miss))
+	fmt.Printf("| Part | Covered | Partly covered | Not covered | Left out |\n|---|---:|---:|---:|---:|\n| API operations | %d | 0 | %d | 0 |\n", len(have), len(miss))
 	known := map[string]string{}
 	for _, f := range must(filepath.Glob("docs/parity/*.txt")) {
 		for _, l := range lines(f) {
@@ -49,7 +51,7 @@ func main() {
 	}
 	details := ""
 	for _, k := range kinds {
-		var out, open []string
+		var out, open, partly []string
 		covered := 0
 		must(0, filepath.WalkDir(filepath.Join(upstream, k.dir), func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || k.dir == "tests" && !strings.HasSuffix(path, "Test.php") {
@@ -62,16 +64,22 @@ func main() {
 				out = append(out, name+"`: "+why)
 				return nil
 			}
+			proof, note, _ := strings.Cut(proof, ": ")
+			proof, part := strings.CutPrefix(proof, "partly ")
 			tests := strings.Fields(proof)
 			if len(tests) > 0 && !slices.ContainsFunc(tests, func(t string) bool { return !passed[t] }) {
-				covered++
+				if part {
+					partly = append(partly, name+"`: "+note)
+				} else {
+					covered++
+				}
 				return nil
 			}
 			open = append(open, strings.TrimSpace(name+"` "+proof))
 			return nil
 		}))
-		fmt.Printf("| %s | %d | %d | %d |\n", k.title, covered, len(open), len(out))
-		details += list(k.title+": not covered", open) + list(k.title+": left out", out)
+		fmt.Printf("| %s | %d | %d | %d | %d |\n", k.title, covered, len(partly), len(open), len(out))
+		details += list(k.title+": not covered", open) + list(k.title+": partly covered, and what no test here shows", partly) + list(k.title+": left out", out)
 	}
 	for i := range miss {
 		miss[i] += "`"

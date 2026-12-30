@@ -1657,18 +1657,34 @@ async function graph(root) {
       })
     }))
   }
+  const fingers = new Map() // the pointers that are down: two of them zoom
+  const spread = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y) || 1 }
+  function drop() { if (drag?.moved) save(drag.item); drag = null }
   function begin(e, item) {
     if (e.button !== 0) return
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (fingers.size > 1) {
+      drop()
+      return
+    }
     drag = { item, x: e.clientX, y: e.clientY }
     view.setPointerCapture(e.pointerId)
   }
   view.onpointerdown = e => { if (!e.target.closest('a')) begin(e, null) }
   view.onpointermove = e => {
+    if (fingers.size === 2 && fingers.has(e.pointerId)) {
+      const before = spread()
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      const [a, b] = [...fingers.values()], rect = view.getBoundingClientRect()
+      zoom(spread() / before, (a.x + b.x) / 2 - rect.left, (a.y + b.y) / 2 - rect.top)
+      return
+    }
     if (!drag) return
     move(drag.item, e.clientX - drag.x, e.clientY - drag.y)
-    drag.x = e.clientX; drag.y = e.clientY
+    drag.x = e.clientX; drag.y = e.clientY; drag.moved = true
   }
-  view.onlostpointercapture = () => { save(drag?.item); drag = null }
+  view.onpointerup = view.onpointercancel = e => fingers.delete(e.pointerId)
+  view.onlostpointercapture = e => { fingers.delete(e.pointerId); drop() }
   view.onwheel = e => {
     e.preventDefault()
     const rect = view.getBoundingClientRect()

@@ -31,6 +31,7 @@ type deployment struct {
 	q, r, s, server, builder      *store.Row
 	project, environment, preview *store.Row
 
+	launcher                              bool // build commands run through buildLauncher
 	id, uuid, name, container, network    string
 	root, work, dir, pack, commit, image  string
 	branch, domains, port, compose, hosts string
@@ -224,6 +225,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	}
 	d.additional = db.Exists("additional_destinations", "application_id=? AND server_id=? AND standalone_docker_id=?", r.ID(), server.ID(), dest.ID())
 	d.network = dest.Str("network")
+	d.checkServers()
 	if !d.functional() {
 		fail("Server is not functional.")
 	}
@@ -298,6 +300,26 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 }
 
 type abort string
+
+// checkServers explains what an application on more servers than one cannot share.
+func (d *deployment) checkServers() {
+	db := d.a.DB
+	others := db.All("servers", "id IN (SELECT server_id FROM additional_destinations WHERE application_id=?) ORDER BY id", d.r.ID())
+	if d.pr != 0 || len(others) == 0 {
+		return
+	}
+	if d.pack != "dockercompose" && d.r.Blank("docker_registry_image_name") {
+		fail("Before deploying to multiple servers, you must set a Docker image in the General tab.")
+	}
+	if db.Exists("local_persistent_volumes", "resource_type=? AND resource_id=?", app.Class("applications"), d.r.ID()) {
+		d.log("Warning: This application uses multiple servers and has persistent storage. Volumes are not shared between servers, so each server has its own data.", "stderr", "")
+	}
+	for _, s := range others {
+		if reason := app.ProxyMismatch(app.ServerOf(db, d.r), s); reason != "" {
+			d.log("Warning: "+reason+" The domains of this application will not work through the proxy on "+s.Str("name")+".", "stderr", "")
+		}
+	}
+}
 
 func fail(reason string) { panic(abort(reason)) }
 func (d *deployment) log(text, kind, cmd string) {

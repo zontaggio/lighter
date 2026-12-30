@@ -734,3 +734,12 @@ func NewSentinelToken(d *store.DB, h *store.Row) string {
 	plain, _ := json.Marshal(map[string]any{"server_uuid": h.UUID()})
 	return d.Crypt().Encrypt(fmt.Sprintf(`s:%d:"%s";`, len(plain), plain))
 }
+
+// ProxyMismatch explains why the domains of an application cannot work on another server, or returns "".
+func ProxyMismatch(primary, other *store.Row) string {
+	p1, p2 := store.String(primary.Map("proxy")["type"]), store.String(other.Map("proxy")["type"])
+	if known := []string{"TRAEFIK", "CADDY"}; p1 == p2 || !slices.Contains(known, p1) || !slices.Contains(known, p2) {
+		return ""
+	}
+	return fmt.Sprintf("The primary server uses %s and %s uses %s. All servers of an application must use the same proxy, because they share the same proxy labels.", p1, other.Str("name"), p2)
+}

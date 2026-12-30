@@ -6,11 +6,14 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"jangada/internal/sshkey"
 	"jangada/internal/store"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -663,6 +666,50 @@ func TestDeploymentKeyPaths(t *testing.T) {
 					t.Errorf("host=%t ls=%t key=%v err=%v", host, ls, key, err)
 				}
 			}
+		}
+	}
+}
+
+// The setup runs here in a temporary home, with an ssh that knows accept-new or not.
+func TestSSHSetupOnServer(t *testing.T) {
+	db := apptest.New(t).DB
+	for _, current := range []bool{true, false} {
+		dir := t.TempDir()
+		code := "#!/bin/sh\nexit 1\n"
+		if current {
+			code = "#!/bin/sh\n"
+		}
+		for name, body := range map[string]string{"ssh": code, "root/.ssh/config": "Host internal-git\n    ProxyCommand nc proxy 22\n", "ssh_config": "Host *\n    SendEnv LANG\n"} {
+			file := filepath.Join(dir, name)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, []byte(body), 0o700)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script := SSHSetup(db, "test-uuid", "", true)
+		if strings.Contains(script, "\n") {
+			t.Error("the setup is not one shell line")
+		}
+		cmd := exec.Command("/bin/sh", "-c", strings.NewReplacer("/root/", dir+"/root/", "/etc/ssh/", dir+"/").Replace(script))
+		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(string(out), err)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "root/.ssh/coolify_git_test-uuid.config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(raw)
+		if current {
+			if !strings.Contains(SSHSetup(db, "test-uuid", "", false), encoded(got)) || !strings.Contains(got, "StrictHostKeyChecking accept-new") {
+				t.Error("not the config of the helper", got)
+			}
+			continue
+		}
+		if !strings.HasPrefix(got, "Host *\n    StrictHostKeyChecking yes\n    UserKnownHostsFile /root/.ssh/coolify_git_test-uuid.known_hosts\n    HashKnownHosts no\n") || strings.Contains(got, "accept-new") || strings.Contains(got, "Include") {
+			t.Error(got)
+		}
+		if own, system := strings.Index(got, "Host internal-git"), strings.Index(got, "SendEnv LANG"); own < 0 || system < own {
+			t.Error("the settings of the server are missing or in the wrong order", got)
 		}
 	}
 }

@@ -111,14 +111,20 @@ func Register(a *app.App) {
 			}
 			return nil
 		},
-		"start_log_drain":             func(j app.Job, s *store.Row) error { return syncDrain(j.Context, a, s) },
-		"stop_log_drain":              func(j app.Job, s *store.Row) error { return syncDrain(j.Context, a, s) },
-		"migrate_server_to_instance":  func(j app.Job, h *store.Row) error { return migrateHost(a, j, h) },
-		"install_sysbox":              func(j app.Job, s *store.Row) error { return InstallSysbox(j.Context, a, s) },
-		"push_server_update":          func(j app.Job, s *store.Row) error { return pushServerUpdate(a, j, s) },
-		"start_sentinel":              func(j app.Job, s *store.Row) error { return StartSentinel(j.Context, a, s, j.Str("version")) },
-		"stop_sentinel":               func(j app.Job, s *store.Row) error { StopSentinel(j.Context, a, s); return nil },
-		"server_connection_check":     func(j app.Job, s *store.Row) error { return probe(j.Context, a, s) },
+		"start_log_drain":            func(j app.Job, s *store.Row) error { return syncDrain(j.Context, a, s) },
+		"stop_log_drain":             func(j app.Job, s *store.Row) error { return syncDrain(j.Context, a, s) },
+		"migrate_server_to_instance": func(j app.Job, h *store.Row) error { return migrateHost(a, j, h) },
+		"install_sysbox":             func(j app.Job, s *store.Row) error { return InstallSysbox(j.Context, a, s) },
+		"push_server_update":         func(j app.Job, s *store.Row) error { return pushServerUpdate(a, j, s) },
+		"start_sentinel":             func(j app.Job, s *store.Row) error { return StartSentinel(j.Context, a, s, j.Str("version")) },
+		"stop_sentinel":              func(j app.Job, s *store.Row) error { StopSentinel(j.Context, a, s); return nil },
+		"server_connection_check": func(j app.Job, s *store.Row) error {
+			err := probe(j.Context, a, s)
+			if st := app.SettingsOf(a.DB, s); err == nil && j.Bool("manual") && s.ID() != 0 && st.Bool("is_usable") {
+				gatherMetadata(j.Context, a, s, st.Str("docker_version"))
+			}
+			return err
+		},
 		"validate_server":             func(j app.Job, s *store.Row) error { return Validate(j.Context, a, s, false, 0) },
 		"validate_and_install_server": func(j app.Job, s *store.Row) error { return Validate(j.Context, a, s, true, int(j.Int("tries"))) },
 		"get_containers_status":       func(j app.Job, s *store.Row) error { return GetContainersStatus(j.Context, a, s) },

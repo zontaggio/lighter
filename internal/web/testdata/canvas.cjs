@@ -13,7 +13,7 @@ function el(tag, props) {
 }
 
 async function run() {
-  const view = el('div', { clientWidth: 1600, clientHeight: 1000 })
+  const view = el('div', { clientWidth: 1600, clientHeight: 1000, getBoundingClientRect: () => ({ left: 0, top: 0 }) })
   const world = el('div'), requests = [], errors = []
   const root = { dataset: { canvas: '/canvas/api/servers/canvas', team: '3' }, isConnected: true }
   const node = { zone: 'host', project: { uuid: 'p' }, environment: { uuid: 'e' } }
@@ -39,9 +39,9 @@ async function run() {
   const initial = positions()
   assert.deepEqual(initial, ['translate(40px,-10px)', 'translate(70px,75px)', 'translate(60px,175px)', 'translate(60px,275px)'])
   async function drag(target) {
-    target.onpointerdown({ target, button: 0, stopPropagation() {}, clientX: 1, clientY: 2 })
-    view.onpointermove({ clientX: 11, clientY: 22 })
-    view.onlostpointercapture()
+    target.onpointerdown({ target, pointerId: 1, button: 0, stopPropagation() {}, clientX: 1, clientY: 2 })
+    view.onpointermove({ pointerId: 1, clientX: 11, clientY: 22 })
+    view.onlostpointercapture({ pointerId: 1 })
     await tick()
   }
   const [, host, a] = world.children
@@ -60,6 +60,16 @@ async function run() {
   await tick()
   assert.deepEqual(positions(), moved)
   assert.deepEqual(errors, ['Failed', 'Failed'])
+  // Two fingers that double their distance double the zoom around their middle, and move nothing.
+  const scale = () => Number(world.style.transform.match(/scale\((.+)\)/)[1])
+  const before = scale()
+  for (const [pointerId, clientX] of [[1, 750], [2, 850]]) a.onpointerdown({ target: a, pointerId, button: 0, stopPropagation() {}, clientX, clientY: 300 })
+  for (const [pointerId, clientX] of [[1, 700], [2, 900]]) view.onpointermove({ pointerId, clientX, clientY: 300 })
+  for (const pointerId of [1, 2]) { view.onpointerup({ pointerId }); view.onlostpointercapture({ pointerId }) }
+  await tick()
+  assert.ok(Math.abs(scale() / before - 2) < 1e-9)
+  assert.deepEqual(positions(), moved)
+  assert.equal(requests.length, 4)
   data.can_edit = false
   await ctx.graph(root)
   await drag(world.children[2])

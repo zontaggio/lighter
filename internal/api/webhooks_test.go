@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -664,6 +666,41 @@ func TestGitHubRejectedDelivery(t *testing.T) {
 		f.Webhooks().ServeHTTP(w, req)
 		if w.Code != 200 || strings.TrimSpace(w.Body.String()) != "Invalid signature." || d.Exists("application_deployment_queues", "") {
 			t.Fatal(tc.target, w.Code, w.Body.String())
+		}
+	}
+}
+
+// GitHub lists at most 100 changed files at a time.
+func TestPreviewFilePages(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	d.Update(f.row, card{"build_pack": "dockerfile", "git_repository": "org/repo", "git_branch": "main", "watch_paths": "src/**", "source_type": app.Class("github_apps"), "source_id": 0})
+	d.Update(d.One("application_settings", "application_id=?", f.row.ID()), card{"is_preview_deployments_enabled": true})
+	for last, status := range map[string]string{"src/app.js": "in_progress", "docs/last.md": "skipped"} {
+		d.Exec("DELETE FROM application_deployment_queues")
+		d.Exec("DELETE FROM application_previews")
+		var pages []string
+		f.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+			if !strings.HasSuffix(r.URL.Path, "/pulls/42/files") {
+				return 200, `{"commit":{"message":"change"}}`
+			}
+			pages = append(pages, r.URL.Query().Get("page"))
+			files := []card{{"filename": last}}
+			if len(pages) == 1 {
+				files = make([]card, 100)
+				for i := range files {
+					files[i] = card{"filename": fmt.Sprintf("docs/%d.md", i)}
+				}
+			}
+			b, _ := json.Marshal(files)
+			return 200, string(b)
+		})
+		j := app.Job{Context: t.Context(), Args: card{"application": f.row.ID(), "pr": 42, "commit": "abcdef123", "action": "opened", "same": true, "source": int64(0), "repo": "org/repo"}}
+		if err := githubPullRequest(f.App, j); err != nil {
+			t.Fatal(err)
+		}
+		if q := d.One("application_deployment_queues", ""); q == nil || q.Str("status") != status || !slices.Equal(pages, []string{"1", "2"}) {
+			t.Error(last, pages, d.Rows("SELECT status FROM application_deployment_queues"))
 		}
 	}
 }

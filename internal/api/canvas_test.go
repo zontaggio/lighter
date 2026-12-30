@@ -8,6 +8,7 @@ import (
 	"jangada/internal/remote"
 	"jangada/internal/session"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -229,4 +230,62 @@ func TestCanvasTwoFactor(t *testing.T) {
 	}
 	d.Exec("UPDATE users SET two_factor_confirmed_at=CURRENT_TIMESTAMP WHERE id=0")
 	check("GET", 200, project.UUID())
+}
+
+// Environments and projects without resources have a card, which adds the first resource for those who may.
+func TestCanvasPlaceholders(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	e := d.Find("environments", f.row.Int("environment_id"))
+	shop := d.Find("projects", e.Int("project_id"))
+	d.Update(shop, card{"name": "Shop"})
+	spare := d.Create("environments", card{"name": "spare", "project_id": shop.ID()})
+	bare := d.Create("projects", card{"name": "Bare", "team_id": 0})
+	d.Exec("DELETE FROM environments WHERE project_id=?", bare.ID())
+	other := d.Create("projects", card{"name": "Foreign", "team_id": d.Create("teams", card{"name": "other"}).ID()})
+	user := d.Create("users", card{"name": "member", "email": "member@example.test", "password": "x"})
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", user.ID())
+	view := func(user int64, path string) (nodes map[string]card, zones []string) {
+		t.Helper()
+		login := httptest.NewRecorder()
+		f.Sessions.Start(login, httptest.NewRequest("GET", "/", nil), session.Session{User: user, Team: 0})
+		r := httptest.NewRequest("GET", "/api/ui/canvas"+path, nil)
+		r.AddCookie(login.Result().Cookies()[0])
+		r.Header.Set("X-Requested-With", "Jangada")
+		w := httptest.NewRecorder()
+		f.ServeHTTP(w, r)
+		var data struct{ Nodes, Zones []card }
+		if json.Unmarshal(w.Body.Bytes(), &data); w.Code != 200 {
+			t.Fatal(path, w.Code, w.Body)
+		}
+		nodes = map[string]card{}
+		for _, n := range data.Nodes {
+			nodes[n["id"].(string)] = n
+		}
+		for _, z := range data.Zones {
+			zones = append(zones, z["name"].(string))
+		}
+		return nodes, zones
+	}
+	host := d.Find("servers", 0)
+	page := "/project/" + shop.UUID() + "/environment/" + spare.UUID()
+	for user, link := range map[int64]string{0: "/canvas" + page, user.ID(): page} {
+		nodes, zones := view(user, "/projects/"+shop.UUID()+"/canvas")
+		n := nodes["empty:"+spare.UUID()]
+		if len(nodes) != 2 || n["zone"] != host.UUID() || n["context"] != "spare" || n["link"] != link || n["context_link"] != page || !slices.Equal(zones, []string{host.Str("name")}) {
+			t.Error(user, nodes, zones)
+		}
+	}
+	nodes, zones := view(0, "/projects/"+bare.UUID()+"/canvas")
+	if n := nodes["empty:"+bare.UUID()]; len(nodes) != 1 || n["name"] != "No environments yet" || !slices.Equal(zones, []string{"Empty environments"}) {
+		t.Error(nodes, zones)
+	}
+	nodes, zones = view(0, "/projects/canvas")
+	n := nodes["empty:"+bare.UUID()]
+	if !slices.Equal(zones, []string{"Bare", "Shop"}) || len(nodes) != 3 || n["zone"] != bare.UUID() || n["link"] != "/project/"+bare.UUID() || n["environment"] != nil || nodes["empty:"+spare.UUID()]["zone"] != shop.UUID() || nodes[f.row.UUID()]["zone"] != shop.UUID() {
+		t.Error(nodes, zones)
+	}
+	if _, found := nodes["empty:"+other.UUID()]; found {
+		t.Error("project of another team")
+	}
 }

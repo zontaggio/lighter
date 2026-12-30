@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -248,6 +249,8 @@ func (p *parser) declarations() {
 							p.db.Update(part, map[string]any{"fqdn": domain})
 						}
 						p.domainVars(m[2], domain, m[3])
+					} else if !p.service && !p.legacy && p.pr == 0 {
+						p.referDomain(m[2], m[3])
 					}
 				} else if p.vars[key] == nil || strings.HasSuffix(r[2], "?") {
 					var val any
@@ -287,24 +290,75 @@ func (p *parser) declarations() {
 	}
 	if !p.service && p.pr == 0 {
 		for _, n := range p.domains.Keys() {
-			domain := firstDomain(p.domains.Map(n).Str("domain"))
-			u, _ := url.Parse(domain)
-			if u != nil {
-				p.domainVars(keyName(n), withoutPort(domain), "")
-				if u.Port() != "" {
-					for _, typ := range []string{"URL", "FQDN"} {
-						k := "SERVICE_" + typ + "_" + keyName(n) + "_" + u.Port()
-						if ports[k] {
-							val := domain
-							if typ == "FQDN" {
-								val = u.Host
-							}
-							p.save(k, val, false, true)
-						}
-					}
+			p.syncDomain(keyName(n), p.domains.Map(n).Str("domain"), ports)
+		}
+	}
+}
+
+// syncDomain sets the stored variables of a service of an application from its domains. A variable with a port gets the
+// domain of that port, or else the first one. Without a domain they are empty.
+func (p *parser) syncDomain(key, domains string, ports map[string]bool) {
+	domains = strings.Trim(domains, ", ")
+	if domains != "" {
+		p.domainVars(key, withoutPort(firstDomain(domains)), "")
+		if u, err := url.Parse(firstDomain(domains)); err == nil && u.Port() != "" {
+			for _, k := range []string{"SERVICE_URL_" + key + "_" + u.Port(), "SERVICE_FQDN_" + key + "_" + u.Port()} {
+				if ports[k] {
+					p.save(k, nil, false, false) // The loop sets it.
 				}
 			}
 		}
+	}
+	for k, v := range p.vars {
+		m := domainKey.FindStringSubmatch(k)
+		if m == nil || m[2] != key {
+			continue
+		}
+		if domains == "" {
+			p.db.Update(v, map[string]any{"value": nil})
+			continue
+		}
+		if m[3] == "" {
+			continue
+		}
+		value := withoutPort(domainOfPort(domains, m[3], p.r.Map("domain_port_overrides")))
+		if u, err := url.Parse(value); err == nil && m[1] == "FQDN" {
+			value = u.Host
+		}
+		p.save(k, value+":"+m[3], false, true)
+	}
+}
+
+// domainOfPort is the domain that leads to a port, by its own port or by the one saved for it, or else the first.
+func domainOfPort(domains, port string, saved map[string]any) string {
+	for _, d := range strings.Split(domains, ",") {
+		d = strings.TrimSpace(d)
+		if u, err := url.Parse(d); err == nil && cmp.Or(u.Port(), store.String(saved[d])) == port {
+			return d
+		}
+	}
+	return firstDomain(domains)
+}
+
+// referDomain gives a service of an application an address when a variable refers to it.
+func (p *parser) referDomain(key, port string) {
+	name := strings.ReplaceAll(key, "_", "-")
+	address := p.address(name)
+	for _, n := range p.services.Keys() {
+		if keyName(n) == key && !p.domains.Has(n) {
+			domain := address
+			if port != "" {
+				domain += ":" + port
+			}
+			p.domains.Set(n, doc.New("domain", domain))
+		}
+	}
+	host := address[strings.Index(address, "://")+3:]
+	p.save("SERVICE_URL_"+key, address, false, false)
+	p.save("SERVICE_FQDN_"+key, host, false, false)
+	if port != "" {
+		p.save("SERVICE_URL_"+key+"_"+port, address+":"+port, false, false)
+		p.save("SERVICE_FQDN_"+key+"_"+port, host+":"+port, false, false)
 	}
 }
 func supabaseToken(secret, role string) string {

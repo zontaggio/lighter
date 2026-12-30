@@ -118,6 +118,9 @@ func (d *deployment) runtime() {
 		if !v.Bool("is_runtime") {
 			continue
 		}
+		if k == "" || strings.ContainsAny(k, "=\n\r\x00") {
+			d.invalidKey(k, "the deployment environment")
+		}
 		if strings.HasPrefix(k, "NIXPACKS_") || strings.HasPrefix(k, "RAILPACK_") {
 			switch k {
 			case "NIXPACKS_PHP_ROOT_DIR", "NIXPACKS_PHP_FALLBACK_PATH", "NIXPACKS_SPA_OUTPUT_DIR", "RAILPACK_SKIP_MIGRATIONS":

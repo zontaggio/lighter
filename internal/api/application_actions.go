@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -181,9 +180,8 @@ func applicationDestinations(c *Ctx) (int, any) {
 	if c.DB.Exists("local_persistent_volumes", "resource_type=? AND resource_id=?", app.Class("applications"), r.ID()) {
 		return 422, msg("Applications with persistent storage cannot use multiple servers because volumes are not shared between servers.")
 	}
-	p1, p2 := app.ServerOf(c.DB, r).Map("proxy")["type"], server.Map("proxy")["type"]
-	if p1 != p2 && (p1 == "TRAEFIK" || p1 == "CADDY") && (p2 == "TRAEFIK" || p2 == "CADDY") {
-		return 422, msg(fmt.Sprintf("The primary server uses %s and %s uses %s. All servers of an application must use the same proxy, because they share the same proxy labels.", p1, server.Str("name"), p2))
+	if reason := app.ProxyMismatch(app.ServerOf(c.DB, r), server); reason != "" {
+		return 422, msg(reason)
 	}
 	c.DB.Create("additional_destinations", map[string]any{"server_id": server.ID(), "application_id": r.ID(), "standalone_docker_id": dest.ID()})
 	c.Audit("api.application.destination_added", audit)

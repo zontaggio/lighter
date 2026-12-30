@@ -68,6 +68,21 @@ try {
     assert.match(await page.locator('main').innerText(), new RegExp(uuid))
     console.log(kind, 'ok')
   }
+
+  await page.goto(`/project/${project.uuid}/environment/${environment.uuid}/canvas`)
+  await page.locator('.graph-world [style*=translate]').first().waitFor()
+  const zoomed = await page.evaluate(() => {
+    const view = document.querySelector('.graph'), world = document.querySelector('.graph-world'), r = view.getBoundingClientRect()
+    const scale = () => Number(world.style.transform.match(/scale\((.+)\)/)[1])
+    // Synthetic pointers cannot be captured.
+    view.setPointerCapture = () => {}
+    const fire = (type, id, x) => view.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', clientX: r.left + r.width / 2 + x, clientY: r.top + 100, button: 0, bubbles: true }))
+    const before = scale()
+    for (const [type, spread] of [['pointerdown', 50], ['pointermove', 100], ['pointerup', 100]]) for (const [id, side] of [[1, -1], [2, 1]]) fire(type, id, side * spread)
+    return scale() / before
+  })
+  assert(Math.abs(zoomed - 2) < .01, 'two fingers zoomed by ' + zoomed)
+  console.log('canvas ok')
 } catch (e) {
   await page.screenshot({ path: process.env.SHOT || '/dev/null', type: 'png' }).catch(() => {})
   console.error(page.url())

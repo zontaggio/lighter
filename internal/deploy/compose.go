@@ -21,6 +21,7 @@ import (
 	"jangada/internal/git"
 	"jangada/internal/remote"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 func LoadCompose(ctx context.Context, a *app.App, r *store.Row) (string, error) {
@@ -541,7 +542,7 @@ func ComposePreview(db *store.DB, r *store.Row, build bool) string {
 	if build && !db.One("application_settings", "application_id=?", r.ID()).Bool("use_build_secrets") {
 		var args []string
 		for _, v := range db.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=0 AND is_buildtime=1 ORDER BY id", app.Class("applications"), r.ID()) {
-			if k := v.Str("key"); variableKey.MatchString(k) {
+			if k := v.Str("key"); valid.EnvKeyPattern.MatchString(k) {
 				args = append(args, "--build-arg "+remote.Quote(k))
 			}
 		}
@@ -776,16 +777,16 @@ func composeArgWarning(name string, build any, keys []string) string {
 	case remoteContext.MatchString(dir):
 		reason = "the build context is remote"
 	}
-	var valid []string
+	var names []string
 	for _, k := range keys {
-		if variableKey.MatchString(k) {
-			valid = append(valid, k)
+		if valid.EnvKeyPattern.MatchString(k) {
+			names = append(names, k)
 		}
 	}
-	slices.Sort(valid)
-	list := strings.Join(valid[:min(len(valid), 10)], ", ")
-	if len(valid) > 10 {
-		list += fmt.Sprintf(" and %d more", len(valid)-10)
+	slices.Sort(names)
+	list := strings.Join(names[:min(len(names), 10)], ", ")
+	if len(names) > 10 {
+		list += fmt.Sprintf(" and %d more", len(names)-10)
 	}
 	return "Skipping ARG injection for service " + name + ": " + reason + ". Declare ARG in the Dockerfile for the variables you need: " + list + "."
 }

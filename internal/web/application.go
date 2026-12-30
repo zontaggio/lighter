@@ -284,7 +284,15 @@ func advancedApp(x *place) []any {
 	if x.can("manageEnvironment") {
 		names += " redact_all_env_values_in_logs include_coolify_default_variables"
 	}
-	return []any{appForm(x, "Advanced", names)}
+	out := []any{appForm(x, "Advanced", names)}
+	for _, h := range x.DB.All("servers", "id=? OR id IN (SELECT server_id FROM additional_destinations WHERE application_id=?)", app.ServerOf(x.DB, x.Row).ID(), x.Row.ID()) {
+		gpus := Section{Title: "Detected GPUs on " + h.Str("name"), Body: gpuList(h)}
+		if app.Functional(x.DB, h) && x.Actor.Allow("update", h) {
+			gpus.Body = append(gpus.Body, Button{Label: "Refresh GPUs", Action: "POST /ui/server/" + h.UUID() + "/jobs/server_connection_check"})
+		}
+		out = append(out, gpus)
+	}
+	return out
 }
 
 func healthApp(x *place) []any {

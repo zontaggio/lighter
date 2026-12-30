@@ -139,6 +139,10 @@ func TestUpdateService(t *testing.T) {
 		if len(actions) != 1 {
 			t.Error(tc.name, "one update for one tag:", len(actions))
 		}
+		before := s.Str("docker_compose_raw")
+		if err := Update(k.App, s, actions[0], func(*store.DB) error { return errors.New("no") }); err == nil || k.DB.Find("services", s.ID()).Str("docker_compose_raw") != before || k.DB.Exists("environment_variables", "resourceable_id = ? AND value LIKE '%1.29'", s.ID()) {
+			t.Error(tc.name, "changed although nothing starts", err)
+		}
 		err := Update(k.App, s, actions[0], started)
 		if tc.refused != "" {
 			if err == nil || !strings.Contains(err.Error(), tc.refused) || k.DB.Exists("environment_variables", "resourceable_id = ? AND value LIKE '%1.29'", s.ID()) {

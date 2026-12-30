@@ -1,9 +1,12 @@
 package deploy
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"jangada/internal/app"
+	"jangada/internal/apptest"
 	"jangada/internal/imagescan"
 	"jangada/internal/store"
 )
@@ -88,4 +91,41 @@ func TestAfterCommitFailure(t *testing.T) {
 	if db.Find(queues, d.q.ID()).Str("status") != "finished" || db.One(queues, "deployment_uuid='next'").Str("status") != "in_progress" {
 		t.Fatal("lost deployment transition")
 	}
+}
+
+// An application on more servers needs an image that they can pull, and its log says what they do not share.
+func TestSeveralServers(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	a.Remote = &importRunner{Runner: &apptest.Remote{}}
+	db.Update(r, map[string]any{"git_repository": "https://example.test/team/app.git", "ports_exposes": "80"})
+	db.Update(db.Find("servers", 0), map[string]any{"proxy": map[string]any{"type": "TRAEFIK"}})
+	extra := db.Create("servers", map[string]any{"name": "extra", "team_id": 0, "private_key_id": 0, "ip": "192.0.2.9", "proxy": map[string]any{"type": "CADDY"}})
+	run := func(pr int64) string {
+		db.Exec("DELETE FROM application_deployment_queues")
+		Queue(a, db, r, Options{ForceRebuild: true, PullRequestID: pr})
+		q := db.One(queues, "")
+		return Run(a, q) + db.Find(queues, q.ID()).Str("logs")
+	}
+	const image, volume, proxy = "you must set a Docker image", "Volumes are not shared between servers, so each server has its own data.", "The primary server uses TRAEFIK and extra uses CADDY."
+	db.Create("local_persistent_volumes", map[string]any{"name": "data", "mount_path": "/data", "resource_type": app.Class("applications"), "resource_id": r.ID()})
+	check := func(step string, pr int64, want ...string) {
+		t.Helper()
+		logs := run(pr)
+		for _, text := range []string{image, volume, proxy} {
+			if strings.Contains(logs, text) != slices.Contains(want, text) {
+				t.Errorf("%s: %q in %s", step, text, logs)
+			}
+		}
+	}
+	check("one server", 0)
+	db.Create("additional_destinations", map[string]any{"application_id": r.ID(), "server_id": extra.ID(), "standalone_docker_id": db.One("standalone_dockers", "server_id=?", extra.ID()).ID()})
+	check("no image", 0, image)
+	db.Update(r, map[string]any{"docker_registry_image_name": "registry.example.test/app"})
+	check("two servers", 0, volume, proxy)
+	db.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 7, "pull_request_html_url": "https://example.test/7"})
+	check("preview", 7)
+	db.Update(extra, map[string]any{"proxy": map[string]any{"type": "TRAEFIK"}})
+	db.Exec("DELETE FROM local_persistent_volumes")
+	check("same proxy", 0)
 }

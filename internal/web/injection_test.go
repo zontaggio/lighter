@@ -30,6 +30,7 @@ func TestInjection(t *testing.T) {
 	b := x.root()
 	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	db.Exec("UPDATE environment_variables SET is_runtime=1, is_buildtime=1")
+	db.Exec("UPDATE applications SET docker_registry_image_name='registry.example.test/web'") // or it cannot use more servers
 	fake := &apptest.Remote{Reply: func(text string) remote.Result {
 		switch {
 		case strings.Contains(text, "ls-remote"):

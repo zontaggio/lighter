@@ -300,11 +300,36 @@ func (s *Server) serverGeneral(x *place) []any {
 	if len(details) > 0 {
 		out = append(out, details)
 	}
+	if gpus, _ := h.Map("server_metadata")["gpus"].([]any); len(gpus) > 0 {
+		out = append(out, Section{Title: "GPUs", Body: gpuList(h)})
+	}
 	if refresh != nil {
 		out = append(out, refresh)
 	}
 	return out
 }
+
+// gpuList shows the GPUs that the last details of a server have.
+func gpuList(h *store.Row) []any {
+	meta := h.Map("server_metadata")
+	gpus, checked := meta["gpus"].([]any)
+	if !checked {
+		return []any{Text("Not checked yet. Refresh to find GPUs.")}
+	}
+	if len(gpus) == 0 {
+		return []any{Text("No NVIDIA GPU found (nvidia-smi is not installed or shows no GPU).")}
+	}
+	t := Table{Head: []string{"Index", "GPU", "Memory", "ID"}}
+	for _, v := range gpus {
+		gpu, _ := v.(map[string]any)
+		t.Rows = append(t.Rows, Row{Cells: []any{gpu["index"], gpu["name"], fmt.Sprintf("%.1f GB", float64(store.ToInt(gpu["memory_mb"]))/1024), gpu["uuid"]}})
+	}
+	if store.ToBool(meta["nvidia_container_toolkit"]) {
+		return []any{t}
+	}
+	return []any{t, Alert{"warn", "NVIDIA Container Toolkit not found. Containers cannot use these GPUs until you install it and restart Docker."}, Link{Label: "Install guide", URL: "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html"}}
+}
+
 func (s *Server) destinationsPage(c *api.Ctx) *Page {
 	if !c.Actor.WholeTeam(c.Team) {
 		c.Fail(403, "Access denied.")
