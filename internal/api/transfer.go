@@ -146,7 +146,16 @@ func checkImport(c *Ctx) (int, any) {
 	}
 	return status, map[string]any{"message": message, "checks": checks, "missing_system_sources": missing}
 }
-func importServer(c *Ctx) (int, any) {
+func importServer(c *Ctx) (status int, response any) {
+	defer func() {
+		if problem := recover(); problem != nil {
+			if err, ok := problem.(error); ok && strings.HasPrefix(err.Error(), "store: ") {
+				status, response = 422, msg("A database error occurred.")
+				return
+			}
+			panic(problem)
+		}
+	}()
 	requireServerDeploy(c, "")
 	c.AuthorizeCreate("servers", nil)
 	c.NeedJSON()

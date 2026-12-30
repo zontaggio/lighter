@@ -1513,3 +1513,131 @@ func TestCloudFormTeam(t *testing.T) {
 		}
 	}
 }
+
+func TestImportPreflight(t *testing.T) {
+	x := start(t)
+	x.app.URL = "https://target.test"
+	x.shells("")
+	b, d := x.root(), x.app.DB
+	k, _, err := sshkey.Generate(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := body{"uuid": "transfer-key", "private_key": k}
+	proxy := body{}
+	host := body{"ip": "192.0.2.138", "port": 22, "uuid": "adopted", "name": "Example", "user": "root", "proxy": proxy}
+	const file = "FROM nginx:alpine\nEXPOSE 80\n"
+	attrs := body{"name": "example", "build_pack": "dockerfile", "git_repository": "repo", "git_branch": "main", "dockerfile": file, "description": ""}
+	resource := body{"uuid": "adopted-app", "attributes": attrs}
+	env := body{"name": "production", "applications": []any{resource}}
+	project := body{"name": "demo", "environments": []any{env}}
+	bundle := body{"server": host, "schema_version": 1, "coolify_version": app.Version, "export_id": "exp", "destinations": []any{}, "projects": []any{project}, "private_key": key}
+	const path = "/servers/import"
+	counts := func() string {
+		return fmt.Sprint(d.Rows("SELECT (SELECT count(*) FROM servers),(SELECT count(*) FROM projects),(SELECT count(*) FROM private_keys),(SELECT count(*) FROM jobs)"))
+	}
+	before := counts()
+	if preview := b.must("POST", path, body{"bundle": bundle, "dry_run": true}); preview["dry_run"] != true || fmt.Sprint(preview["created"].(body)["applications"]) != "1" || counts() != before {
+		t.Fatal(preview)
+	}
+	b.refused(422, "preserve_uuids", "POST", path, body{"bundle": bundle, "preserve_uuids": false})
+	b.refused(422, "write_remote", "POST", path, body{"bundle": bundle, "write_remote": false})
+	for _, tc := range []struct {
+		m    body
+		k    string
+		v    any
+		want string
+	}{
+		{host, "uuid", "bad id", "uuid"}, {key, "uuid", "bad id", "uuid"}, {project, "uuid", "../x", "uuid"}, {resource, "destination_uuid", "../dest", "destination_uuid"},
+		{bundle, "github_apps", []any{body{"html_url": "javascript:invalid"}}, "html_url"}, {attrs, "fqdn", "javascript:invalid", "fqdn"},
+		{resource, "scheduled_tasks", []any{body{"frequency": "every full moon"}}, "frequency"}, {resource, "persistent_storages", []any{body{"mount_path": "/data;bad"}}, "mount_path"},
+		{bundle, "destinations", []any{body{"network": "bad;net"}}, "network"}, {proxy, "last_saved_settings", "bad;hash", "last_saved_settings"}, {proxy, "redirect_url", "https://example.test\nline", "redirect_url"},
+		{env, "services", []any{body{"applications": []any{body{"name": "bad;name"}}}}, "name"}, {env, "services", []any{body{"databases": []any{body{"attributes": body{"name": "bad;name"}}}}}, "name"},
+		{bundle, "ssl_certificates", []any{body{"ssl_certificate": "file:///invalid"}}, "ssl_certificate"}, {bundle, "ssl_certificates", []any{body{"ssl_private_key": "file:///invalid"}}, "ssl_private_key"},
+		{bundle, "warnings", make([]string, 1001), "warnings"}, {bundle, "coolify_version", "99.0.0", "Upgrade this instance"}, {env, "databases", []any{body{"type": "Application"}}, "Unknown database type"},
+	} {
+		old, exists := tc.m[tc.k]
+		tc.m[tc.k] = tc.v
+		b.refused(422, tc.want, "POST", path, body{"bundle": bundle})
+		if counts() != before {
+			t.Fatal(tc.k, "partial import")
+		}
+		if exists {
+			tc.m[tc.k] = old
+		} else {
+			delete(tc.m, tc.k)
+		}
+	}
+	d.Exec("CREATE TRIGGER abort_import BEFORE INSERT ON applications BEGIN SELECT RAISE(ABORT, 'private detail'); END")
+	if status, out := b.send("POST", path, body{"bundle": bundle}); status != 422 || out["message"] != "A database error occurred." || counts() != before {
+		t.Fatal(status, out)
+	}
+	d.Exec("DROP TRIGGER abort_import")
+	if result := b.must("POST", path, body{"bundle": bundle}); result["claimed"] != true || result["server_uuid"] != "adopted" {
+		t.Fatal(result)
+	}
+	if r := d.ByUUID("applications", "adopted-app"); r == nil || r.Str("dockerfile") != file || r.Null("description") {
+		t.Fatal("bundle contents changed")
+	}
+	b.refused(422, "already exists", "POST", path, body{"bundle": bundle})
+}
+
+func TestTransferChecks(t *testing.T) {
+	x := start(t)
+	b, d := x.root(), x.app.DB
+	ln, e := net.Listen("tcp", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	h := d.Create("servers", body{"name": "source", "team_id": 0, "private_key_id": 0, "ip": "127.0.0.1", "port": port, "server_metadata": body{"migration": body{"status": "failed", "log": "private log", "error": "private error"}}})
+	check := fmt.Sprintf("/servers/import/check?ip=127.0.0.1&port=%d&server_uuid=", port)
+	if status, out := b.send("GET", check+h.UUID(), nil); status != 422 || len(out["checks"].([]any)) != 5 || !strings.Contains(fmt.Sprint(out), "already exists") {
+		t.Fatal(out)
+	}
+	d.Update(h, body{"port": 1})
+	result := b.must("GET", check+"different&system_github_apps[]=absent-github&system_gitlab_apps[]=absent-gitlab", nil)
+	if missing := fmt.Sprint(result["missing_system_sources"]); !strings.Contains(missing, "absent-github") || !strings.Contains(missing, "absent-gitlab") {
+		t.Error(missing)
+	}
+	b.refused(422, "ip", "GET", "/servers/import/check?server_uuid=x&ip=invalid%20host", nil)
+	ln.Close()
+	b.refused(422, "cannot reach", "GET", check+"different", nil)
+	path := "/servers/" + h.UUID()
+	if out := b.must("GET", path+"/transfer", nil); !strings.Contains(fmt.Sprint(out), "private error") {
+		t.Fatal(out)
+	}
+	u := x.user("transfer-reader@example.org")
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	m := x.login(u.Str("email"), rootPassword)
+	m.must("POST", "/ui/team/switch", body{"team": 0})
+	if out := m.must("GET", path+"/transfer", nil); strings.Contains(fmt.Sprint(out), "private") || !strings.Contains(fmt.Sprint(out), "failed") {
+		t.Fatal(out)
+	}
+	d.Exec("UPDATE team_user SET role='admin' WHERE user_id=? AND team_id=0", u.ID())
+	m.refused(403, "owner", "POST", path+"/migrate", body{"target_url": "https://target.test", "target_token": "fake"})
+	b.refused(422, "target_instance_url", "POST", path+"/transfer/complete", body{"target_instance_url": "http://unsafe.test"})
+}
+
+func TestImportConflictingResources(t *testing.T) {
+	x := start(t)
+	b, d := x.root(), x.app.DB
+	other := d.Create("teams", body{"name": "private tenant"})
+	p := d.Create("projects", body{"team_id": other.ID(), "name": "private project"})
+	env := d.One("environments", "project_id=?", p.ID())
+	k, _, _ := sshkey.Generate(0)
+	for _, kind := range []string{"applications", "standalone_postgresqls"} {
+		values := body{"name": "private workload", "environment_id": env.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers")}
+		if kind == "applications" {
+			values["git_repository"], values["git_branch"], values["build_pack"] = "demo", "main", "dockerfile"
+		} else {
+			values["postgres_password"] = "test"
+		}
+		r := d.Create(kind, values)
+		bundle := body{"server": body{"ip": "192.0.2.158", "port": 22, "uuid": "blocked", "name": "Example", "user": "root"}, "schema_version": 1, "coolify_version": app.Version, "export_id": "exp", "destinations": []any{}, "private_key": body{"private_key": k}, "projects": []any{body{"name": "demo", "environments": []any{body{"name": "production", "applications": []any{body{"uuid": r.UUID(), "attributes": body{"name": "demo"}}}}}}}}
+		if status, out := b.send("POST", "/servers/import", body{"bundle": bundle}); status != 422 || !strings.Contains(fmt.Sprint(out), "cannot be used") || strings.Contains(fmt.Sprint(out), "private") || d.ByUUID("servers", "blocked") != nil {
+			t.Fatal(kind, status, out)
+		}
+	}
+}

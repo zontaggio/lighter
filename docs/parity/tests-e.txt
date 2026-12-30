@@ -10,6 +10,7 @@ tests/Feature/Api/ServerLegacyBuildServerApiTest.php = TestServerEdits TestHostR
 tests/Feature/Api/ServerProxyApiTest.php = TestServerTabs TestServerDeployPermissions TestServerVisibility TestContract
 tests/Feature/Api/ServerSubsystemsApiTest.php = TestContract TestDrainAPI TestServerTabs
 tests/Feature/Api/ServerSubsystemsDeployAbilityTest.php = TestServerDeployPermissions TestContract
+tests/Feature/Api/ServerTransferApiTest.php = TestImportHost TestMigrateHost TestContract TestImportPreflight TestTransferChecks TestImportConflictingResources
 tests/Feature/Api/ServerValidationApiTest.php = TestServerDeployPermissions TestContract
 tests/Feature/Application/GithubSourceChangeTest.php = TestGitHubConnection TestSourceEdits TestGitSources TestSourceCallbacks TestURLs TestInstallationTokens
 tests/Feature/Application/GithubSourceCreateTest.php = TestSourceEdits TestGitSources

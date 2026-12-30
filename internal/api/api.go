@@ -513,7 +513,13 @@ func (c *Ctx) read() {
 		d.UseNumber()
 		var v any
 		if d.Decode(&v) == nil {
-			if m, ok := clean(store.Normalize(v), "").(map[string]any); ok {
+			if m, ok := store.Normalize(v).(map[string]any); ok {
+				// A transfer contains verbatim file contents and empty environment values.
+				for k, value := range m {
+					if k != "bundle" || !strings.HasSuffix(c.R.URL.Path, "/servers/import") {
+						m[k] = clean(value, k)
+					}
+				}
 				maps.Copy(c.In, m)
 			}
 		}

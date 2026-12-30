@@ -122,6 +122,45 @@ var certificateName = regexp.MustCompile(`^(?:\*\.)?[A-Za-z0-9_][A-Za-z0-9_.-]*$
 func transferFieldErrors(b payload) []string {
 	var errs []string
 	bad := func(field string) { errs = append(errs, "Invalid "+field+" in transfer bundle.") }
+	if len(list(b["warnings"])) > 1000 {
+		bad("warnings")
+	}
+	checkIDs := func(m payload) {
+		for key, id := range m {
+			if id != nil && (key == "uuid" || strings.HasSuffix(key, "_uuid")) && !transferID.MatchString(store.String(id)) {
+				bad(key)
+			}
+		}
+	}
+	for _, key := range []string{"server", "private_key"} {
+		checkIDs(object(b[key]))
+	}
+	for _, entry := range list(b["destinations"]) {
+		dest := object(entry)
+		checkIDs(dest)
+		if dest["network"] != nil && !valid.NetworkPattern.MatchString(store.String(dest["network"])) {
+			bad("network")
+		}
+	}
+	checkURL := func(m payload, key string) {
+		if raw := store.String(m[key]); raw != "" {
+			u, err := url.Parse(raw)
+			if err != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" && u.Scheme != "http" {
+				bad(key)
+			}
+		}
+	}
+	for _, provider := range []string{"github_apps", "gitlab_apps", "gitea_apps"} {
+		for _, entry := range list(b[provider]) {
+			checkURL(object(entry), "html_url")
+			checkURL(object(entry), "api_url")
+		}
+	}
+	proxy := object(object(b["server"])["proxy"])
+	checkURL(proxy, "redirect_url")
+	if hash := store.String(proxy["last_saved_settings"]); hash != "" && strings.Trim(hash, "0123456789abcdefABCDEF") != "" {
+		bad("last_saved_settings")
+	}
 	st := object(object(b["server"])["settings"])
 	for _, field := range []string{"server_disk_usage_check_frequency", "docker_cleanup_frequency", "patch_check_frequency"} {
 		if st[field] != nil {
@@ -163,6 +202,11 @@ func transferFieldErrors(b payload) []string {
 	}
 	for _, item := range list(b["ssl_certificates"]) {
 		cert := object(item)
+		for _, field := range []string{"ssl_certificate", "ssl_private_key"} {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(store.String(cert[field]))), "file:") {
+				bad(field)
+			}
+		}
 		if cn := cert["common_name"]; cn != nil && !certificateName.MatchString(store.String(cn)) && !(cert["is_ca_certificate"] == true && cn == "Coolify CA Certificate") {
 			bad("common_name")
 		}
@@ -182,6 +226,40 @@ func transferFieldErrors(b payload) []string {
 	}
 	for _, project := range list(b["projects"]) {
 		for _, env := range list(object(project)["environments"]) {
+			checkIDs(object(project))
+			checkIDs(object(env))
+			for _, kind := range []string{"applications", "services", "databases"} {
+				for _, item := range list(object(env)[kind]) {
+					m := object(item)
+					checkIDs(m)
+					if fqdn := object(m["attributes"])["fqdn"]; fqdn != nil && len(valid.DomainErrors(fqdn)) > 0 {
+						bad("fqdn")
+					}
+					for _, task := range list(m["scheduled_tasks"]) {
+						if _, err := schedule.Parse(store.String(object(task)["frequency"])); err != nil {
+							bad("frequency")
+						}
+					}
+					for _, volume := range list(m["persistent_storages"]) {
+						for _, field := range []string{"mount_path", "host_path"} {
+							if path := store.String(object(volume)[field]); path != "" && valid.ShellPath(path, field) != nil {
+								bad(field)
+							}
+						}
+					}
+					if kind == "services" {
+						for _, collection := range []string{"applications", "databases"} {
+							for _, child := range list(m[collection]) {
+								for _, record := range []payload{object(child), object(object(child)["attributes"])} {
+									if name := record["name"]; name != nil && !valid.ContainerPattern.MatchString(store.String(name)) {
+										bad("name")
+									}
+								}
+							}
+						}
+					}
+				}
+			}
 			for _, db := range list(object(env)["databases"]) {
 				attrs := object(object(db)["attributes"])
 				if raw := attrs["ports_mappings"]; raw != nil {

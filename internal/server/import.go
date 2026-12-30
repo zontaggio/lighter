@@ -37,8 +37,15 @@ func (i *importer) save(r *store.Row, m payload) error {
 			return fmt.Errorf("Duplicate record in %s.", r.T.Name)
 		}
 		if i.preserve {
+			if slices.Contains(access.ResourceTables, r.T.Name) {
+				for _, table := range access.ResourceTables {
+					if table != r.T.Name && i.db.ByUUID(table, uuid) != nil {
+						return errors.New("The resource UUID cannot be used on this instance.")
+					}
+				}
+			}
 			if other := i.db.ByUUID(r.T.Name, uuid); other != nil && other.ID() != r.ID() {
-				return fmt.Errorf("UUID already exists in %s.", r.T.Name)
+				return errors.New("The resource UUID cannot be used on this instance.")
 			}
 			r.Set("uuid", uuid)
 		}
