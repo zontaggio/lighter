@@ -9,13 +9,13 @@ func TestImport(t *testing.T) {
 	crypt, _ := NewCrypt(testKey)
 	// The tables come in the order of their names, so rows name others that come later.
 	dump := strings.Join([]string{"-- PostgreSQL database dump", "SET row_security = off;",
-		"COPY public.migrations (id, migration, batch) FROM stdin;", "1\t2014_create_users\t1", `\.`,
+		"COPY public.migrations (id, migration, batch) FROM stdin;", "1\t2026_12_05_095534_rename_default_personal_team_names\t1", `\.`,
 		"COPY public.private_keys (id, uuid, name, private_key, is_git_related, team_id, created_at) FROM stdin;", "0\tkey1\tthe key\t" + crypt.Encrypt("secret\nkey") + "\tf\t0\t2026-12-30 01:02:03.5", `\.`,
 		`COPY public.projects (id, uuid, name, description, team_id) FROM stdin;`, `7	abc	a\\b	two\nlines\tand ñ	0`, `8	def	plain	\N	0`, `\.`,
 		"COPY public.servers (id, uuid, name, ip, port, \"user\", team_id, private_key_id, proxy, swarm_cluster, sentinel_updated_at) FROM stdin;", "0\ts1\tlocalhost\thost\t22\troot\t0\t0\t{\"type\": \"TRAEFIK\", \"n\": 1.5}\t\\N\t2026-12-30 00:00:00", `\.`,
 		"COPY public.tags (id, uuid, name, team_id) FROM stdin;", "1\tt1\tblue\t0", `\.`,
 		"COPY public.teams (id, name, personal_team, show_boarding) FROM stdin;", "0\tRoot Team\tt\tf", `\.`,
-		"COPY public.users (id, name, email) FROM stdin;", "0\tRoot\troot@example.com", `\.`, "-- done", ""}, "\n")
+		"COPY public.users (id, name, email) FROM stdin;", "0\tRoot\troot@example.com", `\.`, "-- PostgreSQL database dump complete", ""}, "\n")
 	d := open(t)
 	counts, err := d.Import(strings.NewReader(dump))
 	if err != nil || counts["projects"] != 2 || counts["migrations"] != 0 {
@@ -37,6 +37,12 @@ func TestImport(t *testing.T) {
 	refuse := func(d *DB, dump, want string) {
 		if _, err := d.Import(strings.NewReader(dump)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("the error is %v, want %q", err, want)
+		}
+	}
+	for _, bad := range []string{strings.Replace(dump, "2026_12_05", "2025_12_05", 1), strings.Replace(dump, "2026_12_05", "2027_01_01", 1), strings.Split(dump, "-- PostgreSQL database dump complete")[0], strings.Replace(dump, "8\tdef", "7\tdef", 1)} {
+		empty := open(t)
+		if _, err := empty.Import(strings.NewReader(bad)); err == nil || empty.Count("projects", "") != 0 {
+			t.Fatal("failed import changed target", err)
 		}
 	}
 	refuse(d, dump, "has data already")

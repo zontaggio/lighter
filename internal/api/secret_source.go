@@ -35,6 +35,9 @@ func SecretSource(c *Ctx, r *store.Row) (int, any) {
 			linked := link != nil && link.Int("integration_token_id") == t.ID()
 			if linked {
 				out["integration_token_uuid"], out["provider"], out["settings"] = t.UUID(), t.Str("provider"), link.Get("settings")
+				if v, ok := out["settings"].(map[string]any); ok && len(v) == 0 {
+					out["settings"] = []any{}
+				}
 			}
 			if !slices.Contains(t.List("capabilities"), any("secrets")) {
 				continue

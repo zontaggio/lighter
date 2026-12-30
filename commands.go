@@ -73,12 +73,36 @@ func health([]string) error {
 // importCoolify takes over the data of a Coolify: "pg_dump --data-only -U coolify coolify | jangada import".
 func importCoolify([]string) error {
 	c := app.ConfigFromEnv()
-	db, err := store.Open(c.Database(), c.AppKey)
+	if _, err := os.Lstat(c.Database()); err == nil {
+		return errors.New("target database already exists: import into a new data directory")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(c.DataDir, 0700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(c.DataDir, ".import-")
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer os.RemoveAll(tmp)
+	staging := c
+	staging.DataDir = tmp
+	db, err := store.Open(staging.Database(), c.AppKey)
+	if err != nil {
+		return err
+	}
 	counts, err := db.Import(os.Stdin)
+	closeErr := db.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err = os.Link(staging.Database(), c.Database()); err != nil {
+		return err
+	}
 	for _, name := range slices.Sorted(maps.Keys(counts)) {
 		if err == nil {
 			fmt.Println(counts[name], name)

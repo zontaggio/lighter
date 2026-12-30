@@ -239,6 +239,21 @@ var (
 func normal(v any, key string, vars map[string]string) any {
 	switch x := v.(type) {
 	case map[string]any:
+		// The disposable host has run an SSH probe and started its proxy.
+		// Keep the server shape and configuration, omit only live observations.
+		if x["is_coolify_host"] == true {
+			for _, k := range strings.Fields("detected_traefik_version sentinel_updated_at sentinel_waiting_since") {
+				remove(x, []string{k})
+			}
+			if proxy, ok := x["proxy"].(map[string]any); ok {
+				for _, k := range strings.Fields("certificates_restart_required last_applied_settings last_saved_proxy_configuration last_saved_settings status") {
+					delete(proxy, k)
+				}
+			}
+			for _, k := range strings.Fields("docker_version docker_version_checked_at compose_version compose_version_checked_at ssh_host_key ssh_host_key_pending ssh_host_key_source ssh_host_key_trusted_at") {
+				remove(x, []string{"settings", k})
+			}
+		}
 		for k, item := range x {
 			x[k] = normal(item, k, vars)
 		}
@@ -247,10 +262,20 @@ func normal(v any, key string, vars map[string]string) any {
 			x[i] = normal(item, key, vars)
 		}
 	case float64:
-		if x != 0 && (key == "id" || strings.HasSuffix(key, "_id")) {
+		if x != 0 && (key == "laravel_through_key" || key == "id" || strings.HasSuffix(key, "_id")) {
 			return "<number>"
 		}
 	case string:
+		switch key {
+		case "public_key":
+			if strings.HasPrefix(x, "ssh-") {
+				return strings.Fields(x)[0] + " <key>" + strings.TrimPrefix(x, strings.TrimRight(x, " "))
+			}
+		case "fingerprint", "sentinel_token", "sentinel_custom_url", "ssh_host_key", "ssh_host_key_fingerprint":
+			if x != "" {
+				return "<generated>"
+			}
+		}
 		names := make([]string, 0, len(vars))
 		for k := range vars {
 			names = append(names, k)
@@ -260,6 +285,9 @@ func normal(v any, key string, vars map[string]string) any {
 			if len(vars[k]) > 7 {
 				x = strings.ReplaceAll(x, vars[k], "$"+k)
 			}
+		}
+		if strings.HasPrefix(x, "http://127.0.0.1:") && strings.Contains(x, "/api/v1/audit-events") {
+			x = x[strings.Index(x, "/api/v1/"):]
 		}
 		x = timeText.ReplaceAllString(x, "<time>")
 		x = uuidText.ReplaceAllString(x, "<uuid>")
@@ -373,7 +401,9 @@ func request(method, url, token, body string) *http.Request {
 func ours(t *testing.T) send {
 	a := apptest.New(t)
 	s := api.New(a)
-	a.UpdateSettings(map[string]any{"is_api_enabled": true})
+	a.UpdateSettings(map[string]any{"is_api_enabled": true, "public_ipv4": "192.0.2.1"})
+	a.DB.Exec("UPDATE servers SET ip='host', proxy=json_set(proxy,'$.force_stop',json('false')) WHERE id=0")
+	a.DB.Exec("UPDATE users SET name='Root User', email='root@example.com' WHERE id=0")
 	// The same users, teams, and tokens as in bench/baseline/run.sh.
 	a.DB.Exec("UPDATE teams SET show_boarding = 0")
 	tokens := map[string]string{}
@@ -411,6 +441,7 @@ func ours(t *testing.T) send {
 		w := httptest.NewRecorder()
 		body = strings.NewReplacer("$localhostUUID", a.DB.Find("servers", 0).UUID(), "$hostKeyUUID", a.DB.Find("private_keys", 0).UUID()).Replace(body)
 		req := request(method, path, tokens[token], body)
+		req.Host = "127.0.0.1:18000"
 		for k, v := range st.Headers {
 			req.Header.Set(k, v)
 		}

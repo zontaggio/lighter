@@ -2,10 +2,12 @@ package store
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -15,20 +17,33 @@ var notImported = strings.Fields("migrations failed_jobs jobs job_batches cache 
 var unescape = strings.NewReplacer(`\\`, `\`, `\n`, "\n", `\t`, "\t", `\r`, "\r", `\b`, "\b", `\f`, "\f", `\v`, "\v")
 
 // Import reads the data of a Coolify database, as "pg_dump --data-only" writes it, into a new database. It returns the
-// number of rows of each table. Encrypted values stay as they are, so the APP_KEY must be the one of that Coolify.
-func (d *DB) Import(dump io.Reader) (map[string]int, error) {
-	for _, t := range []string{"users", "teams", "servers"} {
-		if d.Exists(t, "1") {
-			return nil, errors.New("the database has data already: import into a new one")
+// number of rows of each table. The APP_KEY must be the one of that Coolify.
+func (d *DB) Import(dump io.Reader) (counts map[string]int, err error) {
+	defer func() {
+		if recover() != nil {
+			counts = nil
+			err = errors.New("cannot import: invalid database or dump row (check constraints and duplicate keys)")
 		}
-	}
-	counts := map[string]int{}
+	}()
+	counts = map[string]int{}
+	complete := false
 	return counts, d.Tx(func(tx *DB) error {
+		for name := range tx.tables {
+			if tx.Value("SELECT 1 FROM "+name+" LIMIT 1") != nil {
+				return errors.New("the database has data already: import into a new one")
+			}
+		}
 		tx.Exec("PRAGMA defer_foreign_keys = 1") // the tables come in the order of their names
 		in := bufio.NewReaderSize(dump, 1<<20)
 		for {
 			line, err := in.ReadString('\n')
+			if line == "-- PostgreSQL database dump complete\n" {
+				complete = true
+			}
 			if rest, ok := strings.CutPrefix(line, "COPY public."); ok {
+				if complete {
+					return errors.New("unexpected table after end of dump")
+				}
 				if err := tx.importTable(rest, in, counts); err != nil {
 					return err
 				}
@@ -44,6 +59,13 @@ func (d *DB) Import(dump io.Reader) (map[string]int, error) {
 		if counts["users"] == 0 && counts["instance_settings"] == 0 {
 			return errors.New("this is no dump of a Coolify database")
 		}
+		if !complete {
+			return errors.New("truncated dump: missing PostgreSQL completion marker")
+		}
+		if counts["version"] != 1 {
+			return errors.New("incompatible migrations: the dump must come from Coolify 4.7.13")
+		}
+		delete(counts, "version")
 		if left := tx.Rows("PRAGMA foreign_key_check"); len(left) > 0 {
 			return fmt.Errorf("%d rows name a record that is not in the dump, the first one in %v", len(left), left[0][0])
 		}
@@ -82,6 +104,19 @@ func (d *DB) importTable(head string, in *bufio.Reader, counts map[string]int) e
 			return nil
 		}
 		if skip {
+			if name == "migrations" {
+				parts := strings.Split(line, "\t")
+				if len(parts) != 3 {
+					return errors.New("invalid migrations table")
+				}
+				m := parts[1]
+				if m == "2026_12_05_095534_rename_default_personal_team_names" {
+					counts["version"] = 1
+				}
+				if m > "2026_12_05_095534_rename_default_personal_team_names" {
+					return errors.New("newer migrations: the dump must come from Coolify 4.7.13")
+				}
+			}
 			continue
 		}
 		fields := strings.Split(line, "\t")
@@ -100,9 +135,19 @@ func (d *DB) importTable(head string, in *bufio.Reader, counts map[string]int) e
 			case Text, JSON:
 				values[i] = f
 			case Encrypted, EncryptedJSON:
-				if counts[name] == 0 && f != "" {
-					if _, err := d.crypt.Decrypt(f); err != nil && k.Kind == Encrypted {
+				if f != "" {
+					plain, err := d.crypt.Decrypt(f)
+					if err != nil && (k.Kind != EncryptedJSON || !json.Valid([]byte(f))) {
 						return fmt.Errorf("%s.%s: %w. Use the APP_KEY of the Coolify that the dump comes from", name, k.Name, err)
+					}
+					// The custom Laravel mutator calls encrypt(), which PHP-serializes strings first.
+					if name == "environment_variables" && k.Name == "value" {
+						if plain == "N;" {
+							continue
+						}
+						if size, quoted, ok := strings.Cut(strings.TrimPrefix(plain, "s:"), ":"); ok && strings.HasPrefix(plain, "s:") && strings.HasPrefix(quoted, "\"") && strings.HasSuffix(quoted, "\";") && len(quoted) >= 3 && strconv.Itoa(len(quoted)-3) == size {
+							f = d.crypt.Encrypt(quoted[1 : len(quoted)-2])
+						}
 					}
 				}
 				values[i] = f

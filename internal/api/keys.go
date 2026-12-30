@@ -39,7 +39,7 @@ func keyFor(c *Ctx, ability string) *store.Row {
 func showKey(c *Ctx, k *store.Row) store.Show {
 	key := k.Str("private_key")
 	kind, bits := sshkey.Info(key)
-	return c.Show(k.With("key_type", kind).With("key_bits", bits).With("is_weak", sshkey.Weak(key)).With("public_key", sshkey.Public(key)))
+	return c.Show(k.With("key_type", kind).With("key_bits", bits).With("is_weak", sshkey.Weak(key)).With("public_key", sshkey.Public(key)+" "))
 }
 func saveKey(c *Ctx) (int, any) {
 	create := c.R.Method == "POST"

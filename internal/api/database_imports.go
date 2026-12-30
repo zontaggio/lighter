@@ -1,6 +1,8 @@
 package api
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +19,7 @@ import (
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/database"
+	"jangada/internal/env"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -39,6 +42,21 @@ func DatabaseImport(c *Ctx, r *store.Row) (int, any) {
 		}
 		if c.CanReadSecrets(r) && c.Actor.Allow("update", r) {
 			result["output"] = p["output"]
+			if p["output"] == nil {
+				// Coolify stores output chunks in the activity description.
+				type chunk struct {
+					Order  int
+					Output string
+				}
+				var chunks []chunk
+				json.Unmarshal([]byte(x.Str("description")), &chunks)
+				slices.SortStableFunc(chunks, func(a, b chunk) int { return cmp.Compare(a.Order, b.Order) })
+				var out strings.Builder
+				for _, chunk := range chunks {
+					out.WriteString(chunk.Output)
+				}
+				result["output"] = env.RedactText(out.String(), nil, nil)
+			}
 		}
 		return 200, result
 	}

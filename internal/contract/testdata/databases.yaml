@@ -16,14 +16,11 @@
   save: {pg: uuid}
 # Server state, host keys and credentials are specific to the disposable host.
 - do: GET /databases/$pg
-  ignore: &host [destination.server]
   as: read
 - do: GET /databases/$pg
-  ignore: *host
 - do: GET /databases/$pg
   as: otherTeamRoot
 - do: GET /databases
-  ignore: ["*.destination.server"]
   as: read
 - do: PATCH /databases/$pg
   body: {name: New database, postgres_conf: "bWF4X2Nvbm5lY3Rpb25zID0gNTA="}

@@ -89,11 +89,11 @@ func showService(c *Ctx, r *store.Row) store.Show {
 	server := app.ServerOf(c.DB, r)
 	r.With("server_status", server != nil && app.Functional(c.DB, server))
 	if server != nil {
-		server.With("settings", c.Show(app.SettingsOf(c.DB, server)))
-		r.With("server", c.Show(server))
+		shown := c.nestedServer(server, false)
+		r.With("server", shown)
 		if c.ServerSensitive {
 			if dest := app.Morph(c.DB, r, "destination"); dest != nil {
-				r.With("destination", c.Show(dest.With("server", c.Show(server))))
+				r.With("destination", c.Show(dest.With("server", c.nestedServer(c.DB.Find("servers", server.ID()), true))))
 			}
 		}
 	}

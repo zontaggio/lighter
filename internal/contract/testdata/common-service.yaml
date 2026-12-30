@@ -26,7 +26,6 @@
 - DELETE /services/$resource/dns/sample.example.test
 - DELETE /services/$resource/dns/missing.example.test
 - do: GET /services/$resource
-  ignore: [server]
   as: read
   save: {part: applications.0.uuid}
 - do: POST /services/$resource/storages

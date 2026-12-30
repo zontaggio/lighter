@@ -1,0 +1,17 @@
+- do: POST /projects
+  body: {name: Resource list}
+  save: {project: uuid}
+- do: POST /applications/dockerimage
+  body: &image {project_uuid: $project, environment_name: production, server_uuid: $localhost, autogenerate_domain: false, name: Zebra, docker_registry_image_name: nginx, ports_exposes: '80'}
+  save: {first: uuid}
+- do: POST /applications/dockerimage
+  body: {<<: *image, name: Alpha}
+  save: {second: uuid}
+- GET /applications
+- {do: DELETE /applications/$first, jobs: [delete_resource]}
+- GET /resources
+- GET /projects/$project/production
+- GET /servers/$localhost/resources
+- GET /vulnerabilities
+- {do: DELETE /applications/$second, jobs: [delete_resource]}
+- DELETE /projects/$project

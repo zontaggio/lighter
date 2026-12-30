@@ -1,4 +1,4 @@
-{"do":"GET /security/keys","status":200,"body":[{"created_at":"\u003ctime\u003e","description":"The private key for the Coolify host machine (localhost).","fingerprint":"\u003cignored\u003e","id":0,"is_git_related":false,"is_weak":false,"key_bits":256,"key_type":"ed25519","name":"localhost's key","public_key":"\u003cignored\u003e","team_id":0,"updated_at":"\u003ctime\u003e","uuid":"$key"}]}
+{"do":"GET /security/keys","status":200,"body":[{"created_at":"\u003ctime\u003e","description":"The private key for the Coolify host machine (localhost).","fingerprint":"\u003cgenerated\u003e","id":0,"is_git_related":false,"is_weak":false,"key_bits":256,"key_type":"ed25519","name":"localhost's key","public_key":"ssh-ed25519 \u003ckey\u003e ","team_id":0,"updated_at":"\u003ctime\u003e","uuid":"$key"}]}
 {"do":"POST /servers","status":201,"body":{"uuid":"$host"}}
 {"do":"POST /servers/$host/docker-cleanup/run","status":403,"body":{"message":"Missing required permissions: deploy"}}
 {"do":"PATCH /servers/$host/sentinel","status":403,"body":{"message":"Missing required permissions: deploy"}}

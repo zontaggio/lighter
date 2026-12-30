@@ -10,7 +10,6 @@
   body: {health_check_enabled: false, health_check_retries: 7, health_check_start_period: 0, health_check_timeout: 10, health_check_interval: 60}
 - do: GET /databases/$db
   as: read
-  ignore: [destination.server]
 - do: PATCH /databases/$db
   body: {is_public: true, public_port: 16432}
   as: write

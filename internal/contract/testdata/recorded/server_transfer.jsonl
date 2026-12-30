@@ -1,4 +1,4 @@
-{"do":"GET /security/keys","status":200,"body":[{"created_at":"\u003ctime\u003e","description":"The private key for the Coolify host machine (localhost).","fingerprint":"\u003cignored\u003e","id":0,"is_git_related":false,"is_weak":false,"key_bits":256,"key_type":"ed25519","name":"localhost's key","public_key":"\u003cignored\u003e","team_id":0,"updated_at":"\u003ctime\u003e","uuid":"$key"}]}
+{"do":"GET /security/keys","status":200,"body":[{"created_at":"\u003ctime\u003e","description":"The private key for the Coolify host machine (localhost).","fingerprint":"\u003cgenerated\u003e","id":0,"is_git_related":false,"is_weak":false,"key_bits":256,"key_type":"ed25519","name":"localhost's key","public_key":"ssh-ed25519 \u003ckey\u003e ","team_id":0,"updated_at":"\u003ctime\u003e","uuid":"$key"}]}
 {"do":"POST /servers","status":201,"body":{"uuid":"$host"}}
 {"do":"GET /servers/missing/transfer","status":404,"body":{"message":"Server not found."}}
 {"do":"GET /servers/$host/transfer","status":404,"body":{"message":"Server not found."}}
@@ -13,4 +13,4 @@
 {"do":"POST /servers/import","status":422,"body":{"errors":{"bundle":["This field is required."],"dry_run":["The dry run field must be true or false."]},"message":"Validation failed."}}
 {"do":"POST /servers/$host/transfer/complete","status":422,"body":{"errors":{"target_instance_url":["A valid target instance URL is required (e.g. https://coolify.example.com)."]},"message":"Validation failed."}}
 {"do":"POST /servers/$host/transfer/complete","status":200,"body":{"message":"Server marked as transferred. Automations disabled on this instance.","server_uuid":"$host"}}
-{"do":"GET /servers/$host/transfer","status":200,"body":{"migration":null,"server_uuid":"$host","transfer":{"export_id":"test","status":"transferred","target_instance_url":"https://example.org","transferred_at":"\u003cignored\u003e"}}}
+{"do":"GET /servers/$host/transfer","status":200,"body":{"migration":null,"server_uuid":"$host","transfer":{"export_id":"test","status":"transferred","target_instance_url":"https://example.org","transferred_at":"\u003ctime\u003e"}}}

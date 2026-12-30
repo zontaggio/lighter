@@ -4,7 +4,7 @@
 - do: POST /applications/dockerimage
   body: &base {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID, autogenerate_domain: false, name: First, docker_registry_image_name: nginx, ports_exposes: '80', domains: 'https://test.example.com', tags: [example]}
   save: {first: uuid}
-- {do: 'GET /applications?tag=example', as: read, ignore: ['*.destination.server']}
+- {do: 'GET /applications?tag=example', as: read}
 - {do: POST /applications/dockerimage, body: {<<: *base, name: Second}}
 - do: POST /applications/dockerimage
   body: {<<: *base, name: Other, domains: 'http://other.example.com'}

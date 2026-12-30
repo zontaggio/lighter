@@ -25,18 +25,10 @@ func resourcesIndex(c *Ctx) (int, any) {
 	for _, table := range access.ResourceTables {
 		where, values := c.Actor.Visible(table, c.Team)
 		for _, r := range c.DB.All(table, "environment_id IN (SELECT e.id FROM environments e JOIN projects p ON e.project_id = p.id WHERE p.team_id = ?) AND "+where, append([]any{c.Team}, values...)...) {
-			show := c.Show(r)
-			show.Secrets = c.CanReadSecrets(r)
+			show := c.Resource(r)
+			r.With("laravel_through_key", c.DB.Value("SELECT project_id FROM environments WHERE id=?", r.Get("environment_id")))
 			v := show.ToMap()
 			v["type"] = strings.ReplaceAll(app.Snake(table), "_", "-")
-			if table == "services" {
-				v["status"] = "exited:unhealthy"
-				for _, parts := range []string{"service_applications", "service_databases"} {
-					if c.DB.Exists(parts, "service_id = ? AND status LIKE 'running%'", r.ID()) {
-						v["status"] = "running:healthy"
-					}
-				}
-			}
 			out = append(out, v)
 		}
 	}

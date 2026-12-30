@@ -1,10 +1,9 @@
 - do: GET /security/keys
   as: read
   save: {key: 0.uuid}
-  ignore: ['*.fingerprint','*.public_key'] # generated at setup
 - do: GET /security/keys/$key
   as: read:sensitive
-  ignore: [fingerprint,public_key,private_key] # generated at setup
+  ignore: [private_key] # generated at setup
 - do: GET /security/keys/$key
   as: otherTeamRoot
 - do: GET /security/keys

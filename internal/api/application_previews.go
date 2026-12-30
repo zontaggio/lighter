@@ -45,9 +45,10 @@ func previewFields(p *store.Row) map[string]any {
 }
 func formatPreview(p *store.Row) map[string]any {
 	out := previewFields(p)
-	for _, k := range strings.Fields("pull_request_html_url git_type status docker_registry_image_tag created_at updated_at last_online_at") {
+	for _, k := range strings.Fields("pull_request_html_url git_type status docker_registry_image_tag created_at updated_at") {
 		out[k] = p.Get(k)
 	}
+	out["last_online_at"] = cookedTime(p, "last_online_at")
 	if p.Blank("pull_request_html_url") {
 		out["pull_request_html_url"] = nil
 	}
@@ -346,4 +347,11 @@ func setPreviewServices(c *Ctx, r, p *store.Row) {
 	}
 	p.Set(field, string(raw))
 	p.Set("fqdn", strings.Join(urls, ","))
+}
+
+func cookedTime(r *store.Row, key string) any {
+	if r.Null(key) {
+		return nil
+	}
+	return r.Time(key).Format("2006-01-02 15:04:05")
 }

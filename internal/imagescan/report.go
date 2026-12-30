@@ -218,11 +218,10 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 	var problems, exploits, critical, high, medium int
 	for _, owner := range owners {
 		if result.Off != nil {
-			result.Total++
 			continue
 		}
 		scans := Current(db, owner)
-		result.Total += max(1, len(scans))
+		result.Total += len(scans)
 		policy := Resolve(db, team, owner)
 		for _, s := range scans {
 			summary := s.Map("summary")

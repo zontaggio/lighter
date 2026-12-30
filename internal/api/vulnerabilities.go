@@ -22,8 +22,9 @@ func (s *Server) vulnerabilityRoutes() {
 			resource := map[string]func(string) *store.Row{"application": c.Application, "database": c.Database, "service": c.Service}[kind](c.Param("uuid"))
 			c.Authorize("view", resource)
 			result := imagescan.Load(c.DB, c.Team, resource)
+			var security any = result.Security
 			if len(result.Images) == 0 {
-				result.Security = nil
+				security = nil
 			}
 			search := strings.ToLower(c.Str("search"))
 			findings := slices.DeleteFunc(result.Findings, func(f imagescan.Fields) bool {
@@ -43,7 +44,7 @@ func (s *Server) vulnerabilityRoutes() {
 			}
 			total := int64(len(findings))
 			start := min(total, min(page-1, total)*size)
-			return 200, map[string]any{"uuid": resource.UUID(), "type": kind, "off_reason": result.Off, "security": result.Security, "images": result.Images, "findings": findings[start:min(total, start+size)], "pagination": map[string]any{"page": page, "per_page": size, "total": total}}
+			return 200, map[string]any{"uuid": resource.UUID(), "type": kind, "off_reason": result.Off, "security": security, "images": result.Images, "findings": findings[start:min(total, start+size)], "pagination": map[string]any{"page": page, "per_page": size, "total": total}}
 		})
 	}
 }

@@ -126,3 +126,20 @@ func TestDeleteServices(t *testing.T) {
 		}
 	}
 }
+
+func TestImportPreservesExistingTarget(t *testing.T) {
+	for _, data := range []string{"not a database", ""} {
+		dir := t.TempDir()
+		t.Setenv("DATA_DIR", dir)
+		path := dir + "/jangada.db"
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := importCoolify(nil); err == nil || !strings.Contains(err.Error(), "already exists") {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != data {
+			t.Fatal("existing target changed")
+		}
+	}
+}

@@ -19,18 +19,13 @@
 - do: POST /services
   body: {project_uuid: $project, server_uuid: $localhost, environment_name: production, docker_compose_raw: c2VydmljZXM6CiAgd2ViOgogICAgaW1hZ2U6IG5naW54OmFscGluZQogIGRiOgogICAgaW1hZ2U6IHBvc3RncmVzOjE2Cg==, name: Stack}
   save: {stack: uuid}
-# The baseline server includes host keys, engine versions and live proxy status.
 - do: GET /services
-  ignore: ["*.server", "*.laravel_through_key"] # Project sequence differs on each recording.
   as: read
 - do: GET /services/$stack
-  ignore: [server]
   as: read
 - do: GET /services/$stack
   as: otherTeamRoot
-# Host state and generated compose include the disposable server's IP and local keys.
 - do: GET /services/$stack
-  ignore: [server, destination.server, docker_compose]
 - do: PATCH /services/$stack
   body: {name: Changed, description: service, connect_to_docker_network: true}
 - do: PATCH /services/$stack

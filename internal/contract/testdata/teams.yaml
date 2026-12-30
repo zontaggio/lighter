@@ -3,7 +3,7 @@
 - GET /teams/current
 - GET /teams/0
 - GET /teams/99
-- {do: GET /team/members, ignore: ["*.name", "*.email"]} # the root user has another name in the baseline
+- GET /team/members
 - {do: PATCH /team, body: {is_build_server_fallback_enabled: "maybe", name: x}}
 - {do: PATCH /team, body: {is_build_server_fallback_enabled: false}}
 - {do: PATCH /team, body: {is_build_server_fallback_enabled: true}}

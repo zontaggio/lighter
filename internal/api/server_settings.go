@@ -72,7 +72,7 @@ func (s *Server) serverSettingsRoutes() {
 			v := shown.ToMap()
 			switch name {
 			case "sentinel":
-				v["sentinel_updated_at"] = host.Get("sentinel_updated_at")
+				v["sentinel_updated_at"] = cookedTime(host, "sentinel_updated_at")
 				v["is_sentinel_enabled"] = st.Bool("is_sentinel_enabled")
 			case "image-scanning":
 				for _, k := range []string{"scanner_state", "scanner_failed_step", "scanner_built_at", "scanner_disk_used_bytes"} {

@@ -11,6 +11,7 @@ import (
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/server"
+	"jangada/internal/service"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -74,18 +75,44 @@ func listServers(c *Ctx) (int, any) {
 func getServer(c *Ctx) (int, any) {
 	r := c.Server(c.Param("uuid"))
 	c.Authorize("view", r)
+	defaultProxy(r)
 	if c.Filled("resources") && c.Str("resources") != "0" {
 		r.With("resources", serverResources(c, r))
 	}
 	r.With("settings", serverSettings(c, r)).With("is_coolify_host", r.ID() == 0).With("unreachable_notification_sent", r.Int("unreachable_count") >= 3)
 	return 200, c.Show(r, "id", "proxy_error_page")
 }
+func defaultProxy(r *store.Row) {
+	if r.Null("proxy") {
+		r.With("proxy", map[string]any{"redirect_enabled": true})
+	}
+}
+func (c *Ctx) nestedServer(r *store.Row, settingsSecrets bool) store.Show {
+	defaultProxy(r)
+	st := c.Show(app.SettingsOf(c.DB, r), "is_build_server", "geoip_maxmind_license_key", "patch_check_error", "patch_check_result")
+	st.Secrets = settingsSecrets && c.ServerSensitive
+	r.With("settings", st).With("is_coolify_host", r.ID() == 0)
+	v := c.Show(r, "proxy_error_page")
+	v.Secrets = c.ServerSensitive
+	return v
+}
 func serverResources(c *Ctx, s *store.Row) []any {
 	out := []any{}
-	for _, t := range access.ResourceTables {
-		for _, r := range server.Resources(c.DB, s, t) {
+	for _, t := range append(append([]string{"applications"}, access.DatabaseTables...), "services") {
+		rows := server.Resources(c.DB, s, t)
+		if t == "applications" {
+			rows = append(rows, c.DB.All(t, "id IN (SELECT application_id FROM additional_destinations WHERE server_id=?)", s.ID())...)
+		}
+		for _, r := range rows {
 			v := pick([]*store.Row{r}, "id", "uuid", "name", "created_at", "updated_at", "status")[0].ToMap()
 			v["type"] = strings.ReplaceAll(app.Snake(t), "_", "-")
+			if t == "applications" {
+				v["status"] = applicationStatus(c.DB, r)
+			} else if t == "services" {
+				v["status"] = service.Status(service.Parts(c.DB, r))
+			} else if !strings.Contains(r.Str("status"), ":") {
+				v["status"] = r.Str("status") + ":unhealthy"
+			}
 			out = append(out, v)
 		}
 	}

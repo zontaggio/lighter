@@ -206,7 +206,7 @@ func (c *Ctx) backupConfigs(r *store.Row, latest bool) []store.Show {
 			row := c.DB.One("scheduled_database_backup_executions", "scheduled_database_backup_id = ? ORDER BY created_at DESC, id DESC", b.ID())
 			if row != nil {
 				c.redactBackup(r, row)
-				b.With("latest_log", c.Show(row))
+				b.With("latest_log", c.Show(row, "worker_host"))
 			} else {
 				b.With("latest_log", nil)
 			}
@@ -215,7 +215,7 @@ func (c *Ctx) backupConfigs(r *store.Row, latest bool) []store.Show {
 			for _, x := range rows {
 				c.redactBackup(r, x)
 			}
-			b.With("executions", c.ShowAll(rows))
+			b.With("executions", c.ShowAll(rows, "worker_host"))
 		}
 	}
 	return c.ShowAll(backups)
@@ -577,8 +577,14 @@ func (c *Ctx) volumeBackup(area string) (int, any) {
 			continue
 		}
 		item := map[string]any{}
-		for _, k := range strings.Fields("uuid status size filename s3_uploaded local_storage_deleted s3_storage_deleted created_at finished_at") {
+		for _, k := range strings.Fields("uuid status size filename s3_uploaded local_storage_deleted s3_storage_deleted") {
 			item[k] = x.Get(k)
+		}
+		for _, k := range []string{"created_at", "finished_at"} {
+			item[k] = nil
+			if !x.Null(k) {
+				item[k] = x.Time(k).Format("2006-01-02T15:04:05-07:00")
+			}
 		}
 		if c.Sensitive {
 			item["message"] = nil

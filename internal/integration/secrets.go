@@ -85,6 +85,14 @@ func request(a *app.App, t *store.Row, path string, body object, bearer string) 
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if provider == "infisical" && path == "/api/v1/auth/universal-auth/login" {
+			var problem struct{ Message string }
+			json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&problem)
+			if problem.Message == "" {
+				problem.Message = fmt.Sprintf("HTTP %d", res.StatusCode)
+			}
+			return nil, res.StatusCode, fmt.Errorf("Infisical login failed: %s", strings.ReplaceAll(problem.Message, t.Str("token"), "[REDACTED]"))
+		}
 		return nil, res.StatusCode, fmt.Errorf("%s API error: HTTP %d", app.Headline(provider), res.StatusCode)
 	}
 	var result object
@@ -96,7 +104,7 @@ func request(a *app.App, t *store.Row, path string, body object, bearer string) 
 	return result, res.StatusCode, nil
 }
 func login(a *app.App, t *store.Row) (string, error) {
-	res, _, err := request(a, t, "/api/v1/auth/universal-auth/login", object{"clientId": t.Map("metadata")["client_id"], "clientSecret": t.Str("token")}, "")
+	res, _, err := request(a, t, "/api/v1/auth/universal-auth/login", object{"clientId": store.String(t.Map("metadata")["client_id"]), "clientSecret": t.Str("token")}, "")
 	if err != nil {
 		return "", err
 	}

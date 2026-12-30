@@ -21,13 +21,11 @@
 - do: POST /applications/dockerimage
   body: {<<: *base, name: Example, docker_registry_image_name: nginx, ports_exposes: '80'}
   save: {application: uuid}
-# The baseline Docker host reports its own live proxy, keys, versions and settings.
 - do: GET /applications/$application
-  ignore: [destination.server]
-- {do: GET /applications/$application, as: read, ignore: [destination.server]}
-- {do: GET /applications, as: read, ignore: ['*.destination.server']}
+- {do: GET /applications/$application, as: read}
+- {do: GET /applications, as: read}
 - {do: GET /applications/$application, as: otherTeamRoot}
-- {do: GET /applications/$application, as: member, ignore: [destination.server]}
+- {do: GET /applications/$application, as: member}
 - {do: PATCH /applications/$application, body: {name: Updated, description: Tiny, is_auto_deploy_enabled: false}}
 - {do: PATCH /applications/$application, body: {fqdn: test, extra: true}}
 - {do: PATCH /applications/$application, body: {name: x, ports_exposes: '90000', base_directory: invalid}}

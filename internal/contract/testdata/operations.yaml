@@ -6,7 +6,6 @@
 - do: GET /resources
   as: otherTeamRoot
 - do: GET /audit-events?search=never-matched-probe
-  ignore: [path, first_page_url, last_page_url, "links.*.url"] # Host and port of the official instance
 - GET /audit-events?source=bad&page=0&per_page=999
 - do: GET /audit-events
   as: member
@@ -46,10 +45,8 @@
   as: otherTeamRoot
   body: {name: ignored}
 - do: GET /audit-events?search=ops-sample-412
-  ignore: [path, first_page_url, last_page_url, "links.*.url"] # Host and port of the official instance
   as: read
 - do: GET /audit-events?search=ops-sample-412
-  ignore: [path, first_page_url, last_page_url, "links.*.url"] # Host and port of the official instance
   as: otherTeamRoot
 - do: DELETE /cloud-init-scripts/$script
   as: otherTeamRoot

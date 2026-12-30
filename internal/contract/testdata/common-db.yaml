@@ -99,7 +99,6 @@
 
 - do: GET /databases/$resource
   as: read
-  ignore: [destination.server] # live disposable host
   save: {destination: destination.uuid}
 - do: POST /databases/$resource/clone
   body: {name: Copy, destination_uuid: $destination}

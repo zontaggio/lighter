@@ -223,7 +223,7 @@ func githubRepositories(c *Ctx) (int, any) {
 	ctx := c.R.Context()
 	token, err := git.Token(ctx, c.App, r, false)
 	if err != nil {
-		return 500, msg(err.Error())
+		return 500, msg("Server Error")
 	}
 	repos := []any{}
 	for page := 1; page <= 100; page++ {

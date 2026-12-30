@@ -101,11 +101,7 @@ func (c *Ctx) showDatabase(r *store.Row) store.Show {
 	server := app.ServerOf(c.DB, r)
 	r.With("server_status", server != nil && app.Functional(c.DB, server))
 	if dest := app.Morph(c.DB, r, "destination"); dest != nil && server != nil {
-		settings := c.Show(app.SettingsOf(c.DB, server))
-		settings.Secrets = c.ServerSensitive
-		server.With("settings", settings)
-		shown := c.Show(server)
-		shown.Secrets = c.ServerSensitive
+		shown := c.nestedServer(server, true)
 		dest.With("server", shown)
 		r.With("destination", dest)
 	}

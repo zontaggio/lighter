@@ -1,7 +1,6 @@
 - do: GET /security/keys
   as: read
   save: {key: 0.uuid}
-  ignore: ['*.public_key','*.fingerprint'] # generated key
 - do: POST /servers
   body: {ip: "192.0.2.55", private_key_uuid: $key, name: Example}
   save: {host: uuid}
@@ -56,12 +55,10 @@
 - do: GET /servers/$host/sentinel
   as: read
 - do: GET /servers/$host/sentinel
-  ignore: [sentinel_token, sentinel_custom_url] # randomized per host
 - do: PATCH /servers/$host/sentinel
   body: {sentinel_push_interval_seconds: 8}
 - do: PATCH /servers/$host/sentinel
   body: {sentinel_push_interval_seconds: 20}
-  ignore: [sentinel_token, sentinel_custom_url] # randomized per host
 - GET /servers/$host/log-drains
 - do: GET /servers/$host/log-drains
   as: read

@@ -46,7 +46,7 @@ func listApplications(c *Ctx) (int, any) {
 		args = append(args, app.Class("applications"), c.Str("tag"), c.Team)
 	}
 	out := []store.Show{}
-	for _, r := range c.DB.All("applications", where, args...) {
+	for _, r := range c.DB.All("applications", where+" ORDER BY name", args...) {
 		out = append(out, showApplication(c, r, false))
 	}
 	return 200, out
@@ -65,18 +65,22 @@ func showApplication(c *Ctx, r *store.Row, detail bool) store.Show {
 	}
 	server := app.ServerOf(c.DB, r)
 	if d := app.Morph(c.DB, r, "destination"); d != nil && server != nil {
-		shown := c.Show(server)
-		shown.Secrets = c.ServerSensitive
-		settings := c.Show(app.SettingsOf(c.DB, server))
-		settings.Secrets = c.ServerSensitive
-		server.With("settings", settings)
+		shown := c.nestedServer(server, true)
 		r.With("destination", d.With("server", shown))
 	}
-	extra := c.DB.All("servers", "id IN (SELECT server_id FROM additional_destinations WHERE application_id=?)", r.ID())
-	r.With("additional_servers", c.ShowAll(extra)).With("additional_servers_count", len(extra)).With("additional_networks_count", len(extra)).With("server_status", server != nil && app.Functional(c.DB, server))
-	if !strings.Contains(r.Str("status"), ":") {
-		r.With("status", r.Str("status")+":unhealthy")
+	extra := []store.Show{}
+	healthy := server != nil && app.Functional(c.DB, server)
+	for _, pivot := range c.DB.All("additional_destinations", "application_id=?", r.ID()) {
+		host := c.DB.One("servers", "id=? AND team_id=?", pivot.Get("server_id"), c.Team)
+		if host == nil {
+			continue
+		}
+		healthy = healthy && app.Functional(c.DB, host)
+		host.With("pivot", pick([]*store.Row{pivot}, "application_id", "server_id", "standalone_docker_id", "status")[0])
+		extra = append(extra, c.nestedServer(host, false))
 	}
+	r.With("additional_servers", extra).With("additional_servers_count", len(extra)).With("additional_networks_count", len(extra)).With("server_status", healthy)
+	r.With("status", applicationStatus(c.DB, r))
 	return out
 }
 
@@ -563,4 +567,26 @@ func GeneratedDomain(c *Ctx, server *store.Row, prefix string) string {
 	u := valid.SplitURL(wildcard)
 	u.Host = prefix + "." + u.Host
 	return u.String()
+}
+
+func applicationStatus(db *store.DB, r *store.Row) string {
+	state, health, ok := strings.Cut(r.Str("status"), ":")
+	rows := db.All("additional_destinations", "application_id=?", r.ID())
+	if !ok {
+		health = "unhealthy"
+		if len(rows) > 0 {
+			health = state
+		}
+	}
+	main, initial := state, health
+	for _, dest := range rows {
+		status, h, has := strings.Cut(dest.Str("status"), ":")
+		if status != main {
+			state = "degraded"
+		}
+		if has && h != initial {
+			health = "unhealthy"
+		}
+	}
+	return state + ":" + health
 }

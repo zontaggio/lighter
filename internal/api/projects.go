@@ -5,7 +5,6 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/store"
 	"jangada/internal/valid"
-	"slices"
 )
 
 func (s *Server) projectRoutes() {
@@ -176,11 +175,24 @@ func deleteEnvironment(c *Ctx) (int, any) {
 }
 
 // Resource shows an application, service, or database in a list.
-func (c *Ctx) Resource(r *store.Row) any {
-	server := app.ServerOf(c.DB, r)
-	r.With("server_status", server != nil && app.Functional(c.DB, server))
-	if slices.Contains(access.DatabaseTables, r.T.Name) {
-		return c.databaseResource(r, server)
+func (c *Ctx) Resource(r *store.Row) store.Show {
+	var show store.Show
+	switch r.T.Name {
+	case "applications":
+		show = showApplication(c, r, false)
+		show.Except = map[string]bool{"git_https_password": true}
+	case "services":
+		show = showService(c, r)
+		show.Except["destination"] = true
+	default:
+		show = c.showDatabase(r)
+		delete(show.Except, "legacy_password_quoting")
 	}
-	return c.Show(r)
+	delete(show.Except, "id")
+	if dest := app.Morph(c.DB, r, "destination"); dest != nil {
+		if server := app.ServerOf(c.DB, r); server != nil {
+			r.With("destination", dest.With("server", c.nestedServer(server, false)))
+		}
+	}
+	return show
 }

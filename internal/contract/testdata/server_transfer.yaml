@@ -1,7 +1,6 @@
 - do: GET /security/keys
   as: read
   save: {key: 0.uuid}
-  ignore: ['*.fingerprint', '*.public_key'] # generated per install
 - do: POST /servers
   body: {ip: "192.0.2.199", private_key_uuid: $key, name: Move}
   save: {host: uuid}
@@ -30,4 +29,3 @@
   body: {target_instance_url: "https://example.org", export_id: test}
 - do: GET /servers/$host/transfer
   as: read
-  ignore: [transfer.transferred_at]
