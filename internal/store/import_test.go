@@ -106,3 +106,54 @@ func TestImportedNodeVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestImportedRuntimeFlags(t *testing.T) {
+	// A 4.7.13 dump already includes the migration outcomes. Reapplying the
+	// migration here would undo a user's later choice of health check.
+	crypt, _ := NewCrypt(testKey)
+	dump := []string{"-- PostgreSQL database dump", "SET row_security = off;",
+		"COPY public.migrations (id, migration, batch) FROM stdin;", "1\t2026_12_05_095534_rename_default_personal_team_names\t1", `\.`,
+		"COPY public.users (id, name, email) FROM stdin;", "0\tRoot\troot@example.org", `\.`,
+		"COPY public.teams (id, name) FROM stdin;", "0\tTest", `\.`,
+		"COPY public.projects (id, uuid, name, team_id) FROM stdin;", "1\tproject\tExample\t0", `\.`,
+		"COPY public.environments (id, uuid, name, project_id) FROM stdin;", "1\tenv\tproduction\t1", `\.`,
+		"COPY public.applications (id, uuid, name, git_repository, git_branch, build_pack, environment_id, last_online_at, custom_healthcheck_found, health_check_enabled) FROM stdin;"}
+	for i, flags := range []string{"t\tf", "f\tt", "t\tt", "f\tf"} {
+		id := string(rune('1' + i))
+		dump = append(dump, id+"\tapp"+id+"\tapp"+id+"\torg/repo\tmain\tdockerfile\t1\t2026-10-30 00:00:00\t"+flags)
+	}
+	dump = append(dump, `\.`)
+	for _, engine := range []string{"keydb", "dragonfly"} {
+		table := "standalone_" + engine + "s"
+		if engine == "dragonfly" {
+			table = "standalone_dragonflies"
+		}
+		dump = append(dump, "COPY public."+table+" (id, uuid, name, "+engine+"_password, destination_type, destination_id, last_online_at, legacy_password_quoting) FROM stdin;")
+		for _, id := range []string{"1", "2"} {
+			flag := "t"
+			if id == "2" {
+				flag = "f"
+			}
+			dump = append(dump, id+"\t"+engine+id+"\tcache"+id+"\t"+crypt.Encrypt("fixture pass")+"\tApp\\\\Models\\\\StandaloneDocker\t1\t2026-10-30 00:00:00\t"+flag)
+		}
+		dump = append(dump, `\.`)
+	}
+	d := open(t)
+	if _, err := d.Import(strings.NewReader(strings.Join(append(dump, "-- PostgreSQL database dump complete", ""), "\n"))); err != nil {
+		t.Fatal(err)
+	}
+	for id := int64(1); id <= 4; id++ {
+		r := d.Find("applications", id)
+		if r.Bool("custom_healthcheck_found") != (id%2 == 1) || r.Bool("health_check_enabled") != (id == 2 || id == 3) {
+			t.Fatal(id)
+		}
+	}
+	for table, col := range map[string]string{"standalone_keydbs": "keydb_password", "standalone_dragonflies": "dragonfly_password"} {
+		for id := int64(1); id <= 2; id++ {
+			r := d.Find(table, id)
+			if r.Bool("legacy_password_quoting") != (id == 1) || r.Str(col) != "fixture pass" {
+				t.Fatal(table, id)
+			}
+		}
+	}
+}

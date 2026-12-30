@@ -7,6 +7,7 @@ import (
 	"jangada/internal/valid"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -26,7 +27,22 @@ func (s *Server) cloudRoutes() {
 				token := providerToken(c, p)
 				rows, e := server.CloudList(c.R.Context(), c.App, token, r, c.Str("location"))
 				if e != nil {
-					c.Fail(500, "Failed to fetch "+providerNames[p]+" "+strings.ReplaceAll(r, "-", " ")+".")
+					label := strings.ReplaceAll(r, "-", " ")
+					if r == "post-install-scripts" {
+						label = "post-install scripts"
+					} else if r == "ssh-keys" {
+						label = "SSH keys"
+					}
+					switch err := e.(type) {
+					case server.Denied:
+						c.Fail(403, "Hostinger denied access to "+label+": "+err.Error())
+					case *server.RateLimitError:
+						if err.RetryAfter > 0 {
+							c.W.Header().Set("Retry-After", strconv.Itoa(err.RetryAfter))
+						}
+						c.Fail(429, err.Error())
+					}
+					c.Fail(500, "Failed to fetch "+providerNames[p]+" "+label+".")
 				}
 				return 200, rows
 			})
@@ -156,8 +172,26 @@ func createCloudServer(c *Ctx, p string) (int, any) {
 			c.In[name] = c.Bool(name, true)
 		}
 	}
+	if p == "hostinger" && c.Session != nil {
+		items, err := server.CloudList(c.R.Context(), c.App, t, "catalog", "")
+		if err != nil {
+			c.Fail(422, "Could not verify the selected Hostinger plan.")
+		}
+		if !slices.ContainsFunc(server.HostingerPrices(items), func(v any) bool { return v.(map[string]any)["id"] == c.Str("item_id") }) {
+			c.Fail(422, "Select an available Hostinger KVM plan.")
+		}
+	}
 	host, result, e := server.Provision(c.R.Context(), c.App, c.DB, t, k, c.In)
 	if e != nil {
+		if limit, ok := e.(*server.RateLimitError); ok && p == "hostinger" {
+			if limit.RetryAfter > 0 {
+				c.W.Header().Set("Retry-After", strconv.Itoa(limit.RetryAfter))
+			}
+			c.Fail(429, limit.Error())
+		}
+		if _, ok := e.(*server.PendingOrder); ok {
+			return 202, msg(e.Error())
+		}
 		c.Fail(500, "Failed to create "+providerNames[p]+" server.")
 	}
 	if c.Session != nil && c.Bool("scan_images", false) {

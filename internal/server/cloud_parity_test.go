@@ -130,3 +130,126 @@ func TestProviderProvisioning(t *testing.T) {
 		})
 	}
 }
+
+func TestHostingerOrders(t *testing.T) {
+	for _, mode := range []string{"pending", "recover", "setup-failed", "ambiguous", "billing", "denied", "rate"} {
+		t.Run(mode, func(t *testing.T) {
+			a := apptest.New(t)
+			d := a.DB
+			token := d.Create("cloud_provider_tokens", payload{"name": "test", "provider": "hostinger", "team_id": 0, "token": "fixture"})
+			lists, charges, setups, attachments := 0, 0, 0, 0
+			a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+				var v payload
+				if r.Body != nil {
+					json.NewDecoder(r.Body).Decode(&v)
+				}
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/catalog"):
+					return 200, `[{"id":"other"},{"id":"plan-vps-kvm2","prices":[{"id":"long","period":1,"period_unit":"year"},{"id":"short","period":3,"period_unit":"month"}]}]`
+				case r.Method == "GET":
+					lists++
+					if lists > 1 {
+						switch mode {
+						case "recover", "setup-failed":
+							return 200, `[{"id":1},{"id":42,"state":"initial"}]`
+						case "ambiguous":
+							return 200, `[{"id":1},{"id":42},{"id":43}]`
+						}
+					}
+					return 200, `[{"id":1}]`
+				case strings.HasSuffix(r.URL.Path, "/42/setup"):
+					setups++
+					if mode == "setup-failed" {
+						return 400, "{}"
+					}
+					return 200, `{"id":42,"state":"creating","ipv4":[{"address":"192.0.2.42"}]}`
+				case strings.HasSuffix(r.URL.Path, "/attach/42"):
+					attachments++
+					if len(list(v["ids"])) != 1 {
+						t.Error(v)
+					}
+					return 200, "{}"
+				default:
+					charges++
+					s := object(v["setup"])
+					if s["hostname"] != nil || s["enable_backups"] != false || s["public_key"] == nil {
+						t.Error("setup")
+					}
+					switch mode {
+					case "pending":
+						return 200, `{"id":7}`
+					case "denied":
+						return 403, "{}"
+					case "rate":
+						return 429, "{}"
+					}
+					return 400, `{"message":"billing"}`
+				}
+			})
+			items, err := CloudList(t.Context(), a, token, "catalog", "")
+			prices := HostingerPrices(items)
+			if err != nil || len(items) != 1 || len(prices) != 2 || object(prices[0])["id"] != "short" {
+				t.Fatal(items, err)
+			}
+			h, _, err := Provision(t.Context(), a, d, token, d.Find("private_keys", 0), payload{"name": "bare", "item_id": "short", "public_key_ids": []any{1}})
+			if charges != 1 {
+				t.Fatal(charges)
+			}
+			if mode == "setup-failed" {
+				if err != nil || h.Int("hostinger_virtual_machine_id") != 42 || h.Str("ip") != "1.2.3.4" || setups != 1 {
+					t.Fatal("charged machine was lost", err)
+				}
+				return
+			}
+			if mode == "recover" {
+				if err != nil || h.Str("ip") != "192.0.2.42" || setups != 1 || attachments != 1 {
+					t.Fatal(err, setups, attachments)
+				}
+				return
+			}
+			if err == nil || h != nil || attachments+setups != 0 {
+				t.Fatal(err)
+			}
+			if mode == "pending" && !strings.Contains(err.Error(), "hPanel") {
+				t.Fatal(err)
+			}
+			if _, ok := err.(Denied); ok != (mode == "denied") {
+				t.Fatal(err)
+			}
+			if _, ok := err.(*RateLimitError); ok != (mode == "rate") {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestHetznerNetworks(t *testing.T) {
+	for _, tc := range []struct {
+		v4, v6 bool
+		ip     string
+	}{{true, true, "192.0.2.5"}, {false, true, "2001:db8::1"}, {true, false, "192.0.2.5"}, {false, false, "1.2.3.4"}} {
+		a := apptest.New(t)
+		d := a.DB
+		token := d.Create("cloud_provider_tokens", payload{"name": "test", "provider": "hetzner", "team_id": 0, "token": "fixture"})
+		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+			if strings.HasSuffix(r.URL.Path, "/ssh_keys") {
+				return 200, `{"ssh_keys":[],"ssh_key":{"id":1}}`
+			}
+			var params payload
+			json.NewDecoder(r.Body).Decode(&params)
+			keys := list(params["ssh_keys"])
+			if len(keys) != 2 || store.ToInt(keys[0]) != 2 || store.ToInt(keys[1]) != 1 {
+				t.Error(keys)
+			}
+			net := object(params["public_net"])
+			if net["enable_ipv4"] != tc.v4 || net["enable_ipv6"] != tc.v6 {
+				t.Error(net)
+			}
+			return 201, `{"server":{"id":23,"public_net":{"ipv4":{"ip":"192.0.2.5"},"ipv6":{"ip":"2001:db8::/64"}}}}`
+		})
+		h, _, err := Provision(t.Context(), a, d, token, d.Find("private_keys", 0), payload{"name": "example", "hetzner_ssh_key_ids": []any{float64(2), float64(1)}, "enable_ipv4": tc.v4, "enable_ipv6": tc.v6})
+		if err != nil || h.Str("ip") != tc.ip {
+			t.Fatal(tc, err, h.Str("ip"))
+		}
+	}
+}

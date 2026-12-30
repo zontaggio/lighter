@@ -97,7 +97,10 @@ func newerVersion(a, b string) bool {
 	return version.Compare("go"+strings.TrimPrefix(a, "v"), "go"+strings.TrimPrefix(b, "v")) > 0
 }
 func traefikVersions(a *app.App) map[string]any {
-	versions := map[string]any{"v3.8": "3.8.0", "v3.7": "3.7.20", "v3.6": "3.6.25", "v3.5": "3.5.6", "v3.4": "3.4.5", "v3.3": "3.3.7", "v3.2": "3.2.5", "v3.1": "3.1.7", "v3.0": "3.0.4", "v2.11": "2.11.60"}
+	versions := map[string]any{}
+	for k, v := range app.TraefikVersions() {
+		versions[k] = v
+	}
 	raw, _ := os.ReadFile(filepath.Join(a.DataDir, "versions.json"))
 	var channels map[string]struct{ Traefik map[string]string }
 	if json.Unmarshal(raw, &channels) == nil {

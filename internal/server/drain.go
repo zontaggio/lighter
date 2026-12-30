@@ -98,8 +98,8 @@ func ApplyDrain(ctx context.Context, a *app.App, h, st *store.Row) error {
 	config, parsers, env := "", drainParsers, ""
 	switch DrainType(st) {
 	case "cloudwatch", "":
-		remote.Try(ctx, a.Remote, h, "docker rm -f coolify-log-drain")
-		return nil
+		_, err := remote.Run(ctx, a.Remote, h, "docker rm -f coolify-log-drain")
+		return err
 	case "custom":
 		config = st.Str("logdrain_custom_config")
 		parsers = st.Str("logdrain_custom_config_parser")

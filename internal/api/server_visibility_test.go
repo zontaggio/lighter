@@ -45,3 +45,39 @@ func TestServerVisibility(t *testing.T) {
 		}
 	}
 }
+
+func TestDrainAPI(t *testing.T) {
+	a := apptest.New(t)
+	s := New(a)
+	d := a.DB
+	a.UpdateSettings(map[string]any{"is_api_enabled": true})
+	h := d.Find("servers", 0)
+	d.Update(app.SettingsOf(d, h), map[string]any{"is_reachable": true, "is_usable": true})
+	writer, _ := CreateToken(d, 0, 0, "writer", []string{"write"}, nil)
+	deploy, _ := CreateToken(d, 0, 0, "deployer", []string{"write", "deploy"}, nil)
+	for _, tc := range []struct {
+		token, body string
+		code        int
+	}{
+		{writer, `{"is_logdrain_cloudwatch_enabled":true}`, 403},
+		{deploy, `{"is_logdrain_cloudwatch_enabled":true}`, 422},
+		{deploy, `{"logdrain_cloudwatch_stream_prefix":"bad:prefix"}`, 422},
+		{deploy, `{"logdrain_custom_config_parser":"[INPUT]\nName forward"}`, 422},
+		{deploy, `{"is_logdrain_cloudwatch_enabled":true,"logdrain_cloudwatch_group":"/test","logdrain_cloudwatch_region":"us-east-1"}`, 200},
+		{deploy, `{"is_logdrain_custom_enabled":true,"logdrain_custom_config":"[INPUT]\nName forward"}`, 422},
+		{deploy, `{"is_logdrain_cloudwatch_enabled":false,"is_logdrain_custom_enabled":true,"logdrain_custom_config":"[INPUT]\nName forward","logdrain_custom_config_parser":"[PARSER]\nName test\nFormat json"}`, 200},
+	} {
+		req := httptest.NewRequest("PATCH", "/api/v1/servers/"+h.UUID()+"/log-drains", strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != tc.code {
+			t.Fatal(tc.body, w.Code, w.Body.String())
+		}
+	}
+	st := app.SettingsOf(d, h)
+	if st.Bool("is_logdrain_cloudwatch_enabled") || !st.Bool("is_logdrain_custom_enabled") || !strings.Contains(st.Str("logdrain_custom_config_parser"), "Format json") || d.Value("SELECT count(*) FROM jobs WHERE kind='start_log_drain'") != int64(2) {
+		t.Fatal("unexpected applied settings or jobs")
+	}
+}

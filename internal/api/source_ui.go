@@ -13,6 +13,8 @@ func (s *Server) sourceActions() {
 	s.UI("POST /sources/{provider}", Ready, saveUISource)
 	s.UI("PATCH /sources/{provider}/{uuid}", Ready, saveUISource)
 	s.UI("DELETE /sources/{provider}/{uuid}", Ready, saveUISource)
+	s.UI("POST /sources/github/{uuid}/test", Ready, githubConnection)
+	s.UI("POST /sources/github/{uuid}/sync-name", Ready, githubConnection)
 	s.UI("POST /sources/github/{uuid}/refresh-permissions", Ready, func(c *Ctx) (int, any) {
 		r := c.need(c.DB.One("github_apps", "team_id=? AND uuid=?", c.Team, c.Param("uuid")), "Source not found.")
 		c.Authorize("update", r)
@@ -65,22 +67,26 @@ func saveUISource(c *Ctx) (int, any) {
 		c.Fail(403, "Only instance administrators can change system-wide sources.")
 	}
 	values := c.Only(fields...)
-	if !create && c.Has("html_url") && strings.TrimRight(c.Str("html_url"), "/") != r.Str("html_url") {
+	base := strings.TrimRight(c.Str("html_url"), "/")
+	move := !create && c.Has("html_url") && base != r.Str("html_url")
+	if move && provider == "github" {
 		c.Fail(422, "Create a new source to change the Git host.")
 	}
-	if create {
-		base := strings.TrimRight(c.Str("html_url"), "/")
+	if move && !r.Blank("client_secret") && (!c.Filled("client_secret") || c.Str("client_secret") == r.Str("client_secret")) {
+		c.Fail(422, "Enter a new client secret for this Git host.")
+	}
+	if create || move {
 		values["html_url"] = base
 		values["api_url"] = git.GitHubAPI(base)
 		if provider != "github" {
 			values["api_url"] = base + map[string]string{"gitlab": "/api/v4", "gitea": "/api/v1"}[provider]
 			values["redirect_uri"] = account.BaseURL(c.App) + "/webhooks/source/" + provider + "/redirect"
-			if !c.Filled(secret) {
+			if create && !c.Filled(secret) {
 				values[secret] = app.Secret(32)
 			}
 		}
 	}
-	if !create && provider != "github" && (c.Has("client_id") && c.Str("client_id") != r.Str("client_id") || c.Filled("client_secret") && c.Str("client_secret") != r.Str("client_secret")) {
+	if !create && provider != "github" && (move || c.Has("client_id") && c.Str("client_id") != r.Str("client_id") || c.Filled("client_secret") && c.Str("client_secret") != r.Str("client_secret")) {
 		values["access_token"] = nil
 		values["refresh_token"] = nil
 	}
@@ -90,4 +96,43 @@ func saveUISource(c *Ctx) (int, any) {
 	r.Fill(values)
 	c.DB.Save(r)
 	return 200, map[string]any{"uuid": r.UUID(), "redirect": "/source/" + provider + "/" + r.UUID()}
+}
+
+func githubConnection(c *Ctx) (int, any) {
+	r := c.need(c.DB.One("github_apps", "team_id=? AND uuid=? AND is_public=0", c.Team, c.Param("uuid")), "Source not found.")
+	c.Authorize("update", r)
+	if r.Blank("app_id") || r.Null("private_key_id") {
+		c.Fail(422, "Set an App ID and a private key first.")
+	}
+	if strings.HasSuffix(c.R.URL.Path, "/test") {
+		if r.Blank("installation_id") {
+			c.Fail(422, "Install the GitHub App first.")
+		}
+		if token, err := git.Token(c.R.Context(), c.App, r, false); err != nil || token == "" {
+			c.Fail(422, "Could not authenticate the GitHub App installation.")
+		}
+		return 200, msg("Connected.")
+	}
+	jwt, err := githubJWT(c.App, r)
+	if err != nil {
+		c.Fail(422, "Could not sign the request with this private key.")
+	}
+	res, err := git.Request(c.R.Context(), c.App, "GET", git.Base(r)+"/app", jwt, nil)
+	slug := store.String(res.Get("slug"))
+	if err != nil || slug == "" || len(slug) > 244 {
+		c.Fail(422, "Could not fetch the GitHub App name.")
+	}
+	if err := c.DB.Tx(func(d *store.DB) error {
+		source := d.One("github_apps", "id=? AND team_id=? AND private_key_id=? AND app_id=?", r.ID(), c.Team, r.Int("private_key_id"), r.Get("app_id"))
+		key := d.One("private_keys", "id=? AND team_id=?", r.Int("private_key_id"), c.Team)
+		if source == nil || key == nil {
+			return app.Fail(409, "The GitHub App changed. Reload and try again.")
+		}
+		d.Update(source, map[string]any{"name": slug})
+		d.Update(key, map[string]any{"name": "github-app-" + slug})
+		return nil
+	}); err != nil {
+		panic(err)
+	}
+	return 200, msg("GitHub App name updated.")
 }

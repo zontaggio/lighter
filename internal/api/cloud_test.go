@@ -123,6 +123,32 @@ func TestCloudProviders(t *testing.T) {
 		if resp["ip"] != fmt.Sprint("192.0.2.", i+1) {
 			t.Error(resp)
 		}
+		if test.provider == "hostinger" {
+			for _, code := range []int{401, 403, 429, 202} {
+				a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+					if strings.HasSuffix(r.URL.Path, "/virtual-machines") && r.Method == "GET" {
+						return 200, "[]"
+					}
+					if code == 202 {
+						return code, `{"id":42,"status":"payment_initiated"}`
+					}
+					return code, `{"message":"Permission denied"}`
+				})
+				switch code {
+				case 202:
+					if got := call("POST", "servers/hostinger", write, body, 202)["message"]; got != "Hostinger order 42 is waiting for payment. Finish the VPS setup in hPanel." {
+						t.Fatal(got)
+					}
+				case 429:
+					call("GET", "hostinger/templates?cloud_provider_token_uuid="+key, root, nil, 429)
+					call("POST", "servers/hostinger", write, body, 429)
+				default:
+					if got := call("GET", "hostinger/post-install-scripts?cloud_provider_token_uuid="+key, root, nil, 403)["message"]; got != "Hostinger denied access to post-install scripts: Permission denied" {
+						t.Fatal(got)
+					}
+				}
+			}
+		}
 		call("DELETE", path, root, nil, 400)
 		a.DB.Purge(a.DB.ByUUID("servers", resp["uuid"]))
 		call("DELETE", path, root, nil, 200)

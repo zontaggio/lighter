@@ -141,6 +141,9 @@ func provisionTunnel(ctx context.Context, a *app.App, h *store.Row, z dns.Zone, 
 		}
 		token = store.String(response)
 	}
+	if created && networkName.MatchString(id) && !connectorToken.MatchString(token) {
+		_, _ = z.Tunnel(ctx, a, "DELETE", "/"+id, nil)
+	}
 	if !networkName.MatchString(id) || !connectorToken.MatchString(token) {
 		return "", errors.New("Cloudflare returned no tunnel token.")
 	}

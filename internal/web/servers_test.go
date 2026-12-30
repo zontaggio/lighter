@@ -261,7 +261,9 @@ func TestCloudServerPages(t *testing.T) {
 	x := start(t)
 	b := x.root()
 	for _, provider := range []string{"digitalocean", "vultr", "hetzner", "hostinger"} {
+		calls := 0
 		x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+			calls++
 			if r.Header.Get("Authorization") != "Bearer dummy" {
 				t.Fatal("wrong provider token")
 			}
@@ -278,7 +280,18 @@ func TestCloudServerPages(t *testing.T) {
 		})
 		token := x.app.DB.Create("cloud_provider_tokens", body{"team_id": 0, "provider": provider, "name": "Mock cloud", "token": "dummy"})
 		path := "/servers/new/" + provider + "?token=" + token.UUID()
-		b.sees(path, "Mock cloud", "test-location", "Create server")
+		b.sees(path, "Mock cloud", "Load provider options")
+		if calls != 0 {
+			t.Fatal("loaded catalog on mount")
+		}
+		b.sees(path+"&load=1", "Mock cloud", "test-location", "Create server")
+		before := calls
+		x.app.DB.Update(token, body{"team_id": x.app.DB.Create("teams", body{"name": "elsewhere"}).ID()})
+		for _, id := range []string{token.UUID(), token.Str("id"), "12x"} {
+			if code, _ := b.open("/servers/new/" + provider + "?token=" + id + "&load=1"); code != 404 || calls != before {
+				t.Fatal(provider, id, code, calls)
+			}
+		}
 		if status, _ := b.open("/servers/new/" + provider + "?token=missing"); status != 404 {
 			t.Error(status)
 		}
@@ -854,6 +867,9 @@ func TestCloudLink(t *testing.T) {
 	b.must("PATCH", "/v1/cloud-tokens/"+id, body{"name": "Test", "description": "Managed hosts"})
 	b.must("POST", "/v1/cloud-tokens/"+id+"/validate", nil)
 	b.sees(path, "Managed hosts", "Link by IP address")
+	for _, bad := range []string{"12x", "1", "0"} {
+		b.refused(404, "Cloud provider token", "PATCH", "/ui/server/"+h.UUID()+"/cloud-token", body{"cloud_provider_token_uuid": bad})
+	}
 	b.must("PATCH", "/ui/server/"+h.UUID()+"/cloud-token", body{"cloud_provider_token_uuid": id})
 	if d.Find("servers", h.ID()).Int("hostinger_virtual_machine_id") != 61 {
 		t.Fatal("not linked")
@@ -882,6 +898,57 @@ func TestLocalDetails(t *testing.T) {
 	b.must("POST", "/ui"+path+"/jobs/server_connection_check", body{})
 	x.app.Jobs.Drain()
 	b.sees(path, "Alpine Linux", "Refresh server details", "2.30.1")
+}
+
+func TestTrafficRestarts(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	d := x.app.DB
+	h := d.Find("servers", 0)
+	x.app.Remote = &apptest.Remote{}
+	st := app.SettingsOf(d, h)
+	server.SetProxy(d, h, body{"type": "TRAEFIK", "status": "running"})
+	path := "/servers/" + h.UUID() + "/proxy"
+	for _, tc := range []struct {
+		kind    string
+		enabled bool
+		count   int64
+	}{{"CADDY", false, 0}, {"CADDY", true, 0}, {"TRAEFIK", true, 1}, {"TRAEFIK", true, 1}} {
+		d.Update(st, body{"is_sentinel_enabled": tc.enabled, "is_traffic_analytics_enabled": tc.enabled, "is_reachable": true, "is_usable": true})
+		b.must("PATCH", path, body{"proxy_type": tc.kind})
+		if got := d.Value("SELECT count(*) FROM jobs WHERE kind='start_sentinel'"); got != tc.count {
+			t.Fatal(tc, got)
+		}
+	}
+}
+
+func TestDrainProviders(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	id, _ := x.shells("running false")
+	d := x.app.DB
+	h := d.ByUUID("servers", id)
+	d.Update(app.SettingsOf(d, h), body{"is_reachable": true, "is_usable": true})
+	path := "/servers/" + id + "/log-drains"
+	b.sees("/server/"+id+"/log-drains", "logdrain_cloudwatch_group", "logdrain_custom_config_parser")
+	watch := body{"is_logdrain_cloudwatch_enabled": true, "logdrain_cloudwatch_region": "us-east-1", "logdrain_cloudwatch_group": "logs"}
+	x.app.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Code: 1, Stderr: "unavailable"} }}
+	b.refused(422, "log drain", "PATCH", path, watch)
+	if app.SettingsOf(d, h).Bool("is_logdrain_cloudwatch_enabled") {
+		t.Fatal("failed switch saved")
+	}
+	f := &apptest.Remote{}
+	x.app.Remote = f
+	b.must("PATCH", path, watch)
+	if strings.Contains(strings.Join(f.Calls(), " "), "compose") {
+		t.Fatal("CloudWatch uses Docker logging")
+	}
+	b.refused(422, "parser", "PATCH", path, body{"logdrain_custom_config_parser": "[INPUT]\nName forward"})
+	parser := "[PARSER]\nName sample\nFormat json"
+	b.must("PATCH", path, body{"is_logdrain_cloudwatch_enabled": false, "is_logdrain_custom_enabled": true, "logdrain_custom_config": "[INPUT]\nName forward", "logdrain_custom_config_parser": parser})
+	if calls := strings.Join(f.Calls(), " "); !strings.Contains(calls, "parsers.conf") || !strings.Contains(calls, "Name sample") {
+		t.Fatal("missing parser")
+	}
 }
 
 func TestFleetRefresh(t *testing.T) {
@@ -961,4 +1028,28 @@ func TestDynamicLimits(t *testing.T) {
 	}}
 	x.app.Remote = f
 	x.root().sees("/server/"+id+"/proxy/dynamic", "Cannot preview big.yml", "Cannot preview f.yml")
+}
+
+func TestHostingerCatalog(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	d := x.app.DB
+	token := d.Create("cloud_provider_tokens", body{"name": "fixture", "provider": "hostinger", "team_id": 0, "token": "fixture"})
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.Method != "GET" {
+			t.Fatal("unexpected purchase")
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/catalog"):
+			return 200, `[{"id":"plan-vps-kvm2","name":"KVM 2","prices":[{"id":"monthly","price":1250,"first_period_price":450}]},{"id":"plan-game","prices":[{"id":"game"}]}]`
+		case strings.HasSuffix(r.URL.Path, "/templates"):
+			return 200, `[{"id":2,"name":"AlmaLinux with Panel"},{"id":1,"name":"Ubuntu 24.04 LTS"}]`
+		default:
+			return 403, `{"message":"Denied"}`
+		}
+	})
+	b.sees("/servers/new/hostinger?token="+token.UUID()+"&load=1", "USD 4.50 for 1 month, then USD 12.50", "Operating systems with applications", "AlmaLinux with Panel", "Ubuntu 24.04 LTS")
+	for _, id := range []string{"game", "removed"} {
+		b.refused(422, "available Hostinger KVM plan", "POST", "/v1/servers/hostinger", body{"name": "example", "cloud_provider_token_uuid": token.UUID(), "private_key_uuid": d.Find("private_keys", 0).UUID(), "data_center_id": 1, "template_id": 2, "item_id": id})
+	}
 }

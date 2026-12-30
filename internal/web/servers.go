@@ -216,6 +216,9 @@ func (s *Server) connectPage(c *api.Ctx) *Page {
 		form.Fields = append(form.Fields, serverAddress(c.DB.New("servers", map[string]any{"user": "root", "port": 22}))...)
 	} else {
 		s.cloudForm(c, page, provider, &form)
+		if form.Submit == "" {
+			return page
+		}
 	}
 	form.Fields = append(form.Fields, Field{Name: "scan_images", Label: "Scan images", Type: "check", Value: c.DB.Find("teams", c.Team).Bool("scan_images_on_new_servers")})
 	page.Body = append(page.Body, form)

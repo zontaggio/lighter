@@ -112,6 +112,14 @@ func cloudAttempt(ctx context.Context, a *app.App, endpoint, p, token, method st
 			}
 			return nil, 429, &RateLimitError{RetryAfter: max(0, seconds)}
 		}
+		if p == "hostinger" && (resp.StatusCode == 401 || resp.StatusCode == 403) {
+			var detail struct{ Message string }
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&detail)
+			if token != "" {
+				detail.Message = strings.ReplaceAll(detail.Message, token, "[redacted]")
+			}
+			return nil, resp.StatusCode, Denied(detail.Message)
+		}
 		if p == "vultr" || p == "digitalocean" {
 			var detail map[string]string
 			_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&detail)
@@ -386,7 +394,7 @@ func Provision(ctx context.Context, a *app.App, db *store.DB, t, k *store.Row, i
 			return nil, nil, e
 		}
 		keys := list(in[p+"_ssh_key_ids"])
-		if !slices.Contains(keys, id) {
+		if !slices.ContainsFunc(keys, func(v any) bool { return store.String(v) == store.String(id) }) {
 			keys = append(keys, id)
 		}
 		switch p {
@@ -414,7 +422,13 @@ func Provision(ctx context.Context, a *app.App, db *store.DB, t, k *store.Row, i
 			}
 		}
 	}
-	raw, _, e := cloudRequest(ctx, a, p, t.Str("token"), "POST", api.machines, params)
+	var raw any
+	var e error
+	if p == "hostinger" {
+		raw, e = purchase(ctx, a, t, params)
+	} else {
+		raw, _, e = cloudRequest(ctx, a, p, t.Str("token"), "POST", api.machines, params)
+	}
 	if e != nil {
 		return nil, nil, e
 	}

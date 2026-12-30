@@ -221,6 +221,19 @@ func TestLegacyTraffic(t *testing.T) {
 	b.sees(page+"?server=unrelated&chart=other", "48 B", "23.08%", "Berlin", "multiple traffic sources")
 }
 
+func TestTrafficFleet(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	d := x.app.DB
+	d.Create("servers", body{"name": "second", "ip": "192.0.2.1", "team_id": 0, "private_key_id": 0})
+	d.Create("servers", body{"name": "hidden", "ip": "192.0.2.2", "team_id": d.Create("teams", body{"name": "other"}).ID(), "private_key_id": 0})
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1,is_traffic_analytics_enabled=1")
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		return remote.Result{Stdout: `{"overview":{"requests":123,"bytes_out":47}}`}
+	}}
+	b.sees("/analytics", "246", "94 B")
+}
+
 func TestCityRows(t *testing.T) {
 	for _, tc := range []struct{ key, country, region, name, point string }{
 		{"de|BE|Berlin", "DE", "BE, ", "Berlin", "52,13"},

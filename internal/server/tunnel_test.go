@@ -14,7 +14,7 @@ import (
 )
 
 func TestTunnel(t *testing.T) {
-	for _, mode := range []string{"new", "existing", "conflict", "denied", "replace", "failed", "reuse-failed"} {
+	for _, mode := range []string{"new", "existing", "conflict", "denied", "no-token", "replace", "failed", "reuse-failed"} {
 		t.Run(mode, func(t *testing.T) {
 			a := apptest.New(t)
 			db := a.DB
@@ -41,6 +41,9 @@ func TestTunnel(t *testing.T) {
 					return 200, `{"result":[]}`
 				case strings.HasSuffix(path, "/cfd_tunnel") && r.Method == "POST":
 					created = true
+					if mode == "no-token" {
+						return 200, `{"result":{"id":"abc"}}`
+					}
 					return 200, `{"result":{"id":"abc","token":"sample"}}`
 				case strings.HasSuffix(path, "/abc/token"):
 					return 200, `{"result":"sample"}`
@@ -86,7 +89,7 @@ func TestTunnel(t *testing.T) {
 			}
 			err := InstallTunnel(t.Context(), a, h, req, "")
 			success := mode == "new" || mode == "existing" || mode == "replace"
-			if (err == nil) != success || deleted != (mode == "conflict" || mode == "failed") || created != (mode != "existing" && mode != "reuse-failed" && mode != "denied") || patched != (mode == "replace") || proxied != (mode == "replace" || mode == "new") {
+			if (err == nil) != success || deleted != (mode == "conflict" || mode == "failed" || mode == "no-token") || created != (mode != "existing" && mode != "reuse-failed" && mode != "denied") || patched != (mode == "replace") || proxied != (mode == "replace" || mode == "new") {
 				t.Fatal(mode, err, created, deleted, patched, proxied)
 			}
 			if app.SettingsOf(db, h).Bool("is_cloudflare_tunnel") != success || (db.Find("servers", h.ID()).Str("ip") == req.Host) != success {

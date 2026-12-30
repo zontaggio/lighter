@@ -6,6 +6,7 @@ import (
 	"jangada/internal/remote"
 	"jangada/internal/sshkey"
 	"jangada/internal/store"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -186,4 +187,136 @@ func TestPublicWebhook(t *testing.T) {
 		}
 		a.UpdateSettings(body{key: nil})
 	}
+}
+
+func TestSourceEdits(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	d := x.app.DB
+	for provider, suffix := range map[string]string{"github": "", "gitea": "/api/v1", "gitlab": "/api/v4"} {
+		path := "/ui/sources/" + provider
+		out := b.must("POST", path, body{"name": "Example", "html_url": "https://" + provider + ".com"})
+		r := d.ByUUID(provider+"_apps", store.String(out["uuid"]))
+		path += "/" + r.UUID()
+		if out["redirect"] != "/source/"+provider+"/"+r.UUID() || r.Bool("is_system_wide") || r.Int("team_id") != 0 {
+			t.Fatal(out)
+		}
+		if provider == "github" {
+			if r.Str("api_url") != "https://api.github.com" || r.Str("custom_user") != "git" || r.Int("custom_port") != 22 {
+				t.Fatal("GitHub defaults")
+			}
+			b.must("PATCH", path, body{"organization": "example", "custom_user": "deploy", "custom_port": 2222})
+			r = d.Find("github_apps", r.ID())
+			if r.Str("organization") != "example" || r.Int("custom_port") != 2222 || r.Str("custom_user") != "deploy" {
+				t.Fatal("SSH settings")
+			}
+		} else {
+			b.sees(store.String(out["redirect"]), "Git host URL")
+			d.Update(r, body{"client_secret": "old", "access_token": "old", "refresh_token": "old"})
+			patch := body{"html_url": "https://git.example.org/"}
+			b.refused(422, "new client secret", "PATCH", path, patch)
+			patch["client_secret"] = "replacement"
+			b.must("PATCH", path, patch)
+			r = d.Find(provider+"_apps", r.ID())
+			if r.Str("api_url") != "https://git.example.org"+suffix || r.Str("client_secret") != "replacement" || !r.Blank("access_token") || !r.Blank("refresh_token") {
+				t.Fatal(provider)
+			}
+		}
+		if b.must("DELETE", path, nil)["redirect"] != "/sources" || d.Find(provider+"_apps", r.ID()) != nil {
+			t.Fatal("incomplete source retained")
+		}
+	}
+}
+
+func TestPrivateBranchForm(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	d := x.app.DB
+	page := strings.Split(x.resources()["application"], "/application/")[0] + "/new?type=private-"
+	d.Exec("UPDATE server_settings SET is_usable=1,is_reachable=1")
+	key, _, err := sshkey.Generate(2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := d.Create("private_keys", body{"name": "test", "team_id": 0, "private_key": key})
+	const repos = `[{"id":777,"owner":{"login":"org"},"name":"demo","full_name":"org/demo","default_branch":"stable"}]`
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case "/app/installations/123/access_tokens":
+			return 201, `{"token":"fixture"}`
+		case "/installation/repositories":
+			return 200, `{"repositories":` + repos + "}"
+		case "/api/v1/user/repos":
+			return 200, repos
+		case "/repos/org/demo/branches", "/api/v1/repos/org/demo/branches":
+			return 200, `[{"name":"stable"},{"name":"feature/x"}]`
+		case "/repos/org/demo", "/api/v1/repos/org/demo":
+			return 200, `{"id":777,"owner":{"login":"org"}}`
+		}
+		t.Error(r.URL.Path)
+		return 404, "{}"
+	})
+	for _, p := range []string{"github", "gitea"} {
+		attrs := body{"team_id": 0, "name": "source", "is_public": false, "html_url": "https://github.com", "api_url": "https://api.github.com"}
+		if p == "github" {
+			attrs["app_id"] = 5
+			attrs["installation_id"] = 123
+			attrs["private_key_id"] = k.ID()
+		} else {
+			attrs["html_url"] = "https://git.example.com"
+			attrs["api_url"] = "https://git.example.com/api/v1"
+			attrs["access_token"] = "fixture"
+			attrs["refresh_token"] = "fixture"
+			attrs["expires_at"] = store.Now().Unix() + 3600
+		}
+		src := d.Create(p+"_apps", attrs)
+		path := page + p + "-app&source=" + src.UUID()
+		b.sees(path, "org/demo")
+		b.sees(path+"&repository=org/demo", "stable", "feature/x", "Base Directory")
+		in := body{"project_uuid": d.One("projects", "name='sea'").UUID(), "environment_name": "production", "server_uuid": d.Find("servers", 0).UUID(), p + "_app_uuid": src.UUID(), "git_repository": "org/demo", "git_branch": "feature/x", "base_directory": "/web", "build_pack": "nixpacks", "ports_exposes": "3000", "autogenerate_domain": false}
+		out := b.must("POST", "/v1/applications/private-"+p+"-app", in)
+		r := d.ByUUID("applications", store.String(out["uuid"]))
+		if r.Str("git_branch") != "feature/x" || r.Str("base_directory") != "/web" || r.Int("repository_project_id") != 777 || r.Int("source_id") != src.ID() || r.Str("source_type") != app.Class(p+"_apps") {
+			t.Fatal(p)
+		}
+	}
+}
+
+func TestGitHubConnection(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	d := x.app.DB
+	r := d.Create("github_apps", body{"name": "local", "team_id": 0, "html_url": "https://github.com", "api_url": "https://api.github.com", "is_public": false})
+	path := "/ui/sources/github/" + r.UUID()
+	b.refused(422, "App ID", "POST", path+"/test", nil)
+	key, _, err := sshkey.Generate(2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := d.Create("private_keys", body{"team_id": 0, "name": "signing", "private_key": key})
+	creds := "/v1/github-apps/" + r.Str("id")
+	b.must("PATCH", creds, body{"app_id": 5, "private_key_uuid": k.UUID()})
+	b.refused(422, "Install", "POST", path+"/test", nil)
+	b.must("PATCH", creds, body{"installation_id": 123})
+	b.sees("/sources", "Connected")
+	b.sees("/source/github/"+r.UUID(), "Installation credentials", "Test connection", "Sync GitHub App name", k.UUID())
+	x.app.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+		switch req.URL.Path {
+		case "/app":
+			return 200, `{"slug":"synced"}`
+		case "/app/installations/123/access_tokens":
+			return 201, `{"token":"fixture"}`
+		}
+		t.Error(req.URL.Path)
+		return 404, "{}"
+	})
+	b.must("POST", path+"/test", nil)
+	b.must("POST", path+"/sync-name", nil)
+	if d.Find("github_apps", r.ID()).Str("name") != "synced" || d.Find("private_keys", k.ID()).Str("name") != "github-app-synced" {
+		t.Fatal("name sync failed")
+	}
+	d.Update(k, body{"team_id": d.Create("teams", body{"name": "other"}).ID()})
+	b.refused(404, "Private key", "PATCH", creds, body{"private_key_uuid": k.UUID()})
+	b.refused(422, "private key", "POST", path+"/sync-name", nil)
 }

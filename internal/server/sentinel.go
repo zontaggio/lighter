@@ -132,7 +132,7 @@ func checkSentinel(ctx context.Context, a *app.App, s *store.Row) error {
 		if last.IsZero() {
 			last = s.Time("sentinel_updated_at")
 		}
-		stalled := !last.IsZero() && store.Now().Sub(last) > time.Duration(max(600, 3*st.Int("sentinel_push_interval_seconds")))*time.Second
+		stalled := last.IsZero() || store.Now().Sub(last) > time.Duration(max(600, 3*st.Int("sentinel_push_interval_seconds")))*time.Second
 		if !(sentinelRelease.MatchString(current) && newerVersion(latest, current)) && !(stalled && a.Limits.Once("sentinel-stall:"+s.UUID(), time.Hour)) {
 			return nil
 		}

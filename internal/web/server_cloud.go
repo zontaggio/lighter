@@ -1,6 +1,7 @@
 package web
 
 import (
+	"slices"
 	"strings"
 
 	"jangada/internal/api"
@@ -35,6 +36,11 @@ func (s *Server) cloudForm(c *api.Ctx, page *Page, provider string, form *Form) 
 		c.Fail(404, "Cloud provider token not found.")
 	}
 	page.Body = append(page.Body, Query{Fields: []any{token}}, Fold{Label: "Add cloud token", Fields: []any{Form{Action: "POST /cloud-tokens", Then: "/servers/new/" + provider + "?token={uuid}", Extra: map[string]any{"provider": provider}, Fields: []any{Field{Name: "name", Label: "Name", Required: true}, Field{Name: "description"}, Field{Name: "token", Label: "Token", Type: "password", Required: true}}, Submit: "Save"}}})
+	if selected != nil && c.R.URL.Query().Get("load") != "1" {
+		page.Body = append(page.Body, Button{Label: "Load provider options", URL: "?token=" + id + "&load=1"})
+		form.Submit = ""
+		return
+	}
 	form.Action += "/" + provider
 	form.Extra = map[string]any{"cloud_provider_token_uuid": id}
 	form.Fields = append(form.Fields, Field{Name: "name", Label: "Name"})
@@ -51,6 +57,9 @@ func cloudFields(c *api.Ctx, page *Page, provider string, selected *store.Row, f
 			rows, err := server.CloudList(c.R.Context(), c.App, selected, def.collection, "")
 			if err != nil {
 				page.Body = append(page.Body, Alert{"warn", "Could not load " + f.Label + "."})
+			}
+			if provider == "hostinger" && def.collection == "catalog" {
+				rows = server.HostingerPrices(rows)
 			}
 			for _, raw := range rows {
 				row, _ := raw.(map[string]any)
@@ -74,6 +83,24 @@ func cloudFields(c *api.Ctx, page *Page, provider string, selected *store.Row, f
 					label += " (" + value + ")"
 				}
 				f.Options = append(f.Options, Option{Label: label, Value: value})
+			}
+		}
+		if provider == "hostinger" && def.name == "template_id" {
+			slices.SortFunc(f.Options, func(a, b Option) int { return strings.Compare(a.Label, b.Label) })
+			var plain, apps []Option
+			for _, o := range f.Options {
+				if strings.HasPrefix(o.Label, "Ubuntu 24.04 LTS (") {
+					f.Value = o.Value
+				}
+				if strings.Contains(o.Label, " with ") {
+					apps = append(apps, o)
+				} else {
+					plain = append(plain, o)
+				}
+			}
+			if len(apps) > 0 {
+				f.Options = append(plain, Option{Header: true, Label: "Operating systems with applications"})
+				f.Options = append(f.Options, apps...)
 			}
 		}
 		if multi {

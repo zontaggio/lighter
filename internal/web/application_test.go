@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/base64"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -917,4 +918,100 @@ func TestScanPlacement(t *testing.T) {
 	b.must("POST", deploy, v)
 	v["server_uuid"] = d.Find("servers", 0).UUID()
 	b.refused(403, "", "POST", deploy, v)
+}
+
+func TestDockerfileHealthPage(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["application"] + "/healthcheck"
+	d := x.app.DB
+	r := d.One("applications", "1")
+	for _, tc := range []struct {
+		found, enabled bool
+		label          string
+	}{{true, false, "Docker uses"}, {true, true, "Jangada replaces"}, {false, true, ""}, {false, false, ""}} {
+		d.Update(r, body{"build_pack": "dockerfile", "custom_healthcheck_found": tc.found, "health_check_enabled": tc.enabled})
+		code, html := b.open(page)
+		if code != 200 || !strings.Contains(html, tc.label) || strings.Contains(html, "HEALTHCHECK from your Dockerfile") != tc.found {
+			t.Fatal(tc, code)
+		}
+	}
+}
+
+func TestMaintenancePages(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	d := x.app.DB
+	page := x.resources()["application"] + "/maintenance"
+	r := d.One("applications", "1")
+	d.Update(r, body{"fqdn": "https://example.org,https://example.org/api"})
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	path := "/ui/applications/" + r.UUID() + "/maintenance"
+	for _, kind := range []string{"TRAEFIK", "CADDY"} {
+		d.Update(d.Find("servers", 0), body{"proxy": body{"type": kind, "status": "running"}})
+		f := &apptest.Remote{}
+		x.app.Remote = f
+		b.must("PATCH", path, body{"is_maintenance_enabled": true, "maintenance_page": "Scheduled outage"})
+		b.sees(page, "Scheduled outage")
+		calls := strings.Join(f.Calls(), " ")
+		if !strings.Contains(calls, "example.org") || !strings.Contains(calls, "/api") || kind == "TRAEFIK" && !strings.Contains(calls, "priority:") {
+			t.Error(kind)
+		}
+		b.refused(422, "1024", "PATCH", path, body{"maintenance_page": strings.Repeat("x", 1048577)})
+		if d.Find("applications", r.ID()).Str("maintenance_page") != "Scheduled outage" {
+			t.Fatal("invalid update saved")
+		}
+		b.must("PATCH", path, body{"is_maintenance_enabled": false, "maintenance_page": nil})
+	}
+}
+
+func TestManagedDomainEdit(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	x.resources()
+	d := x.app.DB
+	r := d.One("applications", "1")
+	x.app.UpdateSettings(body{"public_ipv4": "8.8.8.8"})
+	d.Update(r, body{"fqdn": "https://one.example.test"})
+	token := d.Create("integration_tokens", body{"team_id": 0, "name": "fixture", "provider": "cloudflare", "token": "fixture", "capabilities": []string{"dns"}})
+	d.Create("dns_provider_zones", body{"integration_token_id": token.ID(), "name": "example.test", "provider_zone_id": "zone"})
+	var record string
+	deleted := 0
+	x.app.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+		switch req.Method {
+		case "GET":
+			if req.URL.Query().Get("name") != "" {
+				return 200, `{"result":[]}`
+			}
+			return 200, `{"result":` + record + "}"
+		case "POST":
+			data, _ := io.ReadAll(req.Body)
+			record = string(data)
+			return 200, `{"result":{"id":"created"}}`
+		case "DELETE":
+			deleted++
+			return 200, "{}"
+		}
+		return 400, "{}"
+	})
+	path := "/v1/applications/" + r.UUID()
+	b.must("POST", path+"/dns", body{"hostname": "one.example.test"})
+	b.must("PATCH", path, body{"domains": "https://one.example.test/path"})
+	x.app.Jobs.Drain()
+	if deleted != 0 || d.Count("managed_dns_records", "") != 1 {
+		t.Fatal("path edit released hostname")
+	}
+	team := d.Create("teams", body{"name": "another", "show_boarding": false})
+	d.Create("team_user", body{"user_id": 0, "team_id": team.ID(), "role": "owner"})
+	b.must("POST", "/ui/team/switch", body{"team": team.ID()})
+	b.refused(404, "", "PATCH", path, body{"domains": nil})
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	if d.Find("applications", r.ID()).Str("fqdn") != "https://one.example.test/path" || deleted != 0 {
+		t.Fatal("foreign edit")
+	}
+	b.must("PATCH", path, body{"domains": "https://two.example.test"})
+	x.app.Jobs.Drain()
+	if deleted != 1 || d.Exists("managed_dns_records", "name=?", "one.example.test") {
+		t.Fatal("hostname edit did not release owned record", deleted)
+	}
 }

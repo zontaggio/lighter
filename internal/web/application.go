@@ -268,7 +268,15 @@ func advancedApp(x *place) []any {
 }
 
 func healthApp(x *place) []any {
-	return []any{appForm(x, "Healthcheck", "health_check_enabled health_check_type health_check_command health_check_method health_check_scheme health_check_host health_check_port health_check_path health_check_return_code health_check_response_text health_check_interval health_check_timeout health_check_retries health_check_start_period")}
+	var out []any
+	if x.Row.Bool("custom_healthcheck_found") {
+		message := "Docker uses the HEALTHCHECK from your Dockerfile."
+		if x.Row.Bool("health_check_enabled") {
+			message = "Jangada replaces the HEALTHCHECK from your Dockerfile with the check below."
+		}
+		out = append(out, Text(message))
+	}
+	return append(out, appForm(x, "Healthcheck", "health_check_enabled health_check_type health_check_command health_check_method health_check_scheme health_check_host health_check_port health_check_path health_check_return_code health_check_response_text health_check_interval health_check_timeout health_check_retries health_check_start_period"))
 }
 
 func sourceApp(x *place) []any {

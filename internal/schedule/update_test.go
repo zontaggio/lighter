@@ -17,7 +17,7 @@ import (
 func TestReleaseChannels(t *testing.T) {
 	a := apptest.New(t)
 	Register(a)
-	const raw = `{"stable":{"coolify":{"version":"4.7.14"},"helper":{"version":"2.0.0"}},"preview":{"coolify":{"version":"4.7.15-beta.2"}},"nightly":{"coolify":{"version":"4.7.16-nightly"}}}`
+	const raw = `{"stable":{"coolify":{"version":"4.7.14"},"helper":{"version":"1.2.0"}},"preview":{"coolify":{"version":"4.7.15-beta.2"}},"nightly":{"coolify":{"version":"4.7.16-nightly"}}}`
 	j := app.Job{Context: t.Context()}
 	posts := 0
 	body := raw
@@ -52,7 +52,7 @@ func TestReleaseChannels(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if posts != 1 || a.Settings().Str("helper_version") != "2.0.0" {
+	if posts != 1 || a.Settings().Str("helper_version") != "1.2.0" {
 		t.Fatal(posts)
 	}
 	body = `{"stable":{"coolify":{"version":"4.7.13"}}}`
@@ -216,5 +216,32 @@ func TestHelperVersion(t *testing.T) {
 	a.HelperPinned = true
 	if a.HelperTag() != "1.0.19" {
 		t.Fatal("ignored explicit pin")
+	}
+}
+
+func TestUpgradeStatus(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		step, version, status string
+		age                   int
+		active                bool
+	}{
+		{"error", "4.0.0", "error", 1, false}, {"1", "4.0.0", "in_progress", 0, true}, {"5", "", "", 15, true}, {"2", "", "", 16, false}, {"6", "4.0.0", "in_progress", 0, false}, {"6", "4.0.1", "complete", 1, false}, {"6", "4.1.0", "complete", 1, false}, {"6", "4.1.0", "", 11, false}, {"bad", "", "", 0, false},
+	} {
+		content := tc.step + "|updating|" + time.Now().Add(-time.Duration(tc.age)*time.Minute+time.Second).Format(time.RFC3339)
+		if err := os.WriteFile(filepath.Join(dir, ".upgrade-status"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if u := UpgradeStatus(dir, tc.version, "4.0.1"); u.Status != tc.status || u.Running != tc.active {
+			t.Error(tc, u)
+		}
+	}
+}
+func TestComponentFloors(t *testing.T) {
+	raw := normalizeFeed([]byte(`{"stable":{"coolify":{"version":"4.0.0"},"sentinel":{"version":"1.999.0"},"sentinel-host":{"version":"2.0.0","digest":"old"},"helper":{"version":"2.0.0"},"traefik":{"v3.6":"3.7.999","v3.7":"3.7.999"}}}`))
+	for _, value := range []string{app.Version, "1.999.0", "1.0.19", "sha256:055303", "3.6.25", "3.7.999"} {
+		if !strings.Contains(string(raw), value) {
+			t.Error(value, string(raw))
+		}
 	}
 }

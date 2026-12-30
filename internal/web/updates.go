@@ -77,7 +77,9 @@ func (s *Server) updatesPage(c *api.Ctx) *Page {
 	if r.Bool("new_version_available") {
 		p.Body = append(p.Body, Alert{"warn", "A new version is available."})
 	}
-	if r.Str("auto_update_target_version") != "" {
+	if u := schedule.UpgradeStatus(s.DataDir, app.Version, r.Str("auto_update_target_version")); u.Status != "" {
+		p.Body = append(p.Body, Text(u.Message))
+	} else if r.Str("auto_update_target_version") != "" {
 		if r.Str("auto_update_target_version") == app.Version {
 			p.Body = append(p.Body, Text("Upgrade complete. Running version "+app.Version))
 		} else {

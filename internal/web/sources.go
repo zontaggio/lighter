@@ -49,6 +49,19 @@ func (s *Server) sourcePages() {
 	s.tab("application database service", config, "Webhooks", "webhooks", nil, resourceWebhooks)
 }
 
+func githubCredentials(c *api.Ctx, r *store.Row) []any {
+	key := Field{Name: "private_key_uuid", Label: "Private key", Type: "select", Required: true}
+	for _, k := range c.DB.All("private_keys", "team_id=? ORDER BY name", c.Team) {
+		key.Options = append(key.Options, Option{Value: k.UUID(), Label: k.Str("name")})
+		if r.Get("private_key_id") == k.ID() {
+			key.Value = k.UUID()
+		}
+	}
+	return []any{
+		Field{Name: "app_id", Label: "App ID", Type: "number", Value: r.Get("app_id"), Required: true},
+		Field{Name: "installation_id", Label: "Installation ID", Type: "number", Value: r.Get("installation_id"), Required: true}, key}
+}
+
 func sourceFields(c *api.Ctx, provider string, r *store.Row, manual bool) []any {
 	group := "organization"
 	if provider == "gitlab" {
@@ -59,7 +72,10 @@ func sourceFields(c *api.Ctx, provider string, r *store.Row, manual bool) []any 
 	if !manual && c.Actor.InstanceAdmin() {
 		fields = append(fields, Field{Name: "is_system_wide", Label: "System-wide", Type: "check", Value: r.Bool("is_system_wide")})
 	}
-	if !r.Stored {
+	if !r.Stored || provider != "github" {
+		if r.Stored {
+			base = r.Str("html_url")
+		}
 		fields = append(fields, Field{Name: "html_url", Label: "Git host URL", Value: base, Required: true})
 	}
 	fields = append(fields, Field{Name: group, Value: r.Str(group)})
@@ -67,11 +83,8 @@ func sourceFields(c *api.Ctx, provider string, r *store.Row, manual bool) []any 
 		fields = append(fields, Field{Name: "client_id", Label: "Client ID", Value: r.Str("client_id"), Required: manual}, Field{Name: "client_secret", Label: "Client secret", Type: "password", Required: manual})
 	}
 	if manual {
-		keys := []Option{}
-		for _, key := range c.DB.All("private_keys", "team_id=? ORDER BY name", c.Team) {
-			keys = append(keys, Option{Value: key.UUID(), Label: key.Str("name")})
-		}
-		fields = append(fields, Field{Name: "app_id", Label: "App ID", Type: "number", Required: true}, Field{Name: "installation_id", Label: "Installation ID", Type: "number", Required: true}, Field{Name: "webhook_secret", Label: "Webhook secret", Type: "password", Required: true}, Field{Name: "private_key_uuid", Label: "Private key", Type: "select", Options: keys, Required: true})
+		fields = append(fields, githubCredentials(c, r)...)
+		fields = append(fields, Field{Name: "webhook_secret", Label: "Webhook secret", Type: "password", Required: true})
 	}
 	if r.Stored {
 		fields = append(fields, Field{Name: "custom_user", Label: "SSH user", Value: r.Str("custom_user")}, Field{Name: "custom_port", Type: "number", Label: "SSH port", Value: r.Int("custom_port")})
@@ -94,6 +107,9 @@ func (s *Server) sourcesPage(c *api.Ctx) *Page {
 		table := provider + "_apps"
 		for _, r := range c.DB.All(table, "(team_id=? OR is_system_wide=1) AND is_public=0 ORDER BY name", c.Team) {
 			note := gitNames[provider]
+			if provider == "github" && !r.Blank("app_id") && !r.Blank("installation_id") {
+				note += " · Connected"
+			}
 			if provider == "gitea" && !r.Blank("organization") {
 				note += " · " + r.Str("organization")
 			}
@@ -178,6 +194,8 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 			if provider == "github" && r.Blank("app_id") {
 				p.Body = append(p.Body, Form{Title: "Register GitHub App", Action: "POST " + action + "/manifest", Submit: "Register now", Fields: []any{Field{Name: "previews", Type: "check", Label: "Preview deployments"}, Field{Name: "deployments", Type: "check", Label: "Deployment statuses"}, Field{Name: "administration", Type: "check", Label: "Repository administration"}, Field{Name: "runners", Type: "check", Label: "GitHub Actions runners"}}})
 			} else if provider == "github" {
+				p.Body = append(p.Body, Form{Title: "Installation credentials", Action: "PATCH /github-apps/" + r.Str("id"), Submit: "Save credentials", Fields: githubCredentials(c, r)})
+				p.Actions = append(p.Actions, Button{Label: "Test connection", Action: "POST " + action + "/test", Done: "Connected."}, Button{Label: "Sync GitHub App name", Action: "POST " + action + "/sync-name", Confirm: &Confirm{Title: "Sync GitHub App name?", Text: "This also renames the selected private key."}})
 				_, permissions := git.GitHubPaths(r)
 				p.Actions = append(p.Actions, Button{Label: "GitHub permissions", URL: permissions})
 				p.Actions = append(p.Actions, Button{Label: "Install GitHub App", Action: "POST " + action + "/install"})

@@ -376,6 +376,8 @@ func TestCredentialRoles(t *testing.T) {
 	source := d.Create("github_apps", body{"team_id": 0, "name": "Git", "api_url": "https://api.github.com", "html_url": "https://github.com"})
 	d.Exec("UPDATE team_user SET role='member' WHERE team_id=0 AND user_id=?", u.ID())
 	b.refused(403, "", "GET", "/v1/github-apps/"+source.UUID()+"/repositories", nil)
+	b.refused(403, "", "PATCH", "/servers/"+d.Find("servers", 0).UUID()+"/log-drains", body{"is_logdrain_cloudwatch_enabled": true})
+	b.refused(403, "", "POST", "/v1/cloud-tokens", body{"provider": "hetzner", "name": "denied", "token": "fixture"})
 	if status, html := b.open("/servers/new/hetzner?token=" + token.UUID()); status == 200 || strings.Contains(html, "Mock cloud") {
 		t.Fatal("demoted member accessed token", status)
 	}

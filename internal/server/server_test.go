@@ -464,6 +464,44 @@ func TestInspectionTimeouts(t *testing.T) {
 	}
 }
 
+func TestSwarmProxyCommands(t *testing.T) {
+	for _, user := range []string{"root", "deploy"} {
+		a := apptest.New(t)
+		h := a.DB.Find("servers", 0)
+		f := &apptest.Remote{}
+		a.Remote = f
+		a.DB.Update(h, payload{"user": user})
+		a.DB.Update(app.SettingsOf(a.DB, h), payload{"is_swarm_manager": true})
+		SetProxy(a.DB, h, payload{"type": "TRAEFIK", "last_saved_settings": proxyHash("previous"), "redirect_enabled": true, "redirect_url": "https://example.org"})
+		if err := StartProxy(t.Context(), a, h, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := SetupRedirect(t.Context(), a, h); err != nil {
+			t.Fatal(err)
+		}
+		calls := strings.Join(f.Calls(), "\n")
+		prefix := ""
+		if user != "root" {
+			prefix = "sudo "
+		}
+		for _, part := range []string{prefix + "docker stack deploy --detach=true -c ", a.BasePath + "/proxy/docker-compose.yml", prefix + "sh -c ", "backups/docker-compose.", "tail -n +11", "default_redirect_503.yaml"} {
+			if !strings.Contains(calls, part) {
+				t.Error(user, part)
+			}
+		}
+		if strings.Contains(calls, "bash") || user == "root" && strings.Contains(calls, "sudo ") {
+			t.Error(user)
+		}
+		SetProxy(a.DB, h, payload{"last_saved_settings": "not-a-hash"})
+		if err := SaveProxy(t.Context(), a, h, DefaultProxy(a, h)); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.Join(f.Calls(), " "), "backups") {
+			t.Fatal("invalid settings used for backup")
+		}
+	}
+}
+
 func TestDashboardTLS(t *testing.T) {
 	a := apptest.New(t)
 	h := a.DB.Find("servers", 0)

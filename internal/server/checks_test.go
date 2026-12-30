@@ -611,3 +611,62 @@ func TestSentinelEndpoint(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestSentinelRecovery(t *testing.T) {
+	for _, status := range []string{"offline", "", "running (unhealthy)", "running", "running (health: starting)"} {
+		t.Run("state-"+status, func(t *testing.T) {
+			a := apptest.New(t)
+			h := a.DB.Find("servers", 0)
+			a.DB.Update(h, payload{"user": "deploy", "sentinel_updated_at": store.Now().Add(-time.Hour), "sentinel_waiting_since": nil})
+			if strings.Contains(status, "starting") {
+				a.DB.Update(h, payload{"sentinel_waiting_since": store.Now()})
+			}
+			a.DB.Update(app.SettingsOf(a.DB, h), payload{"is_sentinel_enabled": true})
+			fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+				if strings.Contains(cmd, "docker ps") {
+					if status == "offline" {
+						return remote.Result{Code: 1, Stderr: "offline"}
+					}
+					return remote.Result{Stdout: status}
+				}
+				return remote.Result{Stdout: "1.1.5"}
+			}}
+			a.Remote = fake
+			if e := checkSentinel(t.Context(), a, h); (e != nil) != (status == "offline") {
+				t.Fatal(e)
+			}
+			if status == "running" {
+				a.DB.Update(h, payload{"sentinel_waiting_since": nil, "sentinel_updated_at": store.Now().Add(-time.Hour)})
+				if e := checkSentinel(t.Context(), a, h); e != nil {
+					t.Fatal(e)
+				}
+			}
+			calls := strings.Join(fake.Calls(), " ")
+			want := 1
+			if status == "offline" || strings.Contains(status, "starting") {
+				want = 0
+			}
+			if !strings.Contains(calls, "sudo docker ps") || strings.Count(calls, "docker run -d") != want {
+				t.Error(status, strings.Count(calls, "docker run -d"), len(calls))
+			}
+		})
+	}
+}
+
+func TestCaddyTrafficMounts(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	SetProxy(a.DB, h, payload{"type": "CADDY"})
+	raw := "services:\n  caddy:\n    volumes:\n      - /custom:/data:ro\n      - stale:/traffic/:ro\n      - {type: bind, source: /old, target: /traffic}\n      - {type: bind, source: /keep, target: /traffic-extra}\n"
+	for _, enable := range []bool{true, true, false} {
+		next, _, err := trafficConfig(a, h, raw, enable)
+		want := 0
+		if enable {
+			want = 1
+		}
+		if err != nil || strings.Count(next, ":/traffic") != want || strings.Contains(next, "stale") || strings.Contains(next, "/old") || !strings.Contains(next, "/keep") || !strings.Contains(next, "/custom:/data:ro") {
+			t.Fatal(next, err)
+		}
+		raw = next
+	}
+}
