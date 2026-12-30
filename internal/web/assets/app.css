@@ -215,3 +215,6 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 .graph-node.selected { outline: 3px solid var(--accent) }
 .graph-node.movable { cursor: move }
 .graph-node:focus-visible,.graph:focus-visible { outline: 3px solid var(--main) }
+.log-panel.full { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; background: var(--bg); padding: 1rem }
+.log-panel.full .log { flex: 1; max-height: none }
+body:has(.log-panel.full) { overflow: hidden }

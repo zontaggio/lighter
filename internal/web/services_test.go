@@ -241,3 +241,14 @@ func TestServiceChanges(t *testing.T) {
 		t.Error("bad compose removed a part")
 	}
 }
+
+func TestDomainFavicon(t *testing.T) {
+	for _, host := range []string{"localhost", "app.local", "dev.test", "127.0.0.1", "192-168-1-1.sslip.io", "app.10.0.0.2.nip.io", "fd00--1.sslip.io", "[::1]"} {
+		if favicon("https://"+host, nil) != "" {
+			t.Error(host)
+		}
+	}
+	if favicon("https://app.example.org:8080/path", nil) != "https://app.example.org:8080/favicon.ico" || favicon("https://app.example.org", body{"status": "ok", "expected_ip": "10.0.0.1"}) != "" {
+		t.Fatal("public domain")
+	}
+}

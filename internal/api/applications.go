@@ -23,6 +23,9 @@ import (
 
 func (s *Server) applicationRoutes() {
 	s.applicationActionRoutes()
+	for _, kind := range strings.Fields("public private-github-app private-gitlab-app private-gitea-app private-deploy-key") {
+		s.UI("POST /smart-scan/"+kind, Ready, func(c *Ctx) (int, any) { return applicationForm(c, kind, true) })
+	}
 	s.UI("POST /applications/private-gitlab-app", Ready, func(c *Ctx) (int, any) { return saveApplication(c, "private-gitlab-app") })
 	s.webhookJobs()
 	s.on("GET /applications", "read", listApplications)
@@ -148,7 +151,19 @@ var exposePort = regexp.MustCompile(`(?im)^\s*EXPOSE\s+([0-9]+)`)
 var slugSep = regexp.MustCompile(`[^a-z0-9]+`)
 
 func saveApplication(c *Ctx, kind string) (int, any) {
+	return applicationForm(c, kind, false)
+}
+
+func applicationForm(c *Ctx, kind string, scan bool) (int, any) {
 	create := kind != ""
+	var example string
+	if create && c.Session != nil && c.Has("env_example") {
+		example = c.Str("env_example")
+		if len(example) > 65536 {
+			panic(app.Invalid("env_example", "Example file is too large."))
+		}
+		delete(c.In, "env_example")
+	}
 	instant := c.Bool("instant_deploy", false)
 	// PHP treats nonempty strings other than "0" as true before validating the request.
 	flag, _ := c.In["instant_deploy"].(string)
@@ -192,6 +207,9 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		}
 		r = c.DB.New("applications", map[string]any{"uuid": store.NewID(), "last_online_at": store.Now()})
 		server = applicationPlacement(c, r)
+		if scan && !app.Functional(c.DB, server) {
+			c.Fail(422, "Select a reachable, usable server.")
+		}
 		switch kind {
 		case "dockerfile":
 			rules["dockerfile"] = []any{"required|string"}
@@ -364,11 +382,9 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		r.Fill(map[string]any{"build_pack": kind, "git_repository": "coollabsio/coolify", "git_branch": "main"})
 		if kind == "dockerimage" {
 			name, tag := c.Str("docker_registry_image_name"), c.Str("docker_registry_image_tag")
-			if i := strings.LastIndex(name, ":"); i > strings.LastIndex(name, "/") && tag == "" {
-				name, tag = name[:i], name[i+1:]
-			}
 			if tag == "" {
-				tag = "latest"
+				parsed := deploy.ParseImage(name)
+				name, tag = parsed.Repository(), parsed.Tag
 			}
 			if !valid.ImageNamePattern.MatchString(name) || !valid.ImageTagPattern.MatchString(tag) {
 				panic(app.Invalid("docker_registry_image_name", "Invalid Docker image format."))
@@ -383,6 +399,14 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		}
 	} else {
 		applicationSource(c, r, kind)
+	}
+	if scan {
+		result, err := git.Detect(c.R.Context(), c.App, r, server, r.Str("base_directory"))
+		if err != nil || result.EnvFiles == nil {
+			c.Fail(422, "Could not scan the repository. Check the branch, base directory and credentials.")
+		}
+		c.W.Header().Set("Cache-Control", "no-store")
+		return 200, map[string]any{"build_pack": result.BuildPack(), "dockerfiles": result.Dockerfiles, "compose": result.DockerComposeFiles, "ports": result.DockerfilePorts, "examples": result.EnvFiles}
 	}
 	if create && r.Blank("name") {
 		name := strings.ToLower(path.Base(r.Str("git_repository")) + ":" + r.Str("git_branch"))
@@ -434,6 +458,24 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		checkApplicationDomains(c, d, r)
 		checkContainerNames(d, r, server, settings)
 		d.Save(r)
+		if example != "" {
+			tx := *c
+			tx.DB = d
+			for _, line := range strings.Split(example, "\n") {
+				key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+				key = strings.TrimSpace(strings.TrimPrefix(key, "export "))
+				if !ok || !valid.EnvKeyPattern.MatchString(key) {
+					continue
+				}
+				value = strings.TrimSpace(value)
+				if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[0] == value[len(value)-1] {
+					value = value[1 : len(value)-1]
+				} else {
+					value, _, _ = strings.Cut(value, " #")
+				}
+				tx.saveVariable(r, map[string]any{"key": key, "value": value}, true)
+			}
+		}
 		if names, ok := c.In["tags"].([]any); create && ok {
 			tx := *c
 			tx.DB = d
@@ -648,13 +690,13 @@ func verifySourceRepository(c *Ctx, r, s *store.Row) {
 	}
 	res, err := git.API(c.R.Context(), c.App, s, "GET", path, nil)
 	if res.Status == 429 || err != nil && strings.Contains(err.Error(), "rate limit exceeded") {
-		c.Fail(429, err.Error())
+		c.Fail(429, sourceNames[table]+" API rate limit exceeded.")
 	}
 	if res.Status == 403 || res.Status == 404 || table == "gitlab_apps" && err == nil && !git.Allows(s, store.String(res.Get("namespace.full_path"))) || table == "gitea_apps" && err == nil && !git.Allows(s, store.String(res.Get("owner.login"))) {
 		c.Fail(404, "Repository not found or not accessible by the "+sourceNames[table]+" App.")
 	}
 	if err != nil {
-		c.Fail(400, "Failed to verify repository access: "+err.Error())
+		c.Fail(400, "Failed to verify repository access.")
 	}
 	if id, ok := res.Get("id").(int64); !ok || id < 1 {
 		c.Fail(400, "The Git source did not return a valid repository ID.")

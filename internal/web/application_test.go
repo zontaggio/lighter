@@ -3,6 +3,9 @@ package web
 import (
 	"encoding/base64"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -191,7 +194,7 @@ func TestApplicationReaders(t *testing.T) {
 	if db.Find(deploymentTable, q.ID()).Str("status") != "in_progress" {
 		t.Fatal("not started")
 	}
-	db.Update(q, body{"status": "finished", "logs": `[{"output":"ordinary line"},{"output":"secret-value","hidden":true}]`, "configuration_diff": body{"changes": []any{body{"label": "secret-value"}}}, "scan_gate_result": body{"blocked": true}})
+	db.Update(q, body{"status": "finished", "logs": `[{"output":"ordinary line","timestamp":"12:34:56"},{"output":"secret-value","hidden":true}]`, "configuration_diff": body{"changes": []any{body{"label": "secret-value"}}}, "scan_gate_result": body{"blocked": true}})
 	stream := "/deployment-log/" + r.UUID() + "/" + id
 	if status, page := reader.open(stream); status != 403 || strings.Contains(page, "secret-value") {
 		t.Fatal(status)
@@ -199,12 +202,15 @@ func TestApplicationReaders(t *testing.T) {
 	if status, page := reader.open(path + "/deployment/" + id); status != 200 || strings.Contains(page, "secret-value") {
 		t.Fatal(status)
 	}
-	root.sees(path+"/deployment/"+id, "Configuration changes", "Blocked", "Show hidden lines")
+	root.sees(path+"/deployment/"+id, "Configuration changes", "Blocked", "Show hidden lines", "Hide timestamps", "Fullscreen")
 	root.sees(path+"/deployment?status=finished", id)
 	if status, page := root.open(stream); status != 200 || !strings.Contains(page, "ordinary line") || strings.Contains(page, "secret-value") {
 		t.Fatal(status, page)
 	}
-	root.sees(stream+"?debug=true", "secret-value", "event: complete")
+	root.sees(stream+"?debug=true", "12:34:56 ordinary line", "secret-value", "event: complete")
+	if status, page := root.open(stream + "?hide_times=true"); status != 200 || strings.Contains(page, "12:34:56") || !strings.Contains(page, "ordinary line") {
+		t.Fatal(status, page)
+	}
 	retry := ui + "/deployment/" + id + "/retry"
 	reader.refused(403, "", "POST", retry, nil)
 	db.Update(q, body{"status": "failed", "scan_gate_result": body{"blocked": true, "headline_plain": "blocked image"}})
@@ -289,7 +295,14 @@ func TestCreateFromNewResource(t *testing.T) {
 			tc.input["docker_registry_image_name"] = "ghcr.io/example/other"
 		}
 		if tc.input["git_repository"] != nil {
-			b.sees(base+"/new?type="+tc.kind, "Base Directory", "Publish Directory")
+			b.sees(base+"/new?type="+tc.kind, "Base Directory", "Publish Directory", "Smart Scan")
+			x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+				return remote.Result{Stdout: `{"dockerfiles":["Dockerfile"],"dockerfilePorts":{"Dockerfile":8080}}`}
+			}}
+			if scan := b.must("POST", "/ui/smart-scan/"+tc.kind, tc.input); scan["build_pack"] != "dockerfile" {
+				t.Error(tc.kind, scan)
+			}
+			x.app.Remote = &apptest.Remote{}
 			for _, key := range []string{"base_directory", "publish_directory"} {
 				for _, bad := range []string{"/dist; true", "/dist\nRUN true #"} {
 					tc.input[key] = bad
@@ -688,5 +701,64 @@ func TestStaleApplicationTeam(t *testing.T) {
 	b.must("POST", target, body{})
 	if !db.Exists("audit_events", "event='ui.application.deployed' AND team_id=0") {
 		t.Fatal("missing deploy audit")
+	}
+}
+
+func TestSmartScan(t *testing.T) {
+	for _, tool := range []string{"git", "jq", "sh"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool)
+		}
+	}
+	dir := t.TempDir()
+	run := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
+	run("init", "-b", "sample")
+	if err := os.MkdirAll(filepath.Join(dir, "backend", "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range map[string]string{"Dockerfile": "EXPOSE 80", "backend/Dockerfile": "FROM scratch\nEXPOSE 8765/tcp", "backend/nested/compose.yaml": "services: {}", "backend/.env.example": "COLOR=blue\n# comment\nBAD-KEY=no", "backend/.env": "SECRET=value"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("add", ".")
+	run("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture")
+	x := start(t)
+	x.resources()
+	b := x.root()
+	d := x.app.DB
+	const repo = "https://git.example.invalid/sample"
+	in := body{"project_uuid": d.One("projects", "name='sea'").UUID(), "environment_uuid": d.One("environments", "1").UUID(), "server_uuid": d.Find("servers", 0).UUID(), "git_repository": repo, "git_branch": "sample", "base_directory": "/backend", "build_pack": "railpack", "ports_exposes": "3000"}
+	const url = "/ui/smart-scan/public"
+	d.Exec("UPDATE server_settings SET is_reachable=0")
+	b.refused(422, "reachable", "POST", url, in)
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	x.app.Remote = &apptest.Remote{Reply: func(script string) remote.Result {
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Env = append(os.Environ(), "GIT_ALLOW_PROTOCOL=file", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url.file://"+dir+".insteadOf", "GIT_CONFIG_VALUE_0="+repo)
+		out, err := cmd.Output()
+		if err != nil {
+			t.Error(err)
+			return remote.Result{Code: 1}
+		}
+		return remote.Result{Stdout: string(out)}
+	}}
+	count := d.Count("applications", "1")
+	data := b.must("POST", url, in)
+	if d.Count("applications", "1") != count || data["build_pack"] != "dockerfile" || store.ToInt(data["ports"].(body)["Dockerfile"]) != 8765 || data["compose"].([]any)[0] != "nested/compose.yaml" || len(data["examples"].(body)) != 1 {
+		t.Fatal(data)
+	}
+	in["env_example"] = data["examples"].(body)[".env.example"]
+	in["build_pack"], in["dockerfile_location"], in["ports_exposes"] = "dockerfile", "/Dockerfile", "8765"
+	result := b.must("POST", "/v1/applications/public", in)
+	r := d.ByUUID("applications", result["uuid"])
+	if r.Str("dockerfile_location") != "/Dockerfile" || d.One("environment_variables", "resourceable_id=? AND key='COLOR' AND is_preview=0", r.ID()).Str("value") != "blue" {
+		t.Fatal("import failed")
 	}
 }

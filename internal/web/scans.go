@@ -109,6 +109,15 @@ func scanReport(x *place) []any {
 	}
 	if result.Off == nil && result.Security["action"] != nil {
 		parts = append(parts, Text(store.String(result.Security["action"])))
+		actions, _ := result.Security["actions"].([]any)
+		if len(actions) > 1 || result.Security["status"] == "check_needed" && len(actions) > 0 {
+			table := Table{Head: []string{"Image", "Recommended action"}}
+			for _, entry := range actions {
+				action := entry.(body)
+				table.Rows = append(table.Rows, Row{Cells: []any{action["image"], action["sentence"]}})
+			}
+			parts = append(parts, table)
+		}
 	}
 	reports := Table{Head: []string{"Image", "Status", "Last checked"}, Empty: "No reports yet."}
 	packages := Table{Head: []string{"Package", "Version", "Type", "Image", "Package URL"}, Search: "Search packages", Empty: "No packages recorded."}

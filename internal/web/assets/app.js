@@ -216,11 +216,62 @@ function values(form) {
   return out
 }
 
+function smartScan(button) {
+  const form = button.form, results = button.nextElementSibling
+  const source = () => Object.fromEntries(Object.entries(values(form)).filter(([k]) => k.startsWith('git_') || k.endsWith('_uuid') || k === 'base_directory'))
+  const clear = () => { results.replaceChildren(); delete form.scan }
+  for (const event of ['input', 'change']) form.addEventListener(event, e => {
+    if (Object.hasOwn(source(), e.target.name)) clear()
+  })
+  button.onclick = async () => {
+    clear()
+    const repo = source()
+    const data = { ...JSON.parse(form.dataset.body), ...repo, build_pack: 'railpack', ports_exposes: '3000' }
+    button.disabled = true
+    results.textContent = 'Scanning repository…'
+    try {
+      const reply = await send('POST', '/api/ui/smart-scan/' + button.dataset.scan, data)
+      if (JSON.stringify(source()) !== JSON.stringify(repo)) return
+      clear()
+      if (!reply.ok) return toast(explain(reply.data, form), true)
+      const { build_pack, dockerfiles, compose, ports, examples } = reply.data
+      const pack = form.elements.build_pack
+      const setPack = name => choose($('[data-value="' + name + '"]', pack.closest('.listbox')))
+      function files(label, paths, changed) {
+        if (!paths?.length) return
+        const select = el('select', {}, ...paths.map(path => el('option', { value: path, textContent: path })))
+        select.onchange = () => changed(select.value)
+        results.append(el('label', { className: 'field' }, label, select))
+        return select
+      }
+      const docker = files('Dockerfile', dockerfiles, file => {
+        setPack('dockerfile')
+        form.elements.ports_exposes.value = ports[file] || 3000
+      })
+      const stack = files('Compose file', compose, () => setPack('dockercompose'))
+      if (build_pack) setPack(build_pack)
+      if (docker && pack.value === 'dockerfile') form.elements.ports_exposes.value = ports[docker.value] || 3000
+      const example = files('Environment example', Object.keys(examples), file => { editor.value = examples[file] || '' })
+      const editor = el('textarea', { value: examples[example?.value] || '', disabled: true, hidden: true, name: 'env_example' })
+      if (example) {
+        const check = el('input', { type: 'checkbox' })
+        check.onchange = () => { editor.hidden = editor.disabled = !check.checked }
+        results.append(el('label', {}, check, ' Import environment variables on creation'), editor)
+      }
+      if (!results.childElementCount) results.textContent = 'No Dockerfiles, Compose files or environment examples found.'
+      form.scan = { docker, stack }
+    } finally { button.disabled = false }
+  }
+}
+
 async function submit(form) {
   if (form.getAttribute('aria-busy')) return
   $$('.error', form).forEach(e => e.remove())
   $$('[aria-invalid]', form).forEach(e => e.removeAttribute('aria-invalid'))
   let body = values(form)
+  const scan = form.scan
+  if (scan?.docker && body.build_pack === 'dockerfile') body.dockerfile_location = '/' + scan.docker.value
+  if (scan?.stack && body.build_pack === 'dockercompose') body.docker_compose_location = '/' + scan.stack.value
   const files = $$('input[type=file]', form)
   if (form.dataset.upload) {
     const file = files[0].files[0]
@@ -569,6 +620,7 @@ document.addEventListener('keydown', e => {
     if (filter) { e.preventDefault(); filter.focus(); filter.select(); return }
   }
   if (e.key === 'Escape') {
+    $('.log-panel.full [data-logfull]')?.click()
     shut()
     if (document.body.classList.contains('nav-open')) {
       document.body.classList.remove('nav-open')
@@ -761,6 +813,12 @@ function logViewer(log, tools) {
   search.oninput = reset
   level.onchange = () => { save('log-level', level.value); reset() }
   view.onclick = () => { textView = !textView; save('log-text', textView); reset() }
+  $('[data-logfull]', tools).onclick = e => {
+    const full = tools.parentElement.classList.toggle('full')
+    e.target.setAttribute('aria-pressed', full)
+    e.target.textContent = full ? 'Exit fullscreen' : 'Fullscreen'
+    if (following) log.scrollTop = log.scrollHeight
+  }
   $('[data-logstop]', tools).onclick = e => {
     following = !following
     e.target.setAttribute('aria-pressed', following)
@@ -796,7 +854,7 @@ function logViewer(log, tools) {
   resize.observe(log)
   paint()
   return ({ text, err, origin }) => {
-    const scroll = rows.length > 0 && following && !search.value && log.scrollTop + log.clientHeight >= log.scrollHeight - 40
+    const scroll = following && !search.value && log.scrollTop + log.clientHeight >= log.scrollHeight - 40
     for (let part of text.split('\n')) {
       const stamp = origin && part.match(/^\d{4}-\d\d-\d\dT\S+ /)?.[0] || ''
       if (origin) part = (times ? stamp : '') + '[' + origin + '] ' + part.slice(stamp.length)
@@ -946,6 +1004,7 @@ function start(root = document) {
       else if (!document.hidden) refresh()
     }, Number(el.dataset.poll) * 1000)
   })
+  $$('[data-scan]', root).forEach(smartScan)
   $$('[data-abilities]', root).forEach(summary)
   $$('.listbox.many', root).forEach(chips)
   $$('form[data-action]', root).forEach(f => { initial.set(f, values(f)); conditions(f) })

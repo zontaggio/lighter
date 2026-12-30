@@ -3,7 +3,7 @@ package web
 import (
 	"cmp"
 	"encoding/json"
-
+	"net/url"
 	"strings"
 	"time"
 
@@ -134,10 +134,18 @@ func deploymentDetail(x *place) []any {
 		out = append(out, Button{Label: label, Action: action + "/debug"})
 	}
 	path := "/deployment-log/" + x.Row.UUID() + "/" + q.Str("deployment_uuid")
+	params := url.Values{}
+	hide := x.R.URL.Query().Get("hide_times") == "true"
 	if debug {
-		path += "?debug=true"
+		params.Set("debug", "true")
 	}
-	out = append(out, Query{Fields: []any{Field{Name: "debug", Label: "Show hidden lines", Type: "check", Value: debug}}}, logOf("Deployment log", path))
+	if hide {
+		params.Set("hide_times", "true")
+	}
+	if len(params) > 0 {
+		path += "?" + params.Encode()
+	}
+	out = append(out, Query{Fields: []any{Field{Name: "debug", Label: "Show hidden lines", Type: "check", Value: debug}, Field{Name: "hide_times", Label: "Hide timestamps", Type: "check", Value: hide}}}, logOf("Deployment log", path))
 	if diff := q.Map("configuration_diff"); diff != nil {
 		out = append(out, configurationChanges(diff, true))
 	}
@@ -150,6 +158,7 @@ func deploymentLog(c *api.Ctx) *Page {
 	c.Authorize("viewSensitive", r)
 	q := queueRow(c, r)
 	debug := c.R.URL.Query().Get("debug") == "true"
+	hide := c.R.URL.Query().Get("hide_times") == "true"
 	stream(c.W, c.R, func(send func(string, any)) {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
@@ -166,6 +175,9 @@ func deploymentLog(c *api.Ctx) *Page {
 					send("", body{"text": "$ " + ansi.ReplaceAllString(line.Command, "")})
 				}
 				if debug || !line.Hidden {
+					if hide {
+						line.Timestamp = ""
+					}
 					send("", body{"text": strings.TrimSpace(line.Timestamp + " " + ansi.ReplaceAllString(line.Output, "")), "err": line.Type == "stderr"})
 				}
 			}

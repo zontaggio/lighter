@@ -47,20 +47,14 @@ func TestAccountRemoval(t *testing.T) {
 	}
 }
 
-func TestPurgeTeam(t *testing.T) {
+func TestDeleteTeamData(t *testing.T) {
 	d := apptest.New(t).DB
-	if PurgeTeamData(d, d.Find("teams", 0)) == nil {
-		t.Fatal("root team purge")
-	}
 	team := d.Create("teams", map[string]any{"name": "test"})
 	p := d.Create("projects", map[string]any{"team_id": team.ID(), "name": "project"})
 	e := d.One("environments", "project_id = ?", p.ID())
 	s := d.Create("servers", map[string]any{"name": "server", "team_id": team.ID(), "ip": "example.test", "private_key_id": 0})
 	r := d.Create("services", map[string]any{"name": "sample", "environment_id": e.ID(), "server_id": s.ID(), "docker_compose_raw": "services: {}"})
 	d.Delete(r)
-	if err := PurgeTeamData(d, team); err != nil || d.Find("teams", team.ID()) == nil || d.Count("email_notification_settings", "team_id = ?", team.ID()) != 1 {
-		t.Fatal("purge", err)
-	}
 	if err := DeleteTeamData(d, team); err != nil {
 		t.Fatal(err)
 	}

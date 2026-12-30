@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/remote"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 // The baseline host has its own Docker daemon. Never run these commands on the outer host.
@@ -143,7 +145,7 @@ func TestLiveDatabase(t *testing.T) {
 					t.Fatal(err)
 				}
 				run("docker volume rm " + vol)
-				if err := RestoreVolume(ctx, a, server, vol, file); err != nil {
+				if err := restoreVolume(ctx, a, server, vol, file); err != nil {
 					t.Fatal(err)
 				}
 				start()
@@ -317,7 +319,7 @@ func TestLiveEngines(t *testing.T) {
 					t.Fatal(err)
 				}
 				run("docker volume rm " + vol)
-				if err := RestoreVolume(ctx, a, server, vol, file); err != nil {
+				if err := restoreVolume(ctx, a, server, vol, file); err != nil {
 					t.Fatal(err)
 				}
 				start()
@@ -335,4 +337,13 @@ func TestLiveEngines(t *testing.T) {
 			}
 		})
 	}
+}
+
+// restoreVolume refuses to merge an archive into a populated volume.
+func restoreVolume(ctx context.Context, a *app.App, server *store.Row, name, file string) error {
+	if !valid.VolumeNamePattern.MatchString(name) {
+		return errors.New("Invalid volume name.")
+	}
+	_, err := remote.Run(ctx, a.Remote, server, "docker run --rm -i --network none --mount "+remote.Quote("type=volume,src="+name+",dst=/target")+" alpine:3.22 sh -ec 'cd /target; test -z \"$(ls -A)\"; tar -xzf -' < "+remote.Quote(file))
+	return err
 }

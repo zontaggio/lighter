@@ -155,15 +155,6 @@ func Restore(ctx context.Context, a *app.App, r *store.Row, file string, j app.J
 	return remote.Run(ctx, runner, server, "bash -o pipefail -c "+q(prepare)+" && "+exec+"sh -c "+q(script))
 }
 
-// RestoreVolume refuses to merge an archive into a populated volume.
-func RestoreVolume(ctx context.Context, a *app.App, server *store.Row, name, file string) error {
-	if !valid.VolumeNamePattern.MatchString(name) {
-		return errors.New("Invalid volume name.")
-	}
-	_, err := remote.Run(ctx, a.Remote, server, "docker run --rm -i --network none --mount "+remote.Quote("type=volume,src="+name+",dst=/target")+" alpine:3.22 sh -ec 'cd /target; test -z \"$(ls -A)\"; tar -xzf -' < "+remote.Quote(file))
-	return err
-}
-
 func archiveDecoder(magic string) string {
 	switch {
 	case strings.HasPrefix(magic, "425a68"):

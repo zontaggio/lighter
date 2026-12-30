@@ -174,7 +174,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 				f.Action = "POST /ui/applications/" + kind
 			}
 		}
-		f.Fields = append(f.Fields, repo, branch, Field{Name: "build_pack", Label: "Build Pack", Type: "select", Options: buildPacks, Value: "railpack"}, Field{Name: "base_directory", Label: "Base Directory", Value: "/"}, Field{Name: "publish_directory", Label: "Publish Directory", Placeholder: "/dist"}, Field{Name: "ports_exposes", Label: "Port", Value: "3000"})
+		f.Fields = append(f.Fields, repo, branch, Field{Type: "scan", Value: kind}, Field{Name: "build_pack", Label: "Build Pack", Type: "select", Options: buildPacks, Value: "railpack"}, Field{Name: "base_directory", Label: "Base Directory", Value: "/"}, Field{Name: "publish_directory", Label: "Publish Directory", Placeholder: "/dist"}, Field{Name: "ports_exposes", Label: "Port", Value: "3000"})
 		if kind == "public" {
 			f.Fields = append(f.Fields, Fold{Label: "HTTPS credentials", Fields: []any{Field{Name: "git_https_username", Label: "Username"}, Field{Name: "git_https_password", Label: "Password", Type: "password"}}})
 		}

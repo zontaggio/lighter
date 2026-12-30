@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"jangada/internal/app"
+	servers "jangada/internal/server"
 	"jangada/internal/store"
 	"regexp"
 	"slices"
@@ -221,7 +222,11 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 	status := "not_checked"
 	var reason, action, checked, eol any
 	actions := []any{}
-	var problems, exploits, critical, high, medium int
+	var plans []*plan
+	var fixedSignals, unfixedSignals, fixedKEV, unfixedKEV, builder, critical, high, medium int
+	var oldest time.Time
+	var checkReason string
+	reasons := []string{"truncated", "stale", "db_outdated", "versions_unchecked"}
 	for _, owner := range owners {
 		if result.Off != nil {
 			continue
@@ -237,13 +242,21 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 			} else if summary["eol"] != nil {
 				eol = summary["eol"]
 			}
-			checked = iso(s, "scanned_at")
-			if summary["eol_distro"] != nil {
-				if plan := recommendation(owner, s, nil); plan != nil {
-					actions = addAction(actions, plan)
+			if checked == nil || s.Time("scanned_at").Before(oldest) {
+				oldest = s.Time("scanned_at")
+				checked = iso(s, "scanned_at")
+			}
+			seen := map[string]bool{}
+			var survived []any
+			loaded := false
+			distro, _ := summary["eol_distro"].(Fields)
+			if distro != nil {
+				candidate := recommendation(owner, s, nil, nil)
+				eol = Fields{"name": distro["name"], "version": distro["version"], "fixed": candidate != nil}
+				if candidate != nil {
+					plans = addAction(plans, candidate, nil, distro)
 					state = "update_available"
-				} else {
-					state = "no_fix"
+					critical++
 				}
 			}
 			for _, item := range s.List("findings") {
@@ -264,43 +277,64 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 				}
 				if ignored != nil {
 					fix = "ignored"
-				} else if relevant(f, policy.CountMedium) {
-					problems++
-					if plan := recommendation(owner, s, f); plan != nil {
-						actions = addAction(actions, plan)
+				} else if relevant(f, policy.CountMedium) && !seen[strings.ToLower(store.String(f["id"]))] {
+					seen[strings.ToLower(store.String(f["id"]))] = true
+					candidate := recommendation(owner, s, f, survived)
+					if candidate["type"] == "rebuild" && !loaded {
+						survived = survivedRebuild(db, s)
+						loaded = true
+						candidate = recommendation(owner, s, f, survived)
+					}
+					if candidate != nil {
+						plans = addAction(plans, candidate, f, nil)
 						fix = "fixed"
-					}
-					if f["kev"] == true {
-						exploits++
-					}
-					switch f["severity"] {
-					case "critical":
-						critical++
-					case "high":
-						high++
-					case "medium":
-						medium++
-					}
-					if fix == "fixed" {
+						switch f["severity"] {
+						case "critical":
+							critical++
+						case "high":
+							high++
+						case "medium":
+							medium++
+						}
 						if signal(f) > 0 {
+							fixedSignals++
+							if f["kev"] == true {
+								fixedKEV++
+							}
 							state = "update_now"
 						} else if state != "update_now" {
 							state = "update_available"
 						}
-					} else if state == "ok" {
-						state = "no_fix"
+					} else if signal(f) > 0 {
+						unfixedSignals++
+						if f["kev"] == true {
+							unfixedKEV++
+						}
+						if s.Bool("builds_image") && slices.Contains([]string{"nixpacks", "railpack", "static"}, owner.Str("build_pack")) && slices.Contains([]string{"apk", "deb", "rpm"}, strings.ToLower(store.String(f["type"]))) && f["fixState"] == "fixed" && store.String(f["fixedIn"]) != "" {
+							builder++
+						}
+						if state == "ok" {
+							state = "no_fix"
+						}
 					}
 				}
 				result.Findings = append(result.Findings, Fields{"id": f["id"], "display_id": id, "aliases": aliases, "title": f["title"], "severity": f["severity"], "package": f["package"], "version": f["version"], "package_type": f["type"], "fixed_in": f["fixedIn"], "state": fix, "ignore": ignored, "kev": f["kev"] == true, "epss": f["epss"], "risk": f["risk"], "cvss_score": f["cvssScore"], "advisory_url": link, "image_ref": s.Str("image_ref"), "owner_uuid": owner.UUID()})
 			}
-			if state == "ok" {
-				switch {
-				case summary["truncated"] == true:
-					state, reason = "check_needed", "truncated"
-				case s.Time("scanned_at").Before(store.Now().Add(-48 * time.Hour)):
-					state, reason = "check_needed", "stale"
-				case !s.Null("grype_db_built_at") && s.Time("grype_db_built_at").Before(store.Now().AddDate(0, 0, -5)):
-					state, reason = "check_needed", "db_outdated"
+			why := ""
+			switch {
+			case summary["truncated"] == true:
+				why = "truncated"
+			case s.Time("scanned_at").Before(store.Now().Add(-48 * time.Hour)):
+				why = "stale"
+			case !s.Null("grype_db_built_at") && s.Time("grype_db_built_at").Before(s.Time("scanned_at").AddDate(0, 0, -5)):
+				why = "db_outdated"
+			case (len(seen) > 0 || distro != nil) && !versionsChecked(owner, s):
+				why = "versions_unchecked"
+			}
+			if why != "" {
+				state = "check_needed"
+				if checkReason == "" || slices.Index(reasons, why) < slices.Index(reasons, checkReason) {
+					checkReason = why
 				}
 			}
 			if strings.HasPrefix(state, "update_") {
@@ -320,18 +354,39 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 			action = map[any]string{"server": "Image scanning is off for this server.", "application": "Image scanning is off for this app."}[reason]
 		}
 	}
-	if status == "no_fix" {
-		action = "No fix released yet. Coolify checks daily."
-	}
-	if len(actions) > 0 {
-		first := actions[0].(Fields)
-		action = first["sentence"]
-		if len(list(first["fixed_ids"])) == problems && problems > 0 {
-			action = headline(status, first, problems, exploits, critical, high, medium)
+	slices.SortStableFunc(plans, rank)
+	for _, p := range plans {
+		if server != nil && servers.Transferred(server) {
+			p.action["button"] = false
 		}
+		actions = append(actions, p.action)
+	}
+	problems, exploits := 0, 0
+	switch {
+	case fixedSignals > 0:
+		problems, exploits = fixedSignals, fixedKEV
+		first := plans[0]
+		action = headline("update_now", first.action, problems, first.signal, exploits, critical, high, medium) + first.eol
+	case len(plans) > 0:
+		problems = critical + high + medium
+		first := plans[0]
+		action = headline("update_available", first.action, first.critical+first.high+first.medium, 0, unfixedSignals, first.critical, first.high, first.medium) + first.eol
+	case unfixedSignals > 0:
+		problems, exploits = unfixedSignals, unfixedKEV
+		action = headline("no_fix", Fields{"builder": builder == unfixedSignals}, problems, 0, exploits, 0, 0, 0)
+	case status == "ok":
+		action = "No action needed."
+	}
+	if checkReason != "" {
+		status, reason = "check_needed", checkReason
+		ago := "a while ago"
+		if !oldest.IsZero() {
+			ago = strconv.Itoa(int(store.Now().Sub(oldest).Hours()/24)) + " days ago"
+		}
+		action = "Coolify needs to check this image again: " + map[string]string{"truncated": "the scan result was too large to read completely", "stale": "the last check was " + ago, "db_outdated": "the vulnerability database is out of date", "versions_unchecked": "Coolify has not checked for newer versions yet"}[checkReason] + "."
 	}
 	label := map[string]string{"ok": "No action needed", "not_checked": "Not checked", "update_now": "Update now", "update_available": "Security update", "no_fix": "No fix yet", "check_needed": "Check needed"}[status]
-	result.Security = Fields{"status": status, "label": label, "action": action, "check_reason": reason, "problem_count": problems, "exploited_count": exploits, "any_exploited": exploits > 0, "critical_count": critical, "high_count": high, "medium_count": medium, "eol": eol, "checked_at": checked, "actions": actions}
+	result.Security = Fields{"status": status, "label": label, "action": action, "check_reason": reason, "problem_count": problems, "exploited_count": fixedSignals + unfixedSignals, "any_exploited": exploits > 0, "critical_count": critical, "high_count": high, "medium_count": medium, "eol": eol, "checked_at": checked, "actions": actions}
 	slices.SortStableFunc(result.Findings, func(x, y Fields) int {
 		if x["kev"] != y["kev"] {
 			if x["kev"] == true {

@@ -262,11 +262,10 @@ func DeleteUser(a *app.App, db *store.DB, user *store.Row) {
 				if d.Exists("servers", "team_id = ?", team) || !emptyProjects(d, team) {
 					return app.Fail(400, fmt.Sprintf("Delete all projects and servers of the team \"%s\" first.", d.Find("teams", team).Str("name")))
 				}
-				for _, p := range d.All("projects", "team_id = ?", team) {
-					d.Delete(p)
-				}
 				Leave(a, d, team, user.ID(), "user_deleted")
-				d.Delete(d.Find("teams", team))
+				if err := DeleteTeamData(d, d.Find("teams", team)); err != nil {
+					return err
+				}
 				continue
 			}
 			if Role(d, team, user.ID()) == "owner" && !d.Exists("team_user", "team_id = ? AND user_id != ? AND role = 'owner'", team, user.ID()) {

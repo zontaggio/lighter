@@ -214,7 +214,7 @@ func TestSecurityActions(t *testing.T) {
 	} {
 		entry := Fields{"kind": tc.kind, "better": tc.better, "ref": "image:1.1", "fixed_ids": []any{"cve-2026-001"}}
 		s := db.New("image_scans", Fields{"candidates": Fields{"entries": []any{entry}}})
-		if got := store.String(recommendation(r, s, f)["type"]); got != tc.want {
+		if got := store.String(recommendation(r, s, f, nil)["type"]); got != tc.want {
 			t.Error(tc, got)
 		}
 	}
@@ -224,7 +224,7 @@ func TestSecurityActions(t *testing.T) {
 	} {
 		r.Set("build_pack", tc.pack)
 		f["type"] = tc.kind
-		if got := store.String(recommendation(r, s, f)["type"]); got != tc.want {
+		if got := store.String(recommendation(r, s, f, nil)["type"]); got != tc.want {
 			t.Error(tc, got)
 		}
 	}
@@ -242,8 +242,57 @@ func TestSecuritySentences(t *testing.T) {
 		{"update_now", 2, 0, "This image has 2 security problems that attackers are likely to use. Update to 16.4-alpine to fix them."},
 		{"update_available", 3, 0, "Update to 16.4-alpine. This fixes 3 serious problems (1 critical, 2 high). Attackers are not known to use them."},
 	} {
-		if got := headline(tc.status, action, tc.n, tc.kev, 1, 2, 0); got != tc.want {
+		if got := headline(tc.status, action, tc.n, 2, tc.kev, 1, 2, 0); got != tc.want {
 			t.Error(got)
 		}
+	}
+}
+
+func TestRebuildRecommendations(t *testing.T) {
+	db := apptest.New(t).DB
+	p := db.Create("projects", Fields{"team_id": 0, "name": "demo"})
+	r := db.Create("applications", Fields{"environment_id": db.One("environments", "project_id=?", p.ID()).ID(), "name": "example", "git_repository": "a/b", "git_branch": "main", "build_pack": "dockerfile", "ports_exposes": "80", "destination_type": app.Class("standalone_dockers"), "destination_id": 0})
+	db.Update(db.One("server_settings", "server_id=0"), Fields{"is_image_scan_enabled": true})
+	db.Update(db.One("application_settings", "application_id=?", r.ID()), Fields{"is_image_scan_enabled": true})
+	f := Fields{"id": "CVE-2025-1234", "package": "lib", "type": "apk", "severity": "high", "kev": true, "fixState": "fixed", "fixedIn": "1.4"}
+	scan := func(id string, pr int, force bool, findings ...Fields) {
+		q := db.Create("application_deployment_queues", Fields{"application_id": r.ID(), "deployment_uuid": id, "status": "finished", "pull_request_id": pr, "force_rebuild": force})
+		db.Create("image_scans", Fields{"image_id": id, "image_ref": "local:latest", "server_id": 0, "resource_type": app.Class("applications"), "resource_id": r.ID(), "deployment_queue_id": q.ID(), "builds_image": true, "status": "completed", "scanned_at": store.Now(), "findings": findings})
+	}
+	check := func(want string) {
+		t.Helper()
+		result := Load(db, 0, r).Security
+		actions := list(result["actions"])
+		if result["status"] != "update_now" || len(actions) == 0 || actions[0].(Fields)["type"] != want || result["problem_count"] != 1 {
+			t.Fatal(result)
+		}
+	}
+	scan("initial", 0, false, f)
+	check("rebuild")
+	scan("preview", 1, true)
+	f["id"], f["aliases"] = "GHSA-test", []string{"CVE-2025-1234"}
+	other := Fields{"id": "OTHER", "type": "apk", "severity": "critical", "package": "curl", "fixState": "fixed", "fixedIn": "3"}
+	scan("forced", 0, true, other, f, f)
+	check("upgrade_in_dockerfile")
+	scan("cached", 0, false, f)
+	check("upgrade_in_dockerfile")
+	db.Update(r, Fields{"build_pack": "railpack"})
+	result := Load(db, 0, r).Security
+	if result["status"] != "no_fix" || !strings.Contains(store.String(result["action"]), "builder update") {
+		t.Fatal(result)
+	}
+}
+
+func TestActionVersions(t *testing.T) {
+	db := apptest.New(t).DB
+	r := db.New("applications", Fields{"build_pack": "dockerfile"})
+	s := db.New("image_scans", Fields{"builds_image": true})
+	var plans []*plan
+	for _, version := range []string{"v2.4.0", "2.10.0", "2.6.0"} {
+		f := Fields{"id": version, "package": "lib", "type": "npm", "version": "1.0", "fixState": "fixed", "fixedIn": version, "severity": "high"}
+		plans = addAction(plans, recommendation(r, s, f, nil), f, nil)
+	}
+	if len(plans) != 1 || plans[0].action["copy"] != "lib 2.10.0" || len(list(plans[0].action["fixed_ids"])) != 3 {
+		t.Fatal(plans)
 	}
 }

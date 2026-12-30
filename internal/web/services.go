@@ -1,7 +1,10 @@
 package web
 
 import (
+	"jangada/internal/dns"
+	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"jangada/internal/api"
@@ -136,6 +139,15 @@ func (s *Server) serviceDomains(x *place) []any {
 	var out []any
 	m, _ := doc.ParseMap(x.Row.Str("docker_compose_raw"))
 	for _, p := range s.DB.All("service_applications", "service_id=?", x.Row.ID()) {
+		auth := service.HasProxyBasicAuth(x.Row, p)
+		for _, d := range valid.DomainList(p.Str("fqdn")) {
+			link := ServiceDomain{URL: d}
+			if !auth {
+				state, _ := p.Map("domain_dns_statuses")[d].(body)
+				link.Icon = favicon(d, state)
+			}
+			out = append(out, link)
+		}
 		if !x.can("update") {
 			out = append(out, Section{Title: p.Str("name"), Note: Text(p.Str("fqdn"))})
 			continue
@@ -281,4 +293,43 @@ func changePart(c *api.Ctx) (int, any) {
 	}
 	c.Fail(404, "Container not found.")
 	return 404, nil
+}
+
+type ServiceDomain struct{ URL, Icon string }
+
+var embeddedIP = regexp.MustCompile(`(?:^|\.)(\d{1,3}(?:[.-]\d{1,3}){3}|[0-9a-f]*-[0-9a-f-]*)\.(?:sslip|nip)\.io$`)
+
+func favicon(raw string, state body) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if state["status"] == "ok" && text(state["expected_ip"]) != "" {
+		ip, _ := netip.ParseAddr(text(state["expected_ip"]))
+		if !dns.PublicAddress(ip) {
+			return ""
+		}
+	}
+	if m := embeddedIP.FindStringSubmatch(host); m != nil {
+		host = strings.ReplaceAll(m[1], "-", ".")
+		if _, err := netip.ParseAddr(host); err != nil {
+			host = strings.ReplaceAll(m[1], "-", ":")
+		}
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if !dns.PublicAddress(ip) {
+			return ""
+		}
+	} else {
+		if !strings.Contains(host, ".") {
+			return ""
+		}
+		for _, suffix := range []string{".localhost", ".local", ".lan", ".internal", ".home.arpa", ".test"} {
+			if strings.HasSuffix(host, suffix) {
+				return ""
+			}
+		}
+	}
+	return "https://" + u.Host + "/favicon.ico"
 }

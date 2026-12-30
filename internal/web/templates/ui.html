@@ -31,7 +31,8 @@
 {{define "Field"}}{{with .When}}<div data-when="{{.}}">{{end}}{{template "field" .}}{{if .When}}</div>{{end}}{{end}}
 
 {{define "field"}}{{$id := id}}{{$f := .}}
-{{- if eq .Type "hidden"}}<input type="hidden" name="{{.Name}}" value="{{str .Value}}">
+{{- if eq .Type "scan"}}<div><button type="button" data-scan="{{.Value}}">Smart Scan</button><div aria-live="polite"></div></div>
+{{- else if eq .Type "hidden"}}<input type="hidden" name="{{.Name}}" value="{{str .Value}}">
 {{- else if eq .Type "check"}}<div class="field check"><input type="checkbox" id="{{$id}}" name="{{.Name}}"{{if eq (str .Value) "1" "true"}} checked{{end}}{{if .Disabled}} disabled{{end}}{{with .Help}} aria-describedby="{{$id}}h"{{end}}><label for="{{$id}}">{{.Label}}</label>{{with .Help}}<small id="{{$id}}h">{{.}}</small>{{end}}</div>
 {{- else if eq .Type "select"}}{{template "listbox" .}}
 {{- else if eq .Type "list"}}<div class="field listbox many" data-list="{{.Name}}"><button type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="{{.Label}}"{{if .Disabled}} disabled{{end}}>{{or .Placeholder "Choose…"}}</button><ul role="listbox" aria-multiselectable="true" aria-label="{{.Label}}" hidden>{{range .Options}}{{if .Header}}<li role="presentation" class="head">{{.Label}}</li>{{else}}<li role="option" tabindex="-1" data-value="{{.Value}}" aria-selected="{{has $f.Value .Value}}">{{.Label}}</li>{{end}}{{end}}</ul><div class="chips"></div>{{with .Help}}<small>{{.}}</small>{{end}}</div>
@@ -55,7 +56,7 @@
 
 {{define "Picture"}}{{if .}}<img class="picture" src="{{.}}" width="28" height="28" alt="">{{end}}{{end}}
 
-{{define "Log"}}{{if .Tools}}<div class="logtools"><input type="search" aria-label="Filter the log" placeholder="Filter the log" data-logfilter><button type="button" data-logstop aria-pressed="true">Follow</button><button type="button" data-logcopy>Copy</button><button type="button" data-logsave>Download</button></div>{{end}}<pre class="log" role="log" aria-label="{{.Label}}" tabindex="0"{{with .Source}} data-source="{{.}}"{{end}}>{{.Text}}</pre>{{end}}
+{{define "Log"}}{{if .Tools}}<div class="log-panel"><div class="logtools"><input type="search" aria-label="Filter the log" placeholder="Filter the log" data-logfilter><button type="button" data-logstop aria-pressed="true">Follow</button><button type="button" data-logcopy>Copy</button><button type="button" data-logsave>Download</button><button type="button" data-logfull aria-pressed="false">Fullscreen</button></div>{{end}}<pre class="log" role="log" aria-label="{{.Label}}" tabindex="0"{{with .Source}} data-source="{{.}}"{{end}}>{{.Text}}</pre>{{if .Tools}}</div>{{end}}{{end}}
 
 {{define "Terminal"}}<link rel="stylesheet" href="{{asset "xterm.css"}}"><div class="console" data-terminal{{if .Containers}} data-containers{{end}}><div class="bar">{{render .Target}}<div class="modes" role="group" aria-label="Terminal mode" hidden><button type="button" value="attach">Console</button><button type="button" value="shell">Shell</button></div>
 <span class="state" role="status"></span><button type="button" data-again>Reconnect</button><button type="button" data-full>Full screen</button></div><div class="screen"></div></div>
@@ -72,3 +73,4 @@
   <div class="graph-links"></div>
 </section>
 {{end}}
+{{define "ServiceDomain"}}<a href="{{.URL}}" rel="noreferrer">{{with .Icon}}<img alt="" width="16" height="16" referrerpolicy="no-referrer" loading="lazy" src="{{.}}"> {{end}}{{.URL}}</a>{{end}}

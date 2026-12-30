@@ -12,10 +12,10 @@ import (
 
 // DeleteTeamData removes even soft-deleted resources without issuing remote commands.
 func DeleteTeamData(d *store.DB, team *store.Row) error {
-	return d.Tx(func(tx *store.DB) error { return removeTeam(tx, team, true) })
+	return d.Tx(func(tx *store.DB) error { return removeTeam(tx, team) })
 }
 
-func removeTeam(d *store.DB, team *store.Row, deleteTeam bool) error {
+func removeTeam(d *store.DB, team *store.Row) error {
 	id := team.ID()
 	if id == 0 {
 		return app.Fail(422, "The root team (id 0) is never deleted or purged.")
@@ -44,21 +44,9 @@ func removeTeam(d *store.DB, team *store.Row, deleteTeam bool) error {
 	for _, table := range strings.Fields("integration_tokens cloud_provider_tokens cloud_init_scripts team_invitations subscriptions email_notification_settings slack_notification_settings discord_notification_settings webhook_notification_settings telegram_notification_settings pushover_notification_settings") {
 		d.Exec("DELETE FROM "+table+" WHERE team_id = ?", id)
 	}
-	if !deleteTeam {
-		app.DeleteTeamRecords(d, team)
-		for _, kind := range []string{"email", "discord", "slack", "telegram", "pushover", "webhook"} {
-			d.Create(kind+"_notification_settings", map[string]any{"team_id": id})
-		}
-		return nil
-	}
 	d.Exec("DELETE FROM sessions WHERE user_id IN (SELECT user_id FROM team_user WHERE team_id = ?)", id)
 	d.Exec("UPDATE users SET current_team_id = NULL WHERE current_team_id = ?", id)
 	d.Exec("DELETE FROM team_user WHERE team_id = ?", id)
 	d.Delete(team)
 	return nil
-}
-
-// PurgeTeamData keeps the team, its members and fresh notification settings.
-func PurgeTeamData(d *store.DB, team *store.Row) error {
-	return d.Tx(func(tx *store.DB) error { return removeTeam(tx, team, false) })
 }

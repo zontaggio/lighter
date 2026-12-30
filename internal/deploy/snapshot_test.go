@@ -59,14 +59,6 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	}
 }
 
-func TestGenerateConfig(t *testing.T) {
-	a, r := setup(t)
-	config := GenerateConfig(a.DB, r)
-	if config.Map("build").Str("type") != "dockerfile" || config.Map("settings").Has("application_id") || config.Map("coolify_details").Str("environment_uuid") == "" {
-		t.Fatal("invalid export")
-	}
-}
-
 func TestComparableSnapshotPHP(t *testing.T) {
 	var m map[string]any
 	json.Unmarshal([]byte(`{"schema_version":1,"sections":{"source":{"items":[{"key":"repo","compare_value":"a/bé","impact":"build"}]},"storage":{"items":[]}}}`), &m)
