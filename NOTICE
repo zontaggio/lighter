@@ -6,9 +6,10 @@ Jangada has the same license. It is an independent project: Coolify's authors ne
 is used only to say what this is compatible with.
 
 What comes from Coolify, changed or unchanged: the behavior and messages of the product, the database schema
-(internal/store/schema.json), the catalog of one-click services (internal/service/templates.json.gz), commands and files that it
-puts on servers, and recorded answers in the test data. What is different: all program code, the user interface, SQLite in place
-of Postgres and Redis, and one process in place of several. docs/decisions.md explains why.
+(internal/store/schema.json), the description of the API (docs/openapi.yaml), the catalog of one-click services
+(internal/service/templates.json.gz), commands and files that it puts on servers, and recorded answers in the test data. What is
+different: all program code, the user interface, SQLite in place of Postgres and Redis, and one process in place of several.
+docs/decisions.md explains why.
 
 internal/web/assets/xterm.js and xterm.css are xterm.js, with its MIT license in the files.
 

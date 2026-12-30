@@ -42,7 +42,7 @@ run both at the same time: both would manage the same servers.
 ## What it does
 
 All of Coolify's API, pages, notifications, MCP tools, and scheduled work, with the same routes and answers.
-[PARITY.md](PARITY.md) lists each part with the state of its test, and what is missing or left out on purpose.
+[docs/openapi.yaml](docs/openapi.yaml) describes the API. [PARITY.md](PARITY.md) lists each part with the state of its test, and what is missing or left out on purpose.
 
 ## Develop
 

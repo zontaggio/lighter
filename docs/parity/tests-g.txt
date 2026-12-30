@@ -281,3 +281,5 @@ tests/v4/Browser/TrafficTableSortTest.php = TestTrafficAnalytics TestTrafficData
 tests/v4/Browser/TrafficUserAgentToolingTest.php = TestTrafficAnalytics TestTrafficData
 tests/v4/Browser/TransferFinishChecklistTest.php = TestServerActions
 tests/v4/Browser/UpgradeBadgeLayoutTest.php = not here: Blade update badge layout
+tests/Unit/ResourceCreateOpenApiTest.php = TestOpenAPI
+tests/Unit/DatabaseImportOpenApiTest.php = TestOpenAPI
