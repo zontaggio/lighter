@@ -45,12 +45,15 @@ results are in [bench/results](bench/results), and `bench/bench.py` measures the
 
 ## Install
 
-On a Linux server with Docker and SSH, as root:
+On a Linux server with Docker and SSH:
 
 ```sh
 git clone https://github.com/zontaggio/jangada && cd jangada
-ROOT_USER_EMAIL=you@example.com ROOT_USER_PASSWORD='…' ./install.sh
+sudo ROOT_USER_EMAIL=you@example.com ROOT_USER_PASSWORD='…' ./install.sh
 ```
+
+The password needs 8 characters, with upper and lower case letters, a number, and a symbol. Write both settings after `sudo`, which drops
+those before it. Without them, the first visitor of `/register` creates the administrator.
 
 It builds the image from this checkout, starts it on port 8000, and adds this machine as the first server. Run it again to update.
 Everything is in `/data/jangada`, and the key for the stored secrets in `.env`: keep a copy of both.

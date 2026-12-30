@@ -50,6 +50,7 @@ Without a command it runs the server. The other commands:
                             queues enabled jobs in batches
   health                    asks the server whether it works
   import                    reads a dump of a Coolify database from the standard input
+  root:check                says how to sign in, or why the root account was not created
   root:change-email         reads the new email address of the root user from the standard input
   root:reset-password       reads the new password of the root user, twice, from the standard input
   app-key:reencrypt [--dry-run | --force]
@@ -82,6 +83,7 @@ var commands = map[string]func(args []string) error{
 	"scheduled:diagnostics":        scheduled("scheduled:diagnostics"),
 	"schedule:run-manual":          scheduled("schedule:run-manual"),
 	"import":                       importCoolify,
+	"root:check":                   rootCheck,
 	"root:change-email":            rootChange("email"),
 	"root:reset-password":          rootChange("password"),
 	"app-key:reencrypt":            reencrypt,
@@ -172,6 +174,25 @@ func allowSSOLink(args []string) error {
 		fmt.Printf("The next SSO sign-in of %s links this account.\n", strings.ToLower(strings.TrimSpace(email)))
 	}
 	return err
+}
+
+// rootCheck ends the installation: without it, a refused password shows only in the log.
+func rootCheck([]string) error {
+	c := app.ConfigFromEnv()
+	db, err := store.Open(c.Database(), c.AppKey)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	data, problems := app.RootAccount()
+	if u := db.Find("users", 0); u != nil {
+		fmt.Println("Sign in as " + u.Str("email") + ".")
+	} else if data != nil {
+		return errors.New("the root account was not created. " + strings.Join(problems, " "))
+	} else {
+		fmt.Println("There is no account yet. Open /register now: the first visitor becomes the administrator.")
+	}
+	return nil
 }
 
 func rootChange(field string) func([]string) error {

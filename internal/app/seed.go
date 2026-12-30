@@ -80,24 +80,30 @@ func (a *App) seedLocalhost(d *store.DB) {
 
 var rootName = regexp.MustCompile(`^[\w\s-]+$`)
 
-func (a *App) seedRootUser(d *store.DB) {
+// RootAccount gives the account of the installer settings, if they have one, and what is wrong with it.
+func RootAccount() (data map[string]any, problems []string) {
 	email, password := os.Getenv("ROOT_USER_EMAIL"), os.Getenv("ROOT_USER_PASSWORD")
-	if email == "" || password == "" || d.Find("users", 0) != nil {
-		return
+	if email == "" || password == "" {
+		return nil, nil
 	}
-	data := map[string]any{"email": email, "username": env("ROOT_USERNAME", "Root User"), "password": password}
+	data = map[string]any{"email": email, "username": env("ROOT_USERNAME", "Root User"), "password": password}
 	errs := valid.Check(data, valid.Rules{"email": {"required", "email", "max:255"}, "username": {"required", "string", "min:3", "max:255", rootName}, "password": {"required", "string", valid.Func(StrongPassword)}})
-	if len(errs) > 0 {
-		var reasons []string
-		for _, field := range []string{"email", "username", "password"} {
-			for _, message := range errs[field] {
-				reasons = append(reasons, "→ "+message)
-			}
-		}
-		slog.Error("Invalid Root User Environment Variables", "errors", strings.Join(reasons, " "))
+	for _, field := range []string{"email", "username", "password"} {
+		problems = append(problems, errs[field]...)
+	}
+	return data, problems
+}
+
+func (a *App) seedRootUser(d *store.DB) {
+	data, problems := RootAccount()
+	if data == nil || d.Find("users", 0) != nil {
 		return
 	}
-	d.Create("users", map[string]any{"id": 0, "name": data["username"], "email": email, "password": HashPassword(password)})
+	if len(problems) > 0 {
+		slog.Error("Invalid Root User Environment Variables", "errors", "→ "+strings.Join(problems, " → "))
+		return
+	}
+	d.Create("users", map[string]any{"id": 0, "name": data["username"], "email": data["email"], "password": HashPassword(data["password"].(string))})
 	d.Update(d.Find("instance_settings", 0), map[string]any{"is_registration_enabled": false})
 }
 

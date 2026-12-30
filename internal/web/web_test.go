@@ -301,7 +301,7 @@ func TestFirstUser(t *testing.T) {
 	x.web.RootWindowEnds = time.Now().Add(time.Minute)
 	t.Setenv("ROOT_USER_EMAIL", "installer@example.com")
 	t.Setenv("ROOT_USER_PASSWORD", "weak")
-	if _, page := b.open("/register"); !strings.Contains(page, "Root user not created") || strings.Contains(page, "Create account") {
+	if _, page := b.open("/register"); !strings.Contains(page, "Root user not created") || !strings.Contains(page, "at least one symbol") || strings.Contains(page, "Create account") {
 		t.Fatal("predefined account offered registration")
 	}
 	b.refused(422, "Root user not created", "POST", "/ui/register", in)

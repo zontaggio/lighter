@@ -85,4 +85,9 @@ fi
 
 docker network inspect coolify >/dev/null 2>&1 || docker network create --attachable coolify >/dev/null
 docker compose up -d --no-build --wait
+docker compose exec -T jangada /jangada root:check ||
+  stop "run it again with other values: sudo ROOT_USER_EMAIL=you@example.com ROOT_USER_PASSWORD='…' ./install.sh"
+if [ -n "${SUDO_USER:-}" ] && ! grep -q '^ROOT_USER_EMAIL=' .env; then
+  echo "If you gave ROOT_USER_EMAIL and ROOT_USER_PASSWORD, sudo dropped them. Write them after sudo: sudo ROOT_USER_EMAIL=… ./install.sh"
+fi
 echo "Jangada runs on port $(sed -n 's/^APP_PORT=//p' .env). Keep a copy of $PWD/.env: without its APP_KEY, stored secrets are lost."

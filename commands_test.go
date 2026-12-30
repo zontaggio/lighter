@@ -86,6 +86,25 @@ func TestRootCommands(t *testing.T) {
 	}
 }
 
+func TestRootCheck(t *testing.T) {
+	a := apptest.New(t)
+	t.Setenv("DATA_DIR", a.DataDir)
+	t.Setenv("APP_KEY", a.AppKey)
+	t.Setenv("ROOT_USER_EMAIL", "ana@example.com")
+	t.Setenv("ROOT_USER_PASSWORD", "weakpassword1")
+	if err := rootCheck(nil); err != nil {
+		t.Error("an existing account is refused:", err)
+	}
+	a.DB.Exec("DELETE FROM users WHERE id=0")
+	if err := rootCheck(nil); err == nil || !strings.Contains(err.Error(), "uppercase") || !strings.Contains(err.Error(), "symbol") || strings.Contains(err.Error(), "weakpassword1") {
+		t.Error(err)
+	}
+	t.Setenv("ROOT_USER_PASSWORD", "")
+	if err := rootCheck(nil); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestRekey(t *testing.T) {
 	a := apptest.New(t)
 	t.Setenv("DATA_DIR", a.DataDir)
