@@ -188,7 +188,7 @@ func (f *fleet) parts(c *api.Ctx) []any {
 	for _, v := range imagescan.Statuses {
 		status.Options = append(status.Options, Option{Value: v, Label: fmt.Sprintf("%s (%d)", imagescan.Labels[v], f.counts[v])})
 	}
-	query := Query{Fields: []any{Field{Name: "search", Label: "Search by CVE, GHSA, or package", Value: f.search}, status}}
+	query := Query{Fields: []any{Field{Name: "search", Label: "Search", Placeholder: "Search by CVE, GHSA, or package", Value: f.search}, status}}
 	if f.server == nil && len(f.serverOptions) > 0 {
 		query.Fields = append(query.Fields, filter("server", "Server", f.servers, f.serverOptions))
 	}

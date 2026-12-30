@@ -39,7 +39,7 @@ func (s *Server) accessFields(c *api.Ctx, grants []any) []any {
 				selected = append(selected, memberTarget(g))
 			}
 		}
-		fields = append(fields, Field{Name: "grant_" + level.Value, Label: level.Label, Placeholder: level.Label, Type: "list", Options: targets, Value: selected, Help: level.Label, When: "preset=custom"})
+		fields = append(fields, Field{Name: "grant_" + level.Value, Label: level.Label, Type: "list", Options: targets, Value: selected, When: "preset=custom"})
 	}
 	return []any{Fold{Label: "Member access", Fields: fields}}
 }
