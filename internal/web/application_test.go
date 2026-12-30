@@ -42,7 +42,7 @@ func TestApplicationConfiguration(t *testing.T) {
 	r := db.One("applications", "1")
 	apiPath := "/v1/applications/" + r.UUID()
 	ui := "/ui/applications/" + r.UUID()
-	for _, tc := range []struct{ pack, field string }{{"nixpacks", "Install Command"}, {"railpack", "Build Command"}, {"static", "Publish Directory"}, {"dockerfile", "Dockerfile Location"}, {"dockercompose", "Load compose"}} {
+	for _, tc := range []struct{ pack, field string }{{"nixpacks", "Install command"}, {"railpack", "Build command"}, {"static", "Publish directory"}, {"dockerfile", "Dockerfile location"}, {"dockercompose", "Load compose"}} {
 		b.must("PATCH", apiPath, body{"build_pack": tc.pack})
 		b.sees(path, tc.field)
 	}
@@ -230,7 +230,7 @@ func TestApplicationControls(t *testing.T) {
 	d.Exec("UPDATE server_settings SET is_swarm_manager=1")
 	dest := d.Create("swarm_dockers", body{"name": "cluster", "network": "cluster", "server_id": 0})
 	d.Update(r, body{"destination_type": app.Class("swarm_dockers"), "destination_id": dest.ID()})
-	b.sees(path+"/swarm", "Swarm Replicas", "Update Service")
+	b.sees(path+"/swarm", "Replicas", "Update Service")
 	b.must("PATCH", "/ui/applications/"+r.UUID()+"/swarm", body{"swarm_replicas": 3, "swarm_placement_constraints": "node.role == worker", "is_swarm_only_worker_nodes": true})
 	b.sees(path+"/swarm", "node.role == worker")
 }

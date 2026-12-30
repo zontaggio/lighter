@@ -48,6 +48,22 @@ func (s *Server) tab(kinds, group, label, path string, show func(*place) bool, v
 	}
 }
 
+// tabOrder is the order of the tabs of all kinds. Tabs that are not here come before the last one.
+var tabOrder = strings.Split("General|Compose|Domains|Environment Variables|Persistent Storage|Healthcheck|Connect Application|"+
+	"Backups|Import|Database Backups|Volume Backups|Scheduled Tasks|Git Source|Git host keys|Webhooks|Preview Deployments|Rollback|"+
+	"Deployments|Logs|Terminal|Files|Analytics|"+
+	"Servers|DNS Records|Resource Limits|Swarm|Advanced|Maintenance|Tags|Resource Operations|Danger zone", "|")
+
+func (s *Server) sortTabs() {
+	rank := func(t *tab) int {
+		if i := slices.Index(tabOrder, t.Label); i >= 0 {
+			return 2 * i
+		}
+		return 2*len(tabOrder) - 3
+	}
+	slices.SortStableFunc(s.tabs, func(a, b *tab) int { return rank(a) - rank(b) })
+}
+
 func (s *Server) placeOf(c *api.Ctx, kind string) *place {
 	x := &place{Ctx: c, Kind: kind}
 	id := c.Param("uuid")

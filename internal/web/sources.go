@@ -41,7 +41,7 @@ func sourceFields(c *api.Ctx, provider string, r *store.Row, manual bool) []any 
 	if !r.Stored {
 		fields = append(fields, Field{Name: "html_url", Label: "Git host URL", Value: base, Required: true})
 	}
-	fields = append(fields, Field{Name: group, Label: app.Headline(group), Value: r.Str(group)})
+	fields = append(fields, Field{Name: group, Value: r.Str(group)})
 	if provider != "github" || manual {
 		fields = append(fields, Field{Name: "client_id", Label: "Client ID", Value: r.Str("client_id"), Required: true}, Field{Name: "client_secret", Label: "Client secret", Type: "password", Required: !r.Stored})
 	}

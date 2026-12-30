@@ -2,12 +2,15 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"embed"
 	"encoding/json"
 	"fmt"
 	"html/template"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"jangada/internal/store"
@@ -54,7 +57,8 @@ type Form struct {
 	Title, Note string
 	Action      string
 	Fields      []any
-	Submit      string
+	Submit      string // "Save" when it is empty
+	Locked      bool   // the user may only read the values
 	Done        string // the message after success
 	Then        string // the page to open; {uuid} comes from the answer. "" loads this page again, "-" does nothing
 	Pick        string // the field of the page that gets the new record as its value
@@ -250,6 +254,46 @@ func slug(parts ...any) string {
 	}, s), "-")
 }
 
+//go:embed words.txt
+var wordList string
+
+// words has the label and the help of fields that are columns of the database.
+var words = sync.OnceValue(func() map[string]string {
+	all := map[string]string{}
+	for line := range strings.Lines(wordList) {
+		name, text, _ := strings.Cut(strings.TrimSpace(line), " = ")
+		all[name] = text
+	}
+	return all
+})
+
+func wordsFor(name string) (label, help string) {
+	if text, ok := words()[name]; ok {
+		label, help, _ = strings.Cut(text, " | ")
+		return label, help
+	}
+	label = strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(name, "is_"), "_enabled"), "_", " ")
+	return strings.ToUpper(label[:1]) + label[1:], ""
+}
+
+func (f Form) ready() Form {
+	f.Submit = cmp.Or(f.Submit, "Save")
+	f.Fields = slices.Clone(f.Fields)
+	for i, item := range f.Fields {
+		if field, ok := item.(Field); ok {
+			field.Disabled = field.Disabled || f.Locked
+			f.Fields[i] = field
+			if field.Submits > 0 {
+				f.Submit = ""
+			}
+		}
+	}
+	if f.Locked || f.Auto {
+		f.Submit = ""
+	}
+	return f
+}
+
 // render shows a part with the template of its type.
 func render(part any) (template.HTML, error) {
 	switch p := part.(type) {
@@ -269,6 +313,16 @@ func render(part any) (template.HTML, error) {
 			all.WriteString(string(h))
 		}
 		return template.HTML(all.String()), nil
+	}
+	switch p := part.(type) {
+	case Field:
+		if p.Label == "" {
+			label, help := wordsFor(p.Name)
+			p.Label, p.Help = label, cmp.Or(p.Help, help)
+		}
+		part = p
+	case Form:
+		part = p.ready()
 	}
 	name := reflect.TypeOf(part)
 	if name.Kind() == reflect.Pointer {

@@ -42,13 +42,13 @@ func runnerTab(x *place) []any {
 	form := Form{Title: "GitHub Actions runners", Action: path, Submit: "Save and enable", Done: "Runner configuration saved."}
 	form.Fields = []any{Field{Name: "github_app_id", Label: "GitHub App", Type: "select", Options: options, Value: cfg.Str("github_app_id"), Required: true}, Field{Name: "labels", Label: "Labels", Value: strings.Join(labels, ", "), Help: "Comma-separated custom labels requested by the workflow."}, Field{Name: "docker_mode", Label: "Docker mode", Type: "select", Options: []Option{{Value: "none", Label: "No Docker"}, {Value: "sysbox", Label: "Sysbox"}, {Value: "dind", Label: "Privileged Docker in Docker"}}, Value: cfg.Str("docker_mode")}}
 	for _, k := range strings.Fields("max_runners capacity_wait_timeout idle_timeout job_timeout") {
-		form.Fields = append(form.Fields, Field{Name: k, Label: app.Headline(k), Type: "number", Value: cfg.Get(k), Required: true})
+		form.Fields = append(form.Fields, Field{Name: k, Type: "number", Value: cfg.Get(k), Required: true})
 	}
 	for _, k := range strings.Fields("runner_image cpu_limit memory_limit") {
-		form.Fields = append(form.Fields, Field{Name: k, Label: app.Headline(k), Value: cfg.Get(k)})
+		form.Fields = append(form.Fields, Field{Name: k, Value: cfg.Get(k)})
 	}
 	for _, k := range []string{"is_dedicated", "allow_pull_requests"} {
-		form.Fields = append(form.Fields, Field{Name: k, Label: app.Headline(k), Type: "check", Value: cfg.Bool(k)})
+		form.Fields = append(form.Fields, Field{Name: k, Type: "check", Value: cfg.Bool(k)})
 	}
 	var out []any
 	if len(options) == 0 {

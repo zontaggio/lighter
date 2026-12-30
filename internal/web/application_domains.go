@@ -18,10 +18,7 @@ import (
 
 func domainFields(x *place, r *store.Row, path string) []any {
 	write := x.can("update")
-	f := Form{Action: "PATCH " + path, Title: "Domains", Done: "Domains updated.", Note: "Separate URLs with commas. Include a port to override the application port, for example https://example.org:8080."}
-	if write {
-		f.Submit = "Save"
-	}
+	f := Form{Action: "PATCH " + path, Title: "Domains", Done: "Domains updated.", Note: "Separate URLs with commas. Include a port to override the application port, for example https://example.org:8080.", Locked: !write}
 	var generate []any
 	add := func(name, label, value string) string {
 		list := valid.DomainList(value)
@@ -33,7 +30,7 @@ func domainFields(x *place, r *store.Row, path string) []any {
 			}
 		}
 		value = strings.Join(list, ",")
-		f.Fields = append(f.Fields, Field{Name: name, Label: label, Value: value, Disabled: !write})
+		f.Fields = append(f.Fields, Field{Name: name, Label: label, Value: value})
 		return value
 	}
 	if x.Row.Str("build_pack") == "dockercompose" {

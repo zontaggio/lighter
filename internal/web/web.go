@@ -79,6 +79,7 @@ func newServer(a *app.App, s *api.Server, mux pageMux) *Server {
 	w.filePages()
 	w.page("/backups/{kind}/{uuid}/{schedule}/{execution}", w.archivePage)
 	w.resourcePages()
+	w.sortTabs()
 	w.mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		w.show(rw, r, true, func(c *api.Ctx) *Page { c.Fail(404, "This page does not exist."); return nil })
 	})

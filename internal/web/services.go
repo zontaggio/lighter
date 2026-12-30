@@ -52,7 +52,7 @@ func (s *Server) serviceGeneral(x *place) []any {
 	r := x.Row
 	fields := []any{Field{Name: "name", Label: "Name", Value: r.Str("name"), Required: true}, Field{Name: "description", Label: "Description", Value: r.Str("description")}}
 	for _, k := range strings.Fields("connect_to_docker_network is_container_label_escape_enabled redact_all_env_values_in_logs include_coolify_default_variables") {
-		fields = append(fields, Field{Name: k, Label: app.Headline(k), Type: "check", Value: r.Bool(k)})
+		fields = append(fields, Field{Name: k, Type: "check", Value: r.Bool(k)})
 	}
 	var out []any
 	if x.can("update") {
@@ -62,13 +62,10 @@ func (s *Server) serviceGeneral(x *place) []any {
 		groups := service.ExtraFields(s.DB, r)
 		for _, title := range groups.Keys() {
 			g := groups.Map(title)
-			f := Form{Title: title, Action: "PATCH /ui" + x.API + "/fields", Submit: "Save", Extra: body{"group": title}}
-			if !x.can("manageEnvironment") || !x.can("update") {
-				f.Submit = ""
-			}
+			f := Form{Title: title, Action: "PATCH /ui" + x.API + "/fields", Extra: body{"group": title}, Locked: !x.can("manageEnvironment") || !x.can("update")}
 			for _, label := range g.Keys() {
 				v := g.Map(label)
-				a := Field{Label: label, Name: v.Str("key"), Value: v.Get("value"), Disabled: f.Submit == "" || v.Get("readonly") == true || v.Get("isLocked") == true}
+				a := Field{Label: label, Name: v.Str("key"), Value: v.Get("value"), Disabled: v.Get("readonly") == true || v.Get("isLocked") == true}
 				if v.Get("isPassword") == true {
 					a.Type = "password"
 				}
@@ -163,9 +160,9 @@ func (s *Server) serviceContainer(x *place) []any {
 		} else {
 			keys += "is_force_https_enabled is_permanent_redirect_enabled is_gzip_enabled is_stripprefix_enabled traefik_certificate_resolver max_restart_count"
 		}
-		f := Form{Title: p.Str("name"), Action: "PATCH " + path, Submit: "Save changes"}
+		f := Form{Title: p.Str("name"), Action: "PATCH " + path, Submit: "Save changes", Locked: !x.can("update")}
 		for _, k := range strings.Fields(keys) {
-			v := Field{Name: k, Label: app.Headline(k), Value: p.Get(k), Disabled: !x.can("update")}
+			v := Field{Name: k, Value: p.Get(k)}
 			if strings.HasPrefix(k, "is_") || k == "exclude_from_status" {
 				v.Type = "check"
 				v.Value = p.Bool(k)
@@ -174,9 +171,6 @@ func (s *Server) serviceContainer(x *place) []any {
 				v.Type = "number"
 			}
 			f.Fields = append(f.Fields, v)
-		}
-		if !x.can("update") {
-			f.Submit = ""
 		}
 		out := []any{statusBadge(p.Str("status")), f}
 		if x.can("deploy") {

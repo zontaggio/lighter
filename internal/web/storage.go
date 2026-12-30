@@ -67,9 +67,9 @@ func mountPanel(x *place, owner, v *store.Row) Section {
 	if sqlite {
 		s.Note = "Linked SQLite volume. Unlink it on the SQLite database page."
 	}
-	f := Form{Action: "PATCH " + x.API + "/storages", Extra: body{"uuid": v.UUID(), "type": "persistent"}}
+	f := Form{Action: "PATCH " + x.API + "/storages", Extra: body{"uuid": v.UUID(), "type": "persistent"}, Locked: !edit}
 	field := func(k, label string) {
-		f.Fields = append(f.Fields, Field{Name: k, Label: label, Value: v.Str(k), Disabled: !edit})
+		f.Fields = append(f.Fields, Field{Name: k, Label: label, Value: v.Str(k)})
 	}
 	if !file {
 		field("name", "Volume")
@@ -80,7 +80,7 @@ func mountPanel(x *place, owner, v *store.Row) Section {
 			path := "POST /ui/storage/" + x.Kind + "/" + x.Row.UUID() + "/" + v.UUID()
 			if !v.Bool("is_directory") && x.can("viewSensitive") {
 				content := v.Str("content")
-				f.Fields = append(f.Fields, Field{Name: "content", Label: "Content", Type: "code", Value: content, Disabled: !edit || content == resource.Large || content == resource.Binary})
+				f.Fields = append(f.Fields, Field{Name: "content", Label: "Content", Type: "code", Value: content, Disabled: content == resource.Large || content == resource.Binary})
 				if write {
 					s.Body = append(s.Body, Button{Label: "Load from server", Action: path + "/load"})
 				}

@@ -51,11 +51,8 @@ func appSelect(name, label, value, options string) Field {
 }
 
 func appForm(x *place, title, names string) Form {
-	f := Form{Title: title, Action: "PATCH " + x.API, Done: title + " updated."}
-	write, secret := x.can("update"), x.can("viewSensitive")
-	if write {
-		f.Submit = "Save"
-	}
+	f := Form{Title: title, Action: "PATCH " + x.API, Done: title + " updated.", Locked: !x.can("update")}
+	secret := x.can("viewSensitive")
 	settings := x.DB.One("application_settings", "application_id=?", x.Row.ID())
 	for _, key := range strings.Fields(names) {
 		row := x.Row
@@ -69,7 +66,7 @@ func appForm(x *place, title, names string) Form {
 			if !secret && (col.Hidden || key == "git_repository" || key == "maintenance_page" || key == "git_https_username" || key == "http_basic_auth_username") {
 				break
 			}
-			field := Field{Name: key, Label: app.Headline(strings.TrimPrefix(strings.TrimSuffix(key, "_enabled"), "is_")), Value: row.Get(key), Disabled: !write}
+			field := Field{Name: key, Value: row.Get(key)}
 			switch col.Kind {
 			case store.Bool:
 				field.Type = "check"
@@ -85,18 +82,12 @@ func appForm(x *place, title, names string) Form {
 				field.Options = buildPacks
 			case "is_build_server_enabled":
 				field.Name = "use_build_server"
-				field.Disabled = !write || x.Actor.DenyCreate("build_servers", x.Team, x.Row) != ""
+				field.Disabled = x.Actor.DenyCreate("build_servers", x.Team, x.Row) != ""
 			case "dockerfile", "custom_labels", "custom_nginx_configuration":
 				field.Type = "code"
 				field.Base64 = true
 			case "docker_compose_raw", "maintenance_page":
 				field.Type = "code"
-			case "docker_registry_image_name":
-				field.Label = "Image name"
-			case "git_repository":
-				field.Label = "Repository"
-			case "git_branch":
-				field.Label = "Branch"
 			case "swarm_placement_constraints":
 				v, _ := base64.StdEncoding.DecodeString(row.Str(key))
 				field.Value = string(v)

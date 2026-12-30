@@ -50,7 +50,7 @@ func dbFields(r *store.Row, names string) []any {
 		if strings.HasSuffix(name, "_conf") {
 			kind = "code"
 		}
-		f := Field{Name: name, Label: app.Headline(name), Type: kind, Value: r.Get(name)}
+		f := Field{Name: name, Type: kind, Value: r.Get(name)}
 		if kind == "check" {
 			f.Value = r.Bool(name)
 		}
@@ -84,10 +84,7 @@ func databaseGeneral(x *place) []any {
 		}
 	}
 	fields := dbFields(r, main)
-	form := Form{Title: app.Headline(k), Fields: fields, Action: "PATCH " + x.API}
-	if x.can("update") {
-		form.Submit = "Save"
-	}
+	form := Form{Title: app.Headline(k), Fields: fields, Action: "PATCH " + x.API, Locked: !x.can("update")}
 	parts := []any{form}
 	if !sensitive {
 		return parts
@@ -198,7 +195,7 @@ func importTab(x *place) []any {
 			f.Fields = append(f.Fields, Field{Name: "path", Label: "Path", Required: true})
 		}
 		for _, key := range strings.Fields(map[string]string{"postgresql": "dump_all keep_owners", "mysql": "restore_mysql_users", "mariadb": "restore_mysql_users", "mongodb": "replace_existing", "sqlite": "replace_existing"}[kind]) {
-			f.Fields = append(f.Fields, Field{Name: key, Type: "check", Label: app.Headline(key)})
+			f.Fields = append(f.Fields, Field{Name: key, Type: "check"})
 		}
 		if kind == "sqlite" && x.Row.Has("sqlite_databases") {
 			f.Fields = append(f.Fields, Field{Name: "sqlite_database", Label: "SQLite database", Value: strings.Split(x.Row.Str("sqlite_databases"), ",")[0]})

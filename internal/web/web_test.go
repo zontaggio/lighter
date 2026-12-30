@@ -53,6 +53,8 @@ func (x *site) browser() *browser {
 }
 
 // open returns the page, or where it redirects to.
+var forms = regexp.MustCompile(`(?s)<form [^>]*data-action=.*?</form>`)
+
 func (b *browser) open(path string) (int, string) {
 	b.Helper()
 	res, err := b.http.Get(b.url + path)
@@ -63,6 +65,14 @@ func (b *browser) open(path string) (int, string) {
 	raw, _ := io.ReadAll(res.Body)
 	if res.StatusCode == 302 {
 		return 302, res.Header.Get("Location")
+	}
+	for _, form := range forms.FindAllString(string(raw), -1) {
+		if strings.Contains(form, " disabled") && !strings.Contains(form, " data-auto") {
+			continue // the user may only read
+		}
+		if !strings.Contains(form, `<button class="primary"`) && !strings.Contains(form, " data-auto") && !strings.Contains(form, " data-submits") {
+			b.Errorf("GET %s has a form that nobody can send: %.300s", path, form)
+		}
 	}
 	return res.StatusCode, string(raw)
 }

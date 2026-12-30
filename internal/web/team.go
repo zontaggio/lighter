@@ -75,19 +75,15 @@ func (s *Server) teamTabs(c *api.Ctx, p *Page) *Page {
 
 func (s *Server) teamPage(c *api.Ctx) *Page {
 	t := s.DB.Find("teams", c.Team)
-	off := !c.Actor.Allow("update", t)
-	form := Form{Action: "PATCH /ui/team", Submit: "Save changes", Done: "Team updated.", Fields: []any{
-		Field{Name: "name", Label: "Name", Value: t.Str("name"), Required: true, Disabled: off},
-		Field{Name: "description", Label: "Description", Value: t.Str("description"), Disabled: off},
-		Field{Name: "is_two_factor_required", Label: "Require two-factor authentication", Type: "check", Value: t.Bool("is_two_factor_required"), Disabled: off, Help: "Members without it can only open their profile."},
-		Field{Name: "is_mcp_server_enabled", Label: "MCP server", Type: "check", Value: t.Bool("is_mcp_server_enabled"), Disabled: off, Help: "Lets AI tools use the API tokens of this team through /mcp."},
-		Field{Name: "is_build_server_fallback_enabled", Label: "Build on the target server when no build server is available", Type: "check", Value: t.Bool("is_build_server_fallback_enabled"), Disabled: off},
+	form := Form{Action: "PATCH /ui/team", Submit: "Save changes", Done: "Team updated.", Locked: !c.Actor.Allow("update", t), Fields: []any{
+		Field{Name: "name", Label: "Name", Value: t.Str("name"), Required: true},
+		Field{Name: "description", Label: "Description", Value: t.Str("description")},
+		Field{Name: "is_two_factor_required", Label: "Require two-factor authentication", Type: "check", Value: t.Bool("is_two_factor_required"), Help: "Members without it can only open their profile."},
+		Field{Name: "is_mcp_server_enabled", Label: "MCP server", Type: "check", Value: t.Bool("is_mcp_server_enabled"), Help: "Lets AI tools use the API tokens of this team through /mcp."},
+		Field{Name: "is_build_server_fallback_enabled", Label: "Build on the target server when no build server is available", Type: "check", Value: t.Bool("is_build_server_fallback_enabled")},
 	}}
-	if off {
-		form.Submit = ""
-	}
 	p := &Page{Body: []any{form}}
-	if !off {
+	if !form.Locked {
 		p.Body = append(p.Body, pictureEditor(c, t, "/team/avatar"))
 	}
 	return s.teamTabs(c, p)

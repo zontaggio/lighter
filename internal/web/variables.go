@@ -36,10 +36,10 @@ func (s *Server) variablePages() {
 			if x.Kind == "application" {
 				settings = x.DB.One("application_settings", "application_id = ?", x.Row.ID())
 			}
-			f := Form{Title: "Settings", Action: "PATCH " + x.API}
+			f := Form{Title: "Settings", Action: "PATCH " + x.API, Auto: true, Done: "Settings updated."}
 			for _, k := range strings.Fields("is_env_sorting_enabled use_build_secrets include_coolify_default_variables redact_all_env_values_in_logs") {
 				if settings.Has(k) {
-					f.Fields = append(f.Fields, Field{Name: k, Type: "check", Label: app.Headline(k), Value: settings.Bool(k)})
+					f.Fields = append(f.Fields, Field{Name: k, Type: "check", Value: settings.Bool(k)})
 				}
 			}
 			out = append(out, f)
@@ -209,7 +209,7 @@ func (v variableSet) panel(preview bool) Section {
 			r = v.DB.New(v.table)
 		} else {
 			f.Action = "PATCH " + v.endpoint
-			f.Submit = "Save"
+			f.Submit = ""
 			if shared {
 				f.Action += "/" + r.Str("id")
 				f.Fields = append(f.Fields, Field{Name: "key", Label: "Key", Value: r.Str("key")})
@@ -225,7 +225,7 @@ func (v variableSet) panel(preview bool) Section {
 			if !r.Has(k) || v.kind != "application" && (k == "is_buildtime" || k == "is_runtime") {
 				continue
 			}
-			f.Fields = append(f.Fields, Field{Name: k, Label: app.Headline(strings.TrimPrefix(k, "is_")), Type: "check", Value: r.Bool(k)})
+			f.Fields = append(f.Fields, Field{Name: k, Type: "check", Value: r.Bool(k)})
 		}
 		return f
 	}

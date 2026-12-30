@@ -111,18 +111,18 @@ func (s *Server) tagsPage(c *api.Ctx) *Page {
 	if c.Actor.Allow("update", selected) {
 		del := removeButton("Delete Tag", "DELETE /tags/"+selected.UUID())
 		del.Then = "/tags"
-		p.Body = append(p.Body, Form{Action: "PATCH /tags/" + selected.UUID(), Fields: []any{Field{Name: "name", Label: "Name", Value: name}}, Then: "/tags"}, del)
+		p.Body = append(p.Body, Form{Action: "PATCH /tags/" + selected.UUID(), Fields: []any{Field{Name: "name", Label: "Name", Value: name}}, Then: "/tags", Done: "Tag renamed."}, del)
 	}
 	return p
 }
 
 func limitsTab(x *place) []any {
-	f := Form{Title: "Resource Limits", Action: "PATCH " + x.API}
+	f := Form{Title: "Resource Limits", Action: "PATCH " + x.API, Done: "Resource limits saved.", Locked: !x.can("update")}
 	for _, key := range strings.Fields("limits_cpus limits_cpuset limits_cpu_shares limits_memory limits_memory_swap limits_memory_swappiness limits_memory_reservation") {
 		if !x.Row.Has(key) {
 			continue
 		}
-		field := Field{Name: key, Label: app.Headline(strings.TrimPrefix(key, "limits_")), Value: x.Row.Get(key), Disabled: !x.can("update")}
+		field := Field{Name: key, Value: x.Row.Get(key)}
 		if key == "limits_cpu_shares" || key == "limits_memory_swappiness" {
 			field.Type = "number"
 		}
@@ -142,7 +142,7 @@ func taskTab(x *place) []any {
 			f.Submit = "Save"
 		}
 		for _, k := range strings.Fields("name command frequency container timeout enabled use_shell") {
-			field := Field{Name: k, Label: app.Headline(k), Required: k == "name" || k == "frequency" || k == "command"}
+			field := Field{Name: k, Required: k == "name" || k == "frequency" || k == "command"}
 			switch k {
 			case "enabled", "use_shell":
 				field.Type = "check"
