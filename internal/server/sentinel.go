@@ -27,6 +27,7 @@ func pushServerUpdate(a *app.App, j app.Job, s *store.Row) error {
 		storageCheck(a, s, j.Int("percentage"))
 	}
 	var containers []Container
+	proxy := false
 	entries, _ := j.Args["containers"].([]any)
 	for _, entry := range entries {
 		item, _ := entry.(map[string]any)
@@ -43,8 +44,12 @@ func pushServerUpdate(a *app.App, j app.Job, s *store.Row) error {
 		c.State.Health.Status = store.String(item["health_status"])
 		if c.Name == "coolify-proxy" {
 			SetProxy(a.DB, s, map[string]any{"status": c.State.Status})
+			proxy = c.State.Status == "running"
 		}
 		containers = append(containers, c)
+	}
+	if j.Bool("complete") && !proxy && !proxyDisabled(s, app.SettingsOf(a.DB, s)) && !proxyChanging(a, s) {
+		queueCheck(a, s, "start_missing_proxy")
 	}
 	return applyContainers(j.Context, a, s, containers, j.Bool("complete"))
 }

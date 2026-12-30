@@ -95,11 +95,7 @@ func registerChecks(a *app.App) {
 					return nil
 				}
 			}
-			ok, err := CheckProxy(j.Context, a, s, false)
-			if ok && err == nil {
-				return StartProxy(j.Context, a, s, false)
-			}
-			return err
+			return startMissingProxy(j.Context, a, s)
 		},
 		"check_and_start_sentinel": func(j app.Job, s *store.Row) error {
 			return checkSentinel(j.Context, a, s)

@@ -204,6 +204,7 @@ func (z Zone) changeRecord(ctx context.Context, a *app.App, req Request, users [
 	}
 	owned := record != nil && record.Bool("owned") && comment(record.UUID()) == current.Comment
 	uuid := store.NewID()
+	action := "adopted"
 	switch {
 	case req.RecordID != "" || req.Automatic && current.ID != "" && !match && owned:
 		if req.RecordID != "" && (current.ID != req.RecordID || !same(req.Current, current.Content)) {
@@ -217,11 +218,13 @@ func (z Zone) changeRecord(ctx context.Context, a *app.App, req Request, users [
 			patch["type"] = "CNAME"
 			patch["proxied"] = true
 		}
+		action = "replaced"
 		_, err = z.call(ctx, a, "PATCH", z.path()+"/"+url.PathEscape(current.ID), patch, nil)
 		if err != nil {
 			return nil, err
 		}
 	case current.ID == "":
+		action = "created"
 		var reply struct{ Result remoteRecord }
 		body := map[string]any{"name": host, "type": kind, "content": content, "ttl": 1, "proxied": kind == "CNAME" || z.Proxied(), "comment": comment(uuid)}
 		_, err = z.call(ctx, a, "POST", z.path(), body, &reply)
@@ -239,6 +242,7 @@ func (z Zone) changeRecord(ctx context.Context, a *app.App, req Request, users [
 		return nil, conflict
 	}
 	values := map[string]any{"team_id": team, "integration_token_id": z.Token.ID(), "dns_provider_zone_id": z.Zone.ID(), "provider_record_id": current.ID, "type": kind, "name": host, "content": content, "owned": owned}
+	known := record != nil
 	err = d.Tx(func(tx *store.DB) error {
 		if record == nil {
 			values["uuid"] = uuid
@@ -251,6 +255,9 @@ func (z Zone) changeRecord(ctx context.Context, a *app.App, req Request, users [
 		}
 		return nil
 	})
+	if err == nil && (!known || action != "adopted") { // A record that is known and right already is no event.
+		audit(ctx, a, action, record, users, "")
+	}
 	return record, err
 }
 
@@ -358,6 +365,7 @@ func AdoptRecord(ctx context.Context, a *app.App, record *store.Row, previous st
 		}
 	}
 	a.DB.Update(r, map[string]any{"owned": true})
+	audit(ctx, a, "ownership_adopted", r, nil, "")
 	return nil
 }
 

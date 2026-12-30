@@ -101,8 +101,52 @@ func Release(ctx context.Context, a *app.App, r *store.Row, team int64, name str
 	return result, nil
 }
 
-// Preserve references on temporary errors so a retry can still find the record.
 func release(ctx context.Context, a *app.App, rec *store.Row, users []*store.Row, remove bool) (string, error) {
+	result, err := releaseRecord(ctx, a, rec, users, remove)
+	if err != nil || a.DB.Find("managed_dns_records", rec.ID()) != nil {
+		return result, err
+	}
+	switch result {
+	case "deleted":
+		audit(ctx, a, "deleted", rec, users, "")
+	case "already_gone":
+		audit(ctx, a, "already_deleted", rec, users, "")
+	case "kept":
+		if !remove {
+			result = "kept_by_user"
+		}
+		audit(ctx, a, "delete_skipped", rec, nil, result)
+		result = "kept"
+	default:
+		audit(ctx, a, "delete_skipped", rec, nil, result)
+	}
+	return result, nil
+}
+
+func audit(ctx context.Context, a *app.App, action string, rec *store.Row, users []*store.Row, reason string) {
+	details := map[string]any{"team_id": rec.Int("team_id"), "hostname": rec.Str("name"), "provider": "cloudflare"}
+	if zone := a.DB.Find("dns_provider_zones", rec.Get("dns_provider_zone_id")); zone != nil {
+		details["zone"] = zone.Str("name")
+	}
+	level := "info"
+	if reason != "" {
+		details["reason"], level = reason, "warning"
+	} else {
+		kind := "dns_record"
+		if len(users) > 0 {
+			kind = app.Snake(users[0].T.Name)
+			details[kind+"_uuid"] = users[0].UUID()
+			if users[0].Has("name") {
+				details[kind+"_name"] = users[0].Str("name")
+			}
+		}
+		details["resource"] = kind
+	}
+	a.AuditFrom(ctx, "dns_record."+action, details, level)
+}
+
+// Preserve references on temporary errors so a retry can still find the record.
+func releaseRecord(ctx context.Context, a *app.App, rec *store.Row, users []*store.Row, remove bool) (string, error) {
 	team, host := rec.Int("team_id"), rec.Str("name")
 	unlock, err := lock(team, host)
 	if err != nil {

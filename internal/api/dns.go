@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"jangada/internal/access"
+	"jangada/internal/app"
 	"jangada/internal/dns"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -20,7 +21,7 @@ func dnsZones(c *Ctx) (int, any) {
 	return 200, out
 }
 func resourceDNS(c *Ctx, r *store.Row) (int, any) {
-	ctx := c.R.Context()
+	ctx := app.WithOrigin(c.R.Context(), c.DB)
 	if c.R.Method == "GET" {
 		c.Authorize("view", r)
 		return 200, dns.Status(ctx, c.App, r, c.Team)

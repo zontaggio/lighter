@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -320,6 +321,10 @@ func updatePart(c *Ctx, kind string) (int, any) {
 			c.Fail(400, "Public port already used by another database.")
 		}
 	}
+	before := map[string]string{}
+	for _, col := range part.T.Cols {
+		before[col.Name] = fmt.Sprint(part.Get(col.Name))
+	}
 	c.DB.Tx(func(db *store.DB) error {
 		db.Update(part, changes)
 		if c.Filled("image") {
@@ -353,6 +358,20 @@ func updatePart(c *Ctx, kind string) (int, any) {
 	if proxy != "" {
 		c.Jobs.Push(proxy, map[string]any{"table": part.T.Name, "id": part.ID()})
 	}
-	c.Audit("api.service_"+strings.TrimSuffix(kind, "s")+".updated", map[string]any{"team_id": c.Team, "service_uuid": r.UUID(), "uuid": part.UUID()})
+	var changed []string
+	now := c.DB.Find(part.T.Name, part.ID())
+	for _, col := range now.T.Cols {
+		if name := col.Name; name != "updated_at" && fmt.Sprint(now.Get(name)) != before[name] {
+			changed = append(changed, name)
+		}
+	}
+	if len(changed) > 0 {
+		one := "service_" + strings.TrimSuffix(kind, "s")
+		details := map[string]any{"team_id": c.Team, "service_uuid": r.UUID(), "uuid": part.UUID(), one + "_uuid": part.UUID(), one + "_name": part.Str("name"), "changed_fields": changed}
+		if slices.Contains(changed, "is_public") || slices.Contains(changed, "public_port") {
+			details["is_public"], details["public_port"] = now.Bool("is_public"), now.Get("public_port")
+		}
+		c.Audit("api."+one+".updated", details)
+	}
 	return 200, showPart(c, part, false)
 }

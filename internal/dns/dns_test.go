@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/store"
@@ -382,6 +383,40 @@ func TestServerAddressFamilies(t *testing.T) {
 		a.DB.Update(st, map[string]any{"public_ipv4": tc.v4, "public_ipv6": tc.v6, "is_cloudflare_tunnel": tc.tunnel})
 		if got := strings.Join(Addresses(t.Context(), a, h), ","); got != tc.want {
 			t.Error(tc, got)
+		}
+	}
+}
+
+func TestDNSAudit(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	token := d.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "cloudflare", "name": "example", "token": "test", "capabilities": []string{"dns"}})
+	zone := d.Create("dns_provider_zones", map[string]any{"integration_token_id": token.ID(), "name": "example.test", "provider_zone_id": "zone"})
+	status := 200
+	var current *store.Row
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		return status, `{"result":{"type":"A","name":"` + current.Str("name") + `","content":"1.1.1.1","comment":"` + comment(current.UUID()) + `"}}`
+	})
+	for _, tc := range []struct {
+		name          string
+		owned, remove bool
+		status        int
+		event, reason string
+	}{
+		{"hand", false, true, 200, "delete_skipped", "not_owned"}, {"kept", true, false, 200, "delete_skipped", "kept_by_user"}, {"gone", true, true, 404, "already_deleted", ""}, {"deleted", true, true, 200, "deleted", ""},
+	} {
+		current = d.Create("managed_dns_records", map[string]any{"team_id": 0, "integration_token_id": token.ID(), "dns_provider_zone_id": zone.ID(), "name": tc.name + ".example.test", "provider_record_id": tc.name, "type": "A", "content": "1.1.1.1", "owned": tc.owned})
+		status = tc.status
+		ctx, source := t.Context(), "system"
+		if tc.name == "kept" {
+			ctx, source = app.WithOrigin(ctx, d.As(&app.By{Actor: &access.Actor{User: d.Find("users", 0)}})), "ui"
+		}
+		if _, err := release(ctx, a, current, nil, tc.remove); err != nil {
+			t.Fatal(tc.name, err)
+		}
+		e := d.One("audit_events", "event=? ORDER BY id DESC", source+".dns_record."+tc.event)
+		if e == nil || e.Map("metadata")["hostname"] != tc.name+".example.test" || store.String(e.Map("metadata")["reason"]) != tc.reason || e.Int("team_id") != 0 || (e.Str("actor_type") == "user") != (source == "ui") {
+			t.Error(tc.name, e)
 		}
 	}
 }

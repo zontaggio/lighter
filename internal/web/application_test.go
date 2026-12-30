@@ -1326,3 +1326,23 @@ func TestTemplateHints(t *testing.T) {
 		}
 	}
 }
+
+func TestDomainPortWarning(t *testing.T) {
+	x := start(t)
+	b, d := x.root(), x.app.DB
+	pages := x.resources()
+	r := d.One("applications", "name='web'")
+	page := pages["application"] + "/domains"
+	path := "/applications/" + r.UUID()
+	b.must("PATCH", path, body{"domains": "https://a.example.test:80,https://b.example.test:9000"})
+	_, html := b.open(page)
+	if !strings.Contains(html, "Port 9000 of https://b.example.test is not listed in the exposed ports (80).") || strings.Contains(html, "Port 80 of") {
+		t.Error("port warning")
+	}
+	d.Update(d.Find("applications", r.ID()), body{"ports_exposes": "80, 9000"})
+	if _, html = b.open(page); strings.Contains(html, "is not listed in the exposed ports") {
+		t.Error("warns about an exposed port")
+	}
+	d.Update(d.Find("applications", r.ID()), body{"build_pack": "dockercompose", "docker_compose_raw": "services:\n  api:\n    image: x/api\n    expose: [3000]\n", "domain_port_overrides": body{"https://c.example.test": 4000}, "docker_compose_domains": `{"api":{"domain":"https://c.example.test"}}`})
+	b.sees(page, "Port 4000 of https://c.example.test is not listed in the exposed ports (3000).")
+}

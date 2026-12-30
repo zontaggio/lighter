@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -23,6 +24,26 @@ type By struct {
 }
 
 func byOf(db *store.DB) *By { b, _ := db.By.(*By); return b }
+
+type origin struct{}
+
+// WithOrigin remembers who asked for the work, for code that only has the context.
+func WithOrigin(ctx context.Context, db *store.DB) context.Context {
+	return context.WithValue(ctx, origin{}, byOf(db))
+}
+
+// AuditFrom records an event with the source "api", "ui" or "system", depending on who asked for the work.
+func (a *App) AuditFrom(ctx context.Context, event string, details map[string]any, level ...string) {
+	source := "system"
+	db := a.DB
+	if by, _ := ctx.Value(origin{}).(*By); by != nil && by.Actor != nil {
+		db, source = db.As(by), "ui"
+		if by.Actor.Token != nil {
+			source = "api"
+		}
+	}
+	a.Audit(db, source+"."+event, details, level...)
+}
 
 // Mute returns the database handle for changes that need no audit rows of their own.
 func Mute(db *store.DB) *store.DB {

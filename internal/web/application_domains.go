@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,17 +30,20 @@ func domainFields(x *place, r *store.Row, path string) []any {
 	write := x.can("update")
 	f := Form{Action: "PATCH " + path, Title: "Domains", Done: "Domains updated.", Note: "Separate URLs with commas. Include a port to override the application port, for example https://example.org:8080.", Locked: !write}
 	var generate []any
-	add := func(name, label, value string) string {
-		list := valid.DomainList(value)
+	add := func(name, label, value string, known []string) string {
+		list, warning := valid.DomainList(value), domainWarning(value)
 		for i, d := range list {
 			if port := r.Map("domain_port_overrides")[d]; port != nil {
 				u := valid.SplitURL(d)
 				u.Port = text(port)
 				list[i] = u.String()
+				if len(known) > 0 && !slices.Contains(known, u.Port) {
+					warning = strings.TrimSpace(warning + " Port " + u.Port + " of " + d + " is not listed in the exposed ports (" + strings.Join(known, ", ") + "). The proxy cannot reach the application if it does not listen on this port.")
+				}
 			}
 		}
 		value = strings.Join(list, ",")
-		f.Fields = append(f.Fields, Field{Name: name, Label: label, Value: value, Help: domainWarning(value)})
+		f.Fields = append(f.Fields, Field{Name: name, Label: label, Value: value, Help: warning})
 		return value
 	}
 	if x.Row.Str("build_pack") == "dockercompose" {
@@ -56,7 +60,7 @@ func domainFields(x *place, r *store.Row, path string) []any {
 			}
 			prefix := fmt.Sprintf("docker_compose_domains[%d].", len(values))
 			f.Fields = append(f.Fields, Field{Name: prefix + "name", Type: "hidden", Value: name})
-			v := add(prefix+"domain", name, app.ComposeDomain(entries[name]))
+			v := add(prefix+"domain", name, app.ComposeDomain(entries[name]), strings.Fields(compose.ServicePort(stack.Map("services").Map(name), "")))
 			redirect := cmp.Or(text(entries[name]["redirect"]), "both")
 			field := appSelect(prefix+"redirect", name+" redirect", redirect, "both www non-www")
 			field.Disabled = !write
@@ -72,7 +76,7 @@ func domainFields(x *place, r *store.Row, path string) []any {
 			}
 		}
 	} else {
-		current := add("domains", "Domains", r.Str("fqdn"))
+		current := add("domains", "Domains", r.Str("fqdn"), strings.FieldsFunc(x.Row.Str("ports_exposes"), func(c rune) bool { return c == ',' || c == ' ' }))
 		if write {
 			generate = append(generate, Button{Label: "Generate Domain", Action: f.Action, Body: body{"domains": generated(x, current)}})
 		}

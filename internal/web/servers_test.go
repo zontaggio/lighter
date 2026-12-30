@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
@@ -1816,4 +1817,91 @@ func TestImportConflictingResources(t *testing.T) {
 			t.Fatal(kind, status, out)
 		}
 	}
+}
+
+func TestCloudPower(t *testing.T) {
+	for p, want := range map[string]struct{ field, state, reply, call string }{
+		"hetzner":      {"hetzner_server", "off", `{"server":{"status":"off"}}`, "POST /v1/servers/9/actions/poweron "},
+		"vultr":        {"vultr_instance", "stopped", `{"instance":{"status":"active","power_status":"stopped"}}`, "POST /v2/instances/9/start "},
+		"digitalocean": {"digitalocean_droplet", "off", `{"droplet":{"status":"off"}}`, `POST /v2/droplets/9/actions {"type":"power_on"}`},
+		"hostinger":    {"hostinger_virtual_machine", "stopped", `{"state":"stopped"}`, "POST /api/vps/v1/virtual-machines/9/start "},
+	} {
+		x := start(t)
+		b, d := x.root(), x.app.DB
+		var calls []string
+		x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+			sent := ""
+			if r.Body != nil {
+				raw, _ := io.ReadAll(r.Body)
+				sent = string(raw)
+			}
+			calls = append(calls, r.Method+" "+r.URL.Path+" "+sent)
+			if r.Method == "GET" {
+				return 200, want.reply
+			}
+			return 200, "{}"
+		})
+		token := d.Create("cloud_provider_tokens", body{"team_id": 0, "name": p, "provider": p, "token": "x"})
+		h := d.Create("servers", body{"name": "cloud", "team_id": 0, "private_key_id": 0, "ip": "192.0.2.8", "user": "root", "port": 22, "cloud_provider_token_id": token.ID(), want.field + "_id": "9"})
+		d.Update(app.SettingsOf(d, h), body{"is_reachable": true, "is_usable": true})
+		page := "/server/" + h.UUID()
+		if _, html := b.open(page); strings.Contains(html, "Power on") {
+			t.Error(p, "offers to start a machine that may run")
+		}
+		b.open(page) // the state is asked for once, not on every view
+		x.app.Jobs.Drain()
+		if len(calls) != 1 || d.Find("servers", h.ID()).Str(want.field+"_status") != want.state {
+			t.Error(p, calls, d.Find("servers", h.ID()).Str(want.field+"_status"))
+		}
+		b.sees(page, "Power on", "powered off at its cloud provider")
+		x.member("power@example.org", nil).refused(403, "", "POST", "/ui"+page+"/jobs/power_on", nil)
+		calls = nil
+		b.must("POST", "/ui"+page+"/jobs/power_on", nil)
+		if len(calls) != 1 || calls[0] != want.call {
+			t.Error(p, calls)
+		}
+		if _, html := b.open(page); strings.Contains(html, "Power on") {
+			t.Error(p, "still offers to start the machine")
+		}
+		d.Update(d.Find("servers", h.ID()), body{want.field + "_status": want.state, "server_metadata": body{"transfer": body{"status": "transferred"}}})
+		b.refused(422, "transferred", "POST", "/ui"+page+"/jobs/power_on", nil)
+	}
+}
+
+func TestMemberDashboardLink(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	h := d.Create("servers", body{"name": "edge", "team_id": 0, "private_key_id": 0, "ip": "192.0.2.8", "user": "root", "port": 22, "proxy": body{"type": "TRAEFIK", "status": "running", "last_saved_proxy_configuration": "command:\n  - '--api.dashboard=true'\n  - '--api.insecure=true'\n"}})
+	m := x.member("reader@example.org", nil)
+	m.sees("/server/"+h.UUID(), "Traefik dashboard", "http://192.0.2.8:8080/dashboard/")
+	d.Update(h, body{"proxy": body{"type": "TRAEFIK", "status": "running", "last_saved_proxy_configuration": "command: []"}})
+	if _, html := m.open("/server/" + h.UUID()); strings.Contains(html, "Traefik dashboard") {
+		t.Error("links to a closed dashboard")
+	}
+}
+
+func TestServerKeyChange(t *testing.T) {
+	x := start(t)
+	b, d := x.root(), x.app.DB
+	h := d.Create("servers", body{"name": "edge", "team_id": 0, "private_key_id": 0, "ip": "192.0.2.8", "user": "root", "port": 22})
+	material, _, _ := sshkey.Generate(0)
+	next := d.Create("private_keys", body{"team_id": 0, "name": "next", "private_key": material})
+	other, _, _ := sshkey.Generate(0)
+	foreign := d.Create("private_keys", body{"team_id": d.Create("teams", body{"name": "other"}).ID(), "name": "foreign", "private_key": other})
+	code := 255
+	fake := &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Code: code, Stderr: "Permission denied (publickey)."} }}
+	x.app.Remote = fake
+	path := "/ui/server/" + h.UUID() + "/private-key"
+	b.refused(422, "Permission denied (publickey).", "POST", path, body{"private_key_uuid": next.UUID()})
+	if d.Find("servers", h.ID()).Int("private_key_id") != 0 {
+		t.Error("the refused key stays")
+	}
+	code = 0
+	b.refused(422, "Private key not found.", "POST", path, body{"private_key_uuid": foreign.UUID()})
+	x.member("keys@example.org", nil).refused(403, "", "POST", path, body{"private_key_uuid": next.UUID()})
+	b.must("POST", path, body{"private_key_uuid": next.UUID()})
+	if d.Find("servers", h.ID()).Int("private_key_id") != next.ID() || !d.Exists("audit_events", "event='ui.server.private_key_changed'") {
+		t.Error("the key was not changed")
+	}
+	b.sees("/server/"+h.UUID()+"/private-key", "It is tested before it is saved.")
 }

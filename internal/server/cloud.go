@@ -562,6 +562,9 @@ func cloudStatus(ctx context.Context, a *app.App, s *store.Row) error {
 		machine = object(v)
 		state = machine["state"]
 	}
+	if p == "vultr" && machine["power_status"] == "stopped" {
+		state = "stopped" // The status of a stopped instance is still "active".
+	}
 	if status == 404 {
 		state = "deleted"
 	}
@@ -578,6 +581,45 @@ func cloudStatus(ctx context.Context, a *app.App, s *store.Row) error {
 		*s = *current
 		return nil
 	})
+}
+
+var powerOn = map[string]struct {
+	path, state string
+	body        any
+}{
+	"hetzner": {"/actions/poweron", "starting", nil}, "digitalocean": {"/actions", "new", map[string]string{"type": "power_on"}}, "vultr": {"/start", "starting", nil}, "hostinger": {"/start", "starting", nil},
+}
+
+// PoweredOff tells whether the provider said last that the machine is off.
+func PoweredOff(h *store.Row) bool {
+	p := CloudProvider(h)
+	state := ""
+	if p != "" {
+		state = h.Str(providers[p].field + "_status")
+	}
+	return state == "off" || state == "stopped"
+}
+
+// PowerOn starts the machine at its provider.
+func PowerOn(ctx context.Context, a *app.App, h *store.Row) error {
+	p := CloudProvider(h)
+	token := a.DB.One("cloud_provider_tokens", "team_id=? AND id=? AND provider=?", h.Int("team_id"), h.Int("cloud_provider_token_id"), p)
+	if Transferred(h) || token == nil {
+		return errors.New("This server is not associated with a machine and a token of a cloud provider.")
+	}
+	field := providers[p].field
+	if _, _, err := cloudRequest(ctx, a, p, token.Str("token"), "POST", providers[p].machines+"/"+url.PathEscape(h.Str(field+"_id"))+powerOn[p].path, powerOn[p].body); err != nil {
+		return err
+	}
+	a.DB.Update(h, payload{field + "_status": powerOn[p].state})
+	return nil
+}
+
+// RefreshCloud asks the provider for the state of the machine, but not on every view of a page.
+func RefreshCloud(a *app.App, h *store.Row) {
+	if CloudProvider(h) != "" && !h.Null("cloud_provider_token_id") && !Transferred(h) && a.Limits.Once("cloud-status:"+h.UUID(), 30*time.Second) {
+		queueCheck(a, h, "server_cloud_provider_status_check")
+	}
 }
 
 // CloudProvider identifies the provider from the machine, even after the token was removed.

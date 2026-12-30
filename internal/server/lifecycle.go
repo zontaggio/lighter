@@ -8,6 +8,7 @@ import (
 	"jangada/internal/remote"
 	"jangada/internal/store"
 	"strings"
+	"time"
 )
 
 func proxyDisabled(s, settings *store.Row) bool {
@@ -53,7 +54,42 @@ func CheckProxy(ctx context.Context, a *app.App, s *store.Row, manual bool) (boo
 	}
 	return configured, nil
 }
+
+// changeProxy marks the time in which the proxy is missing on purpose. The mark ends by itself after a crash.
+func changeProxy(a *app.App, s *store.Row) (done func()) {
+	key := "proxy-transition:" + s.UUID()
+	if _, nested := a.ServerProgress.LoadOrStore(key, store.Now().Add(5*time.Minute)); nested {
+		return func() {}
+	}
+	return func() { a.ServerProgress.Delete(key) }
+}
+
+func proxyChanging(a *app.App, s *store.Row) bool {
+	until, _ := a.ServerProgress.Load("proxy-transition:" + s.UUID())
+	end, _ := until.(time.Time)
+	return store.Now().Before(end)
+}
+
+// startMissingProxy brings back a proxy that nobody stopped here.
+func startMissingProxy(ctx context.Context, a *app.App, s *store.Row) error {
+	if proxyChanging(a, s) {
+		return nil
+	}
+	ok, err := CheckProxy(ctx, a, s, false)
+	if !ok || err != nil {
+		return err
+	}
+	if err := StartProxy(ctx, a, s, false); err != nil {
+		return err
+	}
+	if a.Jobs.Has("notify") {
+		a.Jobs.Push("notify", payload{"team": s.Int("team_id"), "event": "container_restarted", "server_id": s.ID(), "container_name": "coolify-proxy"})
+	}
+	return nil
+}
+
 func StartProxy(ctx context.Context, a *app.App, s *store.Row, force bool) error {
+	defer changeProxy(a, s)()
 	settings := app.SettingsOf(a.DB, s)
 	if !force && proxyDisabled(s, settings) {
 		return nil
@@ -112,6 +148,7 @@ func StartProxy(ctx context.Context, a *app.App, s *store.Row, force bool) error
 
 // Fetch the replacement before interrupting a working proxy.
 func restartProxy(ctx context.Context, a *app.App, s *store.Row) error {
+	defer changeProxy(a, s)()
 	settings := app.SettingsOf(a.DB, s)
 	if ProxyType(s) == "NONE" || ProxyType(s) == "" || app.BuildOnly(settings) {
 		return nil
@@ -134,6 +171,7 @@ func restartProxy(ctx context.Context, a *app.App, s *store.Row) error {
 }
 
 func StopProxy(ctx context.Context, a *app.App, s *store.Row, force bool, timeout int64) error {
+	defer changeProxy(a, s)()
 	SetProxy(a.DB, s, map[string]any{"status": "stopping"})
 	name := "coolify-proxy"
 	if swarm(app.SettingsOf(a.DB, s)) {

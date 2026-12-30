@@ -1902,6 +1902,15 @@ func TestServicePartAPI(t *testing.T) {
 		d.Exec("UPDATE server_settings SET is_reachable=1")
 		if kind == "database" {
 			f.call("PATCH", at, `{"human_name":"Primary database","description":"sample","public_port_timeout":1800,"exclude_from_status":true}`, 200)
+			events := d.Count("audit_events", "event='api.service_database.updated'")
+			e := d.One("audit_events", "event='api.service_database.updated' ORDER BY id DESC")
+			if e == nil || len(e.Map("metadata")["changed_fields"].([]any)) != 4 || e.Map("metadata")["service_database_uuid"] != row.UUID() {
+				t.Error("audit of a changed part", e)
+			}
+			f.call("PATCH", at, `{"human_name":"Primary database"}`, 200)
+			if d.Count("audit_events", "event='api.service_database.updated'") != events {
+				t.Error("an unchanged save is an event")
+			}
 			if got := d.Find(table, row.ID()); got.Str("human_name") != "Primary database" || got.Int("public_port_timeout") != 1800 || !got.Bool("exclude_from_status") {
 				t.Fatal(kind)
 			}

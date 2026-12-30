@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/version"
 	"os"
 	"path/filepath"
@@ -148,6 +149,50 @@ func traefikUpdate(current string, versions map[string]any) map[string]any {
 		info["upgrade_target"] = target
 	}
 	return info
+}
+
+var savedImage = regexp.MustCompile(`(?m)^\s*image:\s*['"]?([^\s'"#]+)`)
+
+// TraefikWarnings tells which updates exist for the running Traefik. Before its version is known, the image of the
+// applied configuration tells it.
+func TraefikWarnings(a *app.App, h *store.Row) []string {
+	proxy := h.Map("proxy")
+	if ProxyType(h) != "TRAEFIK" {
+		return nil
+	}
+	var configured string
+	for _, m := range savedImage.FindAllStringSubmatch(store.String(proxy["last_saved_proxy_configuration"]), -1) {
+		if tag := strings.TrimPrefix(traefikTag(m[1]), "v"); configured == "" && tag != "latest" {
+			configured = tag
+		}
+	}
+	source, current := "Running version", strings.TrimPrefix(h.Str("detected_traefik_version"), "v")
+	if current == "" && proxy["status"] == "running" && store.String(proxy["last_saved_settings"]) == store.String(proxy["last_applied_settings"]) {
+		source, current = "Configured image", configured
+	}
+	parts := strings.Split(current, ".")
+	if len(parts) < 2 {
+		return nil
+	}
+	versions, branch := traefikVersions(a), "v"+parts[0]+"."+parts[1]
+	var out []string
+	if latest := strings.TrimPrefix(store.String(versions[branch]), "v"); len(parts) == 3 && newerVersion(latest, current) {
+		out = append(out, fmt.Sprintf("Traefik patch update available. %s v%s. The latest patch for this branch is v%s. Test the update before you apply it to production servers.", source, current, latest))
+	}
+	target := branch
+	if c := strings.Split(configured, "."); len(c) > 1 && newerVersion("v"+c[0]+"."+c[1], branch) {
+		target = "v" + c[0] + "." + c[1] // The saved configuration moves to this branch already.
+	}
+	known := target
+	for k := range versions {
+		if newerVersion(k, target) {
+			target = k
+		}
+	}
+	if target != known {
+		out = append(out, fmt.Sprintf("New Traefik minor version available. %s is available (latest patch: v%s). Review the Traefik changelog for breaking changes before upgrading.", target, strings.TrimPrefix(store.String(versions[target]), "v")))
+	}
+	return out
 }
 func checkTraefik(a *app.App, h *store.Row, j app.Job, versions map[string]any) {
 	before := h.Map("traefik_outdated_info")

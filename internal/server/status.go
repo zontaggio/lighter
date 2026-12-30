@@ -132,7 +132,8 @@ func Register(a *app.App) {
 			defer a.ServerProgress.Delete(key)
 			return restartProxy(j.Context, a, s)
 		},
-		"start_proxy": func(j app.Job, s *store.Row) error { return StartProxy(j.Context, a, s, j.Bool("force")) },
+		"start_missing_proxy": func(j app.Job, s *store.Row) error { return startMissingProxy(j.Context, a, s) },
+		"start_proxy":         func(j app.Job, s *store.Row) error { return StartProxy(j.Context, a, s, j.Bool("force")) },
 		"stop_proxy": func(j app.Job, s *store.Row) error {
 			if j.Str("team") != s.Str("team_id") || j.Str("server") != s.Str("id") {
 				return nil

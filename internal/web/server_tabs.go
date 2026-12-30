@@ -174,6 +174,7 @@ func (s *Server) serverTabs() {
 		return []any{Button{Kind: "danger", Label: "Delete server", Action: action, Then: "/servers", Confirm: confirm}}
 	})
 	s.api.UI("POST /server/{uuid}/finish", api.Ready, s.finishTransfer)
+	s.api.UI("POST /server/{uuid}/private-key", api.Ready, s.changeKey)
 	s.api.UI("POST /server/{uuid}/transfer-back", api.Ready, s.transferBack)
 	s.api.UI("POST /server/{uuid}/jobs/{kind}", api.Ready, s.hostJob)
 	s.api.UI("PATCH /server/{uuid}/settings", api.Ready, s.changeHostSettings)
@@ -214,6 +215,11 @@ func (s *Server) hostJob(c *api.Ctx) (int, any) {
 		args["team"] = h.Int("team_id")
 		c.Authorize("manageProxy", h)
 	case "server_connection_check", "start_sentinel", "server_cloud_provider_status_check", "install_sysbox", "get_containers_status":
+	case "power_on":
+		if err := server.PowerOn(c.R.Context(), c.App, h); err != nil {
+			c.Fail(422, err.Error())
+		}
+		return 200, map[string]string{"toast": "The server is starting."}
 	case "restore_sentinel":
 		endpoint := server.SentinelEndpoint(c.App)
 		if h.ID() == 0 {
@@ -378,7 +384,29 @@ func (s *Server) serverKey(x *place) []any {
 	if status := server.Rotation(x.DB, x.Row, nil); status != "" {
 		facts = append(facts, Fact{"Rotation", status})
 	}
-	return []any{facts, Form{Action: "PATCH " + x.API, Fields: keyPicker(x.Ctx, k.UUID()), Submit: "Save"}, Form{Title: "Rotate private key", Note: "Install the replacement on all eligible servers using this key. Each server must accept the new key before the old one is removed.", Action: "POST /ui" + x.URL + "/jobs/rotate_private_key", Fields: keyPicker(x.Ctx, "")[:1], Submit: "Rotate key"}}
+	return []any{facts, Form{Note: "The server must accept the key already. It is tested before it is saved.", Action: "POST /ui" + x.URL + "/private-key", Fields: keyPicker(x.Ctx, k.UUID()), Submit: "Save"}, Form{Title: "Rotate private key", Note: "Install the replacement on all eligible servers using this key. Each server must accept the new key before the old one is removed.", Action: "POST /ui" + x.URL + "/jobs/rotate_private_key", Fields: keyPicker(x.Ctx, "")[:1], Submit: "Rotate key"}}
+}
+
+// changeKey keeps the old key when the server does not accept the new one.
+func (s *Server) changeKey(c *api.Ctx) (int, any) {
+	h := s.placeOf(c, "server").Row
+	c.Authorize("update", h)
+	if server.Transferred(h) {
+		c.Fail(422, "This server has been transferred.")
+	}
+	next := c.DB.One("private_keys", "team_id=? AND uuid=?", h.Int("team_id"), c.Str("private_key_uuid"))
+	if next == nil {
+		c.Fail(422, "Private key not found.")
+	}
+	c.Authorize("view", next)
+	old := h.Get("private_key_id")
+	c.DB.Update(h, body{"private_key_id": next.ID()})
+	if _, err := remote.RunRaw(c.R.Context(), c.App.Remote, h, "uptime"); err != nil {
+		c.DB.Update(h, body{"private_key_id": old})
+		c.Fail(422, "The server does not accept this key, so the old key stays. "+err.Error())
+	}
+	c.Audit("ui.server.private_key_changed", body{"team_id": h.Int("team_id"), "server_uuid": h.UUID(), "private_key_uuid": next.UUID()})
+	return 200, body{"message": "Private key updated."}
 }
 func (s *Server) managedResources(x *place, d *store.Row) Table {
 	managed := Table{Head: []string{"Resource", "Type", "Status", "Project", "Environment"}, Empty: "No managed resources."}
@@ -710,7 +738,23 @@ func (s *Server) hostCloud(x *place) []any {
 	if provider == "" {
 		return []any{Form{Action: "PATCH /ui" + x.URL + "/cloud-token", Fields: []any{field}, Submit: "Link by IP address"}}
 	}
-	return []any{details, hostButton(x, "Refresh provider status", "server_cloud_provider_status_check"), Form{Action: "PATCH /ui" + x.URL + "/cloud-token", Fields: []any{field}, Submit: "Validate and save"}}
+	server.RefreshCloud(x.App, x.Row)
+	return append(powerButton(x), details, hostButton(x, "Refresh provider status", "server_cloud_provider_status_check"), Form{Action: "PATCH /ui" + x.URL + "/cloud-token", Fields: []any{field}, Submit: "Validate and save"})
+}
+
+// powerButton starts a machine that is off at its provider.
+func powerButton(x *place) []any {
+	if !server.PoweredOff(x.Row) || server.Transferred(x.Row) {
+		return nil
+	}
+	return []any{Alert{"warn", "This server is powered off at its cloud provider."}, hostButton(x, "Power on", "power_on")}
+}
+
+// traefikDashboard links to the dashboard when the saved proxy configuration opens it.
+func traefikDashboard(h *store.Row) (Button, bool) {
+	config := store.String(h.Map("proxy")["last_saved_proxy_configuration"])
+	open := server.ProxyType(h) == "TRAEFIK" && strings.Contains(config, "--api.insecure=true") && strings.Contains(config, "--api.dashboard=true")
+	return Button{Label: "Traefik dashboard", URL: "http://" + net.JoinHostPort(h.Str("ip"), "8080") + "/dashboard/"}, open
 }
 func (s *Server) hostRegistries(x *place) []any {
 	path := x.API + "/registries"
@@ -745,15 +789,15 @@ func (s *Server) proxyPage(x *place) []any {
 	if kind.Value == "NONE" {
 		return out
 	}
-	if !h.Blank("traefik_outdated_info") {
-		out = append(out, Alert{"warn", "A newer version of Traefik is available."})
+	for _, text := range server.TraefikWarnings(x.App, h) {
+		out = append(out, Alert{"warn", text})
 	}
 	config := store.String(proxy["last_saved_proxy_configuration"])
 	if kind.Value == "CADDY" && server.OutdatedCaddy(config) {
 		out = append(out, Alert{"warn", "Update caddy-docker-proxy to version 2.9 or later."})
 	}
-	if kind.Value == "TRAEFIK" && strings.Contains(config, "--api.insecure=true") && strings.Contains(config, "--api.dashboard=true") {
-		out = append(out, Button{Label: "Traefik dashboard", URL: "http://" + net.JoinHostPort(h.Str("ip"), "8080") + "/dashboard/"})
+	if link, ok := traefikDashboard(h); ok {
+		out = append(out, link)
 	}
 	if config == "" {
 		config = server.DefaultProxy(x.App, h)

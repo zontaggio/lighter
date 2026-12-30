@@ -175,7 +175,7 @@ func TestDatabaseProxyRefresh(t *testing.T) {
 	} {
 		a := apptest.New(t)
 		d := a.DB
-		for _, kind := range []string{"start_database_proxy", "stop_database_proxy"} {
+		for _, kind := range []string{"start_database_proxy", "stop_database_proxy", "start_missing_proxy"} {
 			a.Jobs.Register(kind, app.Kind{})
 		}
 		project := d.Create("projects", payload{"name": "demo", "team_id": 0})
@@ -223,5 +223,56 @@ func TestRestoreLogFlags(t *testing.T) {
 		a.DB.Update(app.SettingsOf(a.DB, h), payload{"is_traffic_analytics_enabled": enabled})
 		raw = DefaultProxy(a, h)
 		check(raw, enabled)
+	}
+}
+
+func TestMissingProxy(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	notices := 0
+	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error {
+		if j.Str("event") == "container_restarted" && j.Str("container_name") == "coolify-proxy" {
+			notices++
+		}
+		return nil
+	}})
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	h := a.DB.Create("servers", payload{"name": "edge", "ip": "192.0.2.8", "team_id": 0, "private_key_id": 0, "user": "root", "port": 22, "proxy": payload{"type": "TRAEFIK", "status": "running"}})
+	a.DB.Update(app.SettingsOf(a.DB, h), payload{"is_reachable": true, "is_usable": true})
+	push := func(state string, complete bool) bool {
+		t.Helper()
+		var containers []any
+		if state != "" {
+			containers = []any{payload{"name": "coolify-proxy", "state": state, "labels": payload{}}}
+		}
+		if err := pushServerUpdate(a, app.Job{Context: t.Context(), Args: payload{"containers": containers, "complete": complete}}, a.DB.Find("servers", h.ID())); err != nil {
+			t.Fatal(err)
+		}
+		return a.DB.Exec("DELETE FROM jobs WHERE kind='start_missing_proxy'") > 0
+	}
+	if push("running", true) || push("", false) || !push("exited", true) || !push("", true) {
+		t.Error("missing proxy")
+	}
+	done := changeProxy(a, h)
+	if push("", true) || startMissingProxy(t.Context(), a, h) != nil || len(fake.Calls()) != 0 {
+		t.Error("started a second proxy during a restart")
+	}
+	changeProxy(a, h)() // a step of the restart does not end it
+	if !proxyChanging(a, h) {
+		t.Error("the restart ended early")
+	}
+	done()
+	SetProxy(a.DB, a.DB.Find("servers", h.ID()), payload{"force_stop": true})
+	if push("", true) {
+		t.Error("started a proxy that the user stopped")
+	}
+	SetProxy(a.DB, a.DB.Find("servers", h.ID()), payload{"force_stop": false})
+	if err := startMissingProxy(t.Context(), a, a.DB.Find("servers", h.ID())); err != nil {
+		t.Fatal(err)
+	}
+	a.Jobs.Drain()
+	if notices != 1 || proxyChanging(a, h) || !strings.Contains(strings.Join(fake.Calls(), "\n"), "docker compose") {
+		t.Error("restart", notices)
 	}
 }

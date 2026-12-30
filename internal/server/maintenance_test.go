@@ -5,6 +5,8 @@ import (
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 	"jangada/internal/store"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -160,6 +162,34 @@ func TestTraefikBranches(t *testing.T) {
 	for k, min := range map[string]string{"v3.8": "3.8.0", "v3.7": "3.7.20", "v3.6": "3.6.23", "v2.11": "2.11.52"} {
 		if branches[k] == "" || newerVersion(min, branches[k]) {
 			t.Error(k, branches[k])
+		}
+	}
+}
+
+func TestTraefikWarnings(t *testing.T) {
+	a := apptest.New(t)
+	os.WriteFile(filepath.Join(a.DataDir, "versions.json"), []byte(`{"stable":{"traefik":{"v3.7":"3.7.99"}}}`), 0o600)
+	h := a.DB.Create("servers", payload{"name": "edge", "ip": "192.0.2.8", "team_id": 0, "private_key_id": 0})
+	image := func(tag string) string { return "services:\n  traefik:\n    image: 'traefik:" + tag + "' # note" }
+	for _, tc := range []struct {
+		detected    string
+		proxy       payload
+		patch, next string
+	}{
+		{"3.6.1", payload{"type": "TRAEFIK", "status": "running"}, "Running version v3.6.1. The latest patch for this branch is v3.6.25", "v3.8 is available"},
+		{"", payload{"type": "TRAEFIK", "status": "running", "last_saved_proxy_configuration": image("v3.7.5")}, "Configured image v3.7.5. The latest patch for this branch is v3.7.99", "v3.8 is available"},
+		{"", payload{"type": "TRAEFIK", "status": "running", "last_saved_settings": "new", "last_applied_settings": "old", "last_saved_proxy_configuration": image("v3.6.5")}, "", ""},
+		{"", payload{"type": "TRAEFIK", "status": "exited", "last_saved_proxy_configuration": image("v3.6.5")}, "", ""},
+		{"", payload{"type": "TRAEFIK", "status": "running", "last_saved_proxy_configuration": image("latest")}, "", ""},
+		{"3.6.25", payload{"type": "TRAEFIK", "status": "running", "last_saved_proxy_configuration": image("v3.8")}, "", ""},
+		{"3.6.25", payload{"type": "TRAEFIK", "status": "running", "last_saved_proxy_configuration": image("v3.7")}, "", "v3.8 is available"},
+		{"3.8.0", payload{"type": "TRAEFIK", "status": "running"}, "", ""},
+		{"3.6.1", payload{"type": "CADDY", "status": "running"}, "", ""},
+	} {
+		a.DB.Update(h, payload{"proxy": tc.proxy, "detected_traefik_version": tc.detected})
+		got := strings.Join(TraefikWarnings(a, h), "\n")
+		if strings.Contains(got, "patch update") != (tc.patch != "") || strings.Contains(got, "minor version") != (tc.next != "") || !strings.Contains(got, tc.patch) || !strings.Contains(got, tc.next) {
+			t.Errorf("%s %v: %s", tc.detected, tc.proxy, got)
 		}
 	}
 }

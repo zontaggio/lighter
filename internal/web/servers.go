@@ -254,7 +254,11 @@ func (s *Server) serverGeneral(x *place) []any {
 	h := x.Row
 	st := app.SettingsOf(x.DB, h)
 	if !x.can("update") {
-		return []any{Text(h.Str("description")), serverBadge(x.DB, h)}
+		out := []any{Text(h.Str("description")), serverBadge(x.DB, h)}
+		if link, ok := traefikDashboard(h); ok && h.Map("proxy")["status"] == "running" {
+			out = append(out, link)
+		}
+		return out
 	}
 	if server.Transferred(h) {
 		transfer, _ := h.Map("server_metadata")["transfer"].(map[string]any)
@@ -290,7 +294,9 @@ func (s *Server) serverGeneral(x *place) []any {
 	if h.ID() != 0 {
 		fields = append(fields, Field{Name: "public_ipv4", Label: "Public IPv4", Value: st.Str("public_ipv4")}, Field{Name: "public_ipv6", Label: "Public IPv6", Value: st.Str("public_ipv6")})
 	}
-	out := []any{validate, Facts{{"Docker", st.Str("docker_version")}, {"Compose", st.Str("compose_version")}}, Form{Action: "PATCH " + x.API, Fields: fields, Submit: "Save"}}
+	server.RefreshCloud(x.App, h)
+	out := powerButton(x)
+	out = append(out, validate, Facts{{"Docker", st.Str("docker_version")}, {"Compose", st.Str("compose_version")}}, Form{Action: "PATCH " + x.API, Fields: fields, Submit: "Save"})
 	if len(details) > 0 {
 		out = append(out, details)
 	}
