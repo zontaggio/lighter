@@ -2,6 +2,7 @@ package dns
 
 import (
 	"context"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -153,4 +154,50 @@ func anotherServer(ctx context.Context, a *app.App, server *store.Row, host, exp
 		}
 		name = "*." + parent
 	}
+}
+
+// QueueCheck records the request and its job together. A slower, earlier check
+// must not overwrite a newer result for the same URL.
+func QueueCheck(a *app.App, d *store.DB, r, server *store.Row, key, raw, expected string, multiple bool) {
+	id := store.NewID()
+	d.Tx(func(tx *store.DB) error {
+		current := tx.Find(r.T.Name, r.ID())
+		if current == nil {
+			return nil
+		}
+		statuses := maps.Clone(current.Map("domain_dns_statuses"))
+		if statuses == nil {
+			statuses = map[string]any{}
+		}
+		statuses[key] = map[string]any{"status": "checking", "check_id": id, "expected_ip": expected}
+		tx.Update(current, map[string]any{"domain_dns_statuses": statuses})
+		args := map[string]any{"table": r.T.Name, "id": r.ID(), "status_key": key, "url": raw, "expected_ip": expected, "check_id": id, "multiple": multiple}
+		if server != nil {
+			args["server_id"] = server.ID()
+		}
+		a.Jobs.Enqueue(tx, time.Now(), "", "check_domain_dns", args)
+		return nil
+	})
+}
+
+func checkJob(a *app.App, j app.Job) error {
+	var server *store.Row
+	if j.Args["server_id"] != nil {
+		server = a.DB.Find("servers", j.Int("server_id"))
+	}
+	key := j.Str("status_key")
+	results := CheckDomainDNS(j.Context, a, map[string]string{key: j.Str("url")}, server, j.Str("expected_ip"), j.Bool("multiple"), 25*time.Second)
+	return a.DB.Tx(func(d *store.DB) error {
+		r := d.Find(j.Str("table"), j.Int("id"))
+		if r == nil {
+			return nil
+		}
+		statuses := maps.Clone(r.Map("domain_dns_statuses"))
+		entry, _ := statuses[key].(map[string]any)
+		if entry["status"] == "checking" && entry["check_id"] == j.Str("check_id") {
+			statuses[key] = results[key]
+			d.Update(r, map[string]any{"domain_dns_statuses": statuses})
+		}
+		return nil
+	})
 }

@@ -12,7 +12,7 @@ import (
 	"jangada/internal/valid"
 )
 
-func secretSource(c *Ctx, r *store.Row) (int, any) {
+func SecretSource(c *Ctx, r *store.Row) (int, any) {
 	action := path.Base(c.R.URL.Path)
 	read := c.R.Method == "GET" && action == "secret-manager"
 	if read {

@@ -78,7 +78,7 @@ func cloneResource(c *Ctx, find func(*Ctx, string) *store.Row) (int, any) {
 	if volumes {
 		c.requireDeploy("Cloning volume data stops and starts the source resource, so it needs a token with the deploy permission.")
 	}
-	dest := resourceDestination(c)
+	dest := ResourceDestination(c)
 	if c.DB.Exists("secret_manager_links", variableScope, app.Class(r.T.Name), r.ID()) {
 		c.AuthorizeCreate("credentials", nil)
 	}
@@ -87,7 +87,7 @@ func cloneResource(c *Ctx, find func(*Ctx, string) *store.Row) (int, any) {
 	return 201, map[string]any{"uuid": clone.UUID(), "message": app.Headline(kind) + " cloned."}
 }
 
-func resourceDestination(c *Ctx) *store.Row {
+func ResourceDestination(c *Ctx) *store.Row {
 	for _, table := range []string{"standalone_dockers", "swarm_dockers"} {
 		dest := c.DB.One(table, "uuid = ? AND server_id IN (SELECT id FROM servers WHERE team_id = ? AND deleted_at IS NULL)", c.Str("destination_uuid"), c.Team)
 		if dest == nil {
@@ -119,7 +119,7 @@ func migrateResource(c *Ctx, r *store.Row) (int, any) {
 	if len(extra) > 0 {
 		return 422, map[string]any{"message": "Validation failed.", "errors": extra}
 	}
-	dest := resourceDestination(c)
+	dest := ResourceDestination(c)
 	source := app.Morph(c.DB, r, "destination")
 	volumes := c.Bool("migrate_volumes", true)
 	n, err := resource.Migrate(c.R.Context(), c.App, r, dest, volumes)

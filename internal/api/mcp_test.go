@@ -2,14 +2,15 @@ package api
 
 import (
 	"encoding/json"
-	"jangada/internal/apptest"
-	"jangada/internal/store"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"jangada/internal/apptest"
+	"jangada/internal/store"
 )
 
-func TestMCPBridge(t *testing.T) {
+func mcpClient(t *testing.T) (*Server, func(string, card, int) string) {
 	a := apptest.New(t)
 	s := New(a)
 	a.UpdateSettings(card{"is_api_enabled": true, "is_mcp_server_enabled": true})
@@ -36,6 +37,11 @@ func TestMCPBridge(t *testing.T) {
 		}
 		return response.Result.Content[0].Text
 	}
+	return s, invoke
+}
+
+func TestMCPBridge(t *testing.T) {
+	a, invoke := mcpClient(t)
 	created := invoke("manage_project", card{"action": "create", "data": card{"name": "MCP test"}}, 200)
 	var payload struct{ Data struct{ UUID string } }
 	if json.Unmarshal([]byte(created), &payload) != nil || payload.Data.UUID == "" {
@@ -99,4 +105,49 @@ func TestMCPLogs(t *testing.T) {
 	if w.Code != 200 || strings.Contains(body, "hidden-") || !strings.Contains(body, "password=") || !strings.Contains(body, "truncated") {
 		t.Fatal(body)
 	}
+}
+
+func TestCommonTools(t *testing.T) {
+	s, invoke := mcpClient(t)
+	d := s.DB
+	p := d.Create("projects", card{"name": "Coast", "team_id": 0})
+	e := d.One("environments", "project_id = ?", p.ID())
+	r := d.Create("applications", card{"name": "Ocean", "status": "exited", "environment_id": e.ID(), "build_pack": "dockerimage", "git_repository": "", "git_branch": "", "destination_type": "App\\Models\\StandaloneDocker", "destination_id": 0})
+	call := func(tool string, args card, want string) {
+		t.Helper()
+		text := invoke(tool, args, 200)
+		if !strings.Contains(text, want) || strings.Contains(text, "hidden-value") {
+			t.Errorf("%s returned %.240s", tool, text)
+		}
+	}
+	read := card{"resource": "application", "uuid": r.UUID()}
+	create := func(tool string, data card) {
+		t.Helper()
+		call(tool, card{"resource": "application", "uuid": r.UUID(), "action": "create", "data": data}, "data")
+	}
+	call("list_projects", card{}, "Coast")
+	call("get_environment", card{"project_uuid": p.UUID(), "environment_name_or_uuid": e.UUID()}, "Ocean")
+	call("list_resources", card{}, "Ocean")
+	call("search_resources", card{"query": "Oce"}, "Ocean")
+	call("list_unhealthy_resources", card{}, "Ocean")
+	create("manage_env", card{"key": "EXAMPLE", "value": "hidden-value", "is_shown_once": true})
+	call("list_env_keys", read, "EXAMPLE")
+	call("get_env_values", card{"resource": "application", "uuid": r.UUID(), "action": "list"}, "EXAMPLE")
+	call("manage_shared_env", card{"resource": "project", "uuid": p.UUID(), "action": "create", "data": card{"key": "SHARED", "value": "hidden-value"}}, "data")
+	call("list_shared_env_keys", card{"scope": "project", "uuid": p.UUID()}, "SHARED")
+	call("manage_tags", card{"resource": "application", "uuid": r.UUID(), "action": "attach", "data": card{"tag_name": "blue"}}, "data")
+	call("list_tags", card{}, "blue")
+	call("list_resource_tags", read, "blue")
+	create("manage_storage", card{"type": "persistent", "name": "state", "mount_path": "/state"})
+	call("list_storages", read, "/state")
+	create("manage_scheduled_task", card{"name": "Nightly", "frequency": "daily", "command": "true", "enabled": false})
+	call("list_scheduled_tasks", read, "Nightly")
+	if task := d.One("scheduled_tasks", "name='Nightly'"); task != nil {
+		d.Create("scheduled_task_executions", card{"scheduled_task_id": task.ID(), "status": "success"})
+		call("list_scheduled_task_executions", card{"resource": "application", "uuid": r.UUID(), "task_uuid": task.UUID()}, "success")
+	} else {
+		t.Error("missing task")
+	}
+	call("manage_dns", card{"resource": "application", "uuid": r.UUID(), "action": "status"}, "hostnames")
+	call("manage_secret_manager", card{"resource": "application", "uuid": r.UUID(), "action": "get"}, "linked")
 }

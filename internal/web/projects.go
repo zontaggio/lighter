@@ -241,6 +241,9 @@ func (s *Server) environmentPage(c *api.Ctx) *Page {
 	add := Button{Label: "New resource", Kind: "primary", URL: environmentURL(p, e) + "/new"}
 	if c.Actor.Allow("update", e) {
 		page.Actions = []any{Button{Label: "Settings", URL: environmentURL(p, e) + "/edit"}, add}
+		if c.Actor.Allow("update", p) {
+			page.Actions = append(page.Actions, Button{Label: "Clone", URL: environmentURL(p, e) + "/clone"})
+		}
 	}
 	if len(page.Body) == 0 {
 		page.Body = []any{Text("This environment is empty. Deploy a Git repository, a Docker image, a database, or a ready-made service.")}

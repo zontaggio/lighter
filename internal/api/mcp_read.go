@@ -312,7 +312,7 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 	}
 	method := "GET"
 	path := map[string]string{
-		"get_environment": "projects/{project_uuid}/environments/{environment_name_or_uuid}",
+		"get_environment": "projects/{project_uuid}/{environment_name_or_uuid}",
 		"get_server":      "servers/{uuid}", "get_server_domains": "servers/{uuid}/domains", "get_server_resources": "servers/{uuid}/resources",
 		"get_application": "applications/{uuid}", "list_application_previews": "applications/{uuid}/previews", "get_database": "databases/{uuid}", "list_database_backups": "databases/{uuid}/backups",
 		"list_backup_executions": "databases/{database_uuid}/backups/{scheduled_backup_uuid}/executions", "get_service": "services/{uuid}",

@@ -9,7 +9,7 @@ import (
 )
 
 func TestManagedDNS(t *testing.T) {
-	for _, scenario := range []string{"delete", "changed", "unowned", "retry", "keep", "conflict", "automatic", "shared"} {
+	for _, scenario := range []string{"delete", "changed", "unowned", "retry", "keep", "conflict", "automatic", "shared", "purge", "orphan"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := commonFixture(t, "applications")
 			f.UpdateSettings(map[string]any{"public_ipv4": "8.8.8.8"})
@@ -69,6 +69,21 @@ func TestManagedDNS(t *testing.T) {
 			}
 			if scenario == "shared" {
 				f.DB.Create("applications", map[string]any{"name": "next", "build_pack": "dockerimage", "git_repository": "", "git_branch": "", "environment_id": f.row.Int("environment_id"), "fqdn": "https://" + host})
+			}
+			if scenario == "purge" || scenario == "orphan" {
+				if scenario == "purge" {
+					f.DB.Delete(f.row)
+					f.Jobs.Drain()
+				} else {
+					f.DB.Exec("UPDATE applications SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", f.row.ID())
+					if err := f.Jobs.RunStep(t.Context(), "release_orphaned_records", nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !deleted || f.DB.Exists("managed_dns_records", "") {
+					t.Fatal("record not released")
+				}
+				return
 			}
 			f.DB.Update(f.row, map[string]any{"fqdn": nil})
 			if scenario == "automatic" {

@@ -64,9 +64,11 @@ func (z Zone) call(ctx context.Context, a *app.App, method, path string, body, r
 	}
 	return resp.StatusCode, nil
 }
+
 func (z Zone) path() string {
 	return "/" + url.PathEscape(z.Zone.Str("provider_zone_id")) + "/dns_records"
 }
+
 func (z Zone) records(ctx context.Context, a *app.App, host, kind string) ([]remoteRecord, error) {
 	var response struct{ Result []remoteRecord }
 	query := url.Values{"name": {host}, "per_page": {"100"}}
@@ -261,4 +263,59 @@ func SyncZones(ctx context.Context, a *app.App, token *store.Row) (int, error) {
 		}
 		return nil
 	})
+}
+
+// AdoptRecord claims a transferred record only if the remote identity and the
+// source instance's ownership comment still match the transfer manifest.
+// An empty previous comment requests recovery by the local record UUID.
+func AdoptRecord(ctx context.Context, a *app.App, record *store.Row, previous string) error {
+	team, host := record.Int("team_id"), record.Str("name")
+	unlock, err := lock(team, host)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	r := a.DB.One("managed_dns_records", "id = ? AND team_id = ? AND name = ?", record.ID(), team, host)
+	if r == nil {
+		return app.Fail(404, "DNS record not found.")
+	}
+	token := a.DB.One("integration_tokens", "id = ? AND team_id = ? AND provider = 'cloudflare'", r.Int("integration_token_id"), team)
+	zone := a.DB.One("dns_provider_zones", "id = ? AND integration_token_id = ?", r.Int("dns_provider_zone_id"), r.Int("integration_token_id"))
+	if token == nil || zone == nil {
+		return unavailable
+	}
+	z := Zone{zone, token}
+	path := z.path() + "/" + url.PathEscape(r.Str("provider_record_id"))
+	var reply struct{ Result remoteRecord }
+	if _, err = z.call(ctx, a, "GET", path, nil, &reply); err != nil {
+		return err
+	}
+	current := reply.Result
+	if previous == "" {
+		owner, marked := strings.CutPrefix(current.Comment, "managed-by: coolify ")
+		instance, id, ok := strings.Cut(owner, "/")
+		if !marked || !ok || id != r.UUID() || instance == "" || strings.ContainsAny(instance, " \t\n\r") {
+			return app.Fail(409, "Cannot verify DNS record ownership.")
+		}
+		previous = current.Comment
+	}
+	if current.Comment != previous || current.Type != r.Str("type") || strings.ToLower(current.Name) != host || !same(current.Content, r.Str("content")) {
+		return app.Fail(409, "The DNS record changed since it was transferred.")
+	}
+	if current.Comment != comment(r.UUID()) {
+		if _, err = z.call(ctx, a, "PATCH", path, map[string]any{"comment": comment(r.UUID())}, nil); err != nil {
+			return err
+		}
+	}
+	a.DB.Update(r, map[string]any{"owned": true})
+	return nil
+}
+
+func Referenced(d *store.DB, r, record *store.Row) bool {
+	for _, m := range models(d, r) {
+		if d.Exists("managed_dns_record_references", "managed_dns_record_id = ? AND resource_type = ? AND resource_id = ?", record.ID(), app.Class(m.T.Name), m.ID()) {
+			return true
+		}
+	}
+	return false
 }

@@ -36,12 +36,12 @@ func TestCanvas(t *testing.T) {
 	x, y := add("web"), add("worker")
 	request := func(method, path, body string, status int) card {
 		t.Helper()
-		r := httptest.NewRequest(method, "/canvas/api"+path, strings.NewReader(body))
+		r := httptest.NewRequest(method, "/api/ui/canvas"+path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.AddCookie(cookie)
 		r.Header.Set("X-Requested-With", "Jangada")
-		s.ServeCanvas(w, r)
+		s.ServeHTTP(w, r)
 		if w.Code != status || strings.Contains(w.Body.String(), "hidden-value") {
 			t.Fatalf("%s %s %d %s", method, path, w.Code, w.Body)
 		}

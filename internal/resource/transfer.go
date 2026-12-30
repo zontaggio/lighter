@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"jangada/internal/app"
@@ -48,21 +49,46 @@ func registerTransfers(a *app.App) {
 				}
 			}()
 		}
-		if !migration && running(a.DB, r) {
+		if migration {
+			if r.Int("destination_id") != j.Int("source_destination_id") || r.Str("destination_type") != j.Str("source_destination_type") {
+				return errors.New("Source destination changed during migration.")
+			}
+			if active, probe := runningContainers(j.Context, a, r); probe != nil || active != "" {
+				return errors.Join(probe, errors.New("Cannot copy data while the source may be running."))
+			}
+		} else if running(a.DB, r) || j.Bool("was_running") {
+			var before string
+			var failed error
+			if r.T.Name == "applications" {
+				before, failed = runningContainers(j.Context, a, r)
+			}
 			err = stopSource(j.Context, a, r)
 			active, probe := runningContainers(j.Context, a, r)
-			if probe != nil {
-				return errors.Join(err, probe)
-			}
+			args := map[string]any{"table": r.T.Name, "id": r.ID()}
+			restart := active == "" || probe != nil
 			if active != "" {
-				return errors.Join(err, fmt.Errorf("These containers still run: %s", active))
+				err = errors.Join(err, fmt.Errorf("These containers still run: %s", active))
+				switch r.T.Name {
+				case "services":
+					args["only_stopped"] = true
+					restart = true
+				case "applications":
+					for _, name := range strings.Fields(before) {
+						if !slices.Contains(strings.Fields(active), name) {
+							restart = true
+						}
+					}
+					restart = restart || failed != nil
+					args["commit"] = a.DB.Value(`SELECT "commit" FROM application_deployment_queues WHERE application_id = ? AND status = 'finished' AND pull_request_id = 0 AND "commit" != 'HEAD' ORDER BY updated_at DESC,id DESC LIMIT 1`, r.ID())
+				}
 			}
-
-			defer func() {
-				err = errors.Join(err, a.Jobs.RunStep(context.WithoutCancel(j.Context), lifecycle(r, true), map[string]any{"table": r.T.Name, "id": r.ID()}))
-			}()
-			if err != nil {
-				return err
+			if restart {
+				defer func() {
+					err = errors.Join(err, a.Jobs.RunStep(context.WithoutCancel(j.Context), lifecycle(r, true), args))
+				}()
+			}
+			if err != nil || probe != nil {
+				return errors.Join(err, probe)
 			}
 		}
 		copies, _ := j.Args["copies"].([]any)

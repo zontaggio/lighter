@@ -53,3 +53,33 @@ func TestEnsureContentFiles(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+func TestFileJobs(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	p := a.DB.Create("projects", map[string]any{"name": "project", "team_id": 0})
+	r := a.DB.Create("services", map[string]any{"server_id": 0, "environment_id": a.DB.One("environments", "project_id = ?", p.ID()).ID(), "docker_compose_raw": "services: {}"})
+	file := a.DB.Create(Files, map[string]any{"resource_type": app.Class("services"), "resource_id": r.ID(), "fs_path": "settings", "content": "local-content"})
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "base=$(resolve"):
+			return remote.Result{Stdout: "OK"}
+		case strings.Contains(cmd, "state=missing"):
+			return remote.Result{Stdout: "1:file"}
+		case strings.Contains(cmd, "head -c"):
+			return remote.Result{Stdout: "cmVtb3Rl"}
+		}
+		return remote.Result{}
+	}}
+	a.Remote = fake
+	a.Jobs.Drain()
+	if calls := strings.Join(fake.Calls(), "\n"); !strings.Contains(calls, "local-content") {
+		t.Fatal(calls)
+	}
+	if err := a.Jobs.RunStep(t.Context(), "server_files_from_server", map[string]any{"table": "services", "id": r.ID()}); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.DB.Find(Files, file.ID()).Str("content"); got != "remote" {
+		t.Fatal(got)
+	}
+}

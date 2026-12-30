@@ -3,9 +3,11 @@ package resource
 import (
 	"regexp"
 	"strings"
+	"time"
 
 	"jangada/internal/app"
 	"jangada/internal/compose"
+	"jangada/internal/deploy"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -35,7 +37,12 @@ func copyFields(r *store.Row) map[string]any {
 var cloneSuffix = regexp.MustCompile(`(?i)(-clone-[a-z0-9]{7,})+$`)
 
 func Clone(a *app.App, db *store.DB, r, dest *store.Row, name string, volumes bool) *store.Row {
+	return CloneInto(a, db, r, dest, r.Int("environment_id"), name, volumes)
+}
+
+func CloneInto(a *app.App, db *store.DB, r, dest *store.Row, environment int64, name string, volumes bool) *store.Row {
 	data := copyFields(r)
+	data["environment_id"] = environment
 	id := store.NewID()
 	if name == "" {
 		base := []rune(cloneSuffix.ReplaceAllString(r.Str("name"), ""))
@@ -50,10 +57,12 @@ func Clone(a *app.App, db *store.DB, r, dest *store.Row, name string, volumes bo
 	} else {
 		data["status"] = "exited"
 	}
+	automaticLabels := false
 	if r.T.Name == "applications" {
 		server := db.Find("servers", dest.Int("server_id"))
 		settings := db.One("application_settings", "application_id = ?", r.ID())
 		if server.Map("proxy")["type"] != "NONE" && settings.Bool("is_container_label_readonly_enabled") {
+			automaticLabels = true
 			data["custom_labels"] = ""
 			if r.Str("build_pack") != "dockercompose" {
 				wildcard := app.SettingsOf(db, server).Str("wildcard_domain")
@@ -95,6 +104,9 @@ func Clone(a *app.App, db *store.DB, r, dest *store.Row, name string, volumes bo
 				}
 			}
 			d.Update(d.One("application_settings", "application_id = ?", result.ID()), settings)
+			if automaticLabels {
+				d.Update(result, map[string]any{"custom_labels": deploy.ApplicationLabels(d, result, dest)})
+			}
 		}
 		if r.T.Name == "applications" || r.T.Name == "services" {
 			key := app.Snake(r.T.Name) + "_id"
@@ -192,7 +204,7 @@ func Clone(a *app.App, db *store.DB, r, dest *store.Row, name string, volumes bo
 		return nil
 	})
 	if len(copies) > 0 {
-		a.Jobs.Push("clone_volume_data_with_source_stopped", map[string]any{"table": r.T.Name, "id": r.ID(), "copies": copies})
+		a.Jobs.Enqueue(db, time.Now(), "", "clone_volume_data_with_source_stopped", map[string]any{"table": r.T.Name, "id": r.ID(), "was_running": running(db, r), "copies": copies})
 	}
 	return result
 }

@@ -207,10 +207,19 @@ func (d *deployment) filePath(v *store.Row) string {
 	return p
 }
 
-func (d *deployment) labels() []string {
+// ApplicationLabels generates proxy rules for the new UUID, domain and destination of a clone.
+func ApplicationLabels(db *store.DB, r, dest *store.Row) string {
+	d := deployment{r: r, s: db.One("application_settings", "application_id = ?", r.ID()), server: db.Find("servers", dest.Int("server_id")), network: dest.Str("network"), domains: r.Str("fqdn"), uuid: r.UUID(), name: r.UUID(), port: cmp.Or(strings.Split(r.Str("ports_exposes"), ",")[0], "80")}
+	if d.s.Bool("is_static") {
+		d.port = "80"
+	}
+	return base64.StdEncoding.EncodeToString([]byte(strings.Join(d.proxyLabels(db), "\n")))
+}
+
+func (d *deployment) proxyLabels(db *store.DB) []string {
 	var t, c []string
 	domains := valid.DomainList(d.domains)
-	st := app.SettingsOf(d.a.DB, d.server)
+	st := app.SettingsOf(db, d.server)
 	exact := st.Bool("generate_exact_labels")
 	version := caddyVersion(d.server.Map("proxy"))
 	permanent := d.s.Bool("is_permanent_redirect_enabled")
@@ -220,7 +229,7 @@ func (d *deployment) labels() []string {
 		caddyAuth = "basic_auth"
 	}
 	proxy := store.String(d.server.Map("proxy")["type"])
-	resolver := cmp.Or(d.s.Str("traefik_certificate_resolver"), app.SettingsOf(d.a.DB, d.server).Str("traefik_certificate_resolver"), "letsencrypt")
+	resolver := cmp.Or(d.s.Str("traefik_certificate_resolver"), st.Str("traefik_certificate_resolver"), "letsencrypt")
 	auth := "http-basic-auth-" + d.name
 	user := d.r.Str("http_basic_auth_username")
 	hash, caddyHash := "", ""
@@ -361,7 +370,10 @@ func (d *deployment) labels() []string {
 	if exact && proxy == "TRAEFIK" {
 		c = nil
 	}
-	labels := append(t, c...)
+	return append(t, c...)
+}
+func (d *deployment) labels() []string {
+	labels := d.proxyLabels(d.a.DB)
 	if custom, err := base64.StdEncoding.DecodeString(d.r.Str("custom_labels")); err == nil && len(custom) > 0 && d.pr == 0 {
 		labels = strings.Split(strings.TrimSpace(string(custom)), "\n")
 		if d.additional {

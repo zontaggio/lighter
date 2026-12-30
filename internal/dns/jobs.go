@@ -9,6 +9,7 @@ import (
 )
 
 func Register(a *app.App) {
+	a.Jobs.Register("check_domain_dns", app.Kind{Timeout: 30 * time.Second, Run: func(j app.Job) error { return checkJob(a, j) }})
 	a.Jobs.Register("configure_dns_record", app.Kind{Tries: 3, Backoff: 10 * time.Second, Run: func(j app.Job) error {
 		table, id := j.Str("table"), j.Int("id")
 		r := a.DB.Find(table, id)

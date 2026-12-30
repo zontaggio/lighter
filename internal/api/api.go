@@ -269,6 +269,10 @@ func pick(rows []*store.Row, columns ...string) []store.Show {
 const maxBody = 32 << 20
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/ui/canvas/") {
+		s.ServeCanvas(w, r)
+		return
+	}
 	c := s.Open(w, r)
 	status, body := s.answer(c, app.ClientIP(r))
 	if s.Answered != nil {

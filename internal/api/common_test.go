@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/env"
+	"jangada/internal/remote"
 	"jangada/internal/resource"
 	"jangada/internal/store"
 )
@@ -138,6 +140,10 @@ func TestCloneApplication(t *testing.T) {
 	dest := f.DB.Find("standalone_dockers", 0)
 	out := f.call("POST", "/clone", `{"destination_uuid":"`+dest.UUID()+`"}`, 201).(map[string]any)
 	clone := f.DB.ByUUID("applications", out["uuid"])
+	labels, err := base64.StdEncoding.DecodeString(clone.Str("custom_labels"))
+	if err != nil || !strings.Contains(string(labels), clone.UUID()) || strings.Contains(string(labels), f.row.UUID()) {
+		t.Fatal("clone lacks its own routing labels")
+	}
 	if clone.Str("manual_webhook_secret_github") == f.row.Str("manual_webhook_secret_github") {
 		t.Fatal("shared webhook")
 	}
@@ -311,5 +317,70 @@ func TestLockClearsRenderedCompose(t *testing.T) {
 	f.call("PATCH", "/envs", `{"key":"TOKEN","is_shown_once":true}`, 201)
 	if !f.DB.Find("services", f.row.ID()).Null("docker_compose") {
 		t.Fatal("previous value still in generated compose")
+	}
+}
+
+func TestInterruptedCopy(t *testing.T) {
+	f := commonFixture(t, "standalone_postgresqls")
+	var steps []string
+	for _, k := range []string{"database_stop", "database_start", "volume_clone"} {
+		f.Jobs.Register(k, app.Kind{Run: func(j app.Job) error { steps = append(steps, k); return nil }})
+	}
+	args := card{"table": f.row.T.Name, "id": f.row.ID(), "was_running": true, "copies": []any{card{}}}
+	if err := f.Jobs.RunStep(t.Context(), "clone_volume_data_with_source_stopped", args); err != nil || strings.Join(steps, ",") != "database_stop,volume_clone,database_start" {
+		t.Fatal(steps, err)
+	}
+	steps = nil
+	args["destination_table"] = "standalone_dockers"
+	args["source_destination_id"] = f.row.Int("destination_id")
+	args["source_destination_type"] = f.row.Str("destination_type")
+	f.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: "still-active"} }}
+	if err := f.Jobs.RunStep(t.Context(), "clone_volume_data_with_source_stopped", args); err == nil || len(steps) > 0 {
+		t.Fatal("copied from running source")
+	}
+}
+
+func TestContainerAndHostCopy(t *testing.T) {
+	f := commonFixture(t, "applications")
+	for _, name := range []string{"", "bad;cmd", "-option"} {
+		if err := f.Jobs.RunStep(t.Context(), "remove_container", card{"server_id": 0, "container_name": name}); err == nil {
+			t.Error(name)
+		}
+	}
+	if err := f.Jobs.RunStep(t.Context(), "remove_container", card{"server_id": 0, "container_name": "worker-1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []string{"/", "../other", "/data/../root", "/data:x", "/data/src"} {
+		err := f.Jobs.RunStep(t.Context(), "host_path_clone", card{"source_server_id": 0, "target_server_id": 0, "source_volume": src, "target_volume": "/data/dst"})
+		if (err == nil) != (src == "/data/src") {
+			t.Error(src, err)
+		}
+	}
+	calls := strings.Join(f.Remote.(*apptest.Remote).Calls(), "\n")
+	for _, part := range []string{"worker-1", "timeout", "cp -a", "/data/src", "/data/dst"} {
+		if !strings.Contains(calls, part) {
+			t.Error(part, calls)
+		}
+	}
+}
+
+func TestDeleteRunningApplication(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.DB.Update(f.DB.One("server_settings", "server_id=0"), card{"is_usable": true, "is_reachable": true})
+	f.DB.Update(f.DB.One("application_settings", "application_id=?", f.row.ID()), card{"stop_grace_period": 47})
+	fake := &apptest.Remote{Reply: func(command string) remote.Result {
+		if strings.Contains(command, "docker ps") {
+			return remote.Result{Stdout: `{"ID":"abc","Labels":"coolify.pullRequestId=4"}`}
+		}
+		return remote.Result{}
+	}}
+	f.Remote = fake
+	f.DB.Delete(f.row)
+	if err := f.Jobs.RunStep(t.Context(), "delete_resource", card{"table": "applications", "id": f.row.ID(), "delete_configurations": false}); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(fake.Calls(), "\n")
+	if !strings.Contains(calls, "--time=47") || !strings.Contains(calls, "abc") || strings.Contains(calls, "rm -rf") {
+		t.Fatal(calls)
 	}
 }

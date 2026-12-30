@@ -60,6 +60,8 @@ func New(a *app.App, s *api.Server) *Server {
 	w.page("/project/{project}/environment/{environment}/new", w.newResource)
 	w.terminalPages()
 	w.applicationPages()
+	w.commonPages()
+	w.variablePages()
 	w.resourcePages()
 	w.mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		w.show(rw, r, true, func(c *api.Ctx) *Page { c.Fail(404, "This page does not exist."); return nil })

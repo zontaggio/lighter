@@ -1,0 +1,556 @@
+package web
+
+import (
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"jangada/internal/api"
+	"jangada/internal/app"
+	"jangada/internal/doc"
+	"jangada/internal/env"
+	"jangada/internal/store"
+	"jangada/internal/valid"
+)
+
+type variableSet struct {
+	*api.Ctx
+	owner                 *store.Row
+	kind, endpoint, table string
+	fields                body
+	write, read           bool
+}
+
+func (s *Server) variablePages() {
+	s.tab(commonKinds, config, "Environment Variables", "environment-variables", nil, func(x *place) []any {
+		v := variables(x.Ctx, x.Kind, x.Row, x.API+"/envs")
+		out := []any{v.panel(false)}
+		if x.Kind == "application" {
+			out = append(out, v.panel(true))
+		}
+		if v.write {
+			settings := x.Row
+			if x.Kind == "application" {
+				settings = x.DB.One("application_settings", "application_id = ?", x.Row.ID())
+			}
+			f := Form{Title: "Settings", Action: "PATCH " + x.API}
+			for _, k := range strings.Fields("is_env_sorting_enabled use_build_secrets include_coolify_default_variables redact_all_env_values_in_logs") {
+				if settings.Has(k) {
+					f.Fields = append(f.Fields, Field{Name: k, Type: "check", Label: app.Headline(k), Value: settings.Bool(k)})
+				}
+			}
+			out = append(out, f)
+			if v.read {
+				out = append(out, secretPanel(x))
+			}
+		}
+		if v.read && x.Row.Has("docker_compose_raw") {
+			out = append(out, composeAssignments(x))
+		}
+		return out
+	})
+	for _, kind := range []string{"team", "project", "environment", "server"} {
+		path := "/shared-variables/" + kind + "/{uuid}"
+		if kind == "environment" {
+			path = "/shared-variables/environments/project/{project}/environment/{uuid}"
+		}
+		if kind == "team" {
+			path = "/shared-variables/team"
+		} else {
+			s.page("/shared-variables/"+kind+"s", func(c *api.Ctx) *Page { return s.sharedIndex(c, kind) })
+		}
+		s.page(path, func(c *api.Ctx) *Page {
+			v := variableScope(c, kind)
+			return &Page{Title: "Shared Variables", Heading: v.owner.Str("name"), Tabs: sharedTabs(c), Body: []any{v.panel(false)}}
+		})
+	}
+	s.page("/shared-variables", func(c *api.Ctx) *Page {
+		return &Page{Title: "Shared Variables", Tabs: sharedTabs(c), Body: []any{Text("Choose a scope to manage shared variables.")}}
+	})
+	s.api.UI("PATCH /variables/{kind}/{uuid}/secret-manager", api.Ready, func(c *api.Ctx) (int, any) {
+		v := variableScope(c, c.Param("kind"))
+		if v.table != "environment_variables" || !v.read {
+			c.Fail(403, "Forbidden.")
+		}
+		settings := c.In
+		token := c.Str("integration_token_uuid")
+		delete(settings, "integration_token_uuid")
+		c.In = body{"integration_token_uuid": token, "settings": settings}
+		return api.SecretSource(c, v.owner)
+	})
+	s.api.UI("POST /variables/{kind}/{uuid}/compose-value", api.Ready, copyAssignment)
+	s.api.UI("POST /variables/{kind}/{uuid}", api.Ready, saveDeveloperView)
+}
+
+func sharedTabs(c *api.Ctx) []Link {
+	links := []Link{}
+	for _, k := range []string{"team", "projects", "environments", "servers"} {
+		if (k == "team" || k == "servers") && !c.Actor.WholeTeam(c.Team) {
+			continue
+		}
+		path := "/shared-variables/" + k
+		links = append(links, Link{app.Headline(k), path, c.R.URL.Path == path})
+	}
+	return links
+}
+
+func (s *Server) sharedIndex(c *api.Ctx, k string) *Page {
+	cards := Cards{Empty: "No " + k + "s."}
+	if k == "server" {
+		wholeTeam(c)
+	}
+	for _, r := range s.visible(c, k+"s", "1=1 ORDER BY name") {
+		team, ok := s.TeamOf(c.DB, r)
+		if !ok || team != c.Team || !c.Actor.Allow("viewSharedVariables", r) {
+			continue
+		}
+		path := "/shared-variables/" + k + "/" + r.UUID()
+		label := r.Str("name")
+		if k == "environment" {
+			p := c.DB.Find("projects", r.Int("project_id"))
+			path = "/shared-variables/environments/project/" + p.UUID() + "/environment/" + r.UUID()
+			label = p.Str("name") + " / " + label
+		}
+		cards.Items = append(cards.Items, Card{Title: label, URL: path})
+	}
+	return &Page{Title: "Shared Variables", Tabs: sharedTabs(c), Body: []any{cards}}
+}
+
+func variableScope(c *api.Ctx, k string) variableSet {
+	id := c.Param("uuid")
+	var owner *store.Row
+	endpoint := "/" + k + "s/" + id + "/envs"
+	switch k {
+	case "team":
+		wholeTeam(c)
+		owner = c.DB.Find("teams", c.Team)
+		endpoint = "/team/envs"
+	case "project":
+		owner = c.Project(id)
+	case "server":
+		wholeTeam(c)
+		owner = c.Server(id)
+	case "environment":
+		e := c.DB.ByUUID("environments", id)
+		if e == nil {
+			c.Fail(404, "Environment not found.")
+		}
+		p := c.DB.Find("projects", e.Int("project_id"))
+		if p == nil || p.Int("team_id") != c.Team || c.Param("project") != "" && c.Param("project") != p.UUID() {
+			c.Fail(404, "Environment not found.")
+		}
+		owner = c.Environment(c.Project(p.UUID()), id)
+		endpoint = "/projects/" + p.UUID() + "/environments/" + id + "/envs"
+	case "application":
+		owner = c.Application(id)
+	case "service":
+		owner = c.Service(id)
+	case "database":
+		owner = c.Database(id)
+	}
+	if owner == nil {
+		c.Fail(404, "Not found.")
+	}
+	return variables(c, k, owner, endpoint)
+}
+
+func variables(c *api.Ctx, k string, r *store.Row, endpoint string) variableSet {
+	v := variableSet{Ctx: c, owner: r, kind: k, endpoint: endpoint}
+	if _, ok := kinds[r.T.Name]; ok {
+		c.Authorize("view", r)
+		v.table = "environment_variables"
+		v.fields = body{"resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID()}
+		v.read = c.Actor.Allow("viewSensitive", r)
+		v.write = c.Actor.Allow("manageEnvironment", r)
+	} else {
+		c.Authorize("viewSharedVariables", r)
+		v.table = "shared_environment_variables"
+		v.fields = body{"type": k, "team_id": c.Team, k + "_id": r.ID()}
+		target := c.DB.New(v.table, v.fields)
+		v.read = c.Actor.Allow("viewSensitive", target)
+		v.write = c.Actor.Allow("update", target)
+	}
+	return v
+}
+
+func (v variableSet) rows(d *store.DB, preview bool) []*store.Row {
+	if v.table == "shared_environment_variables" {
+		return d.All(v.table, "team_id = ? AND type = ? AND "+v.kind+"_id = ? ORDER BY key", v.Team, v.kind, v.owner.ID())
+	}
+	order := `"order",id`
+	if v.kind == "application" && d.Exists("application_settings", "application_id = ? AND is_env_sorting_enabled = 1", v.owner.ID()) {
+		order = "key"
+	}
+	return d.All(v.table, "resourceable_type = ? AND resourceable_id = ? AND is_preview = ? ORDER BY "+order, app.Class(v.owner.T.Name), v.owner.ID(), preview)
+}
+
+func (v variableSet) panel(preview bool) Section {
+	title := "Environment Variables"
+	if preview {
+		title = "Preview Deployments"
+	}
+	shared := v.table == "shared_environment_variables"
+	if shared {
+		title = "Shared Variables"
+	}
+	section := Section{Title: title}
+	t := Table{Head: []string{"Key", "Value", "Comment", ""}, Search: "Search variables", Empty: "No environment variables."}
+	var lines []string
+	form := func(r *store.Row) Form {
+		f := Form{Action: "POST " + v.endpoint, Submit: "Add", Extra: body{}}
+		if v.kind == "application" {
+			f.Extra["is_preview"] = preview
+		}
+		if r == nil {
+			f.Fields = append(f.Fields, Field{Name: "key", Label: "Key", Required: true})
+			r = v.DB.New(v.table)
+		} else {
+			f.Action = "PATCH " + v.endpoint
+			f.Submit = "Save"
+			if shared {
+				f.Action += "/" + r.Str("id")
+				f.Fields = append(f.Fields, Field{Name: "key", Label: "Key", Value: r.Str("key")})
+			} else {
+				f.Extra["key"] = r.Str("key")
+			}
+		}
+		if !r.Bool("is_shown_once") && (v.read || !r.Stored) {
+			f.Fields = append(f.Fields, Field{Name: "value", Type: "area", Label: "Value", Value: r.Get("value"), Help: "Use {{team.KEY}}, {{project.KEY}}, {{environment.KEY}} or {{server.KEY}}."}, Field{Name: "is_shown_once", Label: "Lock permanently", Type: "check"})
+		}
+		f.Fields = append(f.Fields, Field{Name: "comment", Label: "Comment", Value: r.Get("comment")})
+		for _, k := range []string{"is_literal", "is_multiline", "is_buildtime", "is_runtime"} {
+			if !r.Has(k) || v.kind != "application" && (k == "is_buildtime" || k == "is_runtime") {
+				continue
+			}
+			f.Fields = append(f.Fields, Field{Name: k, Label: app.Headline(strings.TrimPrefix(k, "is_")), Type: "check", Value: r.Bool(k)})
+		}
+		return f
+	}
+	rows := v.rows(v.DB, preview)
+	switch v.R.URL.Query().Get("sort") {
+	case "asc":
+		slices.SortStableFunc(rows, func(a, b *store.Row) int { return strings.Compare(a.Str("key"), b.Str("key")) })
+	case "desc":
+		slices.SortStableFunc(rows, func(a, b *store.Row) int { return strings.Compare(b.Str("key"), a.Str("key")) })
+	}
+	for _, r := range rows {
+		key := r.Str("key")
+		cells := []any{key}
+		managed := !shared && protectedKey(key)
+		if managed {
+			cells = append(cells, Badge{"Managed", ""})
+		}
+		if shared {
+			cells = append(cells, " {{"+v.kind+"."+key+"}}")
+		}
+		var val any = "Hidden"
+		if r.Bool("is_shown_once") {
+			val = "Locked"
+		} else if v.read {
+			val = Field{Label: key, Type: "password", Value: r.Get("value"), ReadOnly: true}
+			if !shared {
+				e := env.New(v.DB, v.owner)
+				for _, ref := range env.Refs(r.Str("value")) {
+					if item := e.Shared(ref); item != nil && v.Actor.Allow("viewSensitive", item) {
+						cells = append(cells, Badge{ref.Type + "." + ref.Key, "ok"})
+					} else {
+						cells = append(cells, Badge{"Unresolved reference", "warn"})
+					}
+				}
+				if r.Bool("is_required") && text(e.Real(r, false, v.Actor)) == "" {
+					cells = append(cells, Badge{"Required", "bad"})
+				}
+			}
+		}
+		var buttons []any
+		if v.write && !managed {
+			id := slug(title, r.ID())
+			suffix := r.Str("id")
+			if !shared {
+				suffix = r.UUID()
+			}
+			buttons = []any{Button{Label: "Edit", Opens: id}, Dialog{ID: id, Title: key, Body: []any{form(r)}}, removeButton("Delete", "DELETE "+v.endpoint+"/"+suffix)}
+		}
+		t.Rows = append(t.Rows, Row{Cells: []any{cells, val, r.Str("comment"), buttons}, Find: key})
+		if v.read && v.write && !managed {
+			lines = append(lines, developerLine(r))
+		}
+	}
+	section.Body = []any{t}
+	if len(rows) > 1 {
+		section.Body = append([]any{Link{Label: "Default order", URL: v.R.URL.Path}, Link{Label: "A to Z", URL: "?sort=asc"}, Link{Label: "Z to A", URL: "?sort=desc"}}, section.Body...)
+	}
+	if v.write {
+		id := slug(title, "-add")
+		section.Body = append(section.Body, Button{Label: "Add", Opens: id}, Dialog{ID: id, Title: "New Variable", Body: []any{form(nil)}})
+		if v.read {
+			idOwner := "current"
+			if v.kind != "team" {
+				idOwner = v.owner.UUID()
+			}
+			section.Body = append(section.Body, Form{Title: "Developer View", Action: "POST /ui/variables/" + v.kind + "/" + idOwner, Extra: body{"preview": preview}, Fields: []any{Field{Name: "variables", Label: title, Type: "code", Value: strings.Join(lines, "\n")}, Field{Name: "delete_missing", Type: "check", Label: "Delete missing variables"}}})
+		}
+	}
+	return section
+}
+
+func protectedKey(key string) bool {
+	return strings.HasPrefix(key, "SERVICE_FQDN_") || strings.HasPrefix(key, "SERVICE_URL_") || strings.HasPrefix(key, "SERVICE_NAME_")
+}
+
+const locked = "(Locked Secret, delete and add again to change)"
+const multi = "(Multiline environment variable, edit in normal view)"
+
+func developerLine(r *store.Row) string {
+	key := r.Str("key") + "="
+	if r.Bool("is_shown_once") {
+		return key + locked
+	}
+	value := r.Str("value")
+	if r.Bool("is_multiline") || strings.ContainsAny(value, "\r\n") {
+		return key + multi
+	}
+	var flags []string
+	if r.Bool("is_literal") {
+		flags = append(flags, "literal")
+	}
+	for _, flag := range []string{"buildtime", "runtime"} {
+		if r.Has("is_"+flag) && !r.Bool("is_"+flag) {
+			flags = append(flags, flag+"=false")
+		}
+	}
+	if len(flags) > 0 {
+		key = "# coolify: " + strings.Join(flags, " ") + "\n" + key
+	}
+	if strings.ContainsAny(value, " #\t\"'\\") {
+		value = strconv.Quote(value)
+	}
+	return key + value
+}
+
+func parseDeveloper(raw string, shared bool) []body {
+	var out []body
+	flags := body{}
+	seen := map[string]bool{}
+	for i, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n")+"\n", "\n") {
+		line = strings.TrimSpace(line)
+		bad := func(message string) { panic(app.Invalid("variables", fmt.Sprintf("Line %d: %s", i+1, message))) }
+		if len(flags) > 0 && (strings.HasPrefix(line, "#") || !strings.Contains(line, "=")) {
+			panic(app.Invalid("variables", fmt.Sprintf("Line %d: a \"# coolify:\" line must be directly above a KEY=value line.", i)))
+		}
+		if rest, ok := strings.CutPrefix(line, "# coolify:"); ok {
+			for _, word := range strings.Fields(rest) {
+				k, value, has := strings.Cut(word, "=")
+				if k != "literal" && (shared || k != "runtime" && k != "buildtime") || has && value != "true" && value != "false" {
+					bad("Invalid flag " + word)
+				}
+				flags["is_"+k] = value != "false"
+			}
+			if len(flags) == 0 {
+				bad("Missing flags.")
+			}
+			continue
+		}
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if !ok || !valid.EnvKeyPattern.MatchString(key) || seen[key] || len(key) > 255 {
+			bad("Invalid or duplicate key.")
+		}
+		seen[key] = true
+		if strings.HasPrefix(value, "\"") {
+			unquoted, err := strconv.Unquote(value)
+			if err != nil {
+				bad("Invalid quoted value.")
+			}
+			value = unquoted
+		} else if len(value) >= 2 && value[0] == '\'' && value[len(value)-1] == '\'' {
+			value = value[1 : len(value)-1]
+		} else if val, comment, ok := strings.Cut(value, " #"); ok {
+			value = strings.TrimSpace(val)
+			flags["comment"] = strings.TrimSpace(comment)
+		}
+		flags["key"] = key
+		flags["value"] = value
+		out = append(out, flags)
+		flags = body{}
+	}
+	return out
+}
+
+func saveDeveloperView(c *api.Ctx) (int, any) {
+	v := variableScope(c, c.Param("kind"))
+	if !v.write || !v.read {
+		c.Fail(403, "You cannot edit these variables.")
+	}
+	preview := c.Bool("preview", false)
+	if preview && v.kind != "application" {
+		c.Fail(422, "Invalid preview.")
+	}
+	shared := v.table == "shared_environment_variables"
+	c.Check([]string{"variables", "delete_missing", "preview"}, valid.Rules{"variables": {"present|nullable|string"}, "delete_missing": {"boolean"}, "preview": {"boolean"}})
+	if !c.Has("variables") {
+		c.Fail(422, "Variables are required.")
+	}
+	entries := parseDeveloper(c.Str("variables"), shared)
+	err := c.DB.Tx(func(d *store.DB) error {
+		existing := map[string][]*store.Row{}
+		for _, r := range v.rows(d, preview) {
+			key := r.Str("key")
+			existing[key] = append(existing[key], r)
+		}
+		for i, data := range entries {
+			key := text(data["key"])
+			copies := existing[key]
+			delete(existing, key)
+			if !shared && protectedKey(key) || data["value"] == locked || data["value"] == multi {
+				continue
+			}
+			if !shared {
+				data["is_preview"] = preview
+				data["order"] = i
+			}
+			if len(copies) > 0 {
+				for _, r := range copies {
+					if !r.Bool("is_shown_once") && !r.Bool("is_multiline") && !strings.ContainsAny(r.Str("value"), "\r\n") {
+						d.Update(r, data)
+					}
+				}
+			} else {
+				maps.Copy(data, v.fields)
+				d.Create(v.table, data)
+			}
+		}
+		if c.Bool("delete_missing", false) {
+			used := map[string]bool{}
+			if v.owner.Has("docker_compose_raw") {
+				eachAssignment(v.owner, func(_, key, value string) {
+					used[key] = true
+					for _, part := range composeRef.FindAllStringSubmatch(value, -1) {
+						used[part[1]] = true
+					}
+				})
+			}
+			for key, copies := range existing {
+				if !shared && protectedKey(key) {
+					continue
+				}
+				for _, r := range copies {
+					if r.Bool("is_shown_once") {
+						continue
+					}
+					if used[key] {
+						return app.Invalid("variables", "Remove "+key+" from Docker Compose first.")
+					}
+					d.Delete(r)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	return 200, body{"toast": "Environment variables saved."}
+}
+
+var composeRef = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
+
+func eachAssignment(r *store.Row, visit func(string, string, string)) {
+	if !r.Has("docker_compose_raw") {
+		return
+	}
+	root, err := doc.ParseMap(r.Str("docker_compose_raw"))
+	if err != nil {
+		return
+	}
+	for _, name := range root.Map("services").Keys() {
+		service := root.Map("services").Map(name)
+		m := service.Map("environment")
+		for _, key := range m.Keys() {
+			visit(name, key, m.Str(key))
+		}
+		for _, line := range service.List("environment") {
+			k, val, _ := strings.Cut(text(line), "=")
+			visit(name, k, val)
+		}
+	}
+}
+
+func assignmentLocked(c *api.Ctx, r *store.Row, key string) bool {
+	return c.DB.Exists("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND key = ? AND is_shown_once = 1", app.Class(r.T.Name), r.ID(), key)
+}
+
+func copyAssignment(c *api.Ctx) (int, any) {
+	r := commonResource(c, c.Param("kind"))
+	c.Authorize("update", r)
+	c.Authorize("viewSensitive", r)
+	var value string
+	eachAssignment(r, func(service, key, val string) {
+		if service == c.Str("service") && key == c.Str("key") && !assignmentLocked(c, r, key) {
+			value = val
+		}
+	})
+	if value == "" {
+		c.Fail(404, "Variable not found.")
+	}
+	value = env.New(c.DB, r).Resolve(value, func(item *store.Row) bool { return !item.Bool("is_shown_once") && c.Actor.Allow("viewSensitive", item) })
+	return 200, body{"show": body{"title": "Docker Compose", "label": c.Str("key"), "value": value}}
+}
+
+func composeAssignments(x *place) any {
+	table := Table{Head: []string{"Service", "Key", "Value", ""}}
+	eachAssignment(x.Row, func(name, key, val string) {
+		if val == "" || val == "$"+key || val == "${"+key+"}" {
+			return
+		}
+		var button any
+		if assignmentLocked(x.Ctx, x.Row, key) {
+			val = "Locked"
+		} else if x.can("update") {
+			button = Button{Label: "Copy value", Action: "POST /ui/variables/" + x.Kind + "/" + x.Row.UUID() + "/compose-value", Body: body{"service": name, "key": key}, Then: "-"}
+		}
+		table.Rows = append(table.Rows, Row{Cells: []any{name, key, Field{Type: "password", Label: key, Value: val, ReadOnly: true}, button}})
+	})
+	if len(table.Rows) == 0 {
+		return nil
+	}
+	return Section{Title: "Hardcoded in Docker Compose", Body: []any{table}}
+}
+
+func secretPanel(x *place) Section {
+	s := Section{Title: "Secret Manager"}
+	link := env.New(x.DB, x.Row).Link()
+	path := x.API + "/secret-manager"
+	if link != nil {
+		s.Body = append(s.Body, Form{Action: "POST " + path + "/references", Fields: []any{Field{Name: "key", Label: "Key", Required: true}}, Submit: "Add reference"}, Button{Label: "Import references", Action: "POST " + path + "/import"}, removeButton("Disconnect", "DELETE "+path))
+	}
+	if x.Actor.DenyCreate("credentials", x.Team, nil) == "" {
+		for _, token := range x.DB.All("integration_tokens", "team_id = ? AND provider IN ('vault','doppler','infisical')", x.Team) {
+			if !slices.Contains(token.List("capabilities"), any("secrets")) {
+				continue
+			}
+			settings := body{}
+			f := Form{Title: token.Str("name"), Submit: "Connect", Action: "PATCH /ui/variables/" + x.Kind + "/" + x.Row.UUID() + "/secret-manager", All: true, Extra: body{"integration_token_uuid": token.UUID()}}
+			if link != nil && link.Int("integration_token_id") == token.ID() {
+				settings = link.Map("settings")
+				f.Submit = "Update"
+			}
+			keys := map[string]string{"vault": "mount path", "infisical": "project_id environment secret_path", "doppler": "project config"}
+			for _, key := range strings.Fields(keys[token.Str("provider")]) {
+				f.Fields = append(f.Fields, Field{Name: key, Label: app.Headline(key), Value: settings[key]})
+			}
+			s.Body = append(s.Body, f)
+		}
+	}
+	if len(s.Body) == 0 {
+		s.Note = "No secret manager connected."
+	}
+	return s
+}

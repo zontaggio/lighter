@@ -18,6 +18,13 @@ type card = map[string]any
 // CanvasServerData reads optional Sentinel metrics or unmanaged containers from the server package.
 var CanvasServerData func(*Ctx, *store.Row, string) map[string]any
 
+func canvasPath(path string) string {
+	if rest, ok := strings.CutPrefix(path, "/api/ui/canvas/"); ok {
+		return "/" + rest
+	}
+	return strings.TrimPrefix(path, "/canvas/api")
+}
+
 // ServeCanvas uses the same session, setup checks and CSRF header as page actions.
 func (s *Server) ServeCanvas(w http.ResponseWriter, r *http.Request) {
 	c := s.Open(w, r)
@@ -36,7 +43,7 @@ func (s *Server) ServeCanvas(w http.ResponseWriter, r *http.Request) {
 	if why := c.Blocked(); why != "" {
 		c.Fail(403, why)
 	}
-	rt, params, _ := canvasRoutes.find(r.Method, strings.TrimPrefix(r.URL.Path, "/canvas/api"))
+	rt, params, _ := canvasRoutes.find(r.Method, canvasPath(r.URL.Path))
 	if rt == nil {
 		c.Fail(404, "Not found.")
 	}
@@ -78,7 +85,7 @@ var canvasRoutes = func() router {
 }()
 
 func canvas(c *Ctx) (int, any) {
-	section, _, _ := strings.Cut(strings.TrimPrefix(c.R.URL.Path, "/canvas/api/"), "/")
+	section, _, _ := strings.Cut(strings.TrimPrefix(canvasPath(c.R.URL.Path), "/"), "/")
 	scope := c.Param("scope")
 	if section != "projects" && (scope == "" || scope == "server") && !c.Actor.WholeTeam(c.Team) {
 		c.Fail(403, "Unauthorized")

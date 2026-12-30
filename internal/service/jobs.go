@@ -64,6 +64,16 @@ func Register(a *app.App) {
 				}
 				return nil
 			}
+			if j.Bool("only_stopped") {
+				parsed, err := doc.ParseMap(r.Str("docker_compose"))
+				if err != nil {
+					return err
+				}
+				dir := Workdir(a, r)
+				command := "docker compose --project-directory " + remote.Quote(dir) + " -f " + remote.Quote(dir+"/docker-compose.yml") + " --project-name " + remote.Quote(r.UUID())
+				_, err = remote.Run(j.Context, a.Remote, app.ServerOf(a.DB, r), composeUp(a, r, nil, parsed, command, " --no-recreate", "")...)
+				return err
+			}
 			return start(j.Context, a, r, nil, j.Bool("latest"), false, kind == "restart_service")
 		}})
 	}
@@ -228,29 +238,9 @@ func start(ctx context.Context, a *app.App, r, part *store.Row, latest, force, r
 	} else {
 		commands = append(commands, removedMountCommands(ctx, a, r, part, parsed.Map("services"))...)
 	}
-	connect := r.Bool("connect_to_docker_network")
-	if connect {
-		flags += " --no-start"
-	}
-	commands = append(commands, "echo Starting service.", command+" up -d"+flags+target+" < /dev/null")
-	if connect {
-		destination := app.Morph(a.DB, r, "destination")
-		net := q(destination.Str("network"))
-		for _, n := range parsed.Map("services").Keys() {
-			if part != nil && n != part.Str("name") || parsed.Map("services").Map(n).Has("network_mode") {
-				continue
-			}
-			cn := q(n + "-" + r.UUID())
-			commands = append(commands, "docker container inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "+cn+" | grep -qxF "+net+" || docker network connect --alias "+cn+" "+net+" "+cn+" || echo "+q("Warning: Could not connect "+n+" to the "+destination.Str("network")+" network."))
-		}
-		if part != nil {
-			commands = append(commands, "docker start "+q(part.Str("name")+"-"+r.UUID())+" >/dev/null")
-		} else {
-			commands = append(commands, command+" start < /dev/null")
-		}
-	}
+	commands = append(commands, composeUp(a, r, part, parsed, command, flags, target)...)
 	commands = append(commands, "docker network connect --gw-priority -1 "+project+" coolify-proxy >/dev/null 2>&1 || docker network connect "+project+" coolify-proxy >/dev/null 2>&1 || true")
-	if connect {
+	if r.Bool("connect_to_docker_network") {
 		settings := app.SettingsOf(a.DB, server)
 		if settings.Bool("is_logdrain_axiom_enabled") || settings.Bool("is_logdrain_custom_enabled") || settings.Bool("is_logdrain_newrelic_enabled") || settings.Bool("is_logdrain_cloudwatch_enabled") {
 			if network := app.Morph(a.DB, r, "destination").Str("network"); network != "" {
@@ -310,4 +300,31 @@ func CleanupRemote(ctx context.Context, a *app.App, r, part *store.Row, volumes,
 		run("rm -rf -- " + q(Workdir(a, r)))
 	}
 	return errors.Join(failures...)
+}
+
+func composeUp(a *app.App, r, part *store.Row, parsed *doc.Map, command, flags, target string) []string {
+	q := remote.Quote
+	var commands []string
+	connect := r.Bool("connect_to_docker_network")
+	if connect {
+		flags += " --no-start"
+	}
+	commands = append(commands, "echo Starting service.", command+" up -d"+flags+target+" < /dev/null")
+	if connect {
+		destination := app.Morph(a.DB, r, "destination")
+		net := q(destination.Str("network"))
+		for _, n := range parsed.Map("services").Keys() {
+			if part != nil && n != part.Str("name") || parsed.Map("services").Map(n).Has("network_mode") {
+				continue
+			}
+			cn := q(n + "-" + r.UUID())
+			commands = append(commands, "docker container inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "+cn+" | grep -qxF "+net+" || docker network connect --alias "+cn+" "+net+" "+cn+" || echo "+q("Warning: Could not connect "+n+" to the "+destination.Str("network")+" network."))
+		}
+		if part != nil {
+			commands = append(commands, "docker start "+q(part.Str("name")+"-"+r.UUID())+" >/dev/null")
+		} else {
+			commands = append(commands, command+" start < /dev/null")
+		}
+	}
+	return commands
 }

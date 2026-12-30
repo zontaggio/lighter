@@ -1,0 +1,118 @@
+package web
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestDeveloperVariables(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	b := x.root()
+	d := x.app.DB
+	r := d.One("applications", "1")
+	path := "/ui/variables/application/" + r.UUID()
+	page := pages["application"] + "/environment-variables"
+	b.must("POST", path, body{"variables": "# coolify: literal runtime=false\nFIRST=private-one\nSECOND=private-two # example"})
+	v := d.One("environment_variables", "key='FIRST'")
+	if !v.Bool("is_literal") || v.Bool("is_runtime") {
+		t.Fatal("directive ignored")
+	}
+	for _, row := range d.All("environment_variables", "key='FIRST'") {
+		d.Update(row, body{"is_shown_once": true})
+	}
+	b.sees(page, "SECOND", "private-two", "Locked", "example")
+	_, html := b.open(page)
+	if strings.Contains(html, "private-one") {
+		t.Error("locked value visible")
+	}
+	for _, bad := range []string{"# coolify:", "A=a\nA=b", "# coolify: literal\n\nA=a", "# coolify: runtime=yes\nA=a", "# coolify: unknown\nA=a"} {
+		b.refused(422, "", "POST", path, body{"variables": bad})
+	}
+	u := x.user("reader@example.com")
+	d.Exec(`INSERT INTO team_user (team_id, user_id, role, access) VALUES (0, ?, 'member', '[{"scope":"team","levels":["read"]}]')`, u.ID())
+	reader := x.login(u.Str("email"), rootPassword)
+	reader.must("POST", "/ui/team/switch", body{"team": 0})
+	status, html := reader.open(page)
+	if status != 200 || strings.Contains(html, "private-") || strings.Contains(html, "Developer View") {
+		t.Errorf("reader got status %d or sensitive data", status)
+	}
+	reader.refused(403, "", "POST", path, body{"variables": "SECOND=new"})
+	b.must("POST", path, body{"variables": "THIRD=three", "delete_missing": true})
+	if d.Exists("environment_variables", "key='SECOND' AND is_preview=0") || d.Find("environment_variables", v.ID()).Str("value") != "private-one" {
+		t.Error("unexpected deletion")
+	}
+	b.must("POST", "/ui/variables/team/current", body{"variables": "# coolify: literal\nSHARED=hello"})
+	b.sees("/shared-variables/team", "team.SHARED", "hello")
+}
+
+func TestStorageTab(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	b := x.root()
+	r := x.app.DB.One("applications", "1")
+	path := "/applications/" + r.UUID() + "/storages"
+	b.must("POST", path, body{"type": "persistent", "name": "files", "mount_path": "/data"})
+	b.must("POST", path, body{"type": "file", "content": "demo-data", "mount_path": "/app/settings"})
+	b.sees(pages["application"]+"/persistent-storage", "/data", "demo-data", "Convert to directory", "Load from server")
+	file := x.app.DB.One("local_file_volumes", "1")
+	b.refused(404, "", "POST", "/ui/storage/database/"+x.app.DB.One("standalone_postgresqls", "1").UUID()+"/"+file.UUID()+"/convert", body{})
+}
+
+func TestCloneEnvironment(t *testing.T) {
+	x := start(t)
+	paths := x.resources()
+	d := x.app.DB
+	b := x.root()
+	path := strings.Split(paths["application"], "/application/")[0] + "/clone"
+	b.sees(path, "Clone Environment", "Copy volume data")
+	input := body{"name": "staging", "destination_uuid": d.One("standalone_dockers", "server_id=0").UUID()}
+	other := x.login(x.user("outside@example.com").Str("email"), rootPassword)
+	other.refused(404, "", "POST", "/ui"+path, input)
+	b.must("POST", "/ui"+path, input)
+	b.refused(422, "", "POST", "/ui"+path, input)
+	e := d.One("environments", "name = 'staging'")
+	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
+		if d.Count(table, "environment_id = ?", e.ID()) != 1 {
+			t.Error(table)
+		}
+	}
+	input["project"] = true
+	b.must("POST", "/ui"+path, input)
+	if !d.Exists("projects", "name = 'staging'") {
+		t.Fatal("missing project")
+	}
+}
+
+func TestDeveloperDirectives(t *testing.T) {
+	x := start(t)
+	x.resources()
+	b := x.root()
+	d := x.app.DB
+	r := d.One("services", "1")
+	path := "/ui/variables/service/" + r.UUID()
+	b.must("POST", "/services/"+r.UUID()+"/envs", body{"key": "SERVICE_FQDN_WEB", "value": "generated"})
+	for _, test := range []struct {
+		line             string
+		literal, runtime bool
+	}{
+		{"# coolify: literal runtime=false\nVAR=first", true, false},
+		{"VAR=second", true, false},
+		{"# coolify: literal=false runtime=true\nVAR=third", false, true},
+	} {
+		b.must("POST", path, body{"variables": test.line + "\nSERVICE_FQDN_WEB=override", "delete_missing": true})
+		row := d.One("environment_variables", "key='VAR'")
+		if row.Bool("is_literal") != test.literal || row.Bool("is_runtime") != test.runtime {
+			t.Error(test)
+		}
+		if d.One("environment_variables", "key='SERVICE_FQDN_WEB'").Str("value") != "generated" {
+			t.Fatal("overwrote generated variable")
+		}
+	}
+	d.Update(r, body{"docker_compose_raw": "services:\n  web:\n    image: nginx\n    environment:\n      OTHER: ${VAR:-value}\n"})
+	b.refused(422, "Docker Compose", "POST", path, body{"variables": "ADDED=bad", "delete_missing": true})
+	if d.Exists("environment_variables", "key='ADDED'") {
+		t.Error("partial save")
+	}
+	b.refused(422, "", "POST", "/ui/variables/team/current", body{"variables": "# coolify: buildtime=false\nA=x"})
+}

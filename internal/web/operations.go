@@ -1,0 +1,120 @@
+package web
+
+import (
+	"jangada/internal/access"
+	"jangada/internal/api"
+	"jangada/internal/app"
+	"jangada/internal/resource"
+	"jangada/internal/store"
+	"jangada/internal/valid"
+)
+
+func (s *Server) operationPages() {
+	s.tab(commonKinds, config, "Resource Operations", "resource-operations", func(x *place) bool { return x.can("update") }, s.operations)
+	const path = "/project/{project}/environment/{environment}/clone"
+	s.page(path, func(c *api.Ctx) *Page {
+		p, e := s.environment(c)
+		c.Authorize("update", p)
+		c.Authorize("view", e)
+		f := cloneForm(c)
+		f.Action = "POST /ui" + environmentURL(p, e) + "/clone"
+		f.Fields[0] = Field{Name: "name", Label: "New name", Required: true}
+		if c.Actor.DenyCreate("projects", c.Team, nil) == "" {
+			f.Fields = append(f.Fields, Field{Name: "project", Label: "Create a new project", Type: "check"})
+		}
+		return &Page{Title: "Clone Environment", Crumbs: projectCrumbs(p, e), Body: []any{f}}
+	})
+	s.api.UI("POST "+path, api.Ready, s.cloneEnvironment)
+}
+
+func cloneForm(c *api.Ctx) Form {
+	dest := Field{Name: "destination_uuid", Label: "Destination", Type: "select", Required: true}
+	for _, server := range c.DB.All("servers", "team_id = ? ORDER BY name", c.Team) {
+		if !resource.CanHost(c.DB, server) || !c.Actor.Allow("placeResource", server) {
+			continue
+		}
+		for _, table := range []string{"standalone_dockers", "swarm_dockers"} {
+			for _, r := range c.DB.All(table, "server_id = ?", server.ID()) {
+				dest.Options = append(dest.Options, Option{Value: r.UUID(), Label: server.Str("name") + " / " + r.Str("network")})
+			}
+		}
+	}
+	return Form{Title: "Clone", Submit: "Clone", Fields: []any{Field{Name: "name", Label: "Name"}, dest, Field{Name: "clone_volumes", Type: "check", Label: "Copy volume data", Help: "Stops running sources while copying their volumes."}}}
+}
+
+func (s *Server) operations(x *place) []any {
+	var out []any
+	if x.Actor.DenyCreate(x.Kind+"s", x.Team, x.E) == "" {
+		f := cloneForm(x.Ctx)
+		f.Action = "POST " + x.API + "/clone"
+		f.Then = environmentURL(x.P, x.E) + "/" + x.Kind + "/{uuid}"
+		out = append(out, f)
+	}
+	target := Field{Name: "environment_uuid", Label: "Environment", Type: "select", Required: true}
+	for _, p := range s.visible(x.Ctx, "projects", "team_id = ? ORDER BY name", x.Team) {
+		for _, e := range s.visible(x.Ctx, "environments", "project_id = ? ORDER BY name", p.ID()) {
+			if e.ID() != x.E.ID() && x.Actor.Allow("update", e) {
+				target.Options = append(target.Options, Option{Label: p.Str("name") + " / " + e.Str("name"), Value: e.UUID()})
+			}
+		}
+	}
+	if len(target.Options) > 0 {
+		out = append(out, Form{Title: "Move", Action: "POST " + x.API + "/move", Submit: "Move", Then: "/project/{project_uuid}/environment/{environment_uuid}/" + x.Kind + "/" + x.Row.UUID(), Fields: []any{target}})
+	}
+	return out
+}
+
+func (s *Server) cloneEnvironment(c *api.Ctx) (int, any) {
+	p, e := s.environment(c)
+	c.Authorize("update", p)
+	c.Authorize("view", e)
+	c.Check([]string{"name", "destination_uuid", "project", "clone_volumes"}, valid.Rules{"name": valid.Name, "destination_uuid": {"required|string"}, "project": {"boolean"}, "clone_volumes": {"boolean"}})
+	newProject, volumes := c.Bool("project", false), c.Bool("clone_volumes", false)
+	if newProject {
+		c.AuthorizeCreate("projects", nil)
+	}
+	destination := api.ResourceDestination(c)
+	name := c.Str("name")
+	var sources []*store.Row
+	for _, table := range access.ResourceTables {
+		for _, r := range c.DB.All(table, "environment_id = ?", e.ID()) {
+			c.Authorize("update", r)
+			if volumes {
+				ability := "deploy"
+				if table == "services" {
+					ability = "stop"
+				}
+				c.Authorize(ability, r)
+			}
+			if c.DB.Exists("secret_manager_links", "resourceable_type = ? AND resourceable_id = ?", app.Class(table), r.ID()) {
+				c.AuthorizeCreate("credentials", nil)
+			}
+			sources = append(sources, r)
+		}
+	}
+	var target *store.Row
+	err := c.DB.Tx(func(d *store.DB) error {
+		if newProject {
+			if d.Exists("projects", "team_id = ? AND name = ?", c.Team, name) {
+				return app.Invalid("name", "Project with the same name already exists.")
+			}
+			p = d.Create("projects", body{"name": name, "team_id": c.Team, "description": p.Str("description") + " (clone)"})
+			name = e.Str("name")
+			target = d.One("environments", "project_id = ? AND name = ?", p.ID(), name)
+		} else if d.Exists("environments", "project_id = ? AND name = ?", p.ID(), name) {
+			return app.Invalid("name", "Environment with the same name already exists.")
+		}
+		if target == nil {
+			target = d.Create("environments", body{"name": name, "project_id": p.ID()})
+		}
+		for _, r := range sources {
+			resource.CloneInto(c.App, d, r, destination, target.ID(), "", volumes)
+		}
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	c.Audit("ui.project.clone_started", body{"source_environment_uuid": e.UUID(), "environment_uuid": target.UUID(), "destination_uuid": destination.UUID()})
+	return 201, body{"redirect": environmentURL(p, target)}
+}

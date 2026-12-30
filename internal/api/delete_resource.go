@@ -85,7 +85,7 @@ func (s *Server) removeRemote(j app.Job, r *store.Row) error {
 	if server == nil {
 		return errors.New("Server not found.")
 	}
-	if pr == 0 && flag("docker_cleanup") && s.Jobs.Has("docker_cleanup") {
+	if pr == 0 && r.T.Name != "applications" && flag("docker_cleanup") && s.Jobs.Has("docker_cleanup") {
 		defer s.Jobs.Push("docker_cleanup", map[string]any{"server": server.ID()})
 	}
 	if r.T.Name == "services" {
@@ -117,18 +117,20 @@ func (s *Server) removeRemote(j app.Job, r *store.Row) error {
 	var failures []error
 	for _, host := range servers {
 		if host.Int("team_id") != server.Int("team_id") || !app.Functional(s.DB, host) {
+			if host.ID() == server.ID() {
+				return errors.New("Server is not functional.")
+			}
 			failures = append(failures, errors.New("Server is not functional."))
 			continue
 		}
 		if r.T.Name == "applications" {
-			if pr == 0 {
-				for _, preview := range s.DB.All("application_previews", "application_id = ? AND pull_request_id > 0 AND (deleted_at IS NULL OR deleted_at IS NOT NULL)", r.ID()) {
-					if err := s.removeApplicationContainers(ctx, host, r, preview.Int("pull_request_id")); err != nil {
-						failures = append(failures, err)
-					}
-				}
+			if pr == 0 && flag("docker_cleanup") && s.Jobs.Has("docker_cleanup") {
+				defer s.Jobs.Push("docker_cleanup", map[string]any{"server": host.ID()})
 			}
 			if err := s.removeApplicationContainers(ctx, host, r, pr); err != nil {
+				if host.ID() == server.ID() {
+					return err
+				}
 				failures = append(failures, err)
 				continue
 			}
@@ -182,6 +184,13 @@ func (s *Server) removeApplicationContainers(ctx context.Context, host, r *store
 		_, err := remote.Run(ctx, s.Remote, host, "docker stack rm "+remote.Quote(name))
 		return err
 	}
+	grace := int64(30)
+	if pr == 0 {
+		pr = -1 // Include previews even when their database rows have already gone.
+		if settings := s.DB.One("application_settings", "application_id = ?", r.ID()); settings != nil && settings.Int("stop_grace_period") > 0 {
+			grace = settings.Int("stop_grace_period")
+		}
+	}
 	items, err := appContainers(ctx, s.App, host, r, pr)
 	if err != nil {
 		return err
@@ -190,7 +199,7 @@ func (s *Server) removeApplicationContainers(ctx context.Context, host, r *store
 		if !valid.ContainerPattern.MatchString(x.ID) {
 			return errors.New("Invalid container id.")
 		}
-		if _, err = remote.Run(ctx, s.Remote, host, "docker stop --time=30 "+remote.Quote(x.ID), "docker rm -f "+remote.Quote(x.ID)); err != nil {
+		if _, err = remote.Run(ctx, s.Remote, host, fmt.Sprintf("docker stop --time=%d ", grace)+remote.Quote(x.ID), "docker rm -f "+remote.Quote(x.ID)); err != nil {
 			return err
 		}
 	}
