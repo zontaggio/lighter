@@ -18,6 +18,7 @@ import (
 	"jangada/internal/account"
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/notify"
 	"jangada/internal/schedule"
 	"jangada/internal/session"
 	"jangada/internal/store"
@@ -84,7 +85,10 @@ func serve([]string) error {
 	mux := http.NewServeMux()
 	mux.Handle("/api/", s)
 	mux.Handle("/webhooks/", s.Webhooks())
-	mux.Handle("/", web.New(a, s))
+	mux.Handle("/mcp", s)
+	pages := web.New(a, s)
+	pages.Mail = func(to, event string, data map[string]string) error { return notify.Mail(a, to, event, data) }
+	mux.Handle("/", pages)
 	server := &http.Server{Addr: a.Listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	stopSchedule := schedule.Start(context.Background(), a)
 	defer stopSchedule()

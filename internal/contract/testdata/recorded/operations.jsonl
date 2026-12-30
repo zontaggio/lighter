@@ -1,0 +1,30 @@
+{"do":"GET /resources","status":200,"body":[]}
+{"do":"GET /resources","status":200,"body":[]}
+{"do":"GET /resources","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /resources","status":200,"body":[]}
+{"do":"GET /audit-events?search=never-matched-probe","status":200,"body":{"current_page":1,"data":[],"first_page_url":"\u003cignored\u003e","from":null,"last_page":1,"last_page_url":"\u003cignored\u003e","links":[{"active":false,"label":"\u0026laquo; Previous","page":null,"url":"\u003cignored\u003e"},{"active":true,"label":"1","page":1,"url":"\u003cignored\u003e"},{"active":false,"label":"Next \u0026raquo;","page":null,"url":"\u003cignored\u003e"}],"next_page_url":null,"path":"\u003cignored\u003e","per_page":25,"prev_page_url":null,"to":null,"total":0}}
+{"do":"GET /audit-events?source=bad\u0026page=0\u0026per_page=999","status":422,"body":{"errors":{"page":["The page field must be at least 1."],"per_page":["The per page field must not be greater than 100."],"source":["The selected source is invalid."]},"message":"Validation failed."}}
+{"do":"GET /audit-events","status":403,"body":{"message":"Only team admins and owners can view audit logs."}}
+{"do":"GET /audit-events","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /cloud-init-scripts","status":200,"body":[]}
+{"do":"GET /cloud-init-scripts","status":403,"body":{"error":"Unauthorized","message":"You are not authorized to perform this action."}}
+{"do":"POST /cloud-init-scripts","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /cloud-init-scripts","status":422,"body":{"errors":{"name":["The name field must be a string."],"other":["This field is not allowed."],"script":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /cloud-init-scripts","status":201,"body":{"created_at":"\u003ctime\u003e","name":"ops-sample-412","script":"#!/bin/sh\necho test","updated_at":"\u003ctime\u003e","uuid":"$script"}}
+{"do":"GET /cloud-init-scripts/$script","status":200,"body":{"created_at":"\u003ctime\u003e","name":"ops-sample-412","script":"#!/bin/sh\necho test","updated_at":"\u003ctime\u003e","uuid":"$script"}}
+{"do":"GET /cloud-init-scripts/$script","status":200,"body":{"created_at":"\u003ctime\u003e","name":"ops-sample-412","updated_at":"\u003ctime\u003e","uuid":"$script"}}
+{"do":"GET /cloud-init-scripts/$script","status":200,"body":{"created_at":"\u003ctime\u003e","name":"ops-sample-412","script":"#!/bin/sh\necho test","updated_at":"\u003ctime\u003e","uuid":"$script"}}
+{"do":"GET /cloud-init-scripts/$script","status":404,"body":{"message":"Cloud-init script not found."}}
+{"do":"GET /cloud-init-scripts/$script","status":403,"body":{"error":"Unauthorized","message":"You are not authorized to perform this action."}}
+{"do":"GET /cloud-init-scripts","status":200,"body":[{"created_at":"\u003ctime\u003e","name":"ops-sample-412","script":"#!/bin/sh\necho test","updated_at":"\u003ctime\u003e","uuid":"$script"}]}
+{"do":"GET /cloud-init-scripts","status":200,"body":[{"created_at":"\u003ctime\u003e","name":"ops-sample-412","updated_at":"\u003ctime\u003e","uuid":"$script"}]}
+{"do":"PATCH /cloud-init-scripts/$script","status":200,"body":{"created_at":"\u003ctime\u003e","name":"ops-sample-412","script":"#cloud-config\npackages: [curl]","updated_at":"\u003ctime\u003e","uuid":"$script"}}
+{"do":"PATCH /cloud-init-scripts/$script","status":422,"body":{"errors":{"name":["The name field must be a string."],"wrong":["This field is not allowed."]},"message":"Validation failed."}}
+{"do":"PATCH /cloud-init-scripts/$script","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /cloud-init-scripts/$script","status":404,"body":{"message":"Cloud-init script not found."}}
+{"do":"GET /audit-events?search=ops-sample-412","status":200,"body":{"current_page":1,"data":[{"action":"updated","actor_id":0,"actor_name":"Root User","actor_type":"api_token","created_at":"\u003ctime\u003e","description":"ops-sample-412 Updated","event":"api.cloud_init_script.updated","id":"\u003cnumber\u003e","level":"info","resource_name":"ops-sample-412","resource_type":"cloud_init_script","resource_uuid":"$script","source":"api","team_id":0},{"action":"created","actor_id":0,"actor_name":"Root User","actor_type":"api_token","created_at":"\u003ctime\u003e","description":"ops-sample-412 Created","event":"api.cloud_init_script.created","id":"\u003cnumber\u003e","level":"info","resource_name":"ops-sample-412","resource_type":"cloud_init_script","resource_uuid":"$script","source":"api","team_id":0}],"first_page_url":"\u003cignored\u003e","from":1,"last_page":1,"last_page_url":"\u003cignored\u003e","links":[{"active":false,"label":"\u0026laquo; Previous","page":null,"url":"\u003cignored\u003e"},{"active":true,"label":"1","page":1,"url":"\u003cignored\u003e"},{"active":false,"label":"Next \u0026raquo;","page":null,"url":"\u003cignored\u003e"}],"next_page_url":null,"path":"\u003cignored\u003e","per_page":25,"prev_page_url":null,"to":2,"total":2}}
+{"do":"GET /audit-events?search=ops-sample-412","status":200,"body":{"current_page":1,"data":[],"first_page_url":"\u003cignored\u003e","from":null,"last_page":1,"last_page_url":"\u003cignored\u003e","links":[{"active":false,"label":"\u0026laquo; Previous","page":null,"url":"\u003cignored\u003e"},{"active":true,"label":"1","page":1,"url":"\u003cignored\u003e"},{"active":false,"label":"Next \u0026raquo;","page":null,"url":"\u003cignored\u003e"}],"next_page_url":null,"path":"\u003cignored\u003e","per_page":25,"prev_page_url":null,"to":null,"total":0}}
+{"do":"DELETE /cloud-init-scripts/$script","status":404,"body":{"message":"Cloud-init script not found."}}
+{"do":"DELETE /cloud-init-scripts/$script","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /cloud-init-scripts/$script","status":200,"body":{"message":"Cloud-init script deleted."}}
+{"do":"DELETE /cloud-init-scripts/$script","status":404,"body":{"message":"Cloud-init script not found."}}

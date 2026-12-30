@@ -1,0 +1,20 @@
+{"do":"GET /security/integration-tokens","status":200,"body":[]}
+{"do":"GET /security/integration-tokens","status":403,"body":{"error":"Unauthorized","message":"You are not authorized to perform this action."}}
+{"do":"GET /security/integration-tokens","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /security/integration-tokens","status":200,"body":[]}
+{"do":"GET /security/integration-tokens","status":200,"body":[]}
+{"do":"POST /security/integration-tokens","status":422,"body":{"errors":{"name":["This field is required."],"other":["This field is not allowed."],"provider":["This field is required."],"token":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /security/integration-tokens","status":422,"body":{"errors":{"capabilities.0":["The selected capabilities.0 is invalid."],"provider":["The selected provider is invalid."],"token":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /security/integration-tokens","status":422,"body":{"errors":{"capabilities":["Cloudflare Tunnel also needs the DNS capability."],"metadata":["The metadata field is prohibited."],"name":["This field is required."],"token":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /security/integration-tokens","status":422,"body":{"errors":{"automatic_dns":["The automatic dns field is prohibited."],"metadata.base_url":["This field is required."],"metadata.timeout":["The metadata.timeout field must not be greater than 300."],"name":["This field is required."],"token":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /security/integration-tokens","status":422,"body":{"errors":{"metadata.base_url":["The metadata.base url field must be a valid URL."],"metadata.client_id":["This field is required."],"name":["This field is required."],"proxied_dns":["The proxied dns field is prohibited."],"token":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /security/integration-tokens","status":422,"body":{"errors":{"name":["This field is required."],"token":["The token field format is invalid."]},"message":"Validation failed."}}
+{"do":"POST /security/integration-tokens","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"GET /security/integration-tokens/missing","status":404,"body":{"message":"Integration token not found."}}
+{"do":"GET /security/integration-tokens/missing","status":404,"body":{"message":"Integration token not found."}}
+{"do":"PATCH /security/integration-tokens/missing","status":404,"body":{"message":"Integration token not found."}}
+{"do":"PATCH /security/integration-tokens/missing","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"DELETE /security/integration-tokens/missing","status":404,"body":{"message":"Integration token not found."}}
+{"do":"DELETE /security/integration-tokens/missing","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"POST /security/integration-tokens/missing/sync-zones","status":404,"body":{"message":"Integration token not found."}}
+{"do":"POST /security/integration-tokens/missing/sync-zones","status":403,"body":{"message":"Missing required permissions: write"}}

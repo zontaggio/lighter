@@ -1,0 +1,23 @@
+{"do":"GET /vulnerabilities","status":200,"body":{"resources":[]}}
+{"do":"GET /vulnerabilities?status=OK,not_checked","status":200,"body":{"resources":[]}}
+{"do":"GET /vulnerabilities?status=wrong","status":422,"body":{"errors":{"status":["Allowed values: update_now, update_available, no_fix, check_needed, ok, not_checked."]},"message":"Validation failed."}}
+{"do":"GET /vulnerabilities","status":200,"body":{"resources":[]}}
+{"do":"GET /vulnerabilities","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /applications/missing/vulnerabilities","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/missing/vulnerabilities?state=wrong","status":422,"body":{"errors":{"state":["Allowed values: fixed, no_fix, ignored."]},"message":"Validation failed."}}
+{"do":"GET /applications/missing/vulnerabilities?severity=wrong","status":422,"body":{"errors":{"severity":["Allowed values: critical, high, medium, low, unknown."]},"message":"Validation failed."}}
+{"do":"GET /applications/missing/vulnerabilities?page=0\u0026per_page=201","status":422,"body":{"errors":{"page":["The page field must be at least 1."],"per_page":["The per page field must not be greater than 200."]},"message":"Validation failed."}}
+{"do":"GET /applications/missing/vulnerabilities","status":404,"body":{"message":"Application not found."}}
+{"do":"GET /applications/missing/vulnerabilities","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /services/missing/vulnerabilities","status":404,"body":{"message":"Service not found."}}
+{"do":"GET /services/missing/vulnerabilities?state=wrong","status":422,"body":{"errors":{"state":["Allowed values: fixed, no_fix, ignored."]},"message":"Validation failed."}}
+{"do":"GET /services/missing/vulnerabilities?severity=wrong","status":422,"body":{"errors":{"severity":["Allowed values: critical, high, medium, low, unknown."]},"message":"Validation failed."}}
+{"do":"GET /services/missing/vulnerabilities?page=0\u0026per_page=201","status":422,"body":{"errors":{"page":["The page field must be at least 1."],"per_page":["The per page field must not be greater than 200."]},"message":"Validation failed."}}
+{"do":"GET /services/missing/vulnerabilities","status":404,"body":{"message":"Service not found."}}
+{"do":"GET /services/missing/vulnerabilities","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /databases/missing/vulnerabilities","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/missing/vulnerabilities?state=wrong","status":422,"body":{"errors":{"state":["Allowed values: fixed, no_fix, ignored."]},"message":"Validation failed."}}
+{"do":"GET /databases/missing/vulnerabilities?severity=wrong","status":422,"body":{"errors":{"severity":["Allowed values: critical, high, medium, low, unknown."]},"message":"Validation failed."}}
+{"do":"GET /databases/missing/vulnerabilities?page=0\u0026per_page=201","status":422,"body":{"errors":{"page":["The page field must be at least 1."],"per_page":["The per page field must not be greater than 200."]},"message":"Validation failed."}}
+{"do":"GET /databases/missing/vulnerabilities","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/missing/vulnerabilities","status":403,"body":{"message":"Missing required permissions: read"}}

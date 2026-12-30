@@ -20,6 +20,7 @@ type entry struct {
 }
 
 func Register(a *app.App) {
+	registerUpdates(a)
 	a.Jobs.Register("scheduled_task", app.Kind{Run: func(j app.Job) error { return task(a, j) }, Tries: 3, Backoff: 30 * time.Second})
 	a.Jobs.Register("api_token_expiration_warning", app.Kind{Run: func(j app.Job) error { warn(a); return nil }})
 	a.Jobs.Register("prune_expired_tokens", app.Kind{Run: func(j app.Job) error {
@@ -39,7 +40,7 @@ func Start(ctx context.Context, a *app.App) func() {
 			if e == store.Saving || e == store.Purging {
 				return
 			}
-			if e == store.Updated && table == "server_settings" && !r.Dirty("server_timezone", "docker_cleanup_frequency") {
+			if e == store.Updated && table == "server_settings" && !r.Dirty("server_timezone", "docker_cleanup_frequency", "is_image_scan_enabled") {
 				return
 			}
 			if e == store.Updated && table == "servers" {
@@ -117,6 +118,7 @@ func entries(a *app.App, now time.Time) []entry {
 		list = append(list, entry{key, kind, id, c, loc, c.Next(from.Add(-time.Minute))})
 	}
 	s := a.Settings()
+	add("volume_backup_recovery", "kernel:volume_backup_recovery", "*/5 * * * *", "UTC", -1)
 	for expr, kinds := range map[string]string{"every_minute": "server_manager reconcile_github_runners", "*/2 * * * *": "cleanup_instance_stuffs", "hourly": "api_token_expiration_warning check_missing_database_backups check_missing_volume_backups revalidate_unusable_s3_storages prune_expired_tokens refresh_versions_file release_orphaned_records cleanup_database_import_uploads cleanup_unused_ssh_keys", "daily": "cleanup_unreachable_servers cleanup_database cleanup_orphaned_preview_containers prune_audit", "17 3 * * *": "cleanup_stucked_resources", "0 0,12 * * *": "regenerate_ssl_cert"} {
 		for _, kind := range strings.Fields(kinds) {
 			add(kind, "kernel:"+kind, expr, "UTC", -1)
@@ -129,6 +131,10 @@ func entries(a *app.App, now time.Time) []entry {
 		add("update_coolify", "kernel:update_coolify", s.Str("auto_update_frequency"), s.Str("instance_timezone"), -1)
 	}
 	db := a.DB
+	for _, team := range db.Ints("SELECT DISTINCT team_id FROM servers WHERE id IN (SELECT server_id FROM server_settings WHERE is_image_scan_enabled=1)") {
+		slot := team % 120
+		add("image_scan_digest", fmt.Sprintf("image-scan-digest:%d", team), fmt.Sprintf("%d %d * * *", slot%60, 6+slot/60), s.Str("instance_timezone"), team)
+	}
 	for _, server := range db.All("servers", "ip != '' AND ip != '1.2.3.4'") {
 		if settings := app.SettingsOf(db, server); settings != nil {
 			freq := settings.Str("docker_cleanup_frequency")
@@ -169,7 +175,7 @@ func resource(d *store.DB, r *store.Row) *store.Row {
 	case "scheduled_database_backups":
 		return app.Morph(d, r, "database")
 	case "scheduled_volume_backups":
-		return app.Morph(d, r, "backupable")
+		return app.Morph(d, app.Morph(d, r, "backupable"), "resource")
 	}
 	if !r.Null("application_id") {
 		return d.Find("applications", r.Int("application_id"))
@@ -196,7 +202,9 @@ func (e entry) run(a *app.App, now time.Time) {
 		}
 		d.Update(state, args{"last_scheduled_for": when.UTC()})
 		payload := args{}
-		if e.id >= 0 {
+		if e.kind == "image_scan_digest" {
+			payload["team"] = e.id
+		} else if e.id >= 0 {
 			r := d.Find(table(e.kind), e.id)
 			if r == nil || r.Has("enabled") && !r.Bool("enabled") {
 				return nil
@@ -207,6 +215,9 @@ func (e entry) run(a *app.App, now time.Time) {
 			}
 			server := app.ServerOf(d, p)
 			if server == nil || !app.Functional(d, server) {
+				return nil
+			}
+			if e.kind == "volume_backup" && d.Exists("scheduled_volume_backup_executions", "scheduled_volume_backup_id = ? AND stop_recovery_pending = 1", r.ID()) {
 				return nil
 			}
 			if e.kind == "scheduled_task" && !running(d, p) {

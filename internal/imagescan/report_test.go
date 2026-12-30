@@ -1,0 +1,167 @@
+package imagescan
+
+import (
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/store"
+	"testing"
+	"time"
+)
+
+func TestReport(t *testing.T) {
+	report := Parse(`not JSON
+{"eol":{"name":"demo","version":"1"}}
+{"id":"bad/id"}
+{"id":"demo","sev":"negligible","risk":90}
+{"id":"GHSA-test","pkg":"lib","sev":"HIGH","rel":["CVE-2025-1234","CVE-2025-1234"],"fix":"fixed","fixv":["2"],"kev":true,"cvss":[{"version":2,"score":10},{"version":3,"score":7},{"source":"NVD","version":4,"score":9}]}
+{"id":"sample","sev":"critical","epss":0.2}`, 2)
+	if !report.Truncated || len(report.Findings) != 2 || report.EOL["name"] != "demo" {
+		t.Fatal(report)
+	}
+	f := report.Findings[0]
+	if f["displayId"] != "CVE-2025-1234" || f["fixedIn"] != "2" || f["cvssScore"] != 7.0 || len(list(f["aliases"])) != 1 || signal(report.Findings[1]) != 1 {
+		t.Error(report)
+	}
+}
+func TestCurrentAndIgnores(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	p := d.Create("projects", Fields{"team_id": 0, "name": "demo"})
+	r := d.Create("standalone_postgresqls", Fields{"name": "db", "environment_id": d.One("environments", "project_id = ?", p.ID()).ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "postgres_password": "test"})
+	if got := Load(d, 0, r); got.Off != "server" {
+		t.Fatal(got)
+	}
+	d.Update(d.One("server_settings", "server_id = 0"), Fields{"is_image_scan_enabled": true})
+	for _, id := range []string{"v1", "v2"} {
+		d.Create("image_scans", Fields{"image_id": id, "server_id": 0, "resource_type": app.Class(r.T.Name), "resource_id": r.ID(), "status": "completed", "image_ref": id, "scanned_at": store.Now(), "findings": Parse(`{"id":"GHSA-test","rel":["CVE-2025-1234"],"kev":true,"sugg":"2","pkg":"lib","sev":"high"}`, 5).Findings})
+	}
+	check := func(want string) {
+		t.Helper()
+		got := Load(d, 0, r)
+		if len(got.Findings) != 1 || got.Findings[0]["state"] != want || got.Images[0]["image_ref"] != "v2" {
+			t.Fatal(got)
+		}
+	}
+	check("fixed")
+	rule := d.Create("image_scan_ignores", Fields{"team_id": 0, "vulnerability_id": "cve-2025-1234", "reason": "sample"})
+	check("ignored")
+	d.Update(rule, Fields{"created_at": time.Now().AddDate(0, 0, -91)})
+	check("fixed")
+}
+
+func TestPackages(t *testing.T) {
+	rows, cut := Packages("bad\n"+`{"layers":[]}
+{"id":"pkg","name":"a\u202eb","licenses":["MIT",null,""],"layer":"layer1"}
+{"id":"other","name":"other"}`, 1)
+	if !cut || len(rows) != 1 || rows[0]["name"] != "ab" || rows[0]["layerId"] != "layer1" || len(rows[0]["licenses"].([]string)) != 1 {
+		t.Fatal(rows)
+	}
+}
+func TestGate(t *testing.T) {
+	running := Parse(`{"id":"example","rel":["alias"]}`, 1)
+	for _, tc := range []struct {
+		mode, raw              string
+		medium, missing, block bool
+		carried                int
+	}{
+		{"off", `{"id":"new","kev":true}`, false, false, false, 0},
+		{"on", `{"id":"new","kev":true}`, false, false, true, 0},
+		{"on", `{"id":"ALIAS","kev":true}`, false, false, false, 1},
+		{"on", `{"id":"new","kev":true}`, false, true, false, 1},
+		{"on", `{"id":"new","kev":true,"ns":"nvd:cpe","type":"deb"}`, false, false, false, 0},
+		{"on", `{"id":"new","epss":0.1,"sev":"high"}`, false, false, true, 0},
+		{"strict", `{"id":"new","sev":"medium","fix":"fixed","sugg":"2"}`, false, false, false, 0},
+		{"strict", `{"id":"new","sev":"medium","fix":"fixed","sugg":"2"}`, true, false, true, 0},
+		{"strict", `{"eol":{"name":"demo"}}`, false, false, true, 0},
+	} {
+		next := Parse(tc.raw, 10)
+		d := (Policy{Mode: tc.mode, CountMedium: tc.medium}).Evaluate(&next, &running, tc.missing)
+		if d.Blocked != tc.block || len(d.Carried) != tc.carried || !d.ScanRan {
+			t.Error(tc, d)
+		}
+	}
+	for _, r := range []*Report{nil, {Truncated: true}} {
+		if d := (Policy{Mode: "on", OnError: "block"}).Evaluate(r, nil, false); d.ScanRan || !d.Blocked || d.Error == "" {
+			t.Error(d)
+		}
+	}
+}
+func TestPolicyInheritance(t *testing.T) {
+	a := apptest.New(t)
+	db := a.DB
+	p := db.Create("projects", Fields{"team_id": 0, "name": "test"})
+	r := db.Create("applications", Fields{"environment_id": db.One("environments", "project_id = ?", p.ID()).ID(), "name": "example", "git_repository": "a/b", "git_branch": "main", "build_pack": "static", "ports_exposes": "80", "destination_type": app.Class("standalone_dockers"), "destination_id": 0})
+	db.Create("image_scan_policies", Fields{"gate_mode": "on", "count_medium": true})
+	db.Create("image_scan_policies", Fields{"scope_type": app.Class("teams"), "scope_id": 0, "on_scan_error": "block"})
+	db.Create("image_scan_policies", Fields{"scope_type": app.Class("servers"), "scope_id": 0, "gate_mode": "strict"})
+	db.Create("image_scan_policies", Fields{"scope_type": app.Class("applications"), "scope_id": r.ID(), "count_medium": false})
+	policy := Resolve(db, 0, r)
+	if policy.Mode != "strict" || policy.CountMedium || policy.OnError != "block" || policy.Sources["count_medium"] != "app" {
+		t.Fatal(policy)
+	}
+}
+
+func TestDeploymentGate(t *testing.T) {
+	a := apptest.New(t)
+	db := a.DB
+	p := db.Create("projects", Fields{"team_id": 0, "name": "test"})
+	r := db.Create("applications", Fields{"environment_id": db.One("environments", "project_id = ?", p.ID()).ID(), "name": "example", "git_repository": "a/b", "git_branch": "main", "build_pack": "static", "ports_exposes": "80", "destination_type": app.Class("standalone_dockers"), "destination_id": 0})
+	db.Update(db.One("server_settings", "server_id = 0"), Fields{"is_image_scan_enabled": true})
+	db.Update(db.One("application_settings", "application_id = ?", r.ID()), Fields{"is_image_scan_enabled": true})
+	db.Create("image_scan_policies", Fields{"gate_mode": "strict", "on_scan_error": "block"})
+	q := db.Create("application_deployment_queues", Fields{"application_id": r.ID(), "deployment_uuid": "test"})
+	if err := CheckImageGate(t.Context(), a, q, []string{"missing"}); err == nil {
+		t.Fatal("missing report allowed")
+	}
+	for _, ref := range []string{"first", "second"} {
+		findings := []Fields{}
+		if ref == "first" {
+			findings = Parse(`{"id":"demo","kev":true}`, 1).Findings
+		}
+		db.Create("image_scans", Fields{"image_id": ref, "server_id": 0, "resource_type": app.Class("applications"), "resource_id": r.ID(), "deployment_queue_id": q.ID(), "status": "completed", "image_ref": ref, "scanned_at": store.Now(), "findings": findings})
+	}
+	if err := CheckImageGate(t.Context(), a, q, []string{"first", "second"}); err == nil || q.Map("scan_gate_result")["image_id"] != "first" {
+		t.Fatal(err, q.Map("scan_gate_result"))
+	}
+	if len(Current(db, r)) != 0 {
+		t.Fatal("blocked deployment became current")
+	}
+	if err := CheckImageGate(t.Context(), a, q, []string{"second"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAlertState(t *testing.T) {
+	a := apptest.New(t)
+	db := a.DB
+	a.Jobs.Register("notify", app.Kind{Run: func(app.Job) error { return nil }})
+	Register(a)
+	p := db.Create("projects", Fields{"team_id": 0, "name": "test"})
+	r := db.Create("standalone_postgresqls", Fields{"name": "db", "environment_id": db.One("environments", "project_id = ?", p.ID()).ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "postgres_password": "test"})
+	db.Update(db.One("server_settings", "server_id = 0"), Fields{"is_image_scan_enabled": true})
+	scan := db.Create("image_scans", Fields{"image_id": "base", "server_id": 0, "resource_type": app.Class(r.T.Name), "resource_id": r.ID(), "status": "completed", "image_ref": "test", "scanned_at": store.Now(), "findings": Parse(`{"id":"demo","kev":true,"rel":["alias"]}`, 1).Findings})
+	if db.Value("SELECT count(*) FROM jobs WHERE kind='image_scan_alert_check'") != int64(1) {
+		t.Fatal("no check")
+	}
+	check := func(raw string, want int64) {
+		t.Helper()
+		db.Update(scan, Fields{"findings": Parse(raw, 10).Findings})
+		db.Tx(func(d *store.DB) error { updateAlerts(a, d, r, d.Find("image_scans", scan.ID()), false); return nil })
+		if n := db.Value("SELECT count(*) FROM jobs WHERE kind='notify'"); n != want {
+			t.Fatal(n, want)
+		}
+	}
+	check(`{"id":"demo","kev":true,"rel":["alias"]}`, 0)
+	check(`{"id":"ALIAS","kev":true}`, 0)
+	check(`{"id":"new","kev":true,"fix":"fixed","sugg":"2"}`, 1)
+	check(`{"id":"new","kev":true,"fix":"fixed","sugg":"2"}`, 1)
+	if err := digest(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := digest(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	if n := db.Value("SELECT count(*) FROM jobs WHERE kind='notify'"); n != int64(2) {
+		t.Fatal("duplicate digest", n)
+	}
+}

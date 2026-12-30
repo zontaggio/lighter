@@ -5,6 +5,7 @@ import (
 	"jangada/internal/deploy"
 	"jangada/internal/env"
 	"jangada/internal/githubrunner"
+	"jangada/internal/integration"
 	"jangada/internal/notify"
 	"jangada/internal/resource"
 	"jangada/internal/schedule"
@@ -22,6 +23,7 @@ func (s *Server) register() {
 	githubrunner.Register(s.App)
 	deploy.Register(s.App)
 	server.Register(s.App)
+	integration.Register(s.App)
 	notify.Register(s.App)
 	schedule.Register(s.App)
 
@@ -45,4 +47,7 @@ func (s *Server) register() {
 	s.transferRoutes()
 	s.backupRoutes()
 	s.notificationRoutes()
+	s.integrationRoutes()
+	s.operationsRoutes()
+	s.vulnerabilityRoutes()
 }

@@ -103,3 +103,66 @@ func TestTransactional(t *testing.T) {
 		}
 	}
 }
+
+func TestResourceMessages(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	project := d.Create("projects", data{"name": "example", "team_id": 0})
+	e := d.One("environments", "project_id = ?", project.ID())
+	r := d.Create("applications", data{"name": "demo", "environment_id": e.ID(), "git_repository": "a/b", "git_branch": "main", "build_pack": "nixpacks", "ports_exposes": "80", "fqdn": "https://example.com,https://two.example.com"})
+	task := d.Create("scheduled_tasks", data{"name": "run", "application_id": r.ID(), "team_id": 0, "frequency": "daily", "command": "echo done", "consecutive_failures": 10})
+	volume := d.Create("local_persistent_volumes", data{"resource_type": app.Class("applications"), "resource_id": r.ID(), "mount_path": "/data", "name": "data"})
+	b := d.Create("scheduled_volume_backups", data{"team_id": 0, "backupable_id": volume.ID(), "backupable_type": app.Class(volume.T.Name), "frequency": "daily"})
+	check := func(args data) notice {
+		t.Helper()
+		args["team"] = 0
+		n, err := render(a, app.Job{Args: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, event := range []string{"task_failed", "task_success"} {
+		n := check(data{"event": event, "task": task.ID(), "output": "private-output", "disabled": true})
+		if n.ability != "update" || strings.Contains(n.withoutOutput.text, "private-output") || !strings.Contains(n.mail.text, "private-output") || len(n.buttons) != 1 || n.webhook["application_uuid"] != r.UUID() {
+			t.Fatal(n)
+		}
+		if event == "task_failed" && n.webhook["event"] != "task_disabled" {
+			t.Fatal(n.webhook)
+		}
+	}
+	d.Update(r, data{"restart_count": 5, "max_restart_count": 5})
+	restart := check(data{"event": "application_restart_limit_reached", "application": r.ID()})
+	if restart.webhook["restart_count"] != int64(5) || restart.webhook["resource_uuid"] != r.UUID() || !restart.critical {
+		t.Fatal(restart)
+	}
+	disk := check(data{"event": "high_disk_usage", "server": 0, "disk_usage": 93, "server_disk_usage_notification_threshold": 90})
+	if disk.webhook["threshold"] != 90 || len(disk.fields) != 4 || !strings.Contains(disk.slack, "Threshold: 90%") {
+		t.Fatal(disk)
+	}
+	n := check(data{"event": "deployment_success", "application": r.ID(), "deployment_uuid": "test"})
+	if n.webhook["fqdn"] != "https://example.com" || !strings.Contains(n.slack, "*Project:* example") || len(n.buttons) != 2 {
+		t.Fatal(n)
+	}
+	n = check(data{"event": "volume_backup_failed", "backup_id": b.ID(), "output": "private-output"})
+	if n.webhook["resource_name"] != "demo" || n.webhook["storage"] != "Volume data" || n.ability != "viewSensitive" || strings.Contains(n.withoutOutput.text, "private-output") {
+		t.Fatal(n)
+	}
+	n = check(data{"event": "backup_success", "database_name": "store", "database_type": "users", "frequency": "daily"})
+	if n.slack != "Database backup for store (db:users) was successful.\n\n*Frequency:* daily\n\n*Trigger:* Scheduled" || n.webhook["trigger"] != "scheduled" {
+		t.Fatal(n)
+	}
+	if _, err := render(a, app.Job{Args: data{"team": 9, "event": "volume_backup_failed", "backup_id": b.ID()}}); err == nil {
+		t.Fatal("accepted another team's backup")
+	}
+}
+
+func TestBlockedDeploy(t *testing.T) {
+	for _, gate := range []data{{"blocked": true, "headline": "Deploy blocked: 3 security problems."}, {"blocked": true, "headline": "Deploy blocked: 3 security problems.", "headline_plain": "Deploy blocked: needs an update."}} {
+		n := notice{webhook: data{"deployment_url": "https://example.com/deployment"}}
+		n.deployment("demo", false, gate)
+		if n.webhook["blocked"] != true || strings.Contains(n.title, "3 security problems") || !strings.Contains(n.mail.subject, "3 security problems") {
+			t.Fatal(n)
+		}
+	}
+}

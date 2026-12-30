@@ -81,7 +81,7 @@ func send(a *app.App, j app.Job) error {
 			if r.Bool("use_instance_email_settings") {
 				settings = a.Settings()
 			}
-			var to []string
+			var to, limited []string
 			for _, u := range a.DB.All("users", "id IN (SELECT user_id FROM team_user WHERE team_id = ?)", team) {
 				actor := access.Actor{DB: a.DB, User: u}
 				if n.resource == nil || n.resource.T.Name == "servers" {
@@ -91,15 +91,29 @@ func send(a *app.App, j app.Job) error {
 				} else if !actor.Allow("view", n.resource) {
 					continue
 				}
+				if n.ability != "" && (n.resource == nil || !actor.Allow(n.ability, n.resource)) {
+					if n.withoutOutput.subject != "" {
+						limited = append(limited, u.Str("email"))
+					}
+					continue
+				}
 				to = append(to, u.Str("email"))
 			}
 			if n.event == "test" && j.Str("emails") != "" {
 				to = []string{j.Str("emails")}
 			}
-			if len(to) == 0 {
+			if len(to)+len(limited) == 0 {
 				continue
 			}
-			err = sendMail(j.Context, a, settings, to, n.mail, true)
+			err = nil
+			if len(to) > 0 {
+				err = sendMail(j.Context, a, settings, to, n.mail, true)
+			}
+			if len(limited) > 0 {
+				if second := sendMail(j.Context, a, settings, limited, n.withoutOutput, true); err == nil {
+					err = second
+				}
+			}
 		} else {
 			err = n.post(a, j, r, ch)
 		}
@@ -185,7 +199,7 @@ func (n notice) post(a *app.App, j app.Job, r *store.Row, ch string) error {
 		endpoint = r.Str("discord_webhook_url")
 		fields := append(n.fields, data{"name": "Time", "value": fmt.Sprintf("<t:%d:R>", store.Now().Unix()), "inline": true})
 		body = data{"embeds": []data{{"title": n.discordTitle, "description": n.discord, "fields": fields, "footer": data{"text": "Coolify v" + app.Version}, "color": map[string]int{"success": 0xa1ffa5, "error": 0xff705f, "info": 0x4f545c, "warning": 0xffa743}[n.level]}}}
-		if r.Bool("discord_ping_enabled") && j.Bool("ping") {
+		if r.Bool("discord_ping_enabled") && (j.Bool("ping") || n.critical) {
 			body["content"] = "@here"
 		}
 	case "telegram":

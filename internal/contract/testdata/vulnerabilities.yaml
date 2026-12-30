@@ -1,0 +1,32 @@
+- GET /vulnerabilities
+- do: GET /vulnerabilities?status=OK,not_checked
+  as: member
+- GET /vulnerabilities?status=wrong
+- do: GET /vulnerabilities
+  as: otherTeamRoot
+- do: GET /vulnerabilities
+  as: write
+- GET /applications/missing/vulnerabilities
+- GET /applications/missing/vulnerabilities?state=wrong
+- GET /applications/missing/vulnerabilities?severity=wrong
+- GET /applications/missing/vulnerabilities?page=0&per_page=201
+- do: GET /applications/missing/vulnerabilities
+  as: otherTeamRoot
+- do: GET /applications/missing/vulnerabilities
+  as: write
+- GET /services/missing/vulnerabilities
+- GET /services/missing/vulnerabilities?state=wrong
+- GET /services/missing/vulnerabilities?severity=wrong
+- GET /services/missing/vulnerabilities?page=0&per_page=201
+- do: GET /services/missing/vulnerabilities
+  as: otherTeamRoot
+- do: GET /services/missing/vulnerabilities
+  as: write
+- GET /databases/missing/vulnerabilities
+- GET /databases/missing/vulnerabilities?state=wrong
+- GET /databases/missing/vulnerabilities?severity=wrong
+- GET /databases/missing/vulnerabilities?page=0&per_page=201
+- do: GET /databases/missing/vulnerabilities
+  as: otherTeamRoot
+- do: GET /databases/missing/vulnerabilities
+  as: write

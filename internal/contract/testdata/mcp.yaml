@@ -1,0 +1,299 @@
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "ping", "params": {}, "id": 1}
+- POST /mcp/enable
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "initialize", "params": {}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "ping", "params": {}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "prompts/list", "params": {}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "resources/list", "params": {}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "resources/templates/list", "params": {}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "unknown", "params": {}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/list", "params": {}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}
+- do: POST /mcp
+  as: read
+  body: {"jsonrpc": "2.0", "method": "tools/list", "params": {}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "search_resources", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_unhealthy_resources", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_current_team", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_server", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_server_domains", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_server_resources", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_destination", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_projects", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_project", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_environment", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_resources", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_applications", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_application", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_application_previews", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_databases", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_database", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_database_backups", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_backup_executions", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_services", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_service", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_service_applications", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_service_application", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_service_databases", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_service_database", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_deployments", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_deployment", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_logs", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_env_keys", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_shared_env_keys", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_storages", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_resource_tags", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_scheduled_tasks", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_scheduled_task_executions", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_tags", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_github_repositories", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_github_branches", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "control", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "deploy", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "cancel_deployment", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_project", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "create_database", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_database", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_database_import", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "create_service", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_service", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_env", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_shared_env", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_env_values", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "create_application", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_application", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_preview", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_application_preview", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "rollback_application", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_rollback_images", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_scheduled_task", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_backup", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_storage", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_tags", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_dns", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_secret_manager", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_server", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_proxy", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_cloudflare_tunnel", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "docker_cleanup", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_destination", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_registry", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_private_key", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_s3_storage", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_git_source", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_integration_tokens", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "cloud_provider", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_notifications", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_audit_events", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_server_metrics", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_vulnerabilities", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_image_scanning", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: otherTeamRoot
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_project", "arguments": {"uuid": "missing"}}, "id": 1}
+- do: POST /mcp
+  as: write
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_project", "arguments": {"action": "delete"}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_project", "arguments": {"action": "delete"}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_project", "arguments": {"action": "update", "uuid": "../bad"}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_project", "arguments": {"action": "create", "data": {"name": "x"}}}, "id": 1}
+- do: POST /mcp
+  as: read
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_project", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: write
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_projects", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: member
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "list_projects", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: read
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "get_env_values", "arguments": {}}, "id": 1}
+- do: POST /mcp
+  as: otherTeamRoot
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "manage_notifications", "arguments": {"action": "list"}}, "id": 1}
+- do: POST /mcp
+  as: deploy
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "control", "arguments": {"resource": "service", "action": "stop", "uuid": "example"}}, "id": 1}
+- do: POST /mcp
+  as: deploy
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "deploy", "arguments": {"tag": "example"}}, "id": 1}
+- do: POST /mcp
+  as: root
+  body: {"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "unknown", "arguments": {}}, "id": 1}
+- POST /mcp/disable

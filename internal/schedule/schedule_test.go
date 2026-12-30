@@ -120,3 +120,35 @@ func TestTokenWarnings(t *testing.T) {
 		t.Fatal("expected one warning")
 	}
 }
+
+func TestVolumeSchedule(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	a.Jobs.Register("volume_backup", app.Kind{Run: func(app.Job) error { return nil }})
+	p := d.Create("projects", args{"team_id": 0, "name": "Example"})
+	e := d.One("environments", "project_id = ?", p.ID())
+	svc := d.Create("services", args{"name": "test", "server_id": 0, "environment_id": e.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "docker_compose_raw": "services: {}"})
+	volume := d.Create("local_persistent_volumes", args{"resource_id": svc.ID(), "resource_type": app.Class("services"), "name": "test", "mount_path": "/data"})
+	b := d.Create("scheduled_volume_backups", args{"backupable_type": app.Class(volume.T.Name), "backupable_id": volume.ID(), "team_id": 0, "enabled": true, "frequency": "every_minute"})
+	now := time.Now().UTC()
+	for _, e := range entries(a, now) {
+		if e.kind != "volume_backup" {
+			continue
+		}
+		if resource(d, b).UUID() != svc.UUID() {
+			t.Fatal("wrong resource")
+		}
+		x := d.Create("scheduled_volume_backup_executions", args{"scheduled_volume_backup_id": b.ID(), "status": "failed", "stop_recovery_pending": true})
+		e.run(a, now)
+		if d.Value("SELECT count(*) FROM jobs WHERE kind='volume_backup'") != int64(0) {
+			t.Fatal("started during recovery")
+		}
+		d.Update(x, args{"stop_recovery_pending": false})
+		e.run(a, now.Add(time.Minute))
+		if d.Value("SELECT json_extract(args,'$.id') FROM jobs WHERE kind='volume_backup'") != b.ID() {
+			t.Fatal("missing backup")
+		}
+		return
+	}
+	t.Fatal("missing schedule")
+}

@@ -334,6 +334,16 @@ func (s *Server) answer(c *Ctx, ip string) (status int, body any) {
 		path = "/"
 	}
 	rt, params, allow := s.routes.find(c.R.Method, path)
+	if c.R.URL.Path == "/mcp" {
+		if !s.Settings().Bool("is_mcp_server_enabled") {
+			return 404, msg("")
+		}
+		if c.R.Method != "POST" {
+			return 405, msg("Method Not Allowed")
+		}
+		c.DB.By.(*app.By).Bridge = true
+		rt = &route{run: mcpRequest}
+	}
 	if rt == nil || rt.ui {
 		if len(allow) > 0 && c.R.Method != "OPTIONS" {
 			c.W.Header().Set("Allow", strings.Join(allow, ", "))
@@ -360,6 +370,9 @@ func (s *Server) answer(c *Ctx, ip string) (status int, body any) {
 		}
 	}
 	if !rt.noAuth {
+		if c.R.URL.Path == "/mcp" {
+			return mcpRequest(c)
+		}
 		if status, body := s.authorize(c, rt); status != 0 {
 			return status, body
 		}

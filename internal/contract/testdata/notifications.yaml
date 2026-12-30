@@ -1,155 +1,155 @@
-- do: GET /notifications/email 
+- do: GET /notifications/email
   as: root
-- do: PATCH /notifications/email 
+- do: PATCH /notifications/email
   as: read
   body: {team_id: 1}
-- do: PATCH /notifications/email 
+- do: PATCH /notifications/email
   as: root
   body: {team_id: 1, smtp_enabled: wrong}
-- do: PATCH /notifications/email 
+- do: PATCH /notifications/email
   as: root
   body: {smtp_password: sample}
-- do: GET /notifications/email 
+- do: GET /notifications/email
   as: read
-- do: GET /notifications/email 
+- do: GET /notifications/email
   as: member
-- do: GET /notifications/email 
+- do: GET /notifications/email
   as: read:sensitive
-- do: GET /notifications/email 
+- do: GET /notifications/email
   as: otherTeamRoot
-- do: PATCH /notifications/email 
+- do: PATCH /notifications/email
   as: root
   body: {smtp_password: null}
-- do: GET /notifications/discord 
+- do: GET /notifications/discord
   as: root
-- do: PATCH /notifications/discord 
+- do: PATCH /notifications/discord
   as: read
   body: {team_id: 1}
-- do: PATCH /notifications/discord 
+- do: PATCH /notifications/discord
   as: root
   body: {team_id: 1, discord_enabled: wrong}
-- do: PATCH /notifications/discord 
+- do: PATCH /notifications/discord
   as: root
   body: {discord_webhook_url: https://1.1.1.1/test}
-- do: GET /notifications/discord 
+- do: GET /notifications/discord
   as: read
-- do: GET /notifications/discord 
+- do: GET /notifications/discord
   as: member
-- do: GET /notifications/discord 
+- do: GET /notifications/discord
   as: read:sensitive
-- do: GET /notifications/discord 
+- do: GET /notifications/discord
   as: otherTeamRoot
-- do: PATCH /notifications/discord 
+- do: PATCH /notifications/discord
   as: root
   body: {discord_webhook_url: null}
-- do: GET /notifications/slack 
+- do: GET /notifications/slack
   as: root
-- do: PATCH /notifications/slack 
+- do: PATCH /notifications/slack
   as: read
   body: {team_id: 1}
-- do: PATCH /notifications/slack 
+- do: PATCH /notifications/slack
   as: root
   body: {team_id: 1, slack_enabled: wrong}
-- do: PATCH /notifications/slack 
+- do: PATCH /notifications/slack
   as: root
   body: {slack_webhook_url: https://1.1.1.1/test}
-- do: GET /notifications/slack 
+- do: GET /notifications/slack
   as: read
-- do: GET /notifications/slack 
+- do: GET /notifications/slack
   as: member
-- do: GET /notifications/slack 
+- do: GET /notifications/slack
   as: read:sensitive
-- do: GET /notifications/slack 
+- do: GET /notifications/slack
   as: otherTeamRoot
-- do: PATCH /notifications/slack 
+- do: PATCH /notifications/slack
   as: root
   body: {slack_webhook_url: null}
-- do: GET /notifications/webhook 
+- do: GET /notifications/webhook
   as: root
-- do: PATCH /notifications/webhook 
+- do: PATCH /notifications/webhook
   as: read
   body: {team_id: 1}
-- do: PATCH /notifications/webhook 
+- do: PATCH /notifications/webhook
   as: root
   body: {team_id: 1, webhook_enabled: wrong}
-- do: PATCH /notifications/webhook 
+- do: PATCH /notifications/webhook
   as: root
   body: {webhook_url: https://1.1.1.1/test}
-- do: GET /notifications/webhook 
+- do: GET /notifications/webhook
   as: read
-- do: GET /notifications/webhook 
+- do: GET /notifications/webhook
   as: member
-- do: GET /notifications/webhook 
+- do: GET /notifications/webhook
   as: read:sensitive
-- do: GET /notifications/webhook 
+- do: GET /notifications/webhook
   as: otherTeamRoot
-- do: PATCH /notifications/webhook 
+- do: PATCH /notifications/webhook
   as: root
   body: {webhook_url: null}
-- do: GET /notifications/telegram 
+- do: GET /notifications/telegram
   as: root
-- do: PATCH /notifications/telegram 
+- do: PATCH /notifications/telegram
   as: read
   body: {team_id: 1}
-- do: PATCH /notifications/telegram 
+- do: PATCH /notifications/telegram
   as: root
   body: {team_id: 1, telegram_enabled: wrong}
-- do: PATCH /notifications/telegram 
+- do: PATCH /notifications/telegram
   as: root
   body: {telegram_token: sample}
-- do: GET /notifications/telegram 
+- do: GET /notifications/telegram
   as: read
-- do: GET /notifications/telegram 
+- do: GET /notifications/telegram
   as: member
-- do: GET /notifications/telegram 
+- do: GET /notifications/telegram
   as: read:sensitive
-- do: GET /notifications/telegram 
+- do: GET /notifications/telegram
   as: otherTeamRoot
-- do: PATCH /notifications/telegram 
+- do: PATCH /notifications/telegram
   as: root
   body: {telegram_token: null}
-- do: GET /notifications/pushover 
+- do: GET /notifications/pushover
   as: root
-- do: PATCH /notifications/pushover 
+- do: PATCH /notifications/pushover
   as: read
   body: {team_id: 1}
-- do: PATCH /notifications/pushover 
+- do: PATCH /notifications/pushover
   as: root
   body: {team_id: 1, pushover_enabled: wrong}
-- do: PATCH /notifications/pushover 
+- do: PATCH /notifications/pushover
   as: root
   body: {pushover_user_key: sample}
-- do: GET /notifications/pushover 
+- do: GET /notifications/pushover
   as: read
-- do: GET /notifications/pushover 
+- do: GET /notifications/pushover
   as: member
-- do: GET /notifications/pushover 
+- do: GET /notifications/pushover
   as: read:sensitive
-- do: GET /notifications/pushover 
+- do: GET /notifications/pushover
   as: otherTeamRoot
-- do: PATCH /notifications/pushover 
+- do: PATCH /notifications/pushover
   as: root
   body: {pushover_user_key: null}
-- do: GET /settings/email 
+- do: GET /settings/email
   as: root
-- do: PATCH /settings/email 
+- do: PATCH /settings/email
   as: read
   body: {team_id: 1}
-- do: PATCH /settings/email 
+- do: PATCH /settings/email
   as: root
   body: {team_id: 1, smtp_enabled: wrong}
-- do: PATCH /settings/email 
+- do: PATCH /settings/email
   as: root
   body: {smtp_password: sample}
-- do: GET /settings/email 
+- do: GET /settings/email
   as: read
-- do: GET /settings/email 
+- do: GET /settings/email
   as: member
-- do: GET /settings/email 
+- do: GET /settings/email
   as: read:sensitive
-- do: GET /settings/email 
+- do: GET /settings/email
   as: otherTeamRoot
-- do: PATCH /settings/email 
+- do: PATCH /settings/email
   as: root
   body: {smtp_password: null}
 - do: PATCH /notifications/webhook

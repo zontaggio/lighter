@@ -23,18 +23,19 @@ var (
 )
 
 type Config struct {
-	DataDir       string // the database, SSH keys, and uploads
-	BasePath      string // the directory of Coolify on managed servers
-	AppKey        string
-	URL           string
-	Listen        string
-	RegistryURL   string
-	HelperImage   string
-	HelperVersion string
-	RealtimePort  string
-	RateLimit     int
-	FailedLimit   int
-	HostKeys      string // what to do when the SSH host key of a server changed: warn, enforce, or off
+	DataDir                              string // the database, SSH keys, and uploads
+	BasePath                             string // the directory of Coolify on managed servers
+	AppKey                               string
+	URL                                  string
+	Listen                               string
+	VersionsURL, ChangelogURL, UpdateURL string
+	RegistryURL                          string
+	HelperImage                          string
+	HelperVersion                        string
+	RealtimePort                         string
+	RateLimit                            int
+	FailedLimit                          int
+	HostKeys                             string // what to do when the SSH host key of a server changed: warn, enforce, or off
 }
 
 func env(name, fallback string) string {
@@ -47,6 +48,7 @@ func env(name, fallback string) string {
 func ConfigFromEnv() Config {
 	registry := env("REGISTRY_URL", "docker.io")
 	return Config{
+		VersionsURL: os.Getenv("VERSIONS_URL"), ChangelogURL: os.Getenv("CHANGELOG_URL"), UpdateURL: os.Getenv("UPDATE_URL"),
 		DataDir: env("DATA_DIR", "/data/jangada"), BasePath: env("BASE_CONFIG_PATH", "/data/coolify"), AppKey: os.Getenv("APP_KEY"), URL: os.Getenv("APP_URL"),
 		Listen: env("LISTEN", ":8080"), RegistryURL: registry, HelperImage: env("HELPER_IMAGE", registry+"/coollabsio/coolify-helper"), HelperVersion: env("HELPER_VERSION", "1.0.19"),
 		RateLimit: int(store.ToInt(env("API_RATE_LIMIT", "200"))), FailedLimit: int(store.ToInt(env("API_FAILED_REQUEST_RATE_LIMIT", "30"))),

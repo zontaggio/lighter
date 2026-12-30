@@ -1,0 +1,76 @@
+package api
+
+import (
+	"encoding/json"
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/session"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestCanvas(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	s := New(a)
+	login := httptest.NewRecorder()
+	s.Sessions.Start(login, httptest.NewRequest("GET", "/", nil), session.Session{User: 0, Team: 0})
+	cookie := login.Result().Cookies()[0]
+	for _, method := range []string{"GET", "PATCH"} {
+		r := httptest.NewRequest(method, "/canvas/api/projects/canvas", nil)
+		if method == "PATCH" {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		s.ServeCanvas(w, r)
+		if w.Code != 401 && w.Code != 403 {
+			t.Fatal("missing authentication or CSRF guard", w.Code)
+		}
+	}
+	p := d.Create("projects", card{"name": "One", "team_id": 0})
+	e := d.One("environments", "project_id = ?", p.ID())
+	add := func(name string) string {
+		return d.Create("applications", card{"name": name, "environment_id": e.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "build_pack": "nixpacks", "git_repository": "a/b", "git_branch": "main", "ports_exposes": "3000"}).UUID()
+	}
+	x, y := add("web"), add("worker")
+	request := func(method, path, body string, status int) card {
+		t.Helper()
+		r := httptest.NewRequest(method, "/canvas/api"+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.AddCookie(cookie)
+		r.Header.Set("X-Requested-With", "Jangada")
+		s.ServeCanvas(w, r)
+		if w.Code != status || strings.Contains(w.Body.String(), "hidden-value") {
+			t.Fatalf("%s %s %d %s", method, path, w.Code, w.Body)
+		}
+		var m card
+		json.Unmarshal(w.Body.Bytes(), &m)
+		return m
+	}
+	path := "/projects/" + p.UUID() + "/environments/production/canvas"
+	request("PATCH", path+"/positions", `{"positions":{"`+x+`":{"x":1,"y":-5},"gone":{}}}`, 200)
+	request("PATCH", path+"/positions", `{"positions":{"`+x+`":{"x":100001,"y":-5}}}`, 422)
+	input := `{"source":"` + x + `","target":"` + y + `"}`
+	link := request("POST", path+"/links", input, 201)["id"].(string)
+	request("POST", path+"/links", input, 422)
+	request("PATCH", path+"/links/"+link, `{"label":"queue"}`, 200)
+	g := request("GET", path, "", 200)
+	if len(g["links"].([]any)) != 1 || len(g["positions"].(card)) != 1 {
+		t.Fatal(g)
+	}
+	request("DELETE", path+"/links/"+link, "", 200)
+	request("DELETE", path+"/links/"+link, "", 404)
+	variable := d.Create("shared_environment_variables", card{"team_id": 0, "type": "team", "key": "COLOR", "value": "hidden-value"})
+	id, _ := sourceKey(variable)
+	path = "/shared-variables/team/canvas"
+	request("POST", path+"/links", `{"source":"`+id+`","target":"`+x+`"}`, 201)
+	if len(request("GET", path, "", 200)["links"].([]any)) != 1 {
+		t.Fatal("missing variable link")
+	}
+	request("DELETE", path+"/links/"+id+"|"+x, "", 200)
+	for _, p := range []string{"/projects", "/servers", "/tags", "/dashboard", "/projects/" + p.UUID()} {
+		request("GET", p+"/canvas", "", 200)
+	}
+}

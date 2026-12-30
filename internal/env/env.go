@@ -55,6 +55,9 @@ type Env struct {
 
 // FetchSecrets is set by the package that talks to the secret managers.
 var FetchSecrets = func(db *store.DB, link *store.Row) (map[string]string, error) {
+	if db.FetchSecrets != nil {
+		return db.FetchSecrets(db, link)
+	}
 	return nil, fmt.Errorf("no secret manager is available")
 }
 

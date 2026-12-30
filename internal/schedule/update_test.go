@@ -1,0 +1,56 @@
+package schedule
+
+import (
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestReleaseChannels(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	const raw = `{"stable":{"coolify":{"version":"4.7.14"},"helper":{"version":"2.0.0"}},"preview":{"coolify":{"version":"4.7.15-beta.2"}},"nightly":{"coolify":{"version":"4.7.16-nightly"}}}`
+	j := app.Job{Context: t.Context()}
+	posts := 0
+	body := raw
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.Method == "POST" {
+			posts++
+		}
+		return 200, body
+	})
+	a.Jobs.Push("update_coolify", nil)
+	a.Jobs.Drain()
+	if posts != 0 || a.Settings().Bool("new_version_available") {
+		t.Fatal("updates enabled by default")
+	}
+	a.VersionsURL = "https://example.com/releases"
+	a.UpdateURL = "https://example.com/update"
+	for range 2 {
+		if err := update(a, j, "update_coolify"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if posts != 1 || a.Settings().Str("helper_version") != "2.0.0" {
+		t.Fatal(posts)
+	}
+	body = `{"stable":{"coolify":{"version":"4.7.13"}}}`
+	if err := update(a, j, "check_for_updates"); err != nil || !a.Settings().Bool("new_version_available") {
+		t.Fatal(err)
+	}
+	a.UpdateSettings(args{"update_channel": "preview"})
+	if selectRelease([]byte(raw), a.Settings()).Coolify.Version != "4.7.15-beta.2" || !newer("4.7.15-beta.10", "4.7.15-beta.2") {
+		t.Fatal("channel")
+	}
+	a.ChangelogURL = a.VersionsURL
+	body = `[{"draft":true,"published_at":"2025-01-01T00:00:00Z"},{"tag_name":"v1","published_at":"2025-02-01T00:00:00Z"}]`
+	if err := changelog(a, j); err != nil {
+		t.Fatal(err)
+	}
+	if files, _ := os.ReadDir(filepath.Join(a.DataDir, "changelogs")); len(files) != 1 || files[0].Name() != "2025-02.json" {
+		t.Fatal(files)
+	}
+}

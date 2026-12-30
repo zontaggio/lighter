@@ -29,7 +29,6 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"jangada/internal/api"
-	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 	"jangada/internal/store"
@@ -172,7 +171,7 @@ func run(t *testing.T, steps []step, do send) []answer {
 		if s.As == "" {
 			s.As = "root"
 		}
-		if !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/webhooks/") {
+		if !strings.HasPrefix(path, "/api/") && !strings.HasPrefix(path, "/webhooks/") && path != "/mcp" {
 			path = "/api/v1" + path
 		}
 		for k, v := range s.Headers {

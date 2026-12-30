@@ -315,6 +315,11 @@ func size(v any, numeric bool) (float64, bool) {
 		return float64(len(x)), true
 	case string:
 		return float64(utf8.RuneCountInString(x)), true
+	case bool:
+		if x {
+			return 1, true
+		}
+		return 0, true
 	case int64, float64:
 		return float64(len(text(x))), true
 	}

@@ -1,0 +1,38 @@
+- GET /security/integration-tokens
+- do: GET /security/integration-tokens
+  as: member
+- do: GET /security/integration-tokens
+  as: write
+- do: GET /security/integration-tokens
+  as: otherTeamRoot
+- do: GET /security/integration-tokens
+  as: read:sensitive
+- do: POST /security/integration-tokens
+  body: {other: true}
+- do: POST /security/integration-tokens
+  body: {provider: bad, name: test, capabilities: [bad]}
+- do: POST /security/integration-tokens
+  body: {provider: cloudflare, capabilities: [tunnel], metadata: {unknown: test}}
+- do: POST /security/integration-tokens
+  body: {provider: vault, metadata: {timeout: 301}, automatic_dns: true}
+- do: POST /security/integration-tokens
+  body: {provider: infisical, metadata: {base_url: invalid}, proxied_dns: true}
+- do: POST /security/integration-tokens
+  body: {provider: doppler, token: invalid}
+- do: POST /security/integration-tokens
+  as: read
+  body: {provider: bad}
+- GET /security/integration-tokens/missing
+- do: GET /security/integration-tokens/missing
+  as: otherTeamRoot
+- do: PATCH /security/integration-tokens/missing
+  body: {name: sample}
+- do: PATCH /security/integration-tokens/missing
+  as: read
+  body: {name: sample}
+- DELETE /security/integration-tokens/missing
+- do: DELETE /security/integration-tokens/missing
+  as: write
+- POST /security/integration-tokens/missing/sync-zones
+- do: POST /security/integration-tokens/missing/sync-zones
+  as: read

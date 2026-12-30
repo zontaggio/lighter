@@ -10,6 +10,9 @@ import (
 )
 
 type notice struct {
+	withoutOutput                                                                message
+	ability                                                                      string
+	critical                                                                     bool
 	event, level, title, slack, discordTitle, discord, telegram, pushTitle, push string
 	fields, buttons                                                              []data
 	webhook                                                                      data
@@ -37,6 +40,9 @@ var events = map[string][2]string{
 
 func render(a *app.App, j app.Job) (notice, error) {
 	event := j.Str("event")
+	if event == "application_restart_limit_reached" {
+		event = "restart_limit_reached"
+	}
 	pair, ok := events[event]
 	if !ok {
 		return notice{}, errors.New("unknown notification")
@@ -55,6 +61,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 	text := j.Str("message")
 	subject := n.title
 	var name string
+	var gate data
 	if j.Args["server"] != nil {
 		s := a.DB.One("servers", "team_id = ? AND id = ?", j.Int("team"), j.Int("server"))
 		if s == nil {
@@ -76,6 +83,12 @@ func render(a *app.App, j app.Job) (notice, error) {
 			if p := a.DB.Find(key+"s", t.Get(key+"_id")); p != nil {
 				w[key+"_uuid"] = p.UUID()
 				n.resource = p
+				if team, ok := a.TeamOf(a.DB, p); !ok || team != j.Int("team") {
+					return n, errors.New("unknown task owner")
+				}
+				if url := resourceURL(a.DB, base, p); url != "" {
+					w["url"] = url + "/tasks/" + t.UUID()
+				}
 			}
 		}
 		if event == "task_failed" {
@@ -84,7 +97,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 				w["message"], w["event"] = "Scheduled task disabled", "task_disabled"
 			}
 		}
-		if j.Str("url") != "" {
+		if j.Str("url") != "" && w["url"] == nil {
 			w["url"] = j.Str("url")
 		}
 	}
@@ -100,20 +113,28 @@ func render(a *app.App, j app.Job) (notice, error) {
 		p := a.DB.Find("projects", e.Int("project_id"))
 		w["application_name"], w["application_uuid"], w["project"], w["environment"] = name, r.UUID(), p.Str("name"), e.Str("name")
 		if strings.HasPrefix(event, "deployment_") {
+			if fqdn, _, _ := strings.Cut(r.Str("fqdn"), ","); fqdn != "" {
+				w["fqdn"] = fqdn
+			}
 			uuid := j.Str("deployment_uuid")
 			if d := a.DB.One("application_deployment_queues", "application_id = ? AND id = ?", r.ID(), j.Int("deployment")); d != nil {
 				uuid = d.Str("deployment_uuid")
+				gate = d.Map("scan_gate_result")
+				if pr := d.Int("pull_request_id"); pr > 0 {
+					if preview := a.DB.One("application_previews", "application_id = ? AND pull_request_id = ?", r.ID(), pr); preview != nil {
+						w["pull_request_id"] = pr
+						w["preview_fqdn"] = preview.Get("fqdn")
+					}
+				}
 			}
 			w["deployment_uuid"], w["deployment_url"] = uuid, base+"/project/"+p.UUID()+"/environment/"+e.UUID()+"/application/"+r.UUID()+"/deployment/"+uuid
 		}
 	}
-	if strings.HasPrefix(event, "backup_") {
-		name = j.Str("database_name")
-		w["database_name"], w["database_uuid"], w["database_type"] = name, j.Str("database_uuid"), j.Str("database_type")
-		w["frequency"], w["trigger"], w["url"] = j.Str("frequency"), j.Str("trigger"), j.Str("url")
-		if event == "backup_failed" {
-			w["error_output"] = j.Str("output")
+	if strings.HasPrefix(event, "backup_") || strings.HasPrefix(event, "volume_backup_") || event == "recovery_failed" {
+		if err := n.backup(a, j, base); err != nil {
+			return n, err
 		}
+		return n, nil
 	}
 	switch event {
 	case "test":
@@ -148,32 +169,60 @@ func render(a *app.App, j app.Job) (notice, error) {
 		n.slack = n.discord + "\nAll automations & integrations are turned off!\n\n*IMPORTANT:* " + important
 		n.push = "Your server '" + html.EscapeString(name) + "' is unreachable.<br/>All automations & integrations are turned off!<br/><br/><b>IMPORTANT:</b> " + important
 		text = "Coolify cannot connect to your server (" + name + "). Please check your server and make sure it is running.\n\nAll automations & integrations are turned off!\n\nIMPORTANT: " + important + "\n\nIf you have any questions, please contact us."
+	case "restart_limit_reached":
+		return n.restart(a, j, base)
+	case "traefik_version_outdated":
+		if n.resource != nil {
+			info := n.resource.Map("traefik_outdated_info")
+			target := data{"name": name, "uuid": n.resource.UUID(), "current_version": "unknown", "latest_version": "unknown", "update_type": "patch_update"}
+			for from, to := range map[string]string{"current": "current_version", "latest": "latest_version", "type": "update_type", "upgrade_target": "upgrade_target", "newer_branch_target": "newer_branch_target", "newer_branch_latest": "newer_branch_latest"} {
+				if info[from] != nil {
+					target[to] = info[from]
+				}
+			}
+			n.webhook = data{"success": false, "message": n.title, "event": event, "affected_servers_count": 1, "servers": []data{target}}
+			n.level = "warning"
+			text = fmt.Sprintf("%s: %s → %s", name, target["current_version"], target["latest_version"])
+		}
 	case "high_disk_usage":
-		w["disk_usage"], w["threshold"] = j.Args["disk_usage"], j.Args["threshold"]
+		threshold := j.Args["threshold"]
+		if threshold == nil {
+			threshold = j.Args["server_disk_usage_notification_threshold"]
+		}
+		w["disk_usage"], w["threshold"] = j.Args["disk_usage"], threshold
+		n.critical = true
+		n.discord = "Server '" + name + "' high disk usage detected!"
+		disk, limit := j.Str("disk_usage")+"%", store.String(threshold)+"%"
+		advanced := store.String(w["url"]) + "#advanced"
+		const docs = "https://coolify.io/docs/knowledge-base/server/automated-cleanup"
+		n.field("Disk usage", disk, true)
+		n.field("Threshold", limit, true)
+		n.field("What to do?", "[Link]("+docs+")", true)
+		n.field("Change Settings", "[Threshold]("+advanced+") | [Notification]("+base+"/notifications/discord)", false)
+		n.slack = n.discord + "\nDisk usage: " + disk + "\nThreshold: " + limit + "\n\nPlease cleanup your disk to prevent data-loss.\nTips for cleanup: " + docs + "\nChange settings:\n- Threshold: " + advanced + "\n- Notifications: " + base + "/notifications/slack"
+		n.push = "Server '" + html.EscapeString(name) + "' high disk usage detected!<br/><br/><b>Disk usage:</b> " + disk + ".<br/><b>Threshold:</b> " + limit + ".<br/>Please cleanup your disk to prevent data-loss."
+
 		subject = "Server (" + name + ") high disk usage detected!"
-		text = fmt.Sprintf("Server '%s' high disk usage detected!\nDisk usage: %s%%. Threshold: %s%%.\nPlease cleanup your disk to prevent data-loss.\nHere are some tips: https://coolify.io/docs/knowledge-base/server/automated-cleanup.", name, j.Str("disk_usage"), j.Str("threshold"))
+		text = fmt.Sprintf("Server '%s' high disk usage detected!\nDisk usage: %s%%. Threshold: %s%%.\nPlease cleanup your disk to prevent data-loss.\nHere are some tips: https://coolify.io/docs/knowledge-base/server/automated-cleanup.", name, j.Str("disk_usage"), store.String(threshold))
 	case "docker_cleanup_failed", "docker_cleanup_success":
 		subject = n.title + " on " + name
 		if !success {
 			subject = "[ACTION REQUIRED] " + subject
 		}
 		text = subject + "!\n\n" + text
-	case "deployment_success":
-		subject = "New version is deployed of " + name
-		text = n.title + " of " + name
-		n.telegram = "✅ " + text
-	case "deployment_failed":
-		subject = n.title + " of " + name + "."
-		text = subject
+	case "deployment_success", "deployment_failed":
+		n.deployment(name, success, gate)
+		return n, nil
 	case "status_changed":
 		subject = name + " has stopped"
 		text = subject + "."
-	case "task_success":
-		subject = "Scheduled task (" + name + ") succeeded."
-		text = subject
-	case "task_failed":
-		subject = "[ACTION REQUIRED] Scheduled task (" + name + ") failed."
-		text = subject
+	case "task_success", "task_failed":
+		t := a.DB.Find("scheduled_tasks", j.Int("task"))
+		if t == nil {
+			return n, errors.New("unknown task")
+		}
+		n.task(t, j, success)
+		return n, nil
 	case "api_token_expiring_notification", "api_token_failing_notification":
 		n.level = "warning"
 		token := "API token '" + j.Str("token_name") + "'"
@@ -192,6 +241,8 @@ func render(a *app.App, j app.Job) (notice, error) {
 		n.pushTitle = n.title
 		n.title = "🔑 " + n.title
 		n.discordTitle = n.title
+	case "vulnerability_digest", "exploited_problem_found":
+		return n.security(a, j, base)
 	case "general_notification":
 		n.level = "info"
 		w["message"] = text
@@ -199,8 +250,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 		w["event"] = "server_ssh_host_key_changed"
 	case "force_enabled", "force_disabled", "ssl_expiration_notification":
 		w["event"] = n.event
-	case "recovery_failed":
-		w["event"] = "volume_backup_recovery_failed"
+
 	}
 	if text == "" {
 		text = n.title

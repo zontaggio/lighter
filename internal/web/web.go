@@ -50,6 +50,7 @@ func New(a *app.App, s *api.Server) *Server {
 	w.mux.Handle("GET /assets/{name}", http.HandlerFunc(serveAsset))
 	w.mux.HandleFunc("GET /events", w.events)
 	w.mux.HandleFunc("GET /logs", w.containerLog)
+	w.mux.HandleFunc("/canvas/api/", s.ServeCanvas)
 	w.accountPages()
 	w.picturePages()
 	w.teamPages()

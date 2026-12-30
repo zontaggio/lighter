@@ -1,0 +1,59 @@
+- GET /resources
+- do: GET /resources
+  as: member
+- do: GET /resources
+  as: write
+- do: GET /resources
+  as: otherTeamRoot
+- do: GET /audit-events?search=never-matched-probe
+  ignore: [path, first_page_url, last_page_url, "links.*.url"] # Host and port of the official instance
+- GET /audit-events?source=bad&page=0&per_page=999
+- do: GET /audit-events
+  as: member
+- do: GET /audit-events
+  as: write
+- GET /cloud-init-scripts
+- do: GET /cloud-init-scripts
+  as: member
+- do: POST /cloud-init-scripts
+  as: read
+  body: {name: sample}
+- do: POST /cloud-init-scripts
+  body: {name: 10, other: true}
+- do: POST /cloud-init-scripts
+  body: {name: ops-sample-412, script: "#!/bin/sh\necho test"}
+  save: {script: uuid}
+- GET /cloud-init-scripts/$script
+- do: GET /cloud-init-scripts/$script
+  as: read
+- do: GET /cloud-init-scripts/$script
+  as: read:sensitive
+- do: GET /cloud-init-scripts/$script
+  as: otherTeamRoot
+- do: GET /cloud-init-scripts/$script
+  as: member
+- GET /cloud-init-scripts
+- do: GET /cloud-init-scripts
+  as: read
+- do: PATCH /cloud-init-scripts/$script
+  body: {script: "#cloud-config\npackages: [curl]"}
+- do: PATCH /cloud-init-scripts/$script
+  body: {name: false, wrong: true}
+- do: PATCH /cloud-init-scripts/$script
+  as: read
+  body: {name: ignored}
+- do: PATCH /cloud-init-scripts/$script
+  as: otherTeamRoot
+  body: {name: ignored}
+- do: GET /audit-events?search=ops-sample-412
+  ignore: [path, first_page_url, last_page_url, "links.*.url"] # Host and port of the official instance
+  as: read
+- do: GET /audit-events?search=ops-sample-412
+  ignore: [path, first_page_url, last_page_url, "links.*.url"] # Host and port of the official instance
+  as: otherTeamRoot
+- do: DELETE /cloud-init-scripts/$script
+  as: otherTeamRoot
+- do: DELETE /cloud-init-scripts/$script
+  as: write
+- DELETE /cloud-init-scripts/$script
+- DELETE /cloud-init-scripts/$script
