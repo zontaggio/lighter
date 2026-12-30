@@ -19,8 +19,11 @@ import (
 	"jangada/internal/account"
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/database"
 	"jangada/internal/deploy"
 	"jangada/internal/oauth"
+	"jangada/internal/schedule"
+	"jangada/internal/server"
 	"jangada/internal/session"
 	"jangada/internal/store"
 )
@@ -28,6 +31,16 @@ import (
 const usage = `usage: jangada [command]
 Without a command it runs the server. The other commands:
 
+  app:update-channel CHANNEL
+                            switches to stable, preview or nightly
+  scheduled:dispatch [--type=backups|tasks|volume-backups|docker-cleanups]
+                            queues due schedules once
+  logs:scheduled [--date=YYYY-MM-DD] [--lines=50] [--errors | --all] [--follow]
+                            shows backup and task delivery history
+  scheduled:diagnostics [--type=all] [--server=ID]
+                            shows schedules, due times and open deliveries
+  schedule:run-manual [--type=all|tasks|backups] [--frequency=EXPR] [--chunk=5] [--delay=30] [--max=N] [--dry-run]
+                            queues enabled jobs in batches
   health                    asks the server whether it works
   import                    reads a dump of a Coolify database from the standard input
   root:change-email         reads the new email address of the root user from the standard input
@@ -49,6 +62,11 @@ Without a command it runs the server. The other commands:
 
 var commands = map[string]func(args []string) error{
 	"health":                   health,
+	"logs:scheduled":           scheduled("logs:scheduled"),
+	"app:update-channel":       scheduled("app:update-channel"),
+	"scheduled:dispatch":       scheduled("scheduled:dispatch"),
+	"scheduled:diagnostics":    scheduled("scheduled:diagnostics"),
+	"schedule:run-manual":      scheduled("schedule:run-manual"),
 	"import":                   importCoolify,
 	"root:change-email":        rootChange("email"),
 	"root:reset-password":      rootChange("password"),
@@ -425,4 +443,18 @@ func deploymentQueue(args []string, cleanup bool) error {
 		deploy.FailStale(ctx, a, id)
 	}
 	return nil
+}
+
+func scheduled(name string) func([]string) error {
+	return func(argv []string) error {
+		a, err := app.New(app.ConfigFromEnv())
+		if err != nil {
+			return err
+		}
+		defer a.Close()
+		schedule.Register(a)
+		database.Register(a)
+		server.Register(a)
+		return schedule.Command(a, name, argv, os.Stdout)
+	}
 }

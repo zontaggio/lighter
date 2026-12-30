@@ -1,0 +1,25 @@
+- POST /mcp/enable
+- do: GET /security/keys
+  as: read
+  save: {key: 0.uuid}
+  ignore: ['*.public_key']
+- do: POST /servers
+  body: {ip: "192.0.2.5", private_key_uuid: $key, name: Contract, server_role: deployment}
+  save: {host: uuid}
+- do: GET /servers/$host/destinations
+  save: {dest: 0.uuid}
+- do: POST /mcp
+  as: read
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: get_server, arguments: {uuid: $host}}, id: 1}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_destinations, arguments: {server_uuid: $host}}, id: 2}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: get_destination, arguments: {uuid: $dest}}, id: 3}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: coolify_help, arguments: {search: list_destinations}}, id: 4}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_servers, arguments: {reachable: false}}, id: 5}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: get_server, arguments: {uuid: missing}}, id: 6}
+- DELETE /servers/$host
+- POST /mcp/disable

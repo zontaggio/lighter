@@ -4,9 +4,11 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
+	"jangada/internal/store"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLifecycle(t *testing.T) {
@@ -76,5 +78,92 @@ func TestLifecycle(t *testing.T) {
 	}
 	if yes, err := CancelUnfinished(t.Context(), a, src, "sample/demo", 1); yes || err != nil {
 		t.Fatal(yes, err)
+	}
+}
+
+func TestRunnerCapacityAndTransfer(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	s := d.Create("servers", fields{"team_id": 0, "private_key_id": 0, "name": "build", "ip": "192.0.2.1", "user": "root"})
+	d.Update(app.SettingsOf(d, s), fields{"is_reachable": true, "is_usable": true, "server_role": "both"})
+	d.Create(configs, fields{"server_id": s.ID(), "github_app_id": 0, "labels": []string{"test"}, "max_runners": 1})
+	results := make(chan int64, 8)
+	for i := 1; i <= 8; i++ {
+		e := d.Create(executions, fields{"github_app_id": 0, "trigger_workflow_job_id": i, "labels": []string{"test"}})
+		go func() {
+			_, c, _ := reserve(d, e.ID())
+			if c == nil {
+				results <- 0
+			} else {
+				results <- e.ID()
+			}
+		}()
+	}
+	var winner int64
+	for range 8 {
+		if id := <-results; id != 0 {
+			if winner != 0 {
+				t.Fatal("over capacity")
+			}
+			winner = id
+		}
+	}
+	e := d.Find(executions, winner)
+	if e == nil || !stillProvisioning(a, e, s) {
+		t.Fatal("no reservation")
+	}
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	d.Update(d.Find("servers", s.ID()), fields{"server_metadata": fields{"transfer": fields{"status": "transferred"}}})
+	if stillProvisioning(a, e, s) || d.Find(executions, winner).Str("status") != "cancelled" {
+		t.Fatal("transfer ignored")
+	}
+	d.Update(e, fields{"runner_id": 100})
+	if err := cleanup(a, t.Context(), e); err != nil || len(fake.Calls()) != 0 || d.Value("SELECT 1 FROM jobs WHERE kind='deregister_github_runner'") != nil {
+		t.Fatal("touched transferred runner")
+	}
+}
+
+func TestRunnerRecovery(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	host := d.Create("servers", fields{"team_id": 0, "private_key_id": 0, "name": "build", "ip": "192.0.2.1", "user": "root"})
+	d.Update(app.SettingsOf(d, host), fields{"is_reachable": true, "is_usable": true, "server_role": "both"})
+	cfg := d.Create(configs, fields{"server_id": host.ID(), "github_app_id": 0, "labels": []string{"test"}, "is_enabled": false, "capacity_wait_timeout": 30})
+	now := store.Now()
+	for i := range 12 {
+		d.Create(executions, fields{"github_app_id": 0, "trigger_workflow_job_id": i + 1, "queued_at": now.Add(-5 * time.Minute)})
+	}
+	old := d.Create(executions, fields{"github_app_id": 0, "trigger_workflow_job_id": 20, "queued_at": now.Add(-31 * time.Minute)})
+	lost := d.Create(executions, fields{"github_app_id": 0, "trigger_workflow_job_id": 22, "status": "idle", "runner_id": 99})
+	run := func() {
+		t.Helper()
+		if err := reconcile(a, app.Job{Context: t.Context()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	run()
+	count := func(kind string) int64 { return store.ToInt(d.Value("SELECT count(*) FROM jobs WHERE kind=?", kind)) }
+	if count("provision_github_runner") != 10 || count("reconcile_github_runners") != 0 || count("deregister_github_runner") != 1 || d.Find(executions, lost.ID()) != nil {
+		t.Fatal("recovery did not isolate disabled host or deduplicate jobs")
+	}
+	if d.Find(executions, old.ID()).Str("status") != "timed_out" {
+		t.Fatal("lost disabled timeout")
+	}
+	d.Create(executions, fields{"github_app_id": 0, "trigger_workflow_job_id": 23, "server_id": host.ID(), "status": "running"})
+	run()
+	if count("reconcile_github_runners") != 1 {
+		t.Fatal("disabled host still has running workflow")
+	}
+	d.Delete(cfg)
+	for _, age := range []int{59, 61} {
+		d.Create(executions, fields{"github_app_id": 0, "trigger_workflow_job_id": age, "queued_at": now.Add(-time.Duration(age) * time.Minute)})
+	}
+	run()
+	if d.Count(executions, "status='timed_out'") != 2 || d.One(executions, "trigger_workflow_job_id=59").Str("status") != "queued" {
+		t.Fatal("default wait")
 	}
 }

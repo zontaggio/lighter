@@ -98,6 +98,15 @@ func (n *notice) task(t *store.Row, j app.Job, success bool) {
 	}
 	n.withoutOutput = email("Coolify: "+subject, detail)
 	n.mail = email("Coolify: "+subject, full)
+	if output != "" {
+		block := "<pre>\n" + mailText(output) + "\n</pre>"
+		n.mail.html = strings.Replace(n.mail.html, "<p>"+strings.ReplaceAll(mailText(output), "\n\n", "</p>\n<p>")+"</p>", block, 1)
+	}
+	if url != "" {
+		for _, m := range []*message{&n.mail, &n.withoutOutput} {
+			m.html = strings.Replace(m.html, "[here]("+mailText(url)+")", "<a href=\""+html.EscapeString(url)+"\">here</a>", 1)
+		}
+	}
 }
 
 func blockedTitle(raw any) string {
@@ -188,6 +197,16 @@ func (n *notice) deployment(name string, success bool, gate data) {
 	n.button("Deployment logs", url)
 	n.slack += "\n\n*Project:* " + project + "\n*Environment:* " + environment + "\n*<" + url + "|Deployment Logs>*"
 	n.mail = email("Coolify: "+subject, subject+"\n\nDeployment logs: "+url)
+	if pr == "" && gate["blocked"] != true {
+		intro := "A new version of " + mailText(name) + " is available"
+		if !success {
+			intro = "Failed to deploy a new version of " + mailText(name)
+		}
+		if strings.HasPrefix(domain, "https://") || strings.HasPrefix(domain, "http://") {
+			intro += " at <a href=\"" + html.EscapeString(domain) + "\">" + mailText(domain) + "</a> "
+		}
+		n.mail.html = mailHTML("<p>" + intro + ".</p>\n<p><a href=\"" + html.EscapeString(url) + "\">View Deployment Logs</a></p>")
+	}
 }
 
 func (n *notice) backup(a *app.App, j app.Job, base string) error {
@@ -218,6 +237,7 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 		if b == nil {
 			return errors.New("unknown backup")
 		}
+		n.schedule = b
 		frequency = b.Str("frequency")
 		r = app.Morph(a.DB, b, relation)
 		if volume && r != nil {
@@ -283,7 +303,13 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 		if last := a.DB.One(table+"_executions", table+"_id = ? ORDER BY created_at DESC", b.ID()); last != nil {
 			w["last_execution_at"] = last.Time("created_at").Format(time.DateTime)
 		}
+		n.level, n.critical = "warning", true
+		subject = "[ACTION REQUIRED] No recent backup for " + name
 		summary = fmt.Sprintf("The enabled backup schedule for %s has produced no executions in the last %d day(s).", name, w["days"])
+		if volume {
+			subject = "[ACTION REQUIRED] No recent storage backup for " + name
+			summary = fmt.Sprintf("The enabled storage backup schedule for %s (%s) has produced no executions in the last %d day(s).", storage, name, w["days"])
+		}
 	case "recovery_failed":
 		if x == nil {
 			return errors.New("missing recovery execution")
@@ -292,7 +318,18 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 		w["execution_uuid"] = x.UUID()
 		w["reason"] = x.Get("recovery_error")
 		w["containers_stopped"] = x.Bool("stop_recovery_pending")
-		summary += " for " + name
+		reason := map[string]string{"s3_auth": "S3 credentials were rejected", "s3_bucket": "S3 bucket is missing", "remote_command": "A command on the server failed"}[x.Str("recovery_error")]
+		if reason == "" {
+			reason = "Unknown error"
+		}
+		n.critical = x.Bool("stop_recovery_pending")
+		subject = "[ACTION REQUIRED] Storage backup recovery FAILED for " + name
+		summary = "Recovery after the storage backup of " + storage + " (" + name + ") failed: " + reason + "."
+		if n.critical {
+			summary += " The containers stopped for the backup are still stopped, and new backups of this storage are skipped until you retry the recovery."
+		} else {
+			summary += " The partial S3 upload was not removed. Retry the recovery after fixing the S3 storage."
+		}
 	default:
 		w["frequency"] = frequency
 		prefix := "Database backup for " + name + " (db:" + dbName + ")"
@@ -315,6 +352,7 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 			w["error_output"] = output
 			n.field("Output", output, false)
 		} else if event == "volume_backup_success" {
+			subject = "Storage backup successfully done for " + name
 			w["warning"] = nil
 			w["upload_failed"] = j.Bool("upload_failed")
 			if output != "" {
@@ -333,15 +371,26 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 			n.level = "warning"
 			w["success"] = true
 			w["s3_error"] = output
-			summary = prefix + " succeeded locally but failed to upload to the backup storage."
+			n.field("Storage Error", output, false)
+			n.title = "Database backup succeeded locally, storage upload failed"
+			subject = "Backup succeeded locally but the storage upload failed for " + name
+			summary = prefix + " was created successfully on local storage, but failed to upload to the backup storage."
 		}
 		n.slack = summary + "\n\n*Frequency:* " + frequency
 		n.telegram = "Coolify: " + strings.Replace(strings.Replace(summary, " has FAILED.", " was FAILED.", 1), " was ", " with frequency of "+frequency+" was ", 1)
 		n.push = html.EscapeString(strings.Replace(summary, " has FAILED.", " was FAILED", 1)) + "<br/><br/><b>Frequency:</b> " + html.EscapeString(frequency) + "."
-		if !volume {
+		if volume {
+			n.telegram = "Coolify: " + summary + "\n\nFrequency: " + frequency
+			n.push = html.EscapeString(summary) + "<br/><br/><b>Frequency:</b> " + html.EscapeString(frequency) + "."
+		} else {
 			n.slack += "\n\n*Trigger:* " + label
 			n.telegram += "\nTrigger: " + label
 			n.push += "<br/><b>Trigger:</b> " + label
+		}
+		if event == "backup_success_with_s3_warning" {
+			n.slack += "\n\n*Storage Error:* " + output
+			n.telegram = "Coolify: " + prefix + " with frequency of " + frequency + " succeeded locally but failed to upload to the backup storage.\nTrigger: " + label + "\n\nStorage Error:\n" + output
+			n.push += "<br/><b>Storage Error:</b> " + html.EscapeString(output)
 		}
 		if n.critical {
 			n.slack += "\n\n*Error Output:* " + output
@@ -361,20 +410,59 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 		n.push = html.EscapeString(summary)
 	}
 	text := summary
-	if frequency != "" {
-		text += "\n\nFrequency: " + frequency
+	if event == "recovery_failed" {
+		n.title = "Coolify: [ACTION REQUIRED] " + n.title
+		n.telegram = "Coolify: [ACTION REQUIRED] " + summary
+		n.push = "[ACTION REQUIRED] " + html.EscapeString(summary)
 	}
-	if !volume && w["trigger"] != nil {
-		text += "\n\nTrigger: " + label
+	if strings.HasSuffix(event, "_missing") {
+		text += "\n\nThis schedule has never produced an execution."
+		if last := w["last_execution_at"]; last != nil {
+			text = summary + "\n\nLast execution: " + store.String(last)
+		}
+	} else if event != "recovery_failed" {
+		if volume {
+			text += "\n\nFrequency: " + frequency
+		} else {
+			text = strings.Replace(strings.Replace(summary, " has FAILED.", " was FAILED.", 1), " was ", " with frequency of "+frequency+" was ", 1)
+			text = strings.Replace(text, "was created successfully on local storage, but", "succeeded locally but", 1)
+			text += "\n\nTrigger: " + label
+		}
+	}
+	link := ""
+	if volume {
+		n.field("Resource", "[Link]("+url+")", false)
+		if !strings.Contains(n.slack, "|Open resource in Coolify>") {
+			n.slack += "\n\n<" + url + "|Open resource in Coolify>"
+		}
+		link = "\n<p>Click <a href=\"" + html.EscapeString(url) + "\">here</a> to open the resource.</p>"
+	}
+	renderMail := func(details, extra string) message {
+		m := email("Coolify: "+subject, text+details)
+		m.html = mailHTML("<p>" + strings.ReplaceAll(mailText(text), "\n\n", "</p>\n<p>") + "</p>" + extra + link)
+		if link != "" {
+			m.text += "\n\nOpen resource in Coolify: " + url
+		}
+		return m
+	}
+	n.mail = renderMail("", "")
+	if event == "backup_missing" {
+		n.mail.html = mailText(text) + "\n"
 	}
 	if output != "" {
 		n.ability = "viewSensitive"
-		n.withoutOutput = email("Coolify: "+subject, strings.ReplaceAll(text, output, ""))
-		if !strings.Contains(text, output) {
-			text += "\n\nReason:\n\n" + output
+		n.withoutOutput = n.mail
+		if volume && event == "volume_backup_success" {
+			text = strings.TrimSuffix(summary, " "+output) + "\n\nFrequency: " + frequency
+			n.withoutOutput = renderMail("", "")
+		}
+		if event == "backup_success_with_s3_warning" {
+			n.mail = renderMail("\n\nStorage Error: "+output, "\n<p>Storage Error: "+mailText(output)+"</p>")
+		} else if strings.HasSuffix(event, "_failed") {
+			const reminder = "While it keeps failing, you get at most one notification each day."
+			n.mail = renderMail("\n\nReason:\n\n"+output+"\n\n"+reminder, "\n<h3>Reason</h3>\n<p>"+mailText(output)+"</p>\n<p>"+reminder+"</p>")
 		}
 	}
-	n.mail = email("Coolify: "+subject, text)
 	return nil
 }
 
@@ -392,7 +480,10 @@ func (n notice) security(a *app.App, j app.Job, base string) (notice, error) {
 		}
 		return r
 	}
+	var body strings.Builder
+	subject := ""
 	if j.Str("event") == "vulnerability_digest" {
+		body.WriteString("<p>Changes in the security status of your resources since the last digest.</p>\n<h2>Resources</h2>\n")
 		n.title = "Daily security digest"
 		n.level = "warning"
 		items := []data{}
@@ -405,11 +496,32 @@ func (n notice) security(a *app.App, j app.Job, base string) (notice, error) {
 			}
 			link := resourceURL(a.DB, base, r) + "/vulnerabilities"
 			items = append(items, data{"name": r.Str("name"), "uuid": r.UUID(), "url": link, "status": v["status"], "action": v["action"]})
-			text += r.Str("name") + ": Security update\n"
+			name := r.Str("name")
+			badge := store.String(v["badge"])
+			if badge == "" {
+				badge = strings.ReplaceAll(store.String(v["status"]), "_", " ")
+				if badge != "" {
+					badge = strings.ToUpper(badge[:1]) + badge[1:]
+				}
+			}
+			detail := ": " + badge + "."
+			if text != "" {
+				n.slack += "\n"
+				n.discord += "\n"
+				n.push += "\n"
+				text += "\n"
+			}
+			n.slack += "• <" + link + "|" + name + ">" + detail
+			n.discord += "• [" + name + "](" + link + ")" + detail
+			n.push += "• <a href='" + html.EscapeString(link) + "'>" + mailText(name) + "</a>" + mailText(detail)
+			text += "• " + name + detail + "\n  " + link
+			fmt.Fprintf(&body, "<h3><a href=\"%s\">%s</a></h3>\n<p>%s.</p>\n", html.EscapeString(link), mailText(name), mailText(badge))
 		}
 		if len(items) == 0 {
 			return n, errors.New("unknown digest resources")
 		}
+		n.slack += "\n\n<" + url + "|Open security status>"
+		n.discord += "\n\n[Open security status](" + url + ")"
 		n.webhook = data{"success": false, "message": n.title, "event": "image_vulnerabilities_digest", "url": url, "resources": items, "ignores_ending": false, "servers_failing": []any{}}
 	} else {
 		r := resolve(j.Args)
@@ -440,15 +552,40 @@ func (n notice) security(a *app.App, j app.Job, base string) (notice, error) {
 			text += ", and no fixed version exists yet."
 		}
 		n.webhook = data{"success": false, "message": n.title, "event": "image_exploited_problem", "resource_name": r.Str("name"), "resource_uuid": r.UUID(), "url": url, "status": status, "text": text, "action": action}
+		name := r.Str("name")
+		detail := strings.TrimPrefix(text, name+": ")
+		n.discord = "[" + name + "](" + url + "): " + detail
+		n.slack = "<" + url + "|" + name + ">: " + detail
+		n.push = html.EscapeString(text)
+		subject = ": " + name
+		if j.Int("count") == 1 {
+			detail = strings.TrimPrefix(detail, "a ")
+		}
+		fmt.Fprintf(&body, "<p>A new check found security problems that attackers are using or are likely to use.</p>\n<h2>Resources</h2>\n<h3><a href=\"%s\">%s</a></h3>\n<p>%d %s</p>\n", html.EscapeString(url), mailText(name), j.Int("count"), mailText(detail))
+		if reasons, _ := j.Args["why"].([]any); len(reasons) > 0 {
+			body.WriteString("<ul>\n")
+			for _, raw := range reasons {
+				f, _ := raw.(data)
+				id := store.String(f["displayId"])
+				label := mailText(id)
+				if strings.HasPrefix(id, "CVE-") {
+					label = "<a href=\"https://nvd.nist.gov/vuln/detail/" + html.EscapeString(id) + "\">" + label + "</a>"
+				}
+				severity := strings.ToLower(store.String(f["severity"]))
+				fmt.Fprintf(&body, "<li>%s %s: %s vulnerability (%s, %s).", mailText(store.String(f["package"])), mailText(store.String(f["version"])), mailText(severity), label, mailText(app.Headline(severity)))
+				if store.ToBool(f["kev"]) {
+					body.WriteString(" Used by attackers.")
+				}
+				body.WriteString("</li>\n")
+			}
+			body.WriteString("</ul>\n")
+		}
 	}
 	n.button("Open security status", url)
-	n.discordTitle = n.title
-	n.pushTitle = n.title
-	n.slack = text
-	n.discord = text
-	n.telegram = text
-	n.push = html.EscapeString(text)
-	n.mail = email("Coolify: "+n.title, text+"\n\n"+url)
+	n.discordTitle, n.pushTitle = n.title, n.title
+	n.telegram = "Coolify: " + n.title + "\n\n" + text
+	n.mail = email("Coolify: "+n.title+subject, text+"\n\n"+url)
+	n.mail.html = mailHTML(body.String() + "<hr />\n<p>See all results on the <a href=\"" + html.EscapeString(url) + "\">Security page</a>.</p>")
 	return n, nil
 }
 
@@ -510,5 +647,6 @@ func (n notice) restart(a *app.App, j app.Job, base string) (notice, error) {
 	n.push = html.EscapeString(text) + "."
 	n.button("Open Resource in Coolify", url)
 	n.mail = email(fmt.Sprintf("Coolify: %s stopped - restart limit reached (%d/%d)", name, count, maxCount), text+".\n\n"+url)
+	n.mail.html = mailHTML(fmt.Sprintf("<p>%s has been automatically stopped after %d restarts (limit: %d).</p>\n<p>The application appears to be in a restart loop. Please investigate the issue and redeploy when ready.</p>\n<p><a href=\"%s\">Check what is going on</a>.</p>", mailText(name), count, maxCount, html.EscapeString(url)))
 	return n, nil
 }

@@ -1,0 +1,50 @@
+package web
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestCanvasPages(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	pages := x.resources()
+	env, _, _ := strings.Cut(pages["application"], "/application/")
+	project, _, _ := strings.Cut(env, "/environment/")
+	b.sees("/canvas", "New project", "New environment", "/canvas"+env)
+	b.sees("/canvas"+env, "One-click Services", "Configure Docker Image", "data-canvas")
+	b.sees("/canvas"+env+"?type=dockerimage", "/api/v1/applications/dockerimage", "data-canvas")
+	for _, prefix := range []string{project, pages["server"], "/environments" + env} {
+		b.sees("/shared-variables"+prefix+"/canvas", "data-canvas", "shared variables")
+	}
+	for _, path := range []string{env, project, pages["server"], "/projects", "/dashboard", "/servers", "/canvas/tags", "/shared-variables/team"} {
+		if path != "/canvas/tags" {
+			path += "/canvas"
+		}
+		b.sees(path, "data-canvas=\"/canvas/api/", "data-team=\"0\"")
+	}
+}
+
+func TestDeploymentIndicator(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	path := x.resources()["application"]
+	d := x.app.DB
+	r := d.One("applications", "name='web'")
+	q := d.Create("application_deployment_queues", body{"application_id": r.ID(), "application_name": "web", "deployment_uuid": "build-example"})
+	b.sees("/projects", "Deployments (1)", path+"/deployment/build-example")
+	_, page := b.open(path)
+	if strings.Contains(page, "Deployments (1)") {
+		t.Fatal("duplicate deployment indicator")
+	}
+	other := x.login(x.user("other@example.com").Str("email"), rootPassword)
+	_, page = other.open("/projects")
+	if strings.Contains(page, "build-example") {
+		t.Fatal("wrong team")
+	}
+	d.Update(q, body{"status": "finished"})
+	_, page = b.open("/projects")
+	if strings.Contains(page, "build-example") {
+		t.Fatal("finished deployment")
+	}
+}

@@ -21,15 +21,17 @@ import (
 
 type object = map[string]any
 
-func Register(a *app.App) {
-	a.DB.FetchSecrets = func(d *store.DB, link *store.Row) (map[string]string, error) {
-		t := d.Find("integration_tokens", link.Int("integration_token_id"))
-		team, ok := a.TeamOf(d, app.Morph(d, link, "resourceable"))
-		if t == nil || !ok || team != t.Int("team_id") {
-			return nil, errors.New("The secret manager token does not belong to the team of this resource.")
-		}
-		return fetch(a, t, link.Map("settings"))
+func FetchSecrets(d *store.DB, link *store.Row) (map[string]string, error) {
+	a, ok := d.Owner.(*app.App)
+	if !ok {
+		return nil, errors.New("no secret manager is available")
 	}
+	t := d.Find("integration_tokens", link.Int("integration_token_id"))
+	team, ok := a.TeamOf(d, app.Morph(d, link, "resourceable"))
+	if t == nil || !ok || team != t.Int("team_id") {
+		return nil, errors.New("The secret manager token does not belong to the team of this resource.")
+	}
+	return fetch(a, t, link.Map("settings"))
 }
 
 func request(a *app.App, t *store.Row, path string, body object, bearer string) (object, int, error) {

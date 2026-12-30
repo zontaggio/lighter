@@ -64,7 +64,7 @@ func registerMaintenance(a *app.App) {
 }
 func regenerate(a *app.App, j app.Job) error {
 	var failures []error
-	var renewed []int64
+	var renewed []map[string]any
 	for _, cert := range a.DB.All("ssl_certificates", "is_ca_certificate=0") {
 		if j.Args["server"] != nil && j.Int("server") != cert.Int("server_id") || !j.Bool("force_regeneration") && cert.Time("valid_until").After(store.Now().AddDate(0, 0, 14)) {
 			continue
@@ -85,7 +85,7 @@ func regenerate(a *app.App, j app.Job) error {
 		if err != nil {
 			failures = append(failures, err)
 		} else {
-			renewed = append(renewed, r.ID())
+			renewed = append(renewed, map[string]any{"table": r.T.Name, "id": r.ID()})
 		}
 	}
 	if len(renewed) > 0 && j.Args["team"] != nil {

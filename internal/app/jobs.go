@@ -74,6 +74,9 @@ func (q *Jobs) PushAt(at time.Time, key, kind string, args map[string]any) {
 	q.Enqueue(q.app.DB, at, key, kind, args)
 }
 
+// Kind returns a copy of a registration before workers start.
+func (q *Jobs) Kind(name string) Kind { return q.kinds[name] }
+
 func (q *Jobs) Has(kind string) bool { _, ok := q.kinds[kind]; return ok }
 
 // Enqueue lets a scheduler commit the job and its occurrence in one transaction.

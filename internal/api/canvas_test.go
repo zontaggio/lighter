@@ -70,6 +70,11 @@ func TestCanvas(t *testing.T) {
 	if usage["cpu"] != 1.2 || usage["disk"] != float64(45) {
 		t.Fatal(usage)
 	}
+	request("GET", "/projects/canvas?team=7", "", 403)
+	request("PATCH", "/projects/canvas/positions?team=0", `{"positions":{"`+p.UUID()+`":{"x":15,"y":20}}}`, 200)
+	for _, name := range []string{"servers", "dashboard"} {
+		request("PATCH", "/"+name+"/canvas/positions?team=0", `{"positions":{"`+d.Find("servers", 0).UUID()+`":{"x":10,"y":12}}}`, 200)
+	}
 	path := "/projects/" + p.UUID() + "/environments/production/canvas"
 	request("PATCH", path+"/positions", `{"positions":{"`+x+`":{"x":1,"y":-5},"gone":{}}}`, 200)
 	request("PATCH", path+"/positions", `{"positions":{"`+x+`":{"x":100001,"y":-5}}}`, 422)
@@ -83,6 +88,17 @@ func TestCanvas(t *testing.T) {
 	}
 	request("DELETE", path+"/links/"+link, "", 200)
 	request("DELETE", path+"/links/"+link, "", 404)
+	tag := d.Create("tags", card{"team_id": 0, "name": "web"})
+	tagID, _ := sourceKey(tag)
+	path = "/tags/canvas"
+	input = `{"source":"` + tagID + `","target":"` + x + `"}`
+	request("POST", path+"/links", input, 201)
+	request("POST", path+"/links", input, 422)
+	if len(request("GET", path, "", 200)["links"].([]any)) != 1 {
+		t.Fatal("missing tag link")
+	}
+	request("DELETE", path+"/links/"+tagID+"|"+x, "", 200)
+	request("DELETE", path+"/links/"+tagID+"|"+x, "", 404)
 	variable := d.Create("shared_environment_variables", card{"team_id": 0, "type": "team", "key": "COLOR", "value": "hidden-value"})
 	id, _ := sourceKey(variable)
 	path = "/shared-variables/team/canvas"

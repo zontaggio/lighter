@@ -36,7 +36,7 @@ func needInstanceAdmin(c *api.Ctx) {
 
 func (s *Server) settingsTabs(c *api.Ctx, p *Page) *Page {
 	needInstanceAdmin(c)
-	for _, t := range [][2]string{{"General", "/settings"}, {"Advanced", "/settings/advanced"}, {"OAuth", "/settings/oauth"}, {"Backup", "/settings/backup"}} {
+	for _, t := range [][2]string{{"General", "/settings"}, {"Advanced", "/settings/advanced"}, {"Email", "/settings/email"}, {"Updates", "/settings/updates"}, {"Image scanning", "/settings/image-scanning"}, {"OAuth", "/settings/oauth"}, {"Backup", "/settings/backup"}} {
 		p.Tabs = append(p.Tabs, Link{t[0], t[1], c.R.URL.Path == t[1]})
 	}
 	p.Title = "Settings"

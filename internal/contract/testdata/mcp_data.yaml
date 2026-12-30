@@ -1,0 +1,14 @@
+- POST /mcp/enable
+- {do: POST /projects, body: {name: Canvas, description: Sample project}, save: {project: uuid}}
+- {do: POST /projects/$project/environments, body: {name: staging}, save: {env: uuid}}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_projects, arguments: {}}, id: 1}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: get_project, arguments: {uuid: $project}}, id: 2}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: get_environment, arguments: {project_uuid: $project, environment_name_or_uuid: staging}}, id: 3}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_service_templates, arguments: {search: uptime-kuma}}, id: 4}
+- DELETE /projects/$project/environments/staging
+- DELETE /projects/$project
+- POST /mcp/disable

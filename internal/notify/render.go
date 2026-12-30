@@ -10,6 +10,7 @@ import (
 )
 
 type notice struct {
+	schedule                                                                     *store.Row
 	withoutOutput                                                                message
 	ability                                                                      string
 	critical                                                                     bool
@@ -62,6 +63,10 @@ func render(a *app.App, j app.Job) (notice, error) {
 	subject := n.title
 	var name string
 	var gate data
+	var bodyHTML string
+	if j.Args["server"] == nil && j.Args["server_id"] != nil {
+		j.Args["server"] = j.Args["server_id"]
+	}
 	if j.Args["server"] != nil {
 		s := a.DB.One("servers", "team_id = ? AND id = ?", j.Int("team"), j.Int("server"))
 		if s == nil {
@@ -182,7 +187,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 			}
 			n.webhook = data{"success": false, "message": n.title, "event": event, "affected_servers_count": 1, "servers": []data{target}}
 			n.level = "warning"
-			text = fmt.Sprintf("%s: %s → %s", name, target["current_version"], target["latest_version"])
+			return n.proxy(target, base)
 		}
 	case "high_disk_usage":
 		threshold := j.Args["threshold"]
@@ -192,7 +197,7 @@ func render(a *app.App, j app.Job) (notice, error) {
 		w["disk_usage"], w["threshold"] = j.Args["disk_usage"], threshold
 		n.critical = true
 		n.discord = "Server '" + name + "' high disk usage detected!"
-		disk, limit := j.Str("disk_usage")+"%", store.String(threshold)+"%"
+		disk, limit := fmt.Sprint(j.Int("disk_usage"))+"%", fmt.Sprint(store.ToInt(threshold))+"%"
 		advanced := store.String(w["url"]) + "#advanced"
 		const docs = "https://coolify.io/docs/knowledge-base/server/automated-cleanup"
 		n.field("Disk usage", disk, true)
@@ -204,12 +209,33 @@ func render(a *app.App, j app.Job) (notice, error) {
 
 		subject = "Server (" + name + ") high disk usage detected!"
 		text = fmt.Sprintf("Server '%s' high disk usage detected!\nDisk usage: %s%%. Threshold: %s%%.\nPlease cleanup your disk to prevent data-loss.\nHere are some tips: https://coolify.io/docs/knowledge-base/server/automated-cleanup.", name, j.Str("disk_usage"), store.String(threshold))
+		n.telegram = "Coolify: " + text
+		bodyHTML = "<p>Your server (" + mailText(name) + ") has high disk usage (" + disk + " used). Threshold is " + limit + ".</p>\n<p>Please cleanup your disk to prevent data-loss. Here are some <a href=\"" + docs + "\">tips</a>.</p>\n<p>(You can change the threshold in the Server Settings menu.)</p>"
 	case "docker_cleanup_failed", "docker_cleanup_success":
+		n.discord = text
+		n.slack = n.title + " on '" + name + "'!\n\n" + text
+		n.pushTitle = n.title
 		subject = n.title + " on " + name
+		intro := "succeeded with the following message:"
+		suffix := ""
 		if !success {
 			subject = "[ACTION REQUIRED] " + subject
+			n.title = "[ACTION REQUIRED] " + n.title
+			n.discordTitle = ":cross_mark: Coolify: " + subject
+			w["error_message"] = text
+			intro = "FAILED with the following error:"
+			suffix = "<p>While it keeps failing, you get at most one notification each day.</p>"
+		} else {
+			n.discordTitle = ":white_check_mark: Coolify: " + subject
+			w["cleanup_message"] = text
+		}
+		n.title = "Coolify: " + n.title
+		bodyHTML = "<p>Docker Cleanup on " + mailText(name) + " " + intro + "</p>\n<pre>\n" + mailText(text) + "\n</pre>"
+		if suffix != "" {
+			bodyHTML += "\n" + suffix
 		}
 		text = subject + "!\n\n" + text
+		n.push = mailText(text)
 	case "deployment_success", "deployment_failed":
 		n.deployment(name, success, gate)
 		return n, nil
@@ -226,8 +252,27 @@ func render(a *app.App, j app.Job) (notice, error) {
 			n.resource = a.DB.Find("services", part.Int("service_id"))
 			w["resource_name"], w["resource_uuid"] = name, part.UUID()
 		}
+		if n.resource == nil {
+			return n, errors.New("missing stopped resource")
+		}
+		url := resourceURL(a.DB, base, n.resource)
 		subject = name + " has stopped"
-		text = subject + "."
+		if w["resource_uuid"] == nil {
+			w["resource_uuid"] = n.resource.UUID()
+		}
+		w["resource_name"], w["status"], w["url"] = name, "exited", url
+		if n.resource.Has("fqdn") {
+			w["fqdn"], _, _ = strings.Cut(n.resource.Str("fqdn"), ",")
+		}
+		n.critical = true
+		n.discord = subject + ".\n\n[Open Resource in Coolify](" + url + ")"
+		n.slack = subject + "\n\n*Project:* " + store.String(w["project"]) + "\n*Environment:* " + store.String(w["environment"]) + "\n*Resource URL:* " + url
+		n.telegram = "Coolify: " + subject + "."
+		n.push = mailText(subject) + "."
+		n.button("Open Resource in Coolify", url)
+		const note = "If it was your intention to stop this resource, you can ignore this email."
+		text = subject + ".\n\n" + note + "\n\nIf not, check what is going on: " + url
+		bodyHTML = "<p>" + mailText(subject) + ".</p>\n<p>" + note + "</p>\n<p>If not, <a href=\"" + html.EscapeString(url) + "\">check what is going on</a>.</p>"
 	case "task_success", "task_failed":
 		t := a.DB.Find("scheduled_tasks", j.Int("task"))
 		if t == nil {
@@ -235,33 +280,151 @@ func render(a *app.App, j app.Job) (notice, error) {
 		}
 		n.task(t, j, success)
 		return n, nil
+	case "container_restarted":
+		container := j.Str("container_name")
+		if container == "" {
+			container = j.Str("name")
+		}
+		if container == "" {
+			container = j.Str("message")
+		}
+		subject = "A resource (" + container + ") has been restarted automatically on " + name
+		text = subject + ", because it was stopped unexpectedly."
+		n.title, n.level = "Resource restarted", "warning"
+		n.discordTitle, n.discord = ":warning: Resource restarted", container+" has been restarted automatically on "+name+"."
+		n.slack, n.push, n.telegram = subject, mailText(subject), "Coolify: "+subject
+		w["success"], w["container_name"] = true, container
+		delete(w, "url")
+		if url := j.Str("url"); url != "" {
+			w["url"] = url
+			n.button("Open in Coolify", url)
+		}
+	case "hetzner_deletion_failed":
+		id, reason := j.Str("hetzner_server_id"), j.Str("error")
+		first := "Failed to delete Hetzner server #" + id
+		const explanation = "The server has been removed from Coolify, but may still exist in your Hetzner Cloud account."
+		const advice = "Please check your Hetzner Cloud console and manually delete the server if needed."
+		subject = "[ACTION REQUIRED] " + first
+		n.title = "Coolify: [ACTION REQUIRED] Hetzner Server Deletion Failed"
+		n.discordTitle = ":cross_mark: Coolify: [ACTION REQUIRED] Failed to delete Hetzner server"
+		n.slack = first + " from Hetzner Cloud.\n\nError: " + reason + "\n\n" + explanation + " " + advice
+		n.discord = strings.Replace(n.slack, "Error:", "**Error:**", 1)
+		n.pushTitle = "Hetzner Server Deletion Failed"
+		n.push = mailText(subject + ".\n\nError: " + reason + "\n\n" + explanation + " Please check and manually delete if needed.")
+		n.telegram = "Coolify: [ACTION REQUIRED] " + n.slack
+		w["message"], w["hetzner_server_id"], w["error"], w["url"] = subject+" from Hetzner Cloud. "+explanation, j.Args["hetzner_server_id"], reason, base+"/servers"
+		text = strings.TrimSuffix(n.slack, ".") + " to avoid ongoing charges."
+		bodyHTML = "<p>" + mailText(first) + " from Hetzner Cloud.</p>\n<p>Error:</p>\n<pre>\n" + mailText(reason) + "\n</pre>\n<p>" + explanation + "</p>\n<p>" + strings.TrimSuffix(advice, ".") + " to avoid ongoing charges.</p>"
 	case "api_token_expiring_notification", "api_token_failing_notification":
 		n.level = "warning"
-		token := "API token '" + j.Str("token_name") + "'"
-		w["event"], w["token_name"], w["url"] = n.event, j.Str("token_name"), base+"/security/api-tokens"
-		n.buttons = []data{{"text": "Manage API tokens", "url": w["url"]}}
+		name := j.Str("token_name")
+		token := "API token '" + name + "'"
+		link := base + "/security/api-tokens"
+		w["event"], w["token_name"], w["url"] = n.event, name, link
+		if n.event == "api_token_failing" && j.Str("last_request") != "" {
+			n.field("Last failed request", j.Str("last_request"), false)
+		}
+		n.field("Manage tokens", "[Open API Tokens]("+link+")", false)
+		n.button("Manage API tokens", link)
+		var action, plain string
 		if n.event == "api_token_expiring" {
-			subject = token + " expires on " + j.Str("expires_at")
-			text = subject + ". Rotate this token before it expires to avoid API outages."
-			w["expires_at"] = j.Str("expires_at")
+			date := j.Str("expires_at")
+			subject = token + " expires on " + date
+			plain = subject + "."
+			action = "Rotate this token before it expires to avoid API outages."
+			w["expires_at"], w["message"] = date, plain+" "+action
+			n.discord = "API token **" + name + "** expires on " + date + "."
+			n.slack = "API token *" + name + "* expires on " + date + "."
+			n.push = "API token <b>" + html.EscapeString(name) + "</b> expires on " + html.EscapeString(date) + "."
+			text = "Your Coolify API token (" + name + ") expires on " + date + ".\n\nRotate this token before it expires. API calls using this token will start failing once the expiration time is reached."
 		} else {
 			subject = token + " sends many failed requests"
-			text = token + " sent " + j.Str("failed_requests") + " failed requests in one minute. Coolify now answers its requests with 429 (Too Many Requests) until the failures stop."
-			w["failed_requests"], w["last_request"] = j.Args["failed_requests"], j.Str("last_request")
+			n.discord = token + " sent " + j.Str("failed_requests") + " failed requests in one minute. Coolify now answers its requests with 429 (Too Many Requests) until the failures stop."
+			w["message"], w["failed_requests"], w["last_request"] = n.discord, j.Args["failed_requests"], j.Str("last_request")
+			plain = n.discord + "\n\nLast failed request: " + j.Str("last_request")
+			action = "Find the client that uses this token and fix its requests, give the token the permissions it needs, or revoke the token."
+			n.slack = plain
+			n.push = strings.NewReplacer("&#39;", "&#039;", "\n", "<br/>").Replace(html.EscapeString(plain))
+			text = plain + "\n\n" + action
 		}
-		w["message"] = text
+		n.discord += "\n\n**Action Required:** " + action
+		n.slack += "\n\n*Action Required:* " + action + "\n\nManage tokens: " + link
+		n.push += "<br/><br/><b>Action Required:</b> " + action
+		n.telegram = "Coolify: " + plain + "\n\nAction Required: " + action
 		n.pushTitle = n.title
 		n.title = "🔑 " + n.title
 		n.discordTitle = n.title
+		bodyHTML = "<p>" + strings.ReplaceAll(mailText(text), "\n\n", "</p>\n<p>") + "</p>\n<p>Manage your API tokens <a href=\"" + html.EscapeString(link) + "\">here</a>.</p>"
+		text += "\n\nManage your API tokens: " + link
 	case "vulnerability_digest", "exploited_problem_found":
 		return n.security(a, j, base)
 	case "general_notification":
 		n.level = "info"
-		w["message"] = text
+		n.title, n.discordTitle, n.pushTitle = "Coolify: General Notification", "Coolify: General Notification", "General Notification"
+		n.discord, n.slack, n.push, n.telegram = text, text, mailText(text), text
+		w["event"], w["message"], w["url"], w["success"] = n.event, text, base, j.Args["success"] == nil || j.Bool("success")
+		return n, nil
+	case "scheduled_job_recovered":
+		n.title = j.Str("title")
+		if n.title == "" {
+			n.title = "Scheduled task (" + name + ") works again."
+		}
+		n.pushTitle, n.discordTitle = n.title, ":white_check_mark: "+n.title
+		const recovery = "The last run succeeded after failed runs."
+		n.discord, n.slack, n.push, n.telegram = recovery, recovery, recovery, "Coolify: "+n.title+"\n\n"+recovery
+		w["event"], w["message"] = j.Str("webhook_event"), n.title
+		if w["event"] == "" {
+			w["event"] = "task_recovered"
+		}
+		delete(w, "output")
+		delete(w, "application_uuid")
+		delete(w, "service_uuid")
+		if link := store.String(w["url"]); link != "" {
+			n.button("Open in Coolify", link)
+			n.slack += "\n\n<" + link + "|Open in Coolify>"
+		}
+		subject, text = n.title, n.title+"\n\n"+recovery
 	case "host_key_changed":
 		w["event"] = "server_ssh_host_key_changed"
-	case "force_enabled", "force_disabled", "ssl_expiration_notification":
+		link := store.String(w["url"]) + "/security#server-host-key-section"
+		w["url"] = link
+		subject = "The SSH host key of your server (" + name + ") changed."
+		text = "The SSH host key of your server '" + name + "' does not match the key that Coolify trusts. This occurs when the server was reinstalled, or when another machine answers at its address. Compare the new key with the key on the server, then trust it or reset it."
+		n.discordTitle = ":warning: SSH host key changed"
+		n.discord, n.push, n.telegram = text, mailText(text), "Coolify: "+text
+		n.slack = text + "\n\nCheck the new key: " + link
+		n.field("Check the new key", "[Link]("+link+")", false)
+		n.button("Check the new key", link)
+		bodyHTML = "<p>" + mailText(text) + "</p>\n<p><a href=\"" + html.EscapeString(link) + "\">Check the new key</a></p>"
+		text = n.slack
+	case "force_enabled":
 		w["event"] = n.event
+		n.title = "Server enabled"
+		subject = "Server (" + name + ") enabled again!"
+		n.discord = "Server '" + name + "' enabled again!"
+		n.slack, n.push, n.telegram = n.discord, mailText(subject), "Coolify: "+subject
+		w["message"] = subject
+		text = "Your server (" + name + ") is enabled again!"
+	case "force_disabled":
+		n.field("Please update your subscription to enable the server again!", "[Link](https://app.coolify.io/subscription)", false)
+		w["event"] = n.event
+		subject = "Server (" + name + ") disabled because it is not paid!"
+		const stopped = "All automations and integrations are stopped."
+		const renew = "Please update your subscription to enable the server again"
+		const link = "https://app.coolify.io/subscription"
+		const note = renew + " [here](" + link + ")."
+		n.discord = subject
+		n.slack = subject + "\n" + stopped + "\n\n" + renew + ": " + link
+		n.telegram = "Coolify: " + subject + "\n " + stopped + "\n" + note
+		n.push = mailText(subject) + "\n " + stopped + "<br/>" + note
+		w["message"] = subject + " " + stopped
+		text = "Your server (" + name + ") disabled because it is not paid! " + stopped
+		bodyHTML = "<p>" + mailText(text) + "</p>\n<pre><code>" + note + "\n</code></pre>"
+		text += "\n\n" + note
+	case "ssl_expiration_notification":
+		return n.certificates(a, j, base)
+	case "server_patch_check":
+		return n.patches(j, name)
 
 	}
 	if text == "" {
@@ -292,5 +455,8 @@ func render(a *app.App, j app.Job) (notice, error) {
 		n.telegram = "Coolify: " + text
 	}
 	n.mail = email("Coolify: "+subject, text)
+	if bodyHTML != "" {
+		n.mail.html = mailHTML(bodyHTML)
+	}
 	return n, nil
 }

@@ -19,12 +19,12 @@ import (
 )
 
 type core struct {
-	FetchSecrets func(*DB, *Row) (map[string]string, error)
-	read, write  *sql.DB
-	crypt        *Crypt
-	tables       map[string]*Table
-	stmts        sync.Map // SQL text -> *sql.Stmt on the read pool
-	hooks        map[string][]func(*DB, Event, *Row)
+	Owner       any // application that opened this database, shared by transactions
+	read, write *sql.DB
+	crypt       *Crypt
+	tables      map[string]*Table
+	stmts       sync.Map // SQL text -> *sql.Stmt on the read pool
+	hooks       map[string][]func(*DB, Event, *Row)
 }
 
 // DB runs queries. The methods panic when SQL fails, because that is a bug or a broken disk and no caller can

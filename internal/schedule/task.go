@@ -176,6 +176,7 @@ func task(a *app.App, j app.Job) error {
 	start := store.Now()
 	log := d.Create("scheduled_task_executions", args{"scheduled_task_id": t.ID(), "started_at": start, "retry_count": max(0, j.Attempt-1)})
 	status, message := execute(a, j, s, p, t)
+	j.Args["task_result"] = status
 	vars := d.All("environment_variables", "resourceable_type = ? AND resourceable_id = ?", app.Class(p.T.Name), p.ID())
 	known, locked := env.New(d, p).LogSecrets(vars, true)
 	message = env.RedactText(message, known, locked)

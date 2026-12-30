@@ -22,7 +22,6 @@ func (s *Server) servicePages() {
 	})
 	s.tab("service", config, "Domains", "domains", nil, s.serviceDomains)
 	s.tab("service", config, "", "container/{part}", nil, s.serviceContainer)
-	s.tab("service", "", "Analytics", "analytics", nil, serviceAnalytics)
 	s.api.UI("POST /services/{uuid}/container/{part}/convert", api.Ready, changePart)
 	s.api.UI("DELETE /services/{uuid}/container/{part}", api.Ready, changePart)
 	s.api.UI("PATCH /services/{uuid}/fields", api.Ready, saveServiceFields)

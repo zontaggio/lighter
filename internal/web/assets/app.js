@@ -594,6 +594,7 @@ function start(root = document) {
   $$('form[data-action]', root).forEach(f => { initial.set(f, values(f)); conditions(f) })
   $$('time', root).forEach(t => { t.textContent = new Date(t.dateTime).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) })
   $$('[data-source]', root).forEach(follow)
+  $$('[data-canvas]', root).forEach(graph)
 }
 document.addEventListener('DOMContentLoaded', () => { start(); live() })
 
@@ -625,4 +626,168 @@ async function progress(url) {
     if (data.finished) break
     await new Promise(resolve => setTimeout(resolve, 700))
   }
+}
+
+// The same graph shows project and server groups, resource links and assignments.
+async function graph(root) {
+  const view = $('.graph', root), world = $('.graph-world', root)
+  const tools = $('.graph-tools', root), links = $('.graph-links', root)
+  const call = async (method, path = '', body) => {
+    const reply = await send(method, root.dataset.canvas + path + '?team=' + root.dataset.team, body)
+    if (!reply.ok) explain(reply.data)
+    return reply.ok ? reply.data : null
+  }
+  const data = await call('GET')
+  if (!data || !root.isConnected) return
+  const button = (textContent, onclick) => el('button', { type: 'button', textContent, onclick })
+  const items = new Map(), lines = []
+  const svg = name => document.createElementNS('http://www.w3.org/2000/svg', name)
+  const edges = svg('svg')
+  world.replaceChildren(edges)
+  let x = 24, y = 24, scale = 1, drag, selected, linking = false
+  function paint() {
+    world.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + scale + ')'
+  }
+  function zoom(factor, atX = view.clientWidth / 2, atY = view.clientHeight / 2) {
+    const next = Math.max(.15, Math.min(3, scale * factor))
+    x = atX - (atX - x) * next / scale
+    y = atY - (atY - y) * next / scale
+    scale = next
+    paint()
+  }
+  function fit() {
+    if (!items.size) return
+    const values = [...items.values()]
+    const left = Math.min(...values.map(v => v.x)), top = Math.min(...values.map(v => v.y))
+    const width = Math.max(...values.map(v => v.x)) - left + 256
+    const height = Math.max(...values.map(v => v.y)) - top + 80
+    scale = Math.max(.15, Math.min(1, (view.clientWidth - 48) / width, (view.clientHeight - 48) / height))
+    x = (view.clientWidth - width * scale) / 2 - left * scale
+    y = 24 - top * scale
+    paint()
+  }
+  function draw() {
+    for (const v of items.values()) v.box.style.transform = 'translate(' + v.x + 'px,' + v.y + 'px)'
+    for (const [line, from, to] of lines) {
+      const sx = from.x + 108, sy = from.y + 40, tx = to.x + 108, ty = to.y + 40
+      line.setAttribute('d', 'M' + sx + ',' + sy + ' C' + (sx + 120) + ',' + sy + ' ' + (tx - 120) + ',' + ty + ' ' + tx + ',' + ty)
+    }
+  }
+  function move(v, dx, dy) {
+    if (!v) { x += dx; y += dy; paint(); return }
+    for (const item of items.values()) {
+      if (v === item || item.parent === v) { item.x += dx / scale; item.y += dy / scale }
+    }
+    draw()
+  }
+  async function save(v) {
+    if (!v?.movable) return
+    const positions = { [v.id]: { x: Math.round(v.x), y: Math.round(v.y) } }
+    if (!await call('PATCH', '/positions', { positions })) { v.x = v.savedX; v.y = v.savedY; draw() }
+    else { v.savedX = v.x; v.savedY = v.y }
+  }
+  function add(row, group, parent, pos) {
+    const box = el('div', { className: 'graph-node', tabIndex: 0 })
+    const movable = data.can_edit && (group ? data.can_move_zones : !!data.environment)
+    const v = { ...row, box, parent, group, movable, ...pos, savedX: pos.x, savedY: pos.y }
+    items.set(row.id, v)
+    box.classList.toggle('group', group)
+    box.classList.toggle('movable', !!movable)
+    const name = row.name || row.id
+    const href = row.link?.replace(/^\/project\/([^/]+)\/([^/]+)\//, '/project/$1/environment/$2/')
+    box.append(href?.startsWith('/') ? el('a', { href, textContent: name }) : el('strong', { textContent: name }))
+    if (!group) box.append(el('small', { textContent: [row.context, row.subtitle || row.type, row.status?.split(':')[0]].filter(Boolean).join(' · ') }))
+    box.title = [name, row.status, ...(row.children || []).map(c => c.name + ' ' + c.status)].filter(Boolean).join('\n')
+    box.onpointerdown = e => {
+      if (e.target.closest('a') && !linking) return
+      e.stopPropagation()
+      if (linking) { e.preventDefault(); pick(v); return }
+      box.focus({ preventScroll: true })
+      begin(e, movable ? v : null)
+    }
+    box.onkeydown = e => {
+      if (linking && e.key === 'Enter') { e.preventDefault(); pick(v) }
+    }
+    world.append(box)
+    return v
+  }
+  if (!data.environment) data.zones.forEach((row, i) => add(row, true, null, row.position || { x: i * 300, y: 0 }))
+  data.nodes.forEach((row, i) => {
+    const parent = items.get(row.zone)
+    const pos = parent ? { x: parent.x + 20, y: parent.y + 70 + 100 * (parent.count || 0) } : { x: i % 3 * 300, y: Math.floor(i / 3) * 140 }
+    if (parent) parent.count = (parent.count || 0) + 1
+    add(row, false, parent, data.positions[row.id] || pos)
+  })
+  tools.replaceChildren(button('−', () => zoom(.8)), button('+', () => zoom(1.25)), button('Fit', fit))
+  const hint = el('span', { className: 'muted' })
+  function chooseSource(on) {
+    selected?.box.classList.remove('selected')
+    selected = null
+    linking = on
+    hint.textContent = on ? 'Choose the source, then the target. Escape cancels.' : items.size ? 'Drag to pan. Use arrow keys to move.' : 'No resources here yet.'
+  }
+  async function pick(v) {
+    if (v.group || v.missing) return
+    if (!selected) {
+      if (data.layout === 'connect' && v.zone !== 'sources') return
+      selected = v
+      v.box.classList.add('selected')
+      hint.textContent = 'Choose a target for ' + v.name
+      return
+    }
+    const source = selected.id
+    chooseSource(false)
+    if (source !== v.id && await call('POST', '/links', { source, target: v.id })) graph(root)
+  }
+  if (data.can_edit && (data.environment || data.layout === 'connect')) tools.append(button('Connect', () => chooseSource(!linking)))
+  tools.append(hint)
+  chooseSource(false)
+  links.replaceChildren()
+  for (const edge of data.links) {
+    const from = items.get(edge.source), to = items.get(edge.target)
+    if (!from || !to) continue
+    const line = svg('path')
+    edges.append(line)
+    lines.push([line, from, to])
+    const label = from.name + ' → ' + to.name
+    const url = '/links/' + encodeURIComponent(edge.id)
+    links.append(el('span', { textContent: label + (edge.label ? ' · ' + edge.label : '') }))
+    if (!data.can_edit || (!data.environment && data.layout !== 'connect') || edge.removable === false) continue
+    if (data.environment) links.append(button('Rename', async () => {
+      const label = window.prompt('Connection label', edge.label || '')
+      if (label !== null && await call('PATCH', url, { label })) graph(root)
+    }))
+    links.append(button('Disconnect', async () => {
+      if (window.confirm('Disconnect ' + label + '?') && await call('DELETE', url)) graph(root)
+    }))
+  }
+  function begin(e, item) {
+    if (e.button !== 0) return
+    drag = { item, x: e.clientX, y: e.clientY }
+    view.setPointerCapture(e.pointerId)
+  }
+  view.onpointerdown = e => { if (!e.target.closest('a')) begin(e, null) }
+  view.onpointermove = e => {
+    if (!drag) return
+    move(drag.item, e.clientX - drag.x, e.clientY - drag.y)
+    drag.x = e.clientX; drag.y = e.clientY
+  }
+  view.onlostpointercapture = () => { save(drag?.item); drag = null }
+  view.onwheel = e => {
+    e.preventDefault()
+    const rect = view.getBoundingClientRect()
+    zoom(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX - rect.left, e.clientY - rect.top)
+  }
+  view.onkeydown = e => {
+    const v = [...items.values()].find(item => item.box === e.target && item.movable)
+    const step = { ArrowLeft: [-20, 0], ArrowRight: [20, 0], ArrowUp: [0, -20], ArrowDown: [0, 20] }[e.key]
+    if (step) { move(v, ...step); save(v) }
+    else if (e.key === 'Escape') chooseSource(false)
+    else if (e.key === '+' || e.key === '-') zoom(e.key === '+' ? 1.25 : .8)
+    else if (e.key === '0') fit()
+    else return
+    e.preventDefault()
+  }
+  draw()
+  fit()
 }

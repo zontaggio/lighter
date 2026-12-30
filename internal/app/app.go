@@ -89,6 +89,7 @@ func New(c Config) (*App, error) {
 		return nil, err
 	}
 	a := &App{Config: c, DB: db, Events: NewHub(), Limits: NewLimiter(), HTTP: &http.Client{Timeout: 30 * time.Second}}
+	db.Owner = a
 	ssh := &remote.SSH{DB: db, HostKeys: c.HostKeys}
 	a.Remote, a.OpenShell, a.DropConnection = ssh, ssh.Open, ssh.Drop
 	a.Jobs = NewJobs(a)

@@ -67,6 +67,8 @@ func newServer(a *app.App, s *api.Server, mux pageMux) *Server {
 	w.securityPages()
 	w.runnerPages()
 	w.settingsPages()
+	w.notificationPages()
+	w.updatePages()
 	w.projectPages()
 	w.serverPages()
 	w.sourcePages()
@@ -80,6 +82,9 @@ func newServer(a *app.App, s *api.Server, mux pageMux) *Server {
 	w.filePages()
 	w.page("/backups/{kind}/{uuid}/{schedule}/{execution}", w.archivePage)
 	w.resourcePages()
+	w.canvasPages()
+	w.scanPages()
+	w.analyticsPages()
 	w.sortTabs()
 	w.mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
 		w.show(rw, r, true, func(c *api.Ctx) *Page { c.Fail(404, "This page does not exist."); return nil })
@@ -179,7 +184,7 @@ type frame struct {
 	Initial, Avatar, TeamAvatar         string
 	Teams                               []Button
 	Nav                                 []Link
-	Notice, NewTeam                     any
+	Notice, NewTeam, Deployments        any
 	CanDeleteTeam                       bool
 }
 
@@ -275,6 +280,7 @@ func (s *Server) navigation(c *api.Ctx, f *frame) {
 		}
 		f.Nav = append(f.Nav, Link{n.label, n.url, active})
 	}
+	f.Deployments = s.deploymentMenu(c)
 	f.Avatar = pictureURL(c, c.Actor.User)
 	f.UserName = c.Actor.User.Str("name")
 	f.Initial = strings.ToUpper(string([]rune(f.UserName + "?")[:1]))

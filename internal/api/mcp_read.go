@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"maps"
 	"net/url"
 	"regexp"
@@ -16,7 +15,7 @@ import (
 	"jangada/internal/store"
 )
 
-func mcpPage(name string, args card, items []card) mcpResponse {
+func mcpPage[T any](name string, args card, items []T) mcpResponse {
 	page := min(int64(1<<31), max(1, store.ToInt(args["page"])))
 	per := int64(50)
 	if name == "list_unhealthy_resources" {
@@ -87,19 +86,19 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 				list = append(list, item)
 			}
 		}
-		return page(list)
+		return mcpPage(name, args, orderedRows(list, "name email role")), ""
 	case "list_tags":
 		for _, r := range c.DB.All("tags", "team_id = ? ORDER BY name", c.Team) {
 			list = append(list, mcpFields(r, "uuid name"))
 		}
-		return page(list)
+		return mcpPage(name, args, orderedRows(list, "uuid name")), ""
 	case "list_github_apps":
 		for _, r := range c.DB.All("github_apps", "team_id = ? OR is_system_wide = 1 ORDER BY name", c.Team) {
 			v := mcpFields(r, "uuid name organization api_url html_url is_system_wide is_public")
-			v["type"] = "github_app"
+			v["type"] = "github"
 			list = append(list, v)
 		}
-		return page(list)
+		return mcpPage(name, args, orderedRows(list, "uuid name organization api_url html_url is_system_wide is_public type")), ""
 	case "list_service_templates":
 		search := strings.ToLower(strings.TrimSpace(str("search")))
 		for _, key := range service.Templates() {
@@ -118,11 +117,15 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 			}
 			list = append(list, entry)
 		}
-		return page(list)
+		return mcpPage(name, args, orderedRows(list, "type slogan category tags documentation port")), ""
 	case "list_servers":
-		return page(c.mcpServers(args))
+		return mcpPage(name, args, orderedRows(c.mcpServers(args), "uuid name ip is_reachable is_usable")), ""
 	case "list_projects":
-		return page(c.mcpProjects())
+		projects := []mcpObject{}
+		for _, p := range c.mcpProjects() {
+			projects = append(projects, mcpObject{"uuid", p["uuid"], "name", p["name"], "description", p["description"]})
+		}
+		return mcpPage(name, args, projects), ""
 	case "list_resources", "list_applications", "list_databases", "list_services", "list_unhealthy_resources", "search_resources", "get_infrastructure_overview":
 		return c.mcpResources(name, args)
 	case "list_destinations", "get_destination":
@@ -142,7 +145,8 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 				v["type"] = typ
 				v["server_uuid"] = s.UUID()
 				if name == "get_destination" && uuid == r.UUID() {
-					return ok(v)
+					v["created_at"], v["updated_at"] = r.Get("created_at"), r.Get("updated_at")
+					return ok(ordered(v, "uuid name network type server_uuid created_at updated_at"))
 				}
 				list = append(list, v)
 			}
@@ -150,7 +154,7 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 		if name == "get_destination" {
 			return fail("Destination [" + uuid + "] not found.")
 		}
-		return page(list)
+		return mcpPage(name, args, orderedRows(list, "uuid name network type server_uuid")), ""
 	case "list_deployments", "get_deployment":
 		if name == "get_deployment" && uuid == "" {
 			return fail("uuid argument is required.")
@@ -255,7 +259,7 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 			return fail("Metrics are not enabled for this server. Enable Sentinel metrics in the server settings first.")
 		}
 		client := server.SentinelClient{App: c.App, Server: r}
-		return ok(client.Report(c.R.Context(), minutes))
+		return ok(client.Report(c.R.Context(), min(43200, minutes)))
 	}
 	if name == "get_project" || name == "get_environment" || name == "list_shared_env_keys" {
 		scope := str("scope")
@@ -266,6 +270,11 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 		p := c.DB.One("projects", "team_id = ? AND uuid = ? AND "+where, append([]any{c.Team, uuid}, values...)...)
 		if name == "list_shared_env_keys" && scope == "environment" {
 			p = c.DB.One("environments", "uuid = ? AND project_id IN (SELECT id FROM projects WHERE team_id = ?)", uuid, c.Team)
+			if p == nil && str("project_uuid") != "" {
+				if project := c.DB.One("projects", "team_id=? AND uuid=? AND "+where, append([]any{c.Team, str("project_uuid")}, values...)...); project != nil {
+					p = c.Environment(project, uuid)
+				}
+			}
 			if p == nil || !c.Actor.Allow("viewSharedVariables", p) {
 				return fail("Environment [" + uuid + "] not found.")
 			}
@@ -280,22 +289,17 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 			for _, v := range sources(c, scope, p) {
 				list = append(list, mcpFields(v, "key is_literal is_multiline is_shown_once comment type"))
 			}
-			return ok(card{"scope": scope, "uuid": uuid, "keys": list})
+			return ok(mcpObject{"scope", scope, "uuid", p.UUID(), "keys", orderedRows(list, "key is_literal is_multiline is_shown_once comment type")})
 		}
 		if name == "get_project" {
-			v := mcpFields(p, "uuid name description")
-			where, values := c.Actor.Visible("environments", c.Team)
-			for _, e := range c.DB.All("environments", "project_id = ? AND "+where+" ORDER BY name", append([]any{p.ID()}, values...)...) {
-				list = append(list, mcpFields(e, "uuid name"))
-			}
-			v["environments"] = list
-			counts := map[string]int{"applications": 0, "services": 0, "databases": 0}
-			for _, r := range c.mcpRows(card{"project_uuid": uuid}) {
-				counts[store.String(r["type"])+"s"]++
-			}
-			v["counts"] = counts
-			return ok(v)
+			return c.mcpProject(p), ""
 		}
+		key := str("environment_name_or_uuid")
+		e := c.Environment(p, key)
+		if e == nil {
+			return fail("Environment [" + key + "] not found.")
+		}
+		return ok(c.mcpEnvironment(p, e, args))
 	}
 	if name == "list_env_keys" || name == "list_resource_tags" {
 		r := c.find(uuid, access.ResourceTables...)
@@ -306,12 +310,12 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 			for _, v := range c.DB.All("environment_variables", "resourceable_type = ? AND resourceable_id = ? ORDER BY key", app.Class(r.T.Name), r.ID()) {
 				list = append(list, mcpFields(v, "uuid key is_preview is_literal is_multiline is_runtime is_buildtime is_shown_once comment"))
 			}
-			return ok(card{"resource": kind, "uuid": uuid, "keys": list})
+			return ok(mcpObject{"resource", kind, "uuid", uuid, "keys", orderedRows(list, "uuid key is_preview is_literal is_multiline is_runtime is_buildtime is_shown_once comment")})
 		}
 		for _, t := range c.DB.All("tags", "team_id = ? AND id IN (SELECT tag_id FROM taggables WHERE taggable_type = ? AND taggable_id = ?)", c.Team, app.Class(r.T.Name), r.ID()) {
 			list = append(list, mcpFields(t, "uuid name"))
 		}
-		return ok(card{"resource": kind, "uuid": uuid, "tags": list})
+		return ok(mcpObject{"resource", kind, "uuid", uuid, "tags", orderedRows(list, "uuid name")})
 	}
 	method := "GET"
 	path := map[string]string{
@@ -360,9 +364,99 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 	}
 	v, err := c.mcpREST(method, path, args, data, false)
 	if err != "" {
+		if name == "get_server" && err == "Server not found." {
+			return fail("Server [" + uuid + "] not found.")
+		}
+		if name == "get_application" && err == "Application not found." {
+			return fail("Application [" + uuid + "] not found.")
+		}
 		return fail(err)
 	}
+	rows, _ := v.([]any)
+	switch name {
+	case "get_server":
+		r := object(v)
+		settings := object(r["settings"])
+		for _, key := range []string{"is_reachable", "is_usable", "connection_timeout"} {
+			r[key] = settings[key]
+		}
+		r["settings"] = ordered(settings, serverSettingsDetails)
+		if proxy := object(r["proxy"]); proxy != nil {
+			r["proxy"] = ordered(proxy, "redirect_enabled type status")
+		}
+		id := card{"uuid": uuid}
+		return mcpResponse{Data: ordered(r, serverDetails), Actions: []suggestion{
+			{"get_server", id, "Full details"}, {"get_server_domains", id, "Domains on this server"}, {"get_server_resources", id, "Resources on this server"}, {"list_destinations", card{"server_uuid": uuid}, "Docker destinations"},
+		}}, ""
+	case "get_application":
+		r := object(v)
+		if repo, ok := r["git_repository"].(string); ok {
+			r["git_repository"] = withoutGitCredentials(repo)
+		}
+		return mcpResponse{Data: ordered(r, applicationDetails), Actions: applicationActions(uuid, store.String(r["status"]))}, ""
+	case "list_application_previews":
+		page := mcpPage(name, args, rows)
+		page.Data = mcpObject{"application_uuid", uuid, "previews", page.Data}
+		page.Actions = []suggestion{{"get_application", card{"uuid": uuid}, "Parent application"}, {"list_deployments", card{"application_uuid": uuid}, "Deployments (includes PR deploys)"}}
+		return page, ""
+	case "list_storages":
+		return ok(mcpObject{"resource", kind, "uuid", uuid, "persistent_storages", object(v)["persistent_storages"], "file_storages", object(v)["file_storages"]})
+	case "list_scheduled_task_executions":
+		include := c.mcpCan("read:sensitive")
+		executions := []mcpObject{}
+		for _, row := range rows {
+			r := object(row)
+			r["message_included"] = include
+			if !include {
+				delete(r, "message")
+			}
+			executions = append(executions, ordered(r, "uuid status message_included created_at updated_at message"))
+		}
+		page := mcpPage(name, args, executions)
+		page.Data = mcpObject{"resource", kind, "uuid", uuid, "task_uuid", str("task_uuid"), "message_included", include, "executions", page.Data}
+		return page, ""
+	case "list_scheduled_tasks":
+		include := c.mcpCan("read:sensitive")
+		tasks := []mcpObject{}
+		for _, row := range rows {
+			r := object(row)
+			r["command_included"] = include
+			if !include {
+				delete(r, "command")
+			}
+			tasks = append(tasks, ordered(r, "uuid name enabled frequency container timeout use_shell command_included command"))
+		}
+		return ok(mcpObject{"resource", kind, "uuid", uuid, "tasks", tasks, "command_included", include})
+	case "get_server_resources":
+		resources := []mcpObject{}
+		for _, row := range rows {
+			r := object(row)
+			normalizeStatus(r)
+			resources = append(resources, ordered(r, "uuid name type status created_at updated_at"))
+		}
+		return ok(mcpObject{"server_uuid", uuid, "resources", resources})
+	case "get_server_domains":
+		domains := []mcpObject{}
+		for _, r := range c.mcpRows(card{"server_uuid": uuid, "type": "application"}) {
+			var hosts []string
+			for _, domain := range strings.Split(store.String(r["fqdn"]), ",") {
+				if u, err := url.Parse(domain); err == nil && u.Hostname() != "" {
+					hosts = append(hosts, u.Hostname())
+				}
+			}
+			if len(hosts) > 0 {
+				domains = append(domains, mcpObject{"resource_type", "application", "resource_uuid", r["uuid"], "resource_name", r["name"], "domains", hosts})
+			}
+		}
+		return ok(mcpObject{"server_uuid", uuid, "domains", domains})
+	}
 	return ok(v)
+}
+
+func normalizeStatus(r card) {
+	if status, ok := r["status"].(string); ok && r["type"] == "application" && !strings.Contains(status, ":") {
+		r["status"] = status + ":unhealthy"
+	}
 }
 
 func mcpResourceKind(r *store.Row) string {
@@ -435,9 +529,10 @@ func (c *Ctx) mcpRows(args card) []card {
 			if args["project_uuid"] != nil && args["project_uuid"] != p.UUID() || args["environment_uuid"] != nil && args["environment_uuid"] != e.UUID() || args["type"] != nil && args["type"] != v["type"] {
 				continue
 			}
-			if !strings.Contains(strings.ToLower(r.Str("name")), strings.ToLower(store.String(args["name"]))) || !strings.Contains(store.String(v["status"]), store.String(args["status"])) {
+			if !strings.Contains(strings.ToLower(r.Str("name")), strings.ToLower(store.String(args["name"]))) || !strings.Contains(strings.ToLower(store.String(v["status"])), strings.ToLower(store.String(args["status"]))) {
 				continue
 			}
+			normalizeStatus(v)
 			rows = append(rows, v)
 		}
 	}
@@ -464,27 +559,52 @@ func (c *Ctx) mcpResources(name string, args card) (mcpResponse, string) {
 	items := []card{}
 	if strings.HasPrefix(name, "list_") && name != "list_unhealthy_resources" {
 		for _, r := range rows {
-			if name == "list_resources" {
-				delete(r, "environment_uuid")
-				delete(r, "environment_name")
-				delete(r, "git_repository")
-				delete(r, "fqdn")
-			} else if "list_"+store.String(r["type"])+"s" != name {
+			if name != "list_resources" && "list_"+store.String(r["type"])+"s" != name {
 				continue
-			} else if name != "list_databases" {
-				delete(r, "type")
+			}
+			if name == "list_resources" && r["type"] == "application" {
+				r["status"] = strings.TrimSuffix(store.String(r["status"]), ":unhealthy")
 			}
 			items = append(items, r)
 		}
-		return mcpPage(name, args, items), ""
+		keys := map[string]string{"list_resources": "uuid name type status project_uuid project_name", "list_applications": "uuid name status fqdn git_repository project_uuid project_name environment_name environment_uuid", "list_services": "uuid name status project_uuid project_name environment_name environment_uuid", "list_databases": "uuid name status type project_uuid project_name environment_name environment_uuid"}
+		return mcpPage(name, args, orderedRows(items, keys[name])), ""
 	}
 	servers := c.mcpServers(nil)
 	projects := c.mcpProjects()
 	if name == "search_resources" {
-		needle := strings.ToLower(store.String(args["query"]))
-		limit := store.ToInt(args["limit"])
-		if limit <= 0 {
-			limit = 20
+		query := strings.TrimSpace(store.String(args["query"]))
+		if query == "" {
+			return mcpResponse{}, "query argument is required."
+		}
+		needle := strings.ToLower(query)
+		limit := int64(25)
+		if args["limit"] != nil {
+			limit = max(1, min(50, store.ToInt(args["limit"])))
+		}
+		allowed := []string{"project", "server", "application", "service", "database"}
+		types := allowed
+		if raw := args["types"]; raw != nil {
+			var fields []string
+			switch v := raw.(type) {
+			case string:
+				fields = strings.Split(v, ",")
+			case []any:
+				for _, item := range v {
+					fields = append(fields, store.String(item))
+				}
+			default:
+				return mcpResponse{}, "types must be a comma-separated string or omitted."
+			}
+			types = nil
+			for _, field := range fields {
+				if t := strings.TrimSpace(field); slices.Contains(allowed, t) {
+					types = append(types, t)
+				}
+			}
+			if len(types) == 0 {
+				return mcpResponse{}, "types must include application, service, database, server, and/or project."
+			}
 		}
 		for _, p := range projects {
 			p["type"] = "project"
@@ -493,17 +613,37 @@ func (c *Ctx) mcpResources(name string, args card) (mcpResponse, string) {
 			s["type"] = "server"
 		}
 		for _, r := range slices.Concat(projects, servers, rows) {
-			if types := store.String(args["types"]); types != "" && !slices.Contains(strings.Split(types, ","), store.String(r["type"])) {
+			if !slices.Contains(types, store.String(r["type"])) {
 				continue
 			}
-			if strings.Contains(strings.ToLower(fmt.Sprint(r)), needle) {
-				items = append(items, r)
-				if int64(len(items)) >= limit {
+			keys, match := "name uuid", "name_or_uuid"
+			switch r["type"] {
+			case "application":
+				keys += " fqdn git_repository"
+				match = "name_domain_repo_or_uuid"
+			case "server":
+				keys += " ip"
+				match = "name_ip_or_uuid"
+			}
+			r["match"] = match
+			for _, key := range strings.Fields(keys) {
+				if strings.Contains(strings.ToLower(store.String(r[key])), needle) {
+					items = append(items, r)
 					break
 				}
 			}
 		}
-		return mcpResponse{Data: card{"query": needle, "results": items, "count": len(items)}}, ""
+		rank := func(r card) int {
+			if strings.EqualFold(store.String(r["uuid"]), needle) || strings.EqualFold(store.String(r["name"]), needle) {
+				return 0
+			}
+			return 1
+		}
+		slices.SortStableFunc(items, func(a, b card) int { return rank(a) - rank(b) })
+		if int64(len(items)) > limit {
+			items = items[:limit]
+		}
+		return mcpResponse{Data: mcpObject{"query", query, "results", orderedRows(items, "type uuid name ip status fqdn project_uuid project_name match"), "count", len(items)}}, ""
 	}
 	type totals struct {
 		Total        int `json:"total"`
@@ -536,6 +676,7 @@ func (c *Ctx) mcpResources(name string, args card) (mcpResponse, string) {
 		if strings.HasPrefix(store.String(r["status"]), "running:healthy") {
 			continue
 		}
+		r["reason"] = "status_not_running"
 		items = append(items, r)
 		switch k {
 		case "applications":
@@ -548,9 +689,22 @@ func (c *Ctx) mcpResources(name string, args card) (mcpResponse, string) {
 	}
 	summary.Total = len(items)
 	if name == "get_infrastructure_overview" {
-		return mcpResponse{Data: card{"coolify_version": app.Version, "servers": servers, "projects": projects, "counts": counts, "health_hints": card{"unreachable_servers": summary.Servers, "applications_not_running": summary.Applications, "services_not_running": summary.Services, "databases_not_running": summary.Databases}}}, ""
+		where, values := c.Actor.Visible("applications", c.Team)
+		counts["open_deployments"] = int(store.ToInt(c.DB.Value(`SELECT count(*) FROM application_deployment_queues q JOIN applications a ON q.application_id=a.id JOIN environments e ON a.environment_id=e.id JOIN projects p ON p.id=e.project_id WHERE p.team_id=? AND a.deleted_at IS NULL AND q.status IN ('queued','in_progress') AND a.id IN (SELECT id FROM applications WHERE `+where+")", append([]any{c.Team}, values...)...)))
+		for _, p := range projects {
+			m := p["counts"].(map[string]int)
+			p["counts"] = mcpObject{"applications", m["applications"], "services", m["services"], "databases", m["databases"]}
+		}
+		unreachable := 0
+		for _, s := range servers {
+			if s["is_reachable"] == false {
+				unreachable++
+			}
+		}
+		next := suggestion{"list_unhealthy_resources", card{"sample_only": true}, "Sample unhealthy resources + full counts"}
+		return mcpResponse{Data: mcpObject{"coolify_version", app.Version, "servers", orderedRows(servers, "uuid name ip is_reachable is_usable"), "projects", orderedRows(projects, "uuid name counts"), "counts", mcpObject{"servers", len(servers), "projects", len(projects), "applications", counts["applications"], "services", counts["services"], "databases", counts["databases"], "open_deployments", counts["open_deployments"]}, "health_hints", mcpObject{"unreachable_servers", unreachable, "applications_not_running", summary.Applications, "services_not_running", summary.Services, "databases_not_running", summary.Databases, "next", next}}}, ""
 	}
-	page := mcpPage(name, args, items)
+	page := mcpPage(name, args, orderedRows(items, "type uuid name status project_uuid project_name reason"))
 	page.Data = struct {
 		Unhealthy any    `json:"unhealthy"`
 		Summary   totals `json:"summary"`
@@ -559,7 +713,7 @@ func (c *Ctx) mcpResources(name string, args card) (mcpResponse, string) {
 }
 func (c *Ctx) mcpHelp(args card) (mcpResponse, string) {
 	tools := map[string]mcpTool{}
-	summaries := []card{{}, {}}
+	var summaries [2]mcpObject
 	search := strings.ToLower(store.String(args["search"]))
 	start := []string{}
 	for _, t := range mcp.Tools {
@@ -579,14 +733,18 @@ func (c *Ctx) mcpHelp(args card) (mcpResponse, string) {
 		if object(t.Schema["annotations"])["readOnlyHint"] == true {
 			i = 0
 		}
-		summaries[i][t.Name] = desc
+		desc = strings.TrimRight(desc, ".") + "."
+		if runes := []rune(desc); len(runes) > 140 {
+			desc = string(runes[:140]) + "..."
+		}
+		summaries[i] = append(summaries[i], t.Name, desc)
 	}
-	recipes := card{}
+	recipes := mcpObject{}
 	var names []string
 	for _, r := range mcp.Recipes {
 		k := store.String(r["topic"])
 		names = append(names, k)
-		recipes[k] = r["description"]
+		recipes = append(recipes, k, r["description"])
 		if args["topic"] != k {
 			continue
 		}
@@ -604,7 +762,13 @@ func (c *Ctx) mcpHelp(args card) (mcpResponse, string) {
 	if args["topic"] != nil {
 		return mcpResponse{}, "Unknown topic. Use: " + strings.Join(names, ", ") + "."
 	}
-	return mcpResponse{Data: card{"start_here": start, "read_tools": summaries[0], "change_tools": summaries[1], "recipes": recipes, "workflow": mcp.Workflow}}, ""
+	collection := func(v mcpObject) any {
+		if len(v) == 0 {
+			return []any{}
+		}
+		return v
+	}
+	return mcpResponse{Data: mcpObject{"start_here", start, "read_tools", collection(summaries[0]), "change_tools", collection(summaries[1]), "recipes", recipes, "workflow", mcp.Workflow}}, ""
 }
 
 var dockerTime = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z) `)

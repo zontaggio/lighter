@@ -207,7 +207,20 @@ func mcpRequest(c *Ctx) (int, any) {
 		}
 		text, outcome := err, "error"
 		if err == "" {
-			text = string(store.AppendJSON(nil, payload))
+			payload.Actions = slices.DeleteFunc(payload.Actions, func(a suggestion) bool {
+				switch a.Tool {
+				case "control", "deploy", "cancel_deployment":
+					return !c.mcpCan("deploy")
+				case "get_logs":
+					return !c.mcpCan("read:sensitive")
+				}
+				return false
+			})
+			raw, marshalErr := mcpJSON(payload)
+			if marshalErr != nil {
+				return fail(-32603, "Could not serialize tool result.")
+			}
+			text = string(raw)
 			outcome = "success"
 		} else if strings.HasPrefix(err, "Missing required permissions:") {
 			outcome = "denied"
@@ -222,9 +235,9 @@ func mcpRequest(c *Ctx) (int, any) {
 }
 
 type mcpResponse struct {
-	Data       any    `json:"data"`
-	Actions    []card `json:"_actions,omitempty"`
-	Pagination any    `json:"_pagination,omitempty"`
+	Data       any          `json:"data"`
+	Actions    []suggestion `json:"_actions,omitempty"`
+	Pagination any          `json:"_pagination,omitempty"`
 }
 
 func (t *mcpTool) call(c *Ctx, args card) (any, string) {
@@ -379,7 +392,21 @@ func (c *Ctx) mcpREST(method, path string, args, data card, management bool) (an
 	if status == 200 && !management && method == "GET" && strings.HasSuffix(path, "/logs") && c.mcpCan("read:sensitive") {
 		return store.String(object(decoded)["logs"]), ""
 	}
+	// Only application details may retain these configuration fields, and
+	// only when the resource API has authorized their disclosure.
+	var config card
+	if status == 200 && method == "GET" && !management && sub.Sensitive && strings.HasPrefix(path, "applications/") && strings.Count(path, "/") == 1 {
+		config = card{}
+		for _, key := range strings.Fields("install_command build_command start_command pre_deployment_command post_deployment_command health_check_command health_check_response_text custom_docker_run_options docker_compose_custom_start_command docker_compose_custom_build_command custom_nginx_configuration") {
+			if v, ok := object(decoded)[key]; ok {
+				config[key] = v
+			}
+		}
+	}
 	mcpScrub(decoded, management, sub.Sensitive)
+	if config != nil {
+		maps.Copy(object(decoded), config)
+	}
 	if status >= 400 {
 		body := object(decoded)
 		message, _ := body["message"].(string)

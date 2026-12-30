@@ -51,7 +51,7 @@ func TestRouteAbilities(t *testing.T) {
 			parts := slices.Clone(rt.parts)
 			for i, p := range parts {
 				if strings.HasPrefix(p, "{") {
-					parts[i] = apptest.PathSample(t, p)
+					parts[i] = apptest.PathSample(p)
 				}
 			}
 			path := "/" + strings.Join(parts, "/")

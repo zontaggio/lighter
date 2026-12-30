@@ -44,6 +44,9 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 	page := &Page{Title: "New Resource", Crumbs: projectCrumbs(p, e)}
 	q := c.R.URL.Query()
 	kind := q.Get("type")
+	if !strings.HasPrefix(c.R.URL.Path, "/canvas/") {
+		page.Actions = []any{Button{Label: "Deploy canvas", URL: "/canvas" + environmentURL(p, e)}}
+	}
 	kinds := resourceKinds(c, e)
 	if kind == "" {
 		for _, o := range kinds {

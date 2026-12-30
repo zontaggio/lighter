@@ -155,21 +155,35 @@ func TestPages(t *testing.T) {
 	root, guest := x.root(), x.browser()
 	paths := strings.Fields(`
 		/
+		/analytics
+		/canvas/tags
+		/dashboard/canvas
 		/help
+		/notifications/discord
+		/notifications/email
+		/notifications/pushover
+		/notifications/slack
+		/notifications/telegram
+		/notifications/webhook
 		/onboarding
 		/profile
 		/profile/appearance
 		/projects
+		/projects/canvas
 		/security/api-tokens
 		/security/cloud-init-scripts
 		/security/cloud-tokens
 		/security/integration-tokens
 		/security/private-key
+		/servers/canvas
 		/settings
 		/settings/advanced
 		/settings/backup
+		/settings/email
+		/settings/image-scanning
 		/settings/oauth
 		/settings/oauth/oidc
+		/settings/updates
 		/shared-variables
 		/shared-variables/environments
 		/shared-variables/projects
@@ -180,14 +194,17 @@ func TestPages(t *testing.T) {
 		/servers/new/manual
 		/destinations
 		/fleet
+		/shared-variables/team/canvas
 		/sources
 		/storages
 		/tags
 		/team
 		/team/admin
 		/team/audit
+		/team/image-scanning
 		/team/members
 		/user/confirm-password
+		/vulnerabilities
 	`)
 	paths = append(paths, strings.Split(x.resources()["application"], "/application/")[0]+"/new")
 	for _, p := range paths {
@@ -198,7 +215,7 @@ func TestPages(t *testing.T) {
 		t.Errorf("unknown page = %d", status)
 	}
 	member := x.login(x.user("m@example.com").Str("email"), rootPassword)
-	for _, p := range []string{"/settings", "/settings/advanced"} {
+	for _, p := range []string{"/settings", "/settings/advanced", "/settings/email", "/settings/updates"} {
 		if status, _ := member.open(p); status != 403 {
 			t.Errorf("GET %s as a user without the root team = %d", p, status)
 		}

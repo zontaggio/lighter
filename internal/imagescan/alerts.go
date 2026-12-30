@@ -93,6 +93,7 @@ func updateAlerts(a *app.App, d *store.DB, r, scan *store.Row, daily bool) Field
 		baseline = state.Bool("is_baseline") && (daily || scan != nil && !scan.Null("deployment_queue_id") && scan.Int("deployment_queue_id") == state.Int("baseline_deployment_queue_id") && state.Time("created_at").After(store.Now().Add(-2*time.Hour)))
 	}
 	signals, fixes := []string{}, []string{}
+	var reasons []Fields
 	count := 0
 	exploited, fixable, newFix := false, false, false
 	for _, row := range current {
@@ -116,6 +117,9 @@ func updateAlerts(a *app.App, d *store.DB, r, scan *store.Row, daily bool) Field
 			}
 			if !slices.ContainsFunc(ids, func(id string) bool { return notified[id] }) {
 				count++
+				if len(reasons) < 5 {
+					reasons = append(reasons, Fields{"package": f["package"], "version": f["version"], "severity": f["severity"], "displayId": f["displayId"], "kev": signal(f) == 2})
+				}
 				exploited = exploited || signal(f) == 2
 				fixable = fixable || fixed
 			}
@@ -149,6 +153,7 @@ func updateAlerts(a *app.App, d *store.DB, r, scan *store.Row, daily bool) Field
 	if !baseline && count > 0 {
 		item["team"] = team
 		item["event"] = "exploited_problem_found"
+		item["why"] = reasons
 		item["count"] = count
 		item["exploited"] = exploited
 		item["fixable"] = fixable

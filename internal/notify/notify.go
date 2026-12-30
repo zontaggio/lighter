@@ -64,6 +64,7 @@ func send(a *app.App, j app.Job) error {
 		return err
 	}
 	var failures []error
+	checked := false
 	for _, ch := range Channels {
 		r := a.DB.One(ch+"_notification_settings", "team_id = ?", team)
 		if r == nil {
@@ -75,6 +76,12 @@ func send(a *app.App, j app.Job) error {
 			}
 		} else if !enabled(r, ch, n.event) {
 			continue
+		}
+		if !checked {
+			if !n.claim(a.DB, j, store.Now()) {
+				return nil
+			}
+			checked = true
 		}
 		if ch == "email" {
 			settings := r
@@ -188,6 +195,34 @@ func track(a *app.App, r *store.Row, ch string, err error) {
 	})
 }
 
+func (n notice) severity(channel string) string {
+	switch n.webhook["event"] {
+	case "container_restarted":
+		if channel == "discord" {
+			return "info"
+		}
+	case "backup_missing", "volume_backup_missing":
+		return "error"
+	}
+	if n.event == "test" && channel != "discord" {
+		return "info"
+	}
+	if n.event == "server_disk_usage" && channel == "pushover" {
+		return "warning"
+	}
+	return n.level
+}
+
+func (n notice) telegramButtons() []data {
+	if n.event == "scheduled_task_success" || n.event == "scheduled_task_failure" {
+		return nil
+	}
+	return n.buttons
+}
+
+var discordColors = map[string]int{"success": 0xa1ffa5, "error": 0xff705f, "info": 0x4f545c, "warning": 0xffa743}
+var slackColors = map[string]string{"success": "#00ff00", "error": "#ff0000", "warning": "#ffa500", "info": "#0099ff"}
+
 func (n notice) post(a *app.App, j app.Job, r *store.Row, ch string) error {
 	var endpoint string
 	var body data
@@ -198,33 +233,28 @@ func (n notice) post(a *app.App, j app.Job, r *store.Row, ch string) error {
 	case "discord":
 		endpoint = r.Str("discord_webhook_url")
 		fields := append(n.fields, data{"name": "Time", "value": fmt.Sprintf("<t:%d:R>", store.Now().Unix()), "inline": true})
-		body = data{"embeds": []data{{"title": n.discordTitle, "description": n.discord, "fields": fields, "footer": data{"text": "Coolify v" + app.Version}, "color": map[string]int{"success": 0xa1ffa5, "error": 0xff705f, "info": 0x4f545c, "warning": 0xffa743}[n.level]}}}
+		body = data{"embeds": []data{{"title": n.discordTitle, "description": n.discord, "fields": fields, "footer": data{"text": "Coolify v" + app.Version}, "color": discordColors[n.severity(ch)]}}}
 		if r.Bool("discord_ping_enabled") && (j.Bool("ping") || n.critical) {
 			body["content"] = "@here"
 		}
 	case "telegram":
 		endpoint = "https://api.telegram.org/bot" + strings.TrimSpace(r.Str("telegram_token")) + "/sendMessage"
-		keyboard, _ := json.Marshal(data{"inline_keyboard": [][]data{n.buttons}})
-		body = data{"chat_id": strings.TrimSpace(r.Str("telegram_chat_id")), "text": n.telegram, "reply_markup": string(keyboard)}
+		body = data{"chat_id": strings.TrimSpace(r.Str("telegram_chat_id")), "text": n.telegram}
+		keyboard, _ := json.Marshal(data{"inline_keyboard": [][]data{append([]data{}, n.telegramButtons()...)}})
+		body["reply_markup"] = string(keyboard)
 		if k := "telegram_notifications_" + n.event + "_thread_id"; r.Has(k) && !r.Blank(k) {
 			body["message_thread_id"] = r.Str(k)
 		}
 	case "pushover":
 		endpoint = "https://api.pushover.net/1/messages.json"
-		icon := map[string]string{"success": "✅ ", "error": "❌", "warning": "⚠️", "info": "ℹ️"}[n.level]
-		if n.event == "test" {
-			icon = "ℹ️"
-		}
+		icon := map[string]string{"success": "✅ ", "error": "❌", "warning": "⚠️", "info": "ℹ️"}[n.severity(ch)]
 		for _, b := range n.buttons {
-			n.push += "&nbsp;<a href='" + html.EscapeString(store.String(b["url"])) + "'>" + store.String(b["text"]) + "</a>"
+			n.push += "&nbsp;<a href='" + html.EscapeString(store.String(b["url"])) + "'>" + html.EscapeString(store.String(b["text"])) + "</a>"
 		}
 		body = data{"token": r.Str("pushover_api_token"), "user": r.Str("pushover_user_key"), "title": icon + " " + n.pushTitle, "message": n.push, "html": 1}
 	case "slack":
 		endpoint = r.Str("slack_webhook_url")
-		color := map[string]string{"success": "#00ff00", "error": "#ff0000", "warning": "#ffa500", "info": "#0099ff"}[n.level]
-		if n.event == "test" {
-			color = "#0099ff"
-		}
+		color := slackColors[n.severity(ch)]
 		block := func(kind, format, text string) data {
 			return data{"type": kind, "text": data{"type": format, "text": text}}
 		}
@@ -253,4 +283,39 @@ func Enabled(db *store.DB, team int64, event string) bool {
 		}
 	}
 	return false
+}
+
+// The task and disk usage jobs already rate-limit before enqueueing.
+func (n notice) claim(d *store.DB, j app.Job, now time.Time) bool {
+	subject := n.resource
+	key := j.Str("event")
+	interval := 24 * time.Hour
+	switch key {
+	case "status_changed":
+		interval = 15 * time.Minute
+	case "container_restarted":
+		interval = time.Hour
+		if subject != nil && subject.T.Name == "servers" {
+			if j.Str("container_name") == "" {
+				return true
+			}
+			key += ":" + j.Str("container_name")
+		}
+	case "docker_cleanup_failed":
+	case "backup_failed", "backup_success_with_s3_warning", "volume_backup_failed":
+		subject = n.schedule
+	case "volume_backup_success":
+		if n.webhook["warning"] == nil {
+			return true
+		}
+		subject = n.schedule
+	default:
+		return true
+	}
+	if subject == nil {
+		return true
+	}
+	return d.Exec(`INSERT INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at)
+ VALUES(?,?,?,?) ON CONFLICT(notifiable_type,notifiable_id,notification)
+ DO UPDATE SET sent_at=excluded.sent_at WHERE sent_at<=?`, app.Class(subject.T.Name), subject.ID(), key, now, now.Add(-interval)) > 0
 }

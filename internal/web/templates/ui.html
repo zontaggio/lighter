@@ -62,3 +62,13 @@
 <script src="{{asset "xterm.js"}}" defer></script><script src="{{asset "terminal.js"}}" defer></script>{{end}}
 
 {{define "Chart"}}<figure><figcaption>{{.Label}} · {{.Latest}}</figcaption>{{if .Series}}<svg role="img" aria-label="{{.Label}}" viewBox="0 0 600 120" width="100%" height="120"><polyline fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" points="{{.Points}}"/></svg>{{end}}</figure>{{end}}
+
+{{define "Canvas"}}
+<section data-canvas="{{.Source}}" data-team="{{.Team}}">
+  <div class="graph-tools"></div>
+  <div class="graph" tabindex="0" aria-label="Canvas. Drag to pan, use plus or minus to zoom and arrow keys to move.">
+    <div class="graph-world"></div>
+  </div>
+  <div class="graph-links"></div>
+</section>
+{{end}}

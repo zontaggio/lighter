@@ -12,6 +12,7 @@ import (
 
 	"jangada/internal/access"
 	"jangada/internal/app"
+	"jangada/internal/integration"
 	"jangada/internal/store"
 )
 
@@ -53,21 +54,13 @@ type Env struct {
 	exact   map[string]bool
 }
 
-// FetchSecrets is set by the package that talks to the secret managers.
-var FetchSecrets = func(db *store.DB, link *store.Row) (map[string]string, error) {
-	if db.FetchSecrets != nil {
-		return db.FetchSecrets(db, link)
-	}
-	return nil, fmt.Errorf("no secret manager is available")
-}
-
 // StoredInCompose lists the variables whose stored value a Compose file used before exact escaping. The package that
 // parses Compose files sets it. It only matters for variables that were imported from an old Coolify.
 var StoredInCompose = func(compose string) []string { return nil }
 
 func New(db *store.DB, resource *store.Row) *Env {
 	e := &Env{DB: db, Resource: resource, Server: app.ServerOf(db, resource)}
-	e.Fetch = func(link *store.Row) (map[string]string, error) { return FetchSecrets(db, link) }
+	e.Fetch = func(link *store.Row) (map[string]string, error) { return integration.FetchSecrets(db, link) }
 	return e
 }
 

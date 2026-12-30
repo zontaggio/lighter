@@ -120,6 +120,72 @@ func TestMCPLogs(t *testing.T) {
 	}
 }
 
+// Exercise every fixed method/path combination through the MCP transport,
+// replacing the last handler so the test cannot deploy or remove anything.
+func TestMCPRoutes(t *testing.T) {
+	a := apptest.New(t)
+	s := New(a)
+	a.UpdateSettings(card{"is_api_enabled": true, "is_mcp_server_enabled": true})
+	token, _ := CreateToken(a.DB, 0, 0, "bridge", []string{"root"}, nil)
+	read, _ := CreateToken(a.DB, 0, 0, "read", []string{"read"}, nil)
+	deploy, _ := CreateToken(a.DB, 0, 0, "deploy", []string{"deploy"}, nil)
+	for _, tool := range mcp.Tools {
+		if len(tool.Actions) == 0 {
+			continue
+		}
+		t.Run(tool.Name, func(t *testing.T) {
+			for _, action := range tool.Actions {
+				paths := action.Paths
+				if paths == nil {
+					paths = map[string]string{"": action.Path}
+				}
+				for resource, pattern := range paths {
+					args := card{"action": action.Name, "confirm": true, "data": card{"probe": "expected"}}
+					if resource != "" {
+						args["resource"] = resource
+					}
+					path := placeholder.ReplaceAllStringFunc(pattern, func(k string) string { args[k[1:len(k)-1]] = "example"; return "example" })
+					route, _, _ := s.routes.find(action.Method, "/"+path)
+					if route == nil || route.ui || route.noAuth {
+						t.Errorf("route unavailable: %s %s", action.Method, pattern)
+						continue
+					}
+					handler := route.run
+					route.run = func(c *Ctx) (int, any) { return 200, card{"probe": c.Str("probe"), "secret": "never-print-this"} }
+					call := func(token string) *httptest.ResponseRecorder {
+						raw := store.AppendJSON(nil, card{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": card{"name": tool.Name, "arguments": args}})
+						req := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(raw)))
+						req.Header.Set("Content-Type", "application/json")
+						req.Header.Set("Authorization", "Bearer "+token)
+						w := httptest.NewRecorder()
+						s.ServeHTTP(w, req)
+						return w
+					}
+					denied := read
+					if action.Ability == "read" {
+						denied = deploy
+					}
+					if w := call(denied); strings.Contains(w.Body.String(), "expected") {
+						t.Errorf("%s %s accepted missing ability", action.Method, pattern)
+					}
+					if action.Confirm {
+						args["confirm"] = false
+						if w := call(token); !strings.Contains(w.Body.String(), "requires confirm=true") {
+							t.Errorf("%s %s accepted without confirmation", action.Method, pattern)
+						}
+						args["confirm"] = true
+					}
+					w := call(token)
+					route.run = handler
+					if w.Code != 200 || !strings.Contains(w.Body.String(), "expected") || strings.Contains(w.Body.String(), "never-print-this") {
+						t.Errorf("%s %s: %s", action.Method, pattern, w.Body)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestCommonTools(t *testing.T) {
 	s, invoke := mcpClient(t)
 	d := s.DB
@@ -238,5 +304,30 @@ func TestMCPServices(t *testing.T) {
 	}
 	if got := call("manage_service", card{"action": "delete", "uuid": r.UUID()}, 200); !strings.Contains(got, "confirm=true") {
 		t.Fatal(got)
+	}
+}
+
+func TestMCPOverview(t *testing.T) {
+	s, call := mcpClient(t)
+	d := s.DB
+	p := d.Create("projects", card{"team_id": 0, "name": "example"})
+	e := d.One("environments", "project_id=?", p.ID())
+	r := d.Create("applications", card{"name": "demo", "environment_id": e.ID(), "build_pack": "dockerimage", "git_repository": "", "git_branch": "", "destination_id": 0, "destination_type": app.Class("standalone_dockers")})
+	d.Create("application_deployment_queues", card{"application_id": r.ID(), "deployment_uuid": "queued"})
+	result := call("get_infrastructure_overview", card{}, 200)
+	for _, v := range []string{`"open_deployments":1`, `"applications":1`, `"tool":"list_unhealthy_resources"`} {
+		if !strings.Contains(result, v) {
+			t.Error(result)
+			break
+		}
+	}
+	if result := call("list_team_members", card{}, 200); !strings.Contains(result, `"role":"owner"`) {
+		t.Error(result)
+	}
+	if result := call("control", card{"resource": "application", "action": "stop", "uuid": r.UUID()}, 200); !strings.Contains(result, "confirm=true") {
+		t.Error(result)
+	}
+	if result := call("get_server_metrics", card{"server_uuid": d.Find("servers", 0).UUID()}, 200); !strings.Contains(result, "not enabled") {
+		t.Error(result)
 	}
 }

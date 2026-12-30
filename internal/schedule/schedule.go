@@ -28,11 +28,12 @@ func Register(a *app.App) {
 		a.DB.Exec("DELETE FROM personal_access_tokens WHERE expires_at < ?", store.Now().Add(-time.Hour))
 		return nil
 	}})
-	a.Jobs.Register("prune_audit", app.Kind{Run: func(j app.Job) error { app.PruneAudit(a.DB); return nil }})
+	a.Jobs.Register("prune_audit", app.Kind{Run: func(j app.Job) error { app.PruneAudit(a.DB); pruneDeliveries(a.DB, store.Now()); return nil }})
 }
 
 // Start installs the wakeups before the HTTP server and workers start.
 func Start(ctx context.Context, a *app.App) func() {
+	installDeliveries(a)
 	ctx, cancel := context.WithCancel(ctx)
 	wake := make(chan struct{}, 1)
 	done := make(chan struct{})
@@ -240,6 +241,14 @@ func (e entry) run(a *app.App, now time.Time) {
 					payload[k] = settings.Bool(k)
 				}
 			}
+		}
+		if table(e.kind) != "" {
+			delivery := d.Create(deliveries, args{"schedule_key": e.key, "job_type": strings.ReplaceAll(e.kind, "_", "-"), "resource_id": e.id, "scheduled_for": when.UTC(), "payload": payload, "status": "enqueued", "enqueued_at": now})
+			if d.Value("SELECT 1 FROM jobs WHERE key=?", e.key) != nil {
+				d.Update(delivery, args{"status": "skipped"})
+				return nil
+			}
+			payload["occurrence"] = delivery.UUID()
 		}
 		a.Jobs.Enqueue(d, now, e.key, e.kind, payload)
 		return nil

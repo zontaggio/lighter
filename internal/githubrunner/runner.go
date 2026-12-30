@@ -15,6 +15,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/git"
 	"jangada/internal/remote"
+	"jangada/internal/server"
 	"jangada/internal/store"
 )
 
@@ -108,12 +109,18 @@ func matches(config, e *store.Row) bool {
 	}
 	return custom
 }
-func transferred(s *store.Row) bool {
-	m, _ := s.Map("server_metadata")["transfer"].(fields)
-	return m["status"] == "transferred"
+
+// Provisioning can outlive a transfer or the workflow that requested it.
+func stillProvisioning(a *app.App, e, s *store.Row) bool {
+	current := a.DB.Find("servers", s.ID())
+	if current == nil || server.Transferred(current) {
+		finish(a, e, "cancelled", "The server was transferred to another Coolify instance.")
+		return false
+	}
+	return a.DB.Exists(executions, "id=? AND server_id=? AND status='provisioning'", e.ID(), s.ID())
 }
 func reserve(d *store.DB, id int64) (*store.Row, *store.Row, *store.Row) {
-	var e, config, server *store.Row
+	var e, config, host *store.Row
 	d.Tx(func(db *store.DB) error {
 		e = db.One(executions, "id = ? AND status = 'queued'", id)
 		if e == nil || !safeID.MatchString(e.UUID()) {
@@ -125,7 +132,7 @@ func reserve(d *store.DB, id int64) (*store.Row, *store.Row, *store.Row) {
 				continue
 			}
 			s := db.Find("servers", c.Int("server_id"))
-			if s == nil || access.Localhost(s) || transferred(s) || !app.Functional(db, s) {
+			if s == nil || access.Localhost(s) || server.Transferred(s) || !app.Functional(db, s) {
 				continue
 			}
 			settings := app.SettingsOf(db, s)
@@ -136,14 +143,14 @@ func reserve(d *store.DB, id int64) (*store.Row, *store.Row, *store.Row) {
 			if used >= c.Int("max_runners") || best >= 0 && used >= best {
 				continue
 			}
-			config, server, best = c, s, used
+			config, host, best = c, s, used
 		}
 		if config != nil {
-			db.Update(e, fields{"github_runner_config_id": config.ID(), "server_id": server.ID(), "status": "provisioning", "runner_name": "coolify-runner-" + e.UUID(), "provision_attempts": e.Int("provision_attempts") + 1})
+			db.Update(e, fields{"github_runner_config_id": config.ID(), "server_id": host.ID(), "status": "provisioning", "runner_name": "coolify-runner-" + e.UUID(), "provision_attempts": e.Int("provision_attempts") + 1})
 		}
 		return nil
 	})
-	return e, config, server
+	return e, config, host
 }
 func provision(a *app.App, j app.Job) error {
 	e, c, s := reserve(a.DB, j.Int("id"))
@@ -217,6 +224,9 @@ func start(a *app.App, ctx context.Context, e, c, s *store.Row) error {
 		}
 		commands = append(commands, "docker image inspect 'docker:29.8-dind' > /dev/null 2>&1 || docker pull 'docker:29.8-dind'", "docker run -d "+isolation+" --name "+name+"-dind --network "+name+" "+flags+limits+volumes+" 'docker:29.8-dind' dockerd --host=unix:///var/run/docker.sock --group=123")
 	}
+	if !stillProvisioning(a, e, s) {
+		return nil
+	}
 	if _, err = remote.Run(ctx, a.Remote, s, commands...); err != nil {
 		return err
 	}
@@ -241,6 +251,9 @@ func start(a *app.App, ctx context.Context, e, c, s *store.Row) error {
 			return err
 		}
 	}
+	if !stillProvisioning(a, e, s) {
+		return nil
+	}
 	res, err := git.API(ctx, a, source, "POST", path+"runners/generate-jitconfig", fields{"name": name, "runner_group_id": group, "labels": labels(c), "work_folder": "_work"})
 	jit := store.String(res.Get("encoded_jit_config"))
 	runner := store.ToInt(res.Get("runner.id"))
@@ -248,7 +261,7 @@ func start(a *app.App, ctx context.Context, e, c, s *store.Row) error {
 		return errors.New("invalid runner registration")
 	}
 	a.DB.Update(e, fields{"runner_id": runner})
-	if !a.DB.Exists(executions, "id = ? AND status = 'provisioning'", e.ID()) {
+	if !stillProvisioning(a, e, s) {
 		return errors.New("provisioning cancelled")
 	}
 	file := directory + id + ".env"
@@ -259,7 +272,11 @@ func start(a *app.App, ctx context.Context, e, c, s *store.Row) error {
 	if err = remote.Input(ctx, a.Remote, s, cmd, "ACTIONS_RUNNER_INPUT_JITCONFIG="+jit+"\n"); err != nil {
 		return errors.New("could not write runner configuration")
 	}
-	defer remote.Try(ctx, a.Remote, s, "rm -f "+file)
+	defer func() {
+		if cur := a.DB.Find("servers", s.ID()); cur != nil && !server.Transferred(cur) {
+			remote.Try(ctx, a.Remote, cur, "rm -f "+file)
+		}
+	}()
 	run := "docker run -d --name " + name + " --network " + name + " " + flags + limits + " --env-file " + file
 	if !c.Bool("allow_pull_requests") {
 		hookFile := directory + id + "-job-started.sh"
@@ -277,12 +294,15 @@ func start(a *app.App, ctx context.Context, e, c, s *store.Row) error {
 		}
 		run += " -e DOCKER_HOST=unix:///var/run/docker.sock -e RUNNER_WAIT_FOR_DOCKER_IN_SECONDS=120" + volumes
 	}
+	if !stillProvisioning(a, e, s) {
+		return nil
+	}
 	_, err = remote.Run(ctx, a.Remote, s, run+" "+image+" /home/runner/run.sh")
 	return err
 }
 
 func remove(ctx context.Context, a *app.App, s *store.Row, id string) error {
-	if !safeID.MatchString(id) || transferred(s) {
+	if !safeID.MatchString(id) || server.Transferred(s) {
 		return nil
 	}
 	name := "coolify-runner-" + id
@@ -290,10 +310,14 @@ func remove(ctx context.Context, a *app.App, s *store.Row, id string) error {
 	return err
 }
 func cleanup(a *app.App, ctx context.Context, e *store.Row) error {
+	s := a.DB.Find("servers", e.Get("server_id"))
+	if s != nil && server.Transferred(s) {
+		return nil
+	}
 	if e.Int("runner_id") > 0 {
 		a.Jobs.PushOnce("deregister:"+e.Str("github_app_id")+":"+e.Str("runner_id"), "deregister_github_runner", fields{"github_app": e.Int("github_app_id"), "runner": e.Int("runner_id")})
 	}
-	if s := a.DB.Find("servers", e.Get("server_id")); s != nil {
+	if s != nil {
 		return remove(ctx, a, s, e.UUID())
 	}
 	return nil
@@ -307,9 +331,27 @@ func reconcile(a *app.App, j app.Job) error {
 	d := a.DB
 	now := store.Now()
 	if j.Args["server"] == nil {
-		for _, e := range d.All(executions, "status = 'queued'") {
-			timeout := store.ToInt(d.Value("SELECT max(capacity_wait_timeout) FROM github_runner_configs WHERE github_app_id = ? AND is_enabled = 1", e.Int("github_app_id")))
-			if timeout == 0 {
+		// A disabled host may still have a running workflow. Keep its timeout
+		// for queued jobs, but do not contact it once the last workflow exits.
+		for _, e := range d.All(executions, "server_id IS NULL AND "+active) {
+			if err := d.Tx(func(tx *store.DB) error {
+				if tx.Exec("DELETE FROM "+executions+" WHERE id=? AND server_id IS NULL AND "+active, e.ID()) == 1 && e.Int("runner_id") > 0 {
+					a.Jobs.Enqueue(tx, now, "deregister:"+e.Str("github_app_id")+":"+e.Str("runner_id"), "deregister_github_runner", fields{"github_app": e.Int("github_app_id"), "runner": e.Int("runner_id")})
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		waits := map[int64]int64{}
+		for _, row := range d.Rows("SELECT github_app_id,max(capacity_wait_timeout) FROM github_runner_configs GROUP BY github_app_id") {
+			waits[store.ToInt(row[0])] = store.ToInt(row[1])
+		}
+		dispatched := map[int64]int{}
+		for _, e := range d.All(executions, "status='queued' ORDER BY id") {
+			source := e.Int("github_app_id")
+			timeout, ok := waits[source]
+			if !ok {
 				timeout = 60
 			}
 			since := e.Time("queued_at")
@@ -318,17 +360,22 @@ func reconcile(a *app.App, j app.Job) error {
 			}
 			if now.Sub(since) > time.Duration(timeout)*time.Minute {
 				finish(a, e, "timed_out", fmt.Sprintf("No runner server had free capacity within %d minutes.", timeout))
-			} else {
+			} else if dispatched[source] < 10 {
+				dispatched[source]++
 				a.Jobs.PushOnce("runner:"+e.UUID(), "provision_github_runner", fields{"id": e.ID()})
 			}
 		}
-		for _, id := range d.Ints("SELECT server_id FROM github_runner_configs UNION SELECT server_id FROM github_runner_executions WHERE server_id IS NOT NULL AND " + active) {
+		for _, id := range d.Ints("SELECT server_id FROM github_runner_configs WHERE is_enabled=1 UNION SELECT server_id FROM github_runner_executions WHERE server_id IS NOT NULL AND " + active) {
+			s := d.Find("servers", id)
+			if s == nil || server.Transferred(s) || !app.Functional(d, s) {
+				continue
+			}
 			a.Jobs.PushOnce(fmt.Sprintf("runner-server:%d", id), "reconcile_github_runners", fields{"server": id})
 		}
 		return nil
 	}
 	s := d.Find("servers", j.Int("server"))
-	if s == nil || transferred(s) || !app.Functional(d, s) {
+	if s == nil || server.Transferred(s) || !app.Functional(d, s) {
 		return nil
 	}
 	out, err := remote.Run(j.Context, a.Remote, s, `docker ps -a --filter label=coolify.githubRunner=true --format '{{.Label "coolify.githubRunnerExecution"}} {{.Names}} {{.State}} {{.Label "coolify.githubRunnerServer"}}'`)
@@ -336,10 +383,14 @@ func reconcile(a *app.App, j app.Job) error {
 		return err
 	}
 	states := map[string]string{}
+	foreign := map[string]bool{}
 	for _, line := range strings.Split(out, "\n") {
 		words := strings.Fields(line)
-		if len(words) < 3 || len(words) > 4 || !safeID.MatchString(words[0]) || len(words) == 4 && words[3] != s.UUID() {
+		if len(words) < 3 || len(words) > 4 || !safeID.MatchString(words[0]) {
 			continue
+		}
+		if len(words) == 4 && words[3] != s.UUID() {
+			foreign[words[0]] = true
 		}
 		if words[1] == "coolify-runner-"+words[0] {
 			states[words[0]] = words[2]
@@ -366,15 +417,22 @@ func reconcile(a *app.App, j app.Job) error {
 		if c == nil {
 			continue
 		}
-		if e.Str("status") == "idle" && now.Sub(e.Time("ready_at")) > time.Duration(c.Int("idle_timeout"))*time.Minute {
+		since := e.Time("ready_at")
+		if e.Str("status") == "running" {
+			since = e.Time("started_at")
+		}
+		if since.IsZero() {
+			since = e.Time("updated_at")
+		}
+		if e.Str("status") == "idle" && now.Sub(since) > time.Duration(c.Int("idle_timeout"))*time.Minute {
 			finish(a, e, "cancelled", fmt.Sprintf("No job was assigned to the runner within %d minutes.", c.Int("idle_timeout")))
 		}
-		if e.Str("status") == "running" && now.Sub(e.Time("started_at")) > time.Duration(c.Int("job_timeout"))*time.Minute {
+		if e.Str("status") == "running" && now.Sub(since) > time.Duration(c.Int("job_timeout"))*time.Minute {
 			finish(a, e, "timed_out", fmt.Sprintf("The job ran longer than %d minutes.", c.Int("job_timeout")))
 		}
 	}
 	for id := range states {
-		if !d.Exists(executions, "uuid = ? AND "+active, id) {
+		if !foreign[id] && !d.Exists(executions, "uuid = ? AND "+active, id) {
 			if err = remove(j.Context, a, s, id); err != nil {
 				return err
 			}

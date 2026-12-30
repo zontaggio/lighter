@@ -69,6 +69,11 @@ func scanFilter(c *Ctx, k string, allowed []string) func(any) bool {
 
 func teamVulnerabilities(c *Ctx) (int, any) {
 	filter := scanFilter(c, "status", imagescan.Statuses)
+	return 200, map[string]any{"resources": Fleet(c, filter)}
+}
+
+// Fleet lists visible resources in descending order of security urgency.
+func Fleet(c *Ctx, filter func(any) bool) []imagescan.Fields {
 	entries := []imagescan.Fields{}
 	for _, table := range access.ResourceTables {
 		where, values := c.Actor.Visible(table, c.Team)
@@ -96,5 +101,5 @@ func teamVulnerabilities(c *Ctx) (int, any) {
 	slices.SortStableFunc(entries, func(a, b imagescan.Fields) int {
 		return cmp.Or(rank(a)-rank(b), strings.Compare(store.String(a["name"]), store.String(b["name"])))
 	})
-	return 200, map[string]any{"resources": entries}
+	return entries
 }

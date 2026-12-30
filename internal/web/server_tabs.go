@@ -17,7 +17,6 @@ import (
 
 func (s *Server) serverTabs() {
 	s.tab("server", "Security", "Host vulnerabilities", "security/host-vulnerabilities", serverAdmin, hostFindings)
-	s.tab("server", "Sentinel", "Traffic analytics", "analytics", serverAdmin, s.trafficPage)
 	s.api.UI("PATCH /server/{uuid}/cloud-token", api.Ready, s.assignCloudToken)
 	s.api.UI("PATCH /server/{uuid}/traffic", api.Ready, s.changeTraffic)
 	for _, name := range []string{"proxy", "sentinel"} {

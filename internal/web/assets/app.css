@@ -187,3 +187,20 @@ main > * + *, section > * + * { margin-top: .9rem }
 [data-theme=custom] body > nav { color: var(--side-text) }
 [data-theme=custom] body > nav > a[aria-current] { background: var(--selected); color: var(--selected-text) }
 [data-theme=custom] :is(button,.button).primary { color: var(--main-text) }
+
+/* Graphs */
+.graph-tools, .graph-links { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem }
+.graph { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: .7rem;
+  background: radial-gradient(var(--line) 1px, transparent 1px) 0 0/20px 20px var(--bg);
+  height: clamp(360px, 60vh, 850px); margin: 1rem 0; touch-action: none; cursor: grab; user-select: none }
+.graph-world { position: absolute; transform-origin: 0 0 }
+.graph-world svg { position: absolute; width: 1px; height: 1px; overflow: visible; pointer-events: none }
+.graph-world path { stroke: var(--main); stroke-width: 2; fill: none }
+.graph-node { position: absolute; width: 216px; height: 80px; display: grid; align-content: center;
+  gap: 4px; padding: 12px; border: 1px solid var(--line); border-radius: .7rem; background: var(--panel) }
+.graph-node > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.graph-node.group { width: 256px; height: 52px; background: var(--side); color: white }
+.graph-node.group a { color: inherit }
+.graph-node.selected { outline: 3px solid var(--accent) }
+.graph-node.movable { cursor: move }
+.graph-node:focus-visible,.graph:focus-visible { outline: 3px solid var(--main) }

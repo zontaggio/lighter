@@ -201,6 +201,14 @@ type Result struct {
 	Total, Updates   int
 }
 
+// Owners returns records whose current images belong to this resource.
+func Owners(db *store.DB, r *store.Row) []*store.Row {
+	if r.T.Name == "services" {
+		return append(db.All("service_applications", "service_id = ?", r.ID()), db.All("service_databases", "service_id = ?", r.ID())...)
+	}
+	return []*store.Row{r}
+}
+
 func Load(db *store.DB, team int64, r *store.Row) Result {
 	result := Result{Images: []Fields{}, Findings: []Fields{}}
 	server := app.ServerOf(db, r)
@@ -209,10 +217,7 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 	} else if r.T.Name == "applications" && !db.Exists("application_settings", "application_id = ? AND is_image_scan_enabled = 1", r.ID()) {
 		result.Off = "application"
 	}
-	owners := []*store.Row{r}
-	if r.T.Name == "services" {
-		owners = append(db.All("service_applications", "service_id = ?", r.ID()), db.All("service_databases", "service_id = ?", r.ID())...)
-	}
+	owners := Owners(db, r)
 	status := "not_checked"
 	var reason, action, checked, eol any
 	var problems, exploits, critical, high, medium int

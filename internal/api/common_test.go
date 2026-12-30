@@ -10,10 +10,10 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
-	"jangada/internal/env"
 	"jangada/internal/remote"
 	"jangada/internal/resource"
 	"jangada/internal/store"
+	"net/http"
 )
 
 type resourceFixture struct {
@@ -95,14 +95,13 @@ func TestResourceVariables(t *testing.T) {
 func TestSecretSource(t *testing.T) {
 	f := commonFixture(t, "applications")
 	token := f.DB.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "vault", "name": "test", "token": "example", "capabilities": []any{"secrets"}})
-	old := env.FetchSecrets
-	defer func() { env.FetchSecrets = old }()
-	env.FetchSecrets = func(_ *store.DB, link *store.Row) (map[string]string, error) {
-		if link.Int("integration_token_id") != token.ID() {
-			t.Fatal("wrong token")
+	f.DB.Update(token, map[string]any{"metadata": map[string]any{"base_url": "https://example.com"}})
+	f.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.URL.Path != "/v1/kv/data/demo" || r.Header.Get("X-Vault-Token") != "example" {
+			t.Fatal("wrong token or endpoint")
 		}
-		return map[string]string{"B": "sample", "A": "sample", "invalid-key": "sample"}, nil
-	}
+		return 200, `{"data":{"data":{"A":"sample","B":"sample","invalid-key":"sample"}}}`
+	})
 	f.call("PATCH", "/secret-manager", `{"integration_token_uuid":"`+token.UUID()+`"}`, 422)
 	f.call("PATCH", "/secret-manager", `{"integration_token_uuid":"`+token.UUID()+`","settings":{"mount":"kv","path":"demo"}}`, 200)
 	f.call("GET", "/secret-manager/keys", "", 200)

@@ -1,0 +1,98 @@
+- POST /mcp/enable
+- {do: POST /projects, body: {name: Fleet}, save: {project: uuid}}
+- do: POST /applications/dockerimage
+  body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID, autogenerate_domain: false, name: Example, docker_registry_image_name: nginx, ports_exposes: '80'}
+  save: {application: uuid}
+- {do: POST /tags, body: {name: frontend}, save: {tag: uuid}}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_tags, arguments: {}}, id: 1}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_resources, arguments: {}}, id: 2}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_applications, arguments: {}}, id: 3}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: get_application, arguments: {uuid: $application}}, id: 4}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_application_previews, arguments: {uuid: $application}}, id: 5}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_env_keys, arguments: {resource: application, uuid: $application}}, id: 6}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_storages, arguments: {resource: application, uuid: $application}}, id: 7}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_resource_tags, arguments: {resource: application, uuid: $application}}, id: 8}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_scheduled_tasks, arguments: {resource: application, uuid: $application}}, id: 9}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: search_resources, arguments: {query: Exam}}, id: 10}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_unhealthy_resources, arguments: {}}, id: 11}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_deployments, arguments: {}}, id: 12}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_databases, arguments: {}}, id: 13}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_services, arguments: {}}, id: 14}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_github_apps, arguments: {}}, id: 15}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: get_server_resources, arguments: {uuid: $localhostUUID}}, id: 16}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: get_server_domains, arguments: {uuid: $localhostUUID}}, id: 17}
+- do: POST /mcp
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: get_environment, arguments: {project_uuid: $project, environment_name_or_uuid: production}}, id: 18}
+- {do: POST /applications/$application/envs, body: {key: SAMPLE, value: example}}
+- {do: POST /applications/$application/tags, body: {tag_names: [frontend]}}
+- {do: POST /applications/$application/scheduled-tasks, body: {name: Test, frequency: daily, command: 'true', enabled: false}, save: {task: uuid}}
+- {do: POST /projects/$project/envs, body: {key: COLOR, value: blue}}
+- do: POST /mcp
+  as: read
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: get_application, arguments: {uuid: $application}}, id: 19}
+- do: POST /mcp
+  as: read
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_env_keys, arguments: {resource: application, uuid: $application}}, id: 20}
+- do: POST /mcp
+  as: root
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_resource_tags, arguments: {resource: application, uuid: $application}}, id: 21}
+- do: POST /mcp
+  as: read
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_scheduled_tasks, arguments: {resource: application, uuid: $application}}, id: 22}
+- do: POST /mcp
+  as: root
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_scheduled_tasks, arguments: {resource: application, uuid: $application}}, id: 23}
+- do: POST /mcp
+  as: root
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_scheduled_task_executions, arguments: {resource: application, uuid: $application, task_uuid: $task}}, id: 24}
+- do: POST /mcp
+  as: root
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_shared_env_keys, arguments: {scope: project, uuid: $project}}, id: 25}
+- do: POST /mcp
+  as: root
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_shared_env_keys, arguments: {scope: environment, uuid: production, project_uuid: $project}}, id: 26}
+- do: POST /mcp
+  as: root
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: search_resources, arguments: {query: " Fleet ", types: project}}, id: 27}
+- do: POST /mcp
+  as: root
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: search_resources, arguments: {query: Example, types: service}}, id: 28}
+- do: POST /mcp
+  as: root
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: search_resources, arguments: {query: Example, types: unknown}}, id: 29}
+- do: POST /mcp
+  as: root
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_applications, arguments: {name: ample, status: EXITED}}, id: 30}
+- do: POST /mcp
+  as: root
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_resources, arguments: {tag: frontend}}, id: 31}
+- do: POST /mcp
+  as: root
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: list_servers, arguments: {reachable: false}}, id: 32}
+- do: POST /mcp
+  as: otherTeamRoot
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: get_application, arguments: {uuid: $application}}, id: 33}
+- do: POST /mcp
+  as: write
+  body: {jsonrpc: "2.0", method: tools/call, params: {name: get_application, arguments: {uuid: $application}}, id: 34}
+- DELETE /tags/$tag
+- DELETE /applications/$application
+- DELETE /projects/$project
+- POST /mcp/disable

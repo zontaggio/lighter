@@ -8,6 +8,7 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/env"
+	"jangada/internal/integration"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -100,7 +101,7 @@ func SecretSource(c *Ctx, r *store.Row) (int, any) {
 		c.NeedJSON()
 		c.Check([]string{"key"}, valid.Rules{"key": {"required|string|max:255"}}, commonRequired)
 	}
-	secrets, err := env.FetchSecrets(c.DB, link)
+	secrets, err := integration.FetchSecrets(c.DB, link)
 	if err != nil {
 		c.Fail(400, "Could not fetch keys: "+err.Error())
 	}

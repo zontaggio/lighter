@@ -59,6 +59,9 @@ func (s *Server) teamTabs(c *api.Ctx, p *Page) *Page {
 	tab := func(label, url string) { p.Tabs = append(p.Tabs, Link{label, url, at == url}) }
 	tab("General", "/team")
 	tab("Members", "/team/members")
+	if whole(c) {
+		tab("Image scanning", "/team/image-scanning")
+	}
 	if c.Actor.Admin(c.Team) {
 		tab("Audit log", "/team/audit")
 	}

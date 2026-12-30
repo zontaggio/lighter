@@ -1,0 +1,196 @@
+package notify
+
+import (
+	"bufio"
+	"encoding/json"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/store"
+)
+
+func TestServerNotifications(t *testing.T) {
+	a := apptest.New(t)
+	a.URL = "https://example.com"
+	a.DB.Update(a.DB.Find("servers", 0), data{"name": "example", "uuid": "server-id"})
+	d := a.DB
+	project := d.Create("projects", data{"name": "example", "team_id": 0, "uuid": "project-id"})
+	e := d.One("environments", "project_id=?", project.ID())
+	d.Update(e, data{"uuid": "env-id"})
+	r := d.Create("applications", data{"name": "demo", "uuid": "app-id", "environment_id": e.ID(), "git_repository": "a/b", "git_branch": "main", "build_pack": "nixpacks", "ports_exposes": "80", "fqdn": "https://demo.example.com"})
+	task := d.Create("scheduled_tasks", data{"name": "run", "uuid": "task-id", "application_id": r.ID(), "team_id": 0, "frequency": "daily", "command": "echo done", "consecutive_failures": 1})
+	db := d.Create("standalone_postgresqls", data{"name": "store", "uuid": "db-id", "environment_id": e.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "postgres_password": "fixture"})
+	backup := d.Create("scheduled_database_backups", data{"team_id": 0, "uuid": "backup-id", "database_id": db.ID(), "database_type": app.Class(db.T.Name), "frequency": "daily", "missing_backup_notification_days": 3})
+	volume := d.Create("local_persistent_volumes", data{"resource_type": app.Class("applications"), "resource_id": r.ID(), "mount_path": "/data", "name": "data"})
+	storage := d.Create("scheduled_volume_backups", data{"team_id": 0, "uuid": "volume-id", "backupable_id": volume.ID(), "backupable_type": app.Class(volume.T.Name), "frequency": "daily", "missing_backup_notification_days": 3})
+	for _, warning := range []bool{false, true} {
+		n, err := render(a, app.Job{Args: data{"event": "volume_backup_success", "team": 0, "backup_id": storage.ID(), "output": "private warning", "upload_failed": warning}})
+		if err != nil || !strings.Contains(n.mail.html, "private warning") || strings.Contains(n.withoutOutput.text+n.withoutOutput.html, "private warning") {
+			t.Fatal("storage warning redaction", err)
+		}
+	}
+	file, err := os.Open("testdata/server.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	lines := bufio.NewScanner(file)
+	count := 0
+	for lines.Scan() {
+		count++
+		var row struct {
+			Name    string
+			Discord struct {
+				Title, Description string
+				IsCritical         bool
+				Color              int
+				Fields             []data
+			}
+			Slack    struct{ Title, Description, Color string }
+			Pushover struct{ Title, Message, Level string }
+			Telegram struct {
+				Message string
+				Buttons []data
+			}
+			Webhook data
+			Mail    struct{ Subject, HTML string }
+		}
+		if err := json.Unmarshal(lines.Bytes(), &row); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(row.Name, func(t *testing.T) {
+			args := data{"team": 0, "event": row.Name}
+			if row.Name != "test" {
+				args["server"] = 0
+			}
+			switch row.Name {
+			case "restart_limit_reached", "status_changed":
+				args = data{"team": 0, "event": row.Name, "application": r.ID()}
+				d.Update(r, data{"restart_count": 3, "max_restart_count": 3})
+			case "ssl_expiration_notification":
+				args = data{"event": row.Name, "team": 0, "resources": []any{data{"table": db.T.Name, "id": db.ID()}}}
+			case "traefik_version_outdated":
+				d.Update(d.Find("servers", 0), data{"traefik_outdated_info": data{"current": "3.1.1", "latest": "3.1.2", "type": "patch_update"}})
+			case "server_patch_check":
+				args["patch_data"] = data{"total_updates": 2, "security_updates": 1, "osId": "ubuntu", "package_manager": "apt"}
+			case "vulnerability_digest":
+				args = data{"team": 0, "event": row.Name, "resources": []any{data{"resource_type": app.Class("applications"), "resource_id": r.ID(), "status": "check_needed"}}}
+			case "exploited_problem_found":
+				args = data{"team": 0, "event": row.Name, "resource_type": app.Class("applications"), "resource_id": r.ID(), "count": 1, "exploited": true, "why": []any{data{"package": "test", "version": "1", "severity": "high", "displayId": "CVE-2025-0001", "kev": true}}}
+			case "backup_success", "backup_failed", "backup_success_with_s3_warning", "backup_missing":
+				delete(args, "server")
+				args["backup_id"], args["database_type"] = backup.ID(), "users"
+				if row.Name == "backup_failed" || row.Name == "backup_success_with_s3_warning" {
+					args["output"] = "Result"
+				}
+			case "volume_backup_success", "volume_backup_failed", "volume_backup_missing", "recovery_failed":
+				delete(args, "server")
+				args["backup_id"] = storage.ID()
+				if row.Name == "volume_backup_failed" {
+					args["output"] = "Result"
+				}
+				if row.Name == "recovery_failed" {
+					args["execution_id"] = d.Create("scheduled_volume_backup_executions", data{"uuid": "exec-id", "scheduled_volume_backup_id": storage.ID(), "recovery_error": "unknown"}).ID()
+				}
+			case "scheduled_job_recovered":
+				args = data{"team": 0, "event": row.Name, "title": "Scheduled task (run)", "webhook_event": "task_recovered"}
+			case "general_notification":
+				args = data{"team": 0, "event": row.Name, "message": "Result", "success": true}
+			case "task_success", "task_failed":
+				delete(args, "server")
+				args["task"], args["output"] = task.ID(), "Result"
+			case "deployment_success", "deployment_failed":
+				delete(args, "server")
+				args["application"], args["deployment_uuid"] = r.ID(), "deploy-id"
+			case "api_token_expiring_notification", "api_token_failing_notification":
+				delete(args, "server")
+				args["token_name"], args["expires_at"], args["failed_requests"], args["last_request"] = "demo", "2030-05-01 12:00:00", 12, "GET /resources"
+			case "container_restarted":
+				args["container_name"] = "web"
+			case "hetzner_deletion_failed":
+				delete(args, "server")
+				args["hetzner_server_id"], args["error"] = 42, "Result"
+			case "high_disk_usage":
+				args["disk_usage"], args["threshold"] = 93, 90
+			case "docker_cleanup_failed", "docker_cleanup_success":
+				args["message"] = "Result"
+			}
+			n, err := render(a, app.Job{Args: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(channel, got, want string) {
+				if got != want {
+					t.Errorf("%s: got %q, want %q", channel, got, want)
+				}
+			}
+			if discordColors[n.severity("discord")] != row.Discord.Color || slackColors[n.severity("slack")] != row.Slack.Color || n.severity("pushover") != row.Pushover.Level {
+				t.Error("colors", n.level, n.webhook["event"])
+			}
+			check("discord fields", string(store.AppendJSON(nil, append([]data{}, n.fields...))), string(store.AppendJSON(nil, row.Discord.Fields)))
+			check("buttons", string(store.AppendJSON(nil, append([]data{}, n.telegramButtons()...))), string(store.AppendJSON(nil, append([]data{}, row.Telegram.Buttons...))))
+			check("discord", n.discordTitle+n.discord, row.Discord.Title+row.Discord.Description)
+			if n.critical != row.Discord.IsCritical {
+				t.Error("critical flag")
+			}
+			check("pushover", n.pushTitle+n.push, row.Pushover.Title+row.Pushover.Message)
+			check("slack", n.title+n.slack, row.Slack.Title+row.Slack.Description)
+			check("telegram", n.telegram, row.Telegram.Message)
+			check("webhook", string(store.AppendJSON(nil, n.webhook)), string(store.AppendJSON(nil, row.Webhook)))
+			check("subject", n.mail.subject, row.Mail.Subject)
+			check("html", n.mail.html, row.Mail.HTML)
+		})
+	}
+	if lines.Err() != nil || count != 34 {
+		t.Fatal(count, lines.Err())
+	}
+}
+
+func TestNotificationCooldown(t *testing.T) {
+	d := apptest.New(t).DB
+	n := notice{resource: d.Find("servers", 0)}
+	now := store.Now()
+	for event, period := range map[string]time.Duration{"status_changed": 15 * time.Minute, "container_restarted": time.Hour, "docker_cleanup_failed": 24 * time.Hour} {
+		j := app.Job{Args: data{"event": event, "container_name": "demo"}}
+		if !n.claim(d, j, now) || n.claim(d, j, now.Add(period-time.Second)) || !n.claim(d, j, now.Add(period)) {
+			t.Error(event)
+		}
+	}
+}
+
+func TestTransactionalTemplates(t *testing.T) {
+	a := apptest.New(t)
+	a.UpdateSettings(data{"resend_enabled": true, "smtp_from_address": "sender@example.com"})
+	f, err := os.Open("testdata/mail.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	rows := bufio.NewScanner(f)
+	count := 0
+	for rows.Scan() {
+		var row struct{ Name, HTML string }
+		if err := json.Unmarshal(rows.Bytes(), &row); err != nil {
+			t.Fatal(err)
+		}
+		a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+			var mail struct{ HTML string }
+			if err := json.NewDecoder(r.Body).Decode(&mail); err != nil || mail.HTML != row.HTML {
+				t.Errorf("%s: %v %q", row.Name, err, mail.HTML)
+			}
+			count++
+			return 200, "{}"
+		})
+		if err := Mail(a, "user@example.com", row.Name, map[string]string{"url": "https://example.com/verify", "team": "Example", "code": "123456"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows.Err() != nil || count != 5 {
+		t.Fatal(count, rows.Err())
+	}
+}

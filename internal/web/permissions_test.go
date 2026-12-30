@@ -58,10 +58,10 @@ func TestPagePermissions(t *testing.T) {
 				if path := pages[kind]; path != "" {
 					parts[i] = path[strings.LastIndex(path, "/")+1:]
 				} else {
-					parts[i] = apptest.PathSample(t, p)
+					parts[i] = apptest.PathSample(p)
 				}
 			default:
-				parts[i] = apptest.PathSample(t, p)
+				parts[i] = apptest.PathSample(p)
 			}
 		}
 		return strings.Join(parts, "/")

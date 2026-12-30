@@ -26,9 +26,14 @@ import (
 
 type message struct{ subject, text, html string }
 
+func mailText(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+}
+func mailHTML(body string) string {
+	return "Hello,\n" + body + "\n\n<hr />\n\n\nThank you,<br>\nCoolify\n\n<p><a href=\"https://coolify.io/docs/contact\">Contact Support</a></p>\n\n"
+}
 func email(subject, text string) message {
-	return message{subject, "Hello,\n\n" + text + "\n\nThank you,\nCoolify\n\nContact Support: https://coolify.io/docs/contact",
-		"Hello,\n<p>" + strings.ReplaceAll(html.EscapeString(text), "\n\n", "</p>\n<p>") + "</p>\n<hr />\nThank you,<br>\nCoolify\n<p><a href=\"https://coolify.io/docs/contact\">Contact Support</a></p>"}
+	return message{subject, "Hello,\n\n" + text + "\n\nThank you,\nCoolify\n\nContact Support: https://coolify.io/docs/contact", mailHTML("<p>" + strings.ReplaceAll(mailText(text), "\n\n", "</p>\n<p>") + "</p>")}
 }
 
 // Mail sends transactional mail using the instance provider. data contains url, team, code and minutes as appropriate.
@@ -46,11 +51,13 @@ func Mail(a *app.App, to, event string, data map[string]string) error {
 		m = email("Coolify: Reset Password", "A password reset has been requested for this email address.\n\nClick [here]("+link+") to reset your password.\n\nThis link will expire in "+minutes+" minutes.")
 	case "email_change_verification":
 		if minutes == "" {
-			minutes = "15"
+			minutes = "10"
 		}
 		m = email("Coolify: Verify Your New Email Address", "You have requested to change your email address to: "+to+"\n\nPlease use the following verification code to confirm this change:\n\nVerification Code: "+data["code"]+"\n\nThis code is valid for "+minutes+" minutes.\n\nIf you did not request this change, please ignore this email and your email address will remain unchanged.")
 	case "invitation_link", "magic_link":
 		m = email("Coolify: Invitation for "+data["team"], "You have been invited to \""+data["team"]+"\" on \"Coolify\".\n\nPlease [click here]("+link+") to accept the invitation.\n\nIf you have any questions, please contact the team owner.\n\nIf it was not you who requested this invitation, please ignore this email.")
+		m.html = strings.Replace(m.html, mailText("\""+data["team"]+"\" on \"Coolify\""), "&quot;"+html.EscapeString(data["team"])+"&quot; on &quot;Coolify&quot;", 1)
+		m.html = strings.Replace(m.html, "team owner.</p>", "team owner.<br><br></p>", 1)
 	case "email_verification":
 		m = email("Coolify: Verify your email.", "Verify your email [here]("+link+").")
 	case "storage_failure":
@@ -63,7 +70,7 @@ func Mail(a *app.App, to, event string, data map[string]string) error {
 	if u, err := url.Parse(link); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
 		for _, label := range []string{"here", "click here"} {
 			escaped := html.EscapeString(link)
-			m.html = strings.ReplaceAll(m.html, "["+label+"]("+escaped+")", "<a href=\""+escaped+"\">"+label+"</a>")
+			m.html = strings.ReplaceAll(m.html, "["+label+"]("+mailText(link)+")", "<a href=\""+escaped+"\">"+label+"</a>")
 		}
 	}
 	return sendMail(context.Background(), a, a.Settings(), []string{to}, m, false)

@@ -62,9 +62,15 @@ func (s *Server) variablePages() {
 		} else {
 			s.page("/shared-variables/"+kind+"s", func(c *api.Ctx) *Page { return s.sharedIndex(c, kind) })
 		}
+		if kind != "team" {
+			s.page(path+"/canvas", func(c *api.Ctx) *Page {
+				v := variableScope(c, kind)
+				return canvasPage(c, v.owner.Str("name")+" shared variables", "shared-variables/"+kind+"/"+v.owner.UUID())
+			})
+		}
 		s.page(path, func(c *api.Ctx) *Page {
 			v := variableScope(c, kind)
-			return &Page{Title: "Shared Variables", Heading: v.owner.Str("name"), Tabs: sharedTabs(c), Body: []any{v.panel(false)}}
+			return &Page{Title: "Shared Variables", Heading: v.owner.Str("name"), Actions: []any{Button{Label: "Canvas", URL: c.R.URL.Path + "/canvas"}}, Tabs: sharedTabs(c), Body: []any{v.panel(false)}}
 		})
 	}
 	s.page("/shared-variables", func(c *api.Ctx) *Page {

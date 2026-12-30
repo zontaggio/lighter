@@ -16,6 +16,7 @@ import (
 	"jangada/internal/doc"
 	"jangada/internal/env"
 	"jangada/internal/git"
+	"jangada/internal/imagescan"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 )
@@ -422,18 +423,12 @@ func (d *deployment) workdir() {
 	mkdir(d.builder)
 }
 
-// CheckImageGate is provided by image scanning. It runs before a deployment
-// can replace containers and receives the images selected for that rollout.
-var CheckImageGate func(context.Context, *app.App, *store.Row, []string) error
-
 func (d *deployment) checkGate(images []string) {
 	if !d.q.Null("scan_gate_bypassed_by") {
 		return
 	}
-	if CheckImageGate != nil {
-		if err := CheckImageGate(d.ctx, d.a, d.q, images); err != nil {
-			fail(err.Error())
-		}
+	if err := imagescan.CheckImageGate(d.ctx, d.a, d.q, images); err != nil {
+		fail(err.Error())
 	}
 	if store.ToBool(d.a.DB.Find(queues, d.q.ID()).Map("scan_gate_result")["blocked"]) {
 		fail("Image scan blocked deployment.")

@@ -38,6 +38,9 @@ func (s *Server) ServeCanvas(w http.ResponseWriter, r *http.Request) {
 	if c.Session == nil || c.Session.User < 0 {
 		c.Fail(401, "Your session has ended. Log in again.")
 	}
+	if team := r.URL.Query().Get("team"); team != "" && team != fmt.Sprint(c.Team) {
+		c.Fail(403, "The current team changed. Reload the page.")
+	}
 	if why := c.Blocked(); why != "" {
 		c.Fail(403, why)
 	}
@@ -47,6 +50,7 @@ func (s *Server) ServeCanvas(w http.ResponseWriter, r *http.Request) {
 	}
 	c.params = params
 	c.read()
+	delete(c.In, "team")
 	c.write(rt.run(c))
 }
 

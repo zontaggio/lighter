@@ -170,7 +170,7 @@ func update(a *app.App, j app.Job, kind string) error {
 	if len(changes) > 0 {
 		a.UpdateSettings(changes)
 	}
-	if kind == "update_coolify" && available && settings.Bool("is_auto_update_enabled") && settings.Str("auto_update_target_version") != r.Coolify.Version {
+	if kind == "update_coolify" && available && (j.Bool("manual") || settings.Bool("is_auto_update_enabled")) && settings.Str("auto_update_target_version") != r.Coolify.Version {
 		raw, _ := json.Marshal(args{"version": r.Coolify.Version, "channel": settings.Str("update_channel")})
 		if _, err := fetch(a, j, "POST", a.UpdateURL, raw); err != nil {
 			return err
@@ -212,4 +212,24 @@ func changelog(a *app.App, j app.Job) error {
 		}
 	}
 	return nil
+}
+
+var channels = []string{"stable", "preview", "nightly"}
+
+// SwitchChannel keeps the highest channel being followed while downgrading.
+func SwitchChannel(settings *store.Row, changes map[string]any) {
+	to, ok := changes["update_channel"].(string)
+	from := settings.Str("update_channel")
+	if !ok || from == to {
+		return
+	}
+	changes["previous_update_channel"] = nil
+	changes["new_version_available"] = false
+	if rank := slices.Index(channels, to); rank >= 0 && rank < slices.Index(channels, from) {
+		previous := settings.Str("previous_update_channel")
+		if slices.Index(channels, previous) > slices.Index(channels, from) {
+			from = previous
+		}
+		changes["previous_update_channel"] = from
+	}
 }

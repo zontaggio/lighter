@@ -34,6 +34,10 @@ func (s *Server) visible(c *api.Ctx, table, where string, args ...any) []*store.
 func (s *Server) dashboard(c *api.Ctx) *Page {
 	p := &Page{Title: "Dashboard", Live: true}
 	if c.Actor.WholeTeam(c.Team) {
+		p.Actions = append(p.Actions, Button{Label: "Canvas", URL: "/dashboard/canvas"})
+		if summary := traffic(c, nil, true); len(summary) > 0 {
+			p.Body = append(p.Body, Section{Title: "Traffic", Body: summary})
+		}
 		servers := Cards{Empty: "No servers yet."}
 		for _, r := range s.DB.All("servers", "team_id = ? ORDER BY name COLLATE NOCASE", c.Team) {
 			servers.Items = append(servers.Items, Card{Title: r.Str("name"), URL: "/server/" + r.UUID(), Note: r.Str("description"), Badges: []any{serverBadge(s.DB, r)}})
@@ -68,13 +72,37 @@ func serverBadge(db *store.DB, r *store.Row) Badge {
 	return Badge{"Not reachable", "bad"}
 }
 
-func (s *Server) runningDeployments(c *api.Ctx) any {
+func (s *Server) pendingDeployments(c *api.Ctx) [][]any {
 	where, args := c.Actor.Visible("applications", c.Team)
-	t := Table{}
-	for _, r := range s.DB.Rows(`SELECT q.deployment_uuid, q.application_name, q.server_name, q.status, a.uuid, e.uuid, p.uuid FROM application_deployment_queues q
+	return s.DB.Rows(`SELECT q.deployment_uuid, COALESCE(q.application_name,a.name), q.server_name, q.status, a.uuid, e.uuid, p.uuid FROM application_deployment_queues q
 		JOIN applications a ON a.id = q.application_id JOIN environments e ON e.id = a.environment_id JOIN projects p ON p.id = e.project_id
-		WHERE q.status IN ('in_progress','queued') AND p.team_id = ? AND a.id IN (SELECT id FROM applications WHERE `+where+`) ORDER BY q.id`, append([]any{c.Team}, args...)...) {
-		url := fmt.Sprintf("/project/%v/environment/%v/application/%v/deployment/%v", r[6], r[5], r[4], r[0])
+		WHERE a.deleted_at IS NULL AND q.status IN ('in_progress','queued') AND p.team_id = ? AND a.id IN (SELECT id FROM applications WHERE `+where+`) ORDER BY q.id`, append([]any{c.Team}, args...)...)
+}
+
+func deploymentLink(r []any) string {
+	return fmt.Sprintf("/project/%v/environment/%v/application/%v/deployment/%v", r[6], r[5], r[4], r[0])
+}
+
+func (s *Server) deploymentMenu(c *api.Ctx) any {
+	rows := s.pendingDeployments(c)
+	if len(rows) == 0 {
+		return nil
+	}
+	menu := Menu{Label: fmt.Sprintf("Deployments (%d)", len(rows))}
+	onlyCurrent := true
+	for _, r := range rows {
+		onlyCurrent = onlyCurrent && c.Param("uuid") == store.String(r[4]) && strings.Contains(c.R.URL.Path, "/application/")
+		menu.Items = append(menu.Items, Button{Label: store.String(r[1]) + " · " + store.String(r[3]), URL: deploymentLink(r)})
+	}
+	if onlyCurrent {
+		return nil
+	}
+	return menu
+}
+func (s *Server) runningDeployments(c *api.Ctx) any {
+	t := Table{}
+	for _, r := range s.pendingDeployments(c) {
+		url := deploymentLink(r)
 		t.Rows = append(t.Rows, Row{Cells: []any{Link{Label: store.String(r[1]), URL: url}, r[2], statusBadge(store.String(r[3]))}})
 	}
 	if len(t.Rows) == 0 {
@@ -125,7 +153,7 @@ func (s *Server) newProject(c *api.Ctx) any {
 }
 
 func (s *Server) projectsPage(c *api.Ctx) *Page {
-	return &Page{Title: "Projects", Live: true, Actions: []any{s.newProject(c)}, Body: []any{s.projectCards(c)}}
+	return &Page{Title: "Projects", Live: true, Actions: []any{Button{Label: "Canvas", URL: "/projects/canvas"}, s.newProject(c)}, Body: []any{s.projectCards(c)}}
 }
 
 func projectCrumbs(p, e *store.Row) []Link {
@@ -161,6 +189,7 @@ func (s *Server) projectPage(c *api.Ctx) *Page {
 		page.Body = append(page.Body, Dialog{ID: "new-environment", Title: "New Environment", Body: []any{Form{Action: "POST /projects/" + p.UUID() + "/environments", Submit: "Create environment",
 			Then: "/project/" + p.UUID() + "/environment/{uuid}", Fields: []any{Field{Name: "name", Label: "Name", Required: true}}}}})
 	}
+	page.Actions = append(page.Actions, Button{Label: "Canvas", URL: "/project/" + p.UUID() + "/canvas"})
 	return page
 }
 
@@ -255,6 +284,7 @@ func (s *Server) environmentPage(c *api.Ctx) *Page {
 	if len(page.Body) == 0 {
 		page.Body = []any{Text("This environment is empty. Deploy a Git repository, a Docker image, a database, or a ready-made service.")}
 	}
+	page.Actions = append(page.Actions, Button{Label: "Canvas", URL: environmentURL(p, e) + "/canvas"})
 	return page
 }
 

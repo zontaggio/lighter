@@ -3,7 +3,7 @@ package integration
 import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
-	"jangada/internal/env"
+
 	"net/http"
 	"strings"
 	"testing"
@@ -11,7 +11,7 @@ import (
 
 func TestProviders(t *testing.T) {
 	a := apptest.New(t)
-	Register(a)
+
 	d := a.DB
 	p := d.Create("projects", object{"name": "test", "team_id": 0})
 	r := d.Create("services", object{"name": "test", "docker_compose_raw": "services: {}", "environment_id": d.One("environments", "project_id = ?", p.ID()).ID()})
@@ -44,13 +44,13 @@ func TestProviders(t *testing.T) {
 	})
 	for _, provider := range []string{"vault", "doppler", "infisical"} {
 		d.Update(token, object{"provider": provider})
-		values, err := env.FetchSecrets(d, link)
+		values, err := FetchSecrets(d, link)
 		if err != nil || values["A"] != "[1,2]" || values["B"] != "plain" {
 			t.Error(provider, values, err)
 		}
 	}
 	d.Update(token, object{"team_id": d.Create("teams", object{"name": "other"}).ID()})
-	if _, err := env.FetchSecrets(d, link); err == nil || !strings.Contains(err.Error(), "team") {
+	if _, err := FetchSecrets(d, link); err == nil || !strings.Contains(err.Error(), "team") {
 		t.Fatal(err)
 	}
 }

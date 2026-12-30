@@ -256,12 +256,12 @@ func TestHostControls(t *testing.T) {
 	}
 }
 
-func TestTrafficAnalytics(t *testing.T) {
+func TestTrafficSettings(t *testing.T) {
 	x := start(t)
 	id, _ := x.shells("running false")
 	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
 		if strings.Contains(cmd, "/traffic/dashboard") {
-			return remote.Result{Stdout: `{"overview":{"requests":321},"paths":[{"path":"/status","hits":42}],"breakdowns":{"country":[{"value":"Brazil"}]}}`}
+			return remote.Result{Stdout: `{"overview":{"requests":321},"paths":[{"path":"/status","requests":42}],"breakdowns":{"country":[{"value":"Brazil"}]}}`}
 		}
 		return remote.Result{}
 	}}
