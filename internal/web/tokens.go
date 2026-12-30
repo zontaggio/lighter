@@ -146,7 +146,7 @@ func (s *Server) tokensPage(c *api.Ctx) *Page {
 		for _, a := range r.List("abilities") {
 			perms = append(perms, store.String(a))
 		}
-		expires := moment(r.Time("expires_at"))
+		expires := any(moment(r.Time("expires_at")))
 		if r.Null("expires_at") {
 			expires = "Never"
 		} else if r.Time("expires_at").Before(store.Now()) {

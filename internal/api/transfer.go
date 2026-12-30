@@ -126,8 +126,14 @@ func checkImport(c *Ctx) (int, any) {
 	}
 	add("the transfer bundle version is supported", version == "" || version == "1", "This instance reads transfer bundle version 1, but the source sends version "+version+". Upgrade both instances to the same Coolify version.")
 	add("the team can have one more server", true, "")
-	add("no server with the same UUID exists", !c.DB.Exists("servers", "uuid=?", uuid), "A server with UUID "+uuid+" already exists on this instance. Delete/transfer it first, or import with preserve_uuids=false.")
-	add("no server with the same IP and SSH port exists", !c.DB.Exists("servers", "ip=? AND port=?", ip, port), "A server with IP/domain "+ip+" and SSH port "+port+" already exists on this instance. Remove it first.")
+	except := int64(-1)
+	if archive := server.Archive(c.DB, c.Team, uuid); archive != nil {
+		except = archive.ID()
+		add("the archived copy of this server on this instance is replaced", true, "")
+	} else {
+		add("no server with the same UUID exists", !c.DB.Exists("servers", "uuid=?", uuid), "A server with UUID "+uuid+" already exists on this instance. Delete/transfer it first, or import with preserve_uuids=false.")
+	}
+	add("no server with the same IP and SSH port exists", !c.DB.Exists("servers", "ip=? AND port=? AND id<>?", ip, port, except), "A server with IP/domain "+ip+" and SSH port "+port+" already exists on this instance. Remove it first.")
 	dialer := net.Dialer{Timeout: 5 * time.Second}
 	conn, e := dialer.DialContext(c.R.Context(), "tcp", net.JoinHostPort(ip, port))
 	if e == nil {

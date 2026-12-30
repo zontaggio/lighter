@@ -112,7 +112,22 @@ func registerChecks(a *app.App) {
 			storageCheck(a, s, percent)
 			return nil
 		},
-		"server_patch_check": func(j app.Job, s *store.Row) error { return CheckUpdates(j.Context, a, s) },
+		"server_patch_check": func(j app.Job, s *store.Row) error {
+			st := app.SettingsOf(a.DB, s)
+			if !app.Functional(a.DB, s) {
+				if j.Bool("manual") {
+					a.DB.Update(st, payload{"patch_check_error": "Server is not reachable or not ready.", "patch_checked_at": store.Now()})
+				}
+				return nil
+			}
+			err := CheckUpdates(j.Context, a, s)
+			current := app.SettingsOf(a.DB, s)
+			data := current.Map("patch_check_result")
+			if (err != nil && st.Blank("patch_check_error") || err == nil && !j.Bool("manual") && store.ToInt(data["total_updates"]) > 0) && a.Jobs.Has("notify") {
+				a.Jobs.Push("notify", payload{"event": "server_patch_check", "server": s.ID(), "team": s.Int("team_id"), "patch_data": data, "message": current.Str("patch_check_error")})
+			}
+			return err
+		},
 		"reboot_server": func(j app.Job, s *store.Row) error {
 			if !app.Functional(a.DB, s) {
 				return errors.New("Server is not reachable or not ready.")
@@ -186,6 +201,9 @@ func scheduleServer(a *app.App, s *store.Row, now time.Time) {
 	if stale && cronDue(st.Str("server_disk_usage_check_frequency"), now) {
 		queueCheck(a, s, "server_storage_check")
 	}
+	if a.Jobs.Has("image_rescan") && st.Bool("is_image_scan_enabled") && app.Functional(a.DB, s) && now.Hour() == 2+int(s.ID()%180)/60 && now.Minute() == int(s.ID()%60) {
+		queueCheck(a, s, "image_rescan")
+	}
 	slot := int(s.ID() % 1200)
 	if st.Bool("is_sentinel_enabled") && app.Functional(a.DB, s) && now.Minute() == slot%60 {
 		queueCheck(a, s, "check_and_start_sentinel")
@@ -210,6 +228,9 @@ func probe(ctx context.Context, a *app.App, s *store.Row) error {
 		return nil
 	}
 	marker, e := remote.RunRaw(ctx, a.Remote, s, "cat /data/coolify/transfer/owner.json 2>/dev/null || true; ls -la / > /dev/null")
+	if pending := app.SettingsOf(a.DB, s).Str("ssh_host_key_pending"); pending != "" && a.Jobs.Has("notify") && a.Limits.Once("host-key:"+s.UUID(), 24*time.Hour) {
+		a.Jobs.Push("notify", payload{"event": "host_key_changed", "server": s.ID(), "team": s.Int("team_id")})
+	}
 	if e != nil {
 		n := s.Int("unreachable_count") + 1
 		a.DB.Update(s, map[string]any{"unreachable_count": n})

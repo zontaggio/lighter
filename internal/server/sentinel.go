@@ -11,6 +11,7 @@ import (
 	"jangada/internal/store"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -103,21 +104,100 @@ func StartSentinel(ctx context.Context, a *app.App, s *store.Row, version string
 }
 
 // SentinelQuery reads a metrics or traffic endpoint inside the agent container.
+type sentinelCache struct {
+	mu        sync.Mutex
+	until     time.Time
+	responses map[string]string
+	offline   time.Time
+}
+
+func (c SentinelClient) cache() *sentinelCache {
+	key := c.Server.UUID()
+	value, _ := c.App.SentinelCache.LoadOrStore(key, &sentinelCache{})
+	return value.(*sentinelCache)
+}
+
+// Fetch the page in a single SSH round trip. Each curl reads its header from
+// standard input. JSON cannot contain an unescaped record separator.
+func (c SentinelClient) fetch(ctx context.Context, urls []string) (map[string]string, error) {
+	cache := c.cache()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	now := store.Now()
+	if now.Before(cache.offline) {
+		return nil, errors.New("Sentinel is temporarily unavailable")
+	}
+	if !now.Before(cache.until) || len(cache.responses) > 40 {
+		cache.responses = map[string]string{}
+		cache.until = now.Add(10 * time.Second)
+	}
+	out := map[string]string{}
+	var missing []string
+	for _, endpoint := range urls {
+		if raw, ok := cache.responses[endpoint]; ok {
+			out[endpoint] = raw
+		} else {
+			missing = append(missing, endpoint)
+		}
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+	token := app.SettingsOf(c.App.DB, c.Server).Str("sentinel_token")
+	if strings.ContainsAny(token, "\r\n") {
+		return nil, errors.New("invalid sentinel token")
+	}
+	var commands []string
+	for _, endpoint := range missing {
+		commands = append(commands, "curl -sS --connect-timeout 2 --max-time 3 -H @- "+remote.Quote("http://localhost:8888/api"+endpoint)+" <<'COOLIFY_SENTINEL_AUTH'\nAuthorization: Bearer "+token+"\nCOOLIFY_SENTINEL_AUTH")
+	}
+	cmd := "docker exec -i coolify-sentinel " + commands[0]
+	if len(commands) > 1 {
+		cmd = "docker exec -i coolify-sentinel sh -s <<'COOLIFY_SENTINEL_SCRIPT'\n" + strings.Join(commands, "\nprintf '\\036'\n") + "\nCOOLIFY_SENTINEL_SCRIPT"
+	}
+	raw, err := remote.Run(ctx, c.App.Remote, c.Server, cmd)
+	if err != nil {
+		if ctx.Err() == nil {
+			cache.offline = now.Add(time.Minute)
+		}
+		return nil, errors.New("Could not fetch Sentinel metrics.")
+	}
+	parts := strings.Split(raw, "\x1e")
+	if len(parts) != len(missing) {
+		return nil, errors.New("incomplete Sentinel response")
+	}
+	for i, endpoint := range missing {
+		if json.Valid([]byte(parts[i])) {
+			out[endpoint] = parts[i]
+			cache.responses[endpoint] = parts[i]
+		}
+	}
+	return out, nil
+}
+
 func SentinelQuery(ctx context.Context, a *app.App, s *store.Row, path string, query url.Values) (any, error) {
-	token := app.SettingsOf(a.DB, s).Str("sentinel_token")
-	if strings.ContainsAny(token, "\r\n") || !strings.HasPrefix(path, "/") || strings.Contains(path, "..") {
+	if !strings.HasPrefix(path, "/") || strings.Contains(path, "..") || strings.ContainsAny(path, "\r\n") {
 		return nil, errors.New("invalid sentinel request")
 	}
-	endpoint := "http://localhost:8888/api" + path
 	if len(query) > 0 {
-		endpoint += "?" + query.Encode()
+		path += "?" + query.Encode()
 	}
-	cmd := "docker exec -i coolify-sentinel curl -sS --connect-timeout 2 --max-time 3 -H @- " + remote.Quote(endpoint)
-	out, e := remote.Run(ctx, a.Remote, s, cmd+" <<'COOLIFY_SENTINEL_AUTH'\nAuthorization: Bearer "+token+"\nCOOLIFY_SENTINEL_AUTH")
-	if e != nil {
-		return nil, e
+	responses, err := (SentinelClient{a, s}).fetch(ctx, []string{path})
+	if err != nil {
+		return nil, err
 	}
-	var value any
-	e = json.Unmarshal([]byte(out), &value)
-	return value, e
+	var v any
+	err = json.Unmarshal([]byte(responses[path]), &v)
+	return v, err
+}
+
+func (c SentinelClient) Prefetch(ctx context.Context, span string) {
+	duration, bucket := metricRange(span)
+	from := store.Now().UTC().Truncate(time.Minute).Add(-duration).Format(time.RFC3339)
+	q := url.Values{"from": {from}, "bucket_ms": {fmt.Sprint(bucket)}}
+	paths := []string{"/summary"}
+	for _, metric := range []string{"cpu", "memory", "disk", "network", "load"} {
+		paths = append(paths, "/"+metric+"/history?"+q.Encode())
+	}
+	_, _ = c.fetch(ctx, paths)
 }

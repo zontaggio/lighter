@@ -1,6 +1,6 @@
 {{define "Text"}}<p>{{.}}</p>{{end}}
 
-{{define "Link"}}<a href="{{.URL}}">{{.Label}}</a>{{end}}
+{{define "Link"}}<a href="{{.URL}}">{{render .Label}}</a>{{end}}
 
 {{define "Badge"}}<span class="badge {{.Kind}}">{{.Label}}</span>{{end}}
 
@@ -60,3 +60,5 @@
 {{define "Terminal"}}<link rel="stylesheet" href="{{asset "xterm.css"}}"><div class="console" data-terminal{{if .Containers}} data-containers{{end}}><div class="bar">{{render .Target}}<div class="modes" role="group" aria-label="Terminal mode" hidden><button type="button" value="attach">Console</button><button type="button" value="shell">Shell</button></div>
 <span class="state" role="status"></span><button type="button" data-again>Reconnect</button><button type="button" data-full>Full screen</button></div><div class="screen"></div></div>
 <script src="{{asset "xterm.js"}}" defer></script><script src="{{asset "terminal.js"}}" defer></script>{{end}}
+
+{{define "Chart"}}<figure><figcaption>{{.Label}} · {{.Latest}}</figcaption>{{if .Series}}<svg role="img" aria-label="{{.Label}}" viewBox="0 0 600 120" width="100%" height="120"><polyline fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" points="{{.Points}}"/></svg>{{end}}</figure>{{end}}

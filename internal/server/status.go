@@ -14,6 +14,18 @@ import (
 )
 
 func Register(a *app.App) {
+	a.DB.On("servers", func(db *store.DB, event store.Event, h *store.Row) {
+		if event == store.Deleting || event == store.Updated && h.Dirty("ip", "private_key_id", "port", "user") {
+			id := h.UUID()
+			db.AfterCommit(func() {
+				a.SentinelCache.Delete(id)
+				if event == store.Deleting {
+					a.ServerProgress.Delete("rotation:" + id)
+					a.ServerProgress.Delete("validation:" + id)
+				}
+			})
+		}
+	})
 	registerChecks(a)
 	registerRotation(a)
 	registerMaintenance(a)
@@ -29,6 +41,18 @@ func Register(a *app.App) {
 				return nil
 			}
 			return Validate(j.Context, a, s, true, 0)
+		},
+		"check_transfer_finish_steps": func(j app.Job, s *store.Row) error {
+			for _, raw := range list(FinishState(s)["items"]) {
+				item := object(raw)
+				if item["status"] == "done" || item["type"] == "previous_ssh_key" || item["type"] == "github_app_urls" {
+					continue
+				}
+				if err := FinishStep(j.Context, a, s, store.String(item["key"]), "check", 0); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 		"start_log_drain":             func(j app.Job, s *store.Row) error { return syncDrain(j.Context, a, s) },
 		"stop_log_drain":              func(j app.Job, s *store.Row) error { return syncDrain(j.Context, a, s) },

@@ -2,12 +2,15 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/remote"
 	"jangada/internal/session"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCanvas(t *testing.T) {
@@ -48,6 +51,24 @@ func TestCanvas(t *testing.T) {
 		var m card
 		json.Unmarshal(w.Body.Bytes(), &m)
 		return m
+	}
+	a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "docker ps") {
+			return remote.Result{Stdout: `{"ID":"one","Names":"web","State":"running","Status":"Up (healthy)"}
+{"ID":"two","Labels":"coolify.managed=true"}`}
+		}
+		return remote.Result{Stdout: fmt.Sprintf(`[{"time":%d,"percent":1.23,"usedPercent":45,"mount":"/"}]`, time.Now().UnixMilli())}
+	}}
+	host := d.Find("servers", 0)
+	d.Update(app.SettingsOf(d, host), card{"is_metrics_enabled": true, "is_reachable": true, "is_usable": true})
+	apiPath := "/servers/" + host.UUID() + "/canvas/"
+	nodes := request("GET", apiPath+"containers", "", 200)["nodes"].([]any)
+	if len(nodes) != 1 || nodes[0].(card)["status"] != "running:healthy" {
+		t.Fatal(nodes)
+	}
+	usage := request("GET", apiPath+"usage", "", 200)
+	if usage["cpu"] != 1.2 || usage["disk"] != float64(45) {
+		t.Fatal(usage)
 	}
 	path := "/projects/" + p.UUID() + "/environments/production/canvas"
 	request("PATCH", path+"/positions", `{"positions":{"`+x+`":{"x":1,"y":-5},"gone":{}}}`, 200)

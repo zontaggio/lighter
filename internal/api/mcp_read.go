@@ -11,12 +11,10 @@ import (
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/env"
+	"jangada/internal/server"
 	"jangada/internal/service"
 	"jangada/internal/store"
 )
-
-// ServerMetrics supplies Sentinel measurements for a server already checked for ownership.
-var ServerMetrics func(*Ctx, *store.Row, int) (any, error)
 
 func mcpPage(name string, args card, items []card) mcpResponse {
 	page := min(int64(1<<31), max(1, store.ToInt(args["page"])))
@@ -253,14 +251,11 @@ func (c *Ctx) mcpRead(name string, args card) (mcpResponse, string) {
 			return fail("Server [" + str("server_uuid") + "] not found.")
 		}
 		settings := c.DB.One("server_settings", "server_id = ?", r.ID())
-		if settings == nil || !settings.Bool("is_metrics_enabled") || ServerMetrics == nil {
+		if settings == nil || !settings.Bool("is_metrics_enabled") {
 			return fail("Metrics are not enabled for this server. Enable Sentinel metrics in the server settings first.")
 		}
-		v, err := ServerMetrics(c, r, minutes)
-		if err != nil {
-			return fail(err.Error())
-		}
-		return ok(v)
+		client := server.SentinelClient{App: c.App, Server: r}
+		return ok(client.Report(c.R.Context(), minutes))
 	}
 	if name == "get_project" || name == "get_environment" || name == "list_shared_env_keys" {
 		scope := str("scope")

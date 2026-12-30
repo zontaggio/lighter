@@ -83,6 +83,9 @@ func deleteHost(a *app.App, j app.Job) error {
 		}
 		_, status, err := cloudRequest(j.Context, a, p, token.Str("token"), "DELETE", api.machines+"/"+url.PathEscape(id), nil)
 		if err != nil && status != 404 {
+			if p == "hetzner" && a.Jobs.Has("notify") {
+				a.Jobs.Push("notify", payload{"team": h.Int("team_id"), "event": "hetzner_deletion_failed", "server": h.ID()})
+			}
 			return err
 		}
 	}

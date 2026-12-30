@@ -11,10 +11,20 @@ func TestDeleteCloudServer(t *testing.T) {
 	a := apptest.New(t)
 	Register(a)
 	called := 0
+	notices := 0
+	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error {
+		if j.Str("event") == "hetzner_deletion_failed" {
+			notices++
+		}
+		return nil
+	}})
 	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
 		called++
 		if r.Method != "DELETE" || r.URL.Path != "/v1/servers/123" {
 			t.Error("wrong request")
+		}
+		if called == 1 {
+			return 403, `{"error":"denied"}`
 		}
 		return 204, ""
 	})
@@ -25,7 +35,40 @@ func TestDeleteCloudServer(t *testing.T) {
 		t.Fatal("active server", e)
 	}
 	a.DB.Delete(h)
-	if e := deleteHost(a, j); e != nil || called != 1 || a.DB.Value("SELECT 1 FROM servers WHERE id=?", h.ID()) != nil {
+	if e := deleteHost(a, j); e == nil {
+		t.Fatal("provider refused the deletion")
+	}
+	a.Jobs.Drain()
+	if notices != 1 {
+		t.Fatal("missing deletion failure notification")
+	}
+	if e := deleteHost(a, j); e != nil || called != 2 || a.DB.Value("SELECT 1 FROM servers WHERE id=?", h.ID()) != nil {
 		t.Fatal("deleted server", e)
+	}
+}
+
+func TestWaitForCloudIP(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	db := a.DB
+	token := db.Create("cloud_provider_tokens", payload{"team_id": 0, "name": "Test", "provider": "hetzner", "token": "example"})
+	h := db.Create("servers", payload{"user": "root", "name": "Provisioning", "ip": "1.2.3.4", "team_id": 0, "private_key_id": 0, "port": 22, "cloud_provider_token_id": token.ID(), "hetzner_server_id": 8})
+	result := `{"server":{"status":"initializing"}}`
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.URL.Path != "/v1/servers/8" {
+			t.Fatal(r.URL)
+		}
+		return 200, result
+	})
+	a.Jobs.Push("validate_new_cloud_server", payload{"server": h.ID()})
+	a.Jobs.Drain()
+	if len(db.Rows("SELECT 1 FROM jobs WHERE kind='validate_new_cloud_server'")) != 1 || db.Find("servers", h.ID()).Str("hetzner_server_status") != "initializing" {
+		t.Fatal("no retry for missing IP")
+	}
+	result = `{"server":{"status":"running","public_net":{"ipv6":{"ip":"2001:db8::/64"}}}}`
+	a.Jobs.Push("server_cloud_provider_status_check", payload{"server": h.ID()})
+	a.Jobs.Drain()
+	if db.Find("servers", h.ID()).Str("ip") != "2001:db8::1" {
+		t.Fatal("missing IPv6 address")
 	}
 }

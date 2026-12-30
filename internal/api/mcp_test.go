@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"jangada/internal/remote"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -43,6 +44,17 @@ func mcpClient(t *testing.T) (*Server, func(string, card, int) string) {
 
 func TestMCPBridge(t *testing.T) {
 	a, invoke := mcpClient(t)
+	a.App.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "/summary") {
+			return remote.Result{Stdout: `{"cpu":{"percent":12.5}}`}
+		}
+		return remote.Result{Stdout: "[]"}
+	}}
+	a.DB.Update(a.DB.One("server_settings", "server_id=0"), card{"is_metrics_enabled": true})
+	metrics := invoke("get_server_metrics", card{"server_uuid": a.DB.Find("servers", 0).UUID(), "minutes": 2000}, 200)
+	if !strings.Contains(metrics, "12.5") || !strings.Contains(metrics, "1800") {
+		t.Fatal(metrics)
+	}
 	created := invoke("manage_project", card{"action": "create", "data": card{"name": "MCP test"}}, 200)
 	var payload struct{ Data struct{ UUID string } }
 	if json.Unmarshal([]byte(created), &payload) != nil || payload.Data.UUID == "" {

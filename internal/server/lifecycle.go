@@ -76,6 +76,9 @@ func StartProxy(ctx context.Context, a *app.App, s *store.Row, force bool) error
 	if e != nil {
 		return e
 	}
+	if ProxyType(s) == "TRAEFIK" {
+		config = LegacyDashboard(config)
+	}
 	if e = SaveProxy(ctx, a, s, config); e != nil {
 		return e
 	}
@@ -114,6 +117,9 @@ func StartProxy(ctx context.Context, a *app.App, s *store.Row, force bool) error
 	}
 	SetProxy(a.DB, s, map[string]any{"status": status})
 	if e == nil {
+		if ProxyType(s) == "TRAEFIK" && a.Jobs.Has("check_traefik_version_for_server") {
+			queueCheck(a, s, "check_traefik_version_for_server")
+		}
 		return SetupRedirect(ctx, a, s)
 	}
 	return e

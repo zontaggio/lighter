@@ -70,14 +70,17 @@ func registerRotation(a *app.App) {
 		var failures []error
 		for _, h := range a.DB.All("servers", "team_id=? AND private_key_id=?", old.Int("team_id"), old.ID()) {
 			if !canEditKeys(a, h) {
+				a.ServerProgress.Store("rotation:"+h.UUID(), "Skipped")
 				continue
 			}
+			a.ServerProgress.Store("rotation:"+h.UUID(), "Testing replacement key")
 			err := rotateKey(j.Context, a, h, old, next)
 			result := "moved_old_pending"
 			if err != nil {
 				result = "failed"
 				failures = append(failures, err)
 			}
+			a.ServerProgress.Store("rotation:"+h.UUID(), app.Headline(result))
 			a.Audit(a.DB, "system.server.ssh_key_rotated", map[string]any{"team_id": h.Int("team_id"), "server_uuid": h.UUID(), "old_private_key_uuid": old.UUID(), "new_private_key_uuid": next.UUID(), "result": result})
 		}
 		return errors.Join(failures...)
@@ -94,6 +97,9 @@ func registerRotation(a *app.App) {
 		_, err := remote.RunRaw(j.Context, a.Remote, h, lockKeys+"rc=0\ngrep -vF -- "+remote.Quote(body)+` "$f" > "$tmp" || rc=$?
 test "$rc" -le 1
 mv -f "$tmp" "$f"`)
+		if err == nil {
+			a.ServerProgress.Store("rotation:"+h.UUID(), "Old key removed")
+		}
 		return err
 	}})
 }

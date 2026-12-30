@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/remote"
 	"jangada/internal/store"
@@ -30,13 +29,8 @@ func migrationCheck(db *store.DB, h *store.Row) error {
 	if n := db.Count("application_deployment_queues", "server_id=? AND status IN ('queued','in_progress')", h.ID()); n != 0 {
 		return fmt.Errorf("%d deployment(s) on this server are queued or running. Wait until they finish or cancel them, then transfer the server.", n)
 	}
-	for _, table := range access.ResourceTables {
-		if len(Resources(db, h, table)) != 0 {
-			return errors.New("This version can only transfer servers without attached resources.")
-		}
-	}
-	if !h.Null("cloud_provider_token_id") || db.Exists("shared_environment_variables", "server_id=? AND key NOT IN ('COOLIFY_SERVER_NAME','COOLIFY_SERVER_UUID')", h.ID()) {
-		return errors.New("Transfer of linked providers or server variables is not supported.")
+	if db.Exists("additional_destinations", "server_id=?", h.ID()) {
+		return errors.New("Remove additional destinations before transferring this server.")
 	}
 	return nil
 }
@@ -204,6 +198,9 @@ func migrateHost(a *app.App, j app.Job, h *store.Row) (err error) {
 	}
 	export := store.NewID()
 	b := map[string]any{"schema_version": 1, "coolify_version": app.Version, "export_id": export, "exported_at": store.Now().UTC().Format(time.RFC3339), "server": payload, "private_key": fields(key, "uuid name description private_key"), "destinations": destinations, "projects": []any{}}
+	if e := exportWorkloads(a.DB, h, b); e != nil {
+		return e
+	}
 	result, e := transferRequest(j.Context, a, j.Str("target_url")+"/api/v1/servers/import", token, b)
 	if e != nil {
 		return e

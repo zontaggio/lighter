@@ -3,6 +3,7 @@ package api
 import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/server"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 func TestSentinelPush(t *testing.T) {
 	a := apptest.New(t)
+	server.Register(a)
 	handler := New(a)
 	s := a.DB.Find("servers", 0)
 	st := app.SettingsOf(a.DB, s)
@@ -34,6 +36,11 @@ func TestSentinelPush(t *testing.T) {
 	push(token, `{"containers":[],"cpu":2}`, 200, 1)
 	push(token, `{"containers":[],"snapshot":{"complete":false}}`, 200, 2)
 	push(token, `{"containers":[{"name":"example","state":"running"}]}`, 200, 3)
+	push(token, `{"containers":[{"name":"coolify-proxy","state":"running","labels":{"coolify.managed":"true"}}]}`, 200, 4)
+	a.Jobs.Drain()
+	if a.DB.Find("servers", 0).Map("proxy")["status"] != "running" {
+		t.Fatal("proxy status not updated")
+	}
 	a.DB.Update(st, map[string]any{"sentinel_token": "rotated"})
-	push(token, `{"containers":[]}`, 401, 3)
+	push(token, `{"containers":[]}`, 401, 0)
 }

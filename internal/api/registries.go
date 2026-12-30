@@ -26,7 +26,7 @@ func (s *Server) registryRoutes() {
 
 var registryHost = regexp.MustCompile(`^(?:[a-z0-9]([a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(:[0-9]{1,5})?$`)
 
-func registryRows(raw string) []any {
+func RegistryRows(raw string) []any {
 	var config struct {
 		Auths       map[string]struct{ Auth, Username string }
 		CredHelpers map[string]string
@@ -86,7 +86,7 @@ func registries(c *Ctx) (int, any) {
 		} else if raw, e := remote.RunRaw(ctx, c.Remote, s, `cat "$HOME/.docker/config.json" 2>/dev/null || true`); e != nil {
 			reason = "Could not read the Docker configuration on this server."
 		} else {
-			rows = registryRows(raw)
+			rows = RegistryRows(raw)
 		}
 		return 200, map[string]any{"registries": registryUsage(c, s, rows), "error": reason}
 	}

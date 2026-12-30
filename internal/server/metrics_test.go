@@ -48,3 +48,24 @@ func TestSentinelMetrics(t *testing.T) {
 		t.Fatal("scope")
 	}
 }
+
+func TestSentinelBatch(t *testing.T) {
+	a := apptest.New(t)
+	c := SentinelClient{a, a.DB.Find("servers", 0)}
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if !strings.Contains(cmd, "COOLIFY_SENTINEL_SCRIPT") || strings.Count(cmd, "curl ") != 6 {
+			t.Error("expected six metrics in one command")
+		}
+		return remote.Result{Stdout: strings.Join([]string{`{"cpu":{"percent":12}}`, "[]", "[]", "[]", "[]", "[]"}, "\x1e")}
+	}}
+	a.Remote = fake
+	for range 2 {
+		r := c.Report(t.Context(), 60)
+		if object(r["current"])["cpu_percent"] != float64(12) {
+			t.Error(r)
+		}
+	}
+	if len(fake.Calls()) != 1 {
+		t.Error("repeated request")
+	}
+}

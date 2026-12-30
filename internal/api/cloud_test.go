@@ -67,7 +67,14 @@ func TestCloudProviders(t *testing.T) {
 		}
 		call("PATCH", path, root, map[string]any{"name": "Renamed"}, 200)
 		call("POST", path+"/validate", root, nil, 200)
-		call("GET", test.provider+"/"+test.path+"?cloud_provider_token_uuid="+key, root, nil, 200)
+		for _, resource := range strings.Fields(map[string]string{
+			"hetzner":      "locations server-types images ssh-keys firewalls networks",
+			"hostinger":    "templates catalog data-centers ssh-keys post-install-scripts",
+			"vultr":        "regions os plans ssh-keys",
+			"digitalocean": "regions sizes images ssh-keys",
+		}[test.provider]) {
+			call("GET", test.provider+"/"+resource+"?cloud_provider_token_uuid="+key, root, nil, 200)
+		}
 		var body map[string]any
 		json.Unmarshal([]byte("{"+test.body+"}"), &body)
 		body["private_key_uuid"] = a.DB.Find("private_keys", 0).UUID()

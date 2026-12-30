@@ -175,6 +175,11 @@ func TestPages(t *testing.T) {
 		/shared-variables/projects
 		/shared-variables/servers
 		/shared-variables/team
+		/servers
+		/servers/new
+		/servers/new/manual
+		/destinations
+		/fleet
 		/sources
 		/storages
 		/tags

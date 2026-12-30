@@ -80,6 +80,8 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 	db := a.DB
 	st := app.SettingsOf(db, s)
 	db.Update(s, map[string]any{"is_validating": true, "validation_logs": nil})
+	step := func(index int) { a.ServerProgress.Store("validation:"+s.UUID(), index) }
+	step(0)
 	retry := false
 	defer func() {
 		if retry {
@@ -103,6 +105,7 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 	if e := checkConnection(ctx, a, s); e != nil {
 		return errors.New(`Server is not reachable. Please validate your configuration and connection.<br>Check this <a target="_blank" class="text-black underline dark:text-white" href="https://coolify.io/docs/knowledge-base/server/openssh">documentation</a> for further help. <br><br><div class="text-error">Error: ` + html.EscapeString(e.Error()) + "</div>")
 	}
+	step(1)
 	os := supportedOS(remote.Try(ctx, a.Remote, s, "cat /etc/os-release"))
 	if os == "" {
 		return errors.New(`Server OS type is not supported. See the <a target="_blank" class="underline" href="https://coolify.io/docs/start-with-self-hosted#2-supported-operating-systems">supported operating systems</a>. Amazon Linux 2 reached its end of life: use Amazon Linux 2023.`)
@@ -115,6 +118,7 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 		retry = true
 		return nil
 	}
+	step(2)
 	var missing []string
 	for _, cmd := range []string{"git", "curl", "jq"} {
 		if out, _ := remote.RunRaw(ctx, a.Remote, s, "command -v "+cmd); out == "" {
@@ -131,8 +135,13 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 		}
 		return installAndRetry(map[string]string{"alpine": "apk add --no-cache", "arch": "pacman -Sy --noconfirm", "sles": "zypper --non-interactive install", "debian": "apt-get update && apt-get install -y", "rhel": "dnf install -y"}[os] + " git curl jq")
 	}
+	step(3)
 	binary, _ := remote.RunRaw(ctx, a.Remote, s, "command -v docker")
-	if binary == "" || remote.Try(ctx, a.Remote, s, "docker version") == "" || remote.Try(ctx, a.Remote, s, "docker compose version") == "" {
+	dockerInstalled := binary != "" && remote.Try(ctx, a.Remote, s, "docker version") != ""
+	if dockerInstalled {
+		step(4)
+	}
+	if !dockerInstalled || remote.Try(ctx, a.Remote, s, "docker compose version") == "" {
 		db.Update(st, map[string]any{"is_usable": false})
 		if !install || attempt >= 3 {
 			return errors.New(`Docker Engine is not installed. Please install Docker manually before continuing: <a target="_blank" class="text-black underline dark:text-white" href="https://docs.docker.com/engine/install/#server">documentation</a>.`)
@@ -145,6 +154,7 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 		}
 		return installAndRetry(cmd)
 	}
+	step(5)
 	var version struct{ Server struct{ Version string } }
 	json.Unmarshal([]byte(remote.Try(ctx, a.Remote, s, "docker version --format json")), &version)
 	docker := version.Server.Version

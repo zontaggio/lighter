@@ -180,3 +180,81 @@ func (c SentinelClient) Traffic(ctx context.Context, scope, key, report, span st
 	}
 	return SentinelQuery(ctx, c.App, c.Server, path+report, q)
 }
+
+// Report presents the current measurements and time window used by get_server_metrics.
+// A failed measurement leaves the other series available.
+func (c SentinelClient) Report(ctx context.Context, minutes int) map[string]any {
+	span := "24h"
+	if minutes > 10080 {
+		span = "30d"
+	} else if minutes > 1440 {
+		span = "7d"
+	}
+	_, bucket := metricRange(span)
+	since := store.Now().Add(-time.Duration(minutes) * time.Minute).UnixMilli()
+	c.Prefetch(ctx, span)
+	summary, _ := c.Summary(ctx)
+	var current map[string]any
+	if summary != nil {
+		current = map[string]any{"cpu_percent": summary["cpu"], "memory_used_bytes": summary["memUsed"], "memory_total_bytes": summary["memTotal"], "disk_used_bytes": summary["diskUsed"], "disk_total_bytes": summary["diskTotal"], "disk_used_percent": summary["diskPercent"], "load1": summary["load1"], "network_rx_bytes_per_sec": summary["netRx"], "network_tx_bytes_per_sec": summary["netTx"]}
+	}
+	names := map[string]string{"cpu": "cpu_percent", "memory": "memory_used_bytes", "disk": "disk_used_percent", "load": "load1", "rx": "network_rx_bytes_per_sec", "tx": "network_tx_bytes_per_sec"}
+	series := map[string][][2]float64{}
+	for _, name := range names {
+		series[name] = [][2]float64{}
+	}
+	for _, metric := range []string{"cpu", "memory", "disk", "load", "network"} {
+		data, _ := c.History(ctx, metric, span)
+		for key, points := range data {
+			for _, point := range points {
+				if int64(point[0]) >= since {
+					series[names[key]] = append(series[names[key]], point)
+				}
+			}
+		}
+	}
+	return map[string]any{"server_uuid": c.Server.UUID(), "server_name": c.Server.Str("name"), "online": summary != nil, "minutes": minutes, "bucket_seconds": bucket / 1000, "current": current, "series": series, "series_format": "[timestamp_ms, value] pairs, averaged per bucket"}
+}
+
+func (c SentinelClient) Usage(ctx context.Context) map[string]any {
+	out := map[string]any{"cpu": nil, "memory": nil, "disk": nil}
+	if !app.SettingsOf(c.App.DB, c.Server).Bool("is_metrics_enabled") {
+		return out
+	}
+	now := store.Now()
+	q := url.Values{"from": {now.UTC().Truncate(30 * time.Second).Add(-10 * time.Minute).Format(time.RFC3339)}}
+	var paths []string
+	for _, metric := range []string{"cpu", "memory", "disk"} {
+		paths = append(paths, "/"+metric+"/history?"+q.Encode())
+	}
+	_, _ = c.fetch(ctx, paths)
+	for _, metric := range []string{"cpu", "memory", "disk"} {
+		val, e := SentinelQuery(ctx, c.App, c.Server, "/"+metric+"/history", q)
+		if e != nil {
+			continue
+		}
+		rows := list(val)
+		mount := rootMount(rows)
+		field := "usedPercent"
+		if metric == "cpu" {
+			field = "percent"
+		}
+		age := time.Minute
+		if metric == "disk" {
+			age *= 10
+		}
+		newest := now.Add(-age).UnixMilli()
+		for _, row := range rows {
+			r := object(row)
+			at := store.ToInt(r["time"])
+			if at < newest || metric == "disk" && store.String(r["mount"]) != mount {
+				continue
+			}
+			if n, err := strconv.ParseFloat(store.String(r[field]), 64); err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
+				out[metric] = math.Round(n*10) / 10
+				newest = at
+			}
+		}
+	}
+	return out
+}

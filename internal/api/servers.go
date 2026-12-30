@@ -198,6 +198,9 @@ func saveServer(c *Ctx) (int, any) {
 		return nil
 	})}, "backup_compression_cpu_percentage": {"integer", "in:25,50,75,100"}}
 	if create {
+		if c.Session != nil {
+			rules["scan_images"] = []any{"boolean"}
+		}
 		rules["ip"][0] = "required"
 		rules["private_key_uuid"][0] = "required"
 		rules["ssh_host_key"] = []any{"nullable", "string", "max:16384"}
@@ -306,6 +309,9 @@ func saveServer(c *Ctx) (int, any) {
 		}
 		values["proxy"] = map[string]any{"type": proxy, "status": "exited"}
 		r = c.DB.Create("servers", values)
+		if c.Session != nil && c.Bool("scan_images", false) {
+			settings["is_image_scan_enabled"] = true
+		}
 		event = "created"
 	} else {
 		if proxy != "" && proxy != server.ProxyType(r) {

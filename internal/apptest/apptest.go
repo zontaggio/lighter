@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"jangada/internal/app"
 	"jangada/internal/remote"
 	"jangada/internal/sshkey"
@@ -34,6 +36,7 @@ func New(t testing.TB) *app.App {
 	os.WriteFile(filepath.Join(dir, "ssh/keys/id.root@host.docker.internal"), []byte(key), 0o600)
 	t.Setenv("ROOT_USER_EMAIL", "root@example.com")
 	t.Setenv("ROOT_USER_PASSWORD", "Str0ng!pass")
+	app.PasswordCost = bcrypt.MinCost
 	a, err := app.New(app.Config{DataDir: dir, BasePath: "/data/coolify", AppKey: Key})
 	if err != nil {
 		t.Fatal(err)

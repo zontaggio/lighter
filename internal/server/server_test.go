@@ -144,3 +144,48 @@ func TestRedirect(t *testing.T) {
 		}
 	}
 }
+
+func TestImageRetention(t *testing.T) {
+	images := readImages(`site#current#2026-01-01#none#one
+site#pr-42#2026-01-02#none#two
+site#new#2026-01-03#none#three
+site#new-build#2026-01-03#none#four
+site#old#2026-01-02#none#five
+site#old-build#2026-01-02#none#six
+site-web#old#2026-01-01#none#seven
+site/other#pr-1#2026-01-01#none#eight
+site#<none>#2026-01-01#sha256:test#nine`)
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{{1, "site:pr-42 site:old site:old-build"}, {2, "site:pr-42"}, {0, "site:new site:pr-42 site:old site-web:old site:new-build site:old-build"}} {
+		got := expiredImages(images, map[string]bool{"site:current": true, "nine": true}, "site", tc.n)
+		if strings.Join(got, " ") != tc.want {
+			t.Errorf("keep %d: %v", tc.n, got)
+		}
+	}
+}
+
+func TestLegacyDashboard(t *testing.T) {
+	const config = `services:
+  traefik:
+    # keep this
+    labels:
+      - 'traefik.enable=true'
+      - traefik.http.routers.traefik.entrypoints=http
+      - traefik.http.routers.traefik.service=api@internal
+      - traefik.http.services.traefik.loadbalancer.server.port=8080
+      - coolify.managed=true
+  other:
+    labels:
+      - traefik.enable=true
+`
+	fixed := LegacyDashboard(config)
+	if strings.Contains(fixed, "api@internal") || !strings.Contains(fixed, "# keep this") || !strings.Contains(fixed, "'traefik.enable=false'") || strings.Count(fixed, "traefik.enable=true") != 1 {
+		t.Error(fixed)
+	}
+	custom := strings.Replace(config, "coolify.managed=true", "traefik.http.routers.custom.rule=Host(example.org)", 1)
+	if LegacyDashboard(custom) != custom || LegacyDashboard(fixed) != fixed {
+		t.Fatal("rewrote custom dashboard")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/remote"
 	"jangada/internal/sshkey"
@@ -148,15 +149,39 @@ func PreviewBundle(db *store.DB, b map[string]any, preserve bool) map[string]any
 
 var transferID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
+func Archive(db *store.DB, team int64, uuid string) *store.Row {
+	h := db.One("servers", "uuid=? AND team_id=? AND id<>0", uuid, team)
+	if h != nil && Transferred(h) {
+		return h
+	}
+	return nil
+}
+
+// Deleting the local archive must never enqueue removal of containers on the host.
+func replaceArchive(db *store.DB, h *store.Row) {
+	for _, table := range access.ResourceTables {
+		for _, r := range serverResources(db, h, table, true) {
+			db.Exec("DELETE FROM managed_dns_record_references WHERE resource_type=? AND resource_id=?", app.Class(table), r.ID())
+			if table == "services" {
+				db.Exec("DELETE FROM managed_dns_record_references WHERE resource_type=? AND resource_id IN (SELECT id FROM service_applications WHERE service_id=?)", app.Class("service_applications"), r.ID())
+			}
+			app.PurgeResource(db, r)
+		}
+	}
+	db.Exec("DELETE FROM managed_dns_record_references WHERE resource_type=? AND resource_id=?", app.Class("servers"), h.ID())
+	db.Exec("DELETE FROM additional_destinations WHERE server_id=?", h.ID())
+	db.Purge(h)
+}
+
 func ImportHost(ctx context.Context, a *app.App, team int64, b map[string]any, preserve bool) (map[string]any, error) {
 	result := PreviewBundle(a.DB, b, preserve)
 	h, k := object(b["server"]), object(b["private_key"])
-	for _, section := range strings.Fields("projects github_apps gitlab_apps gitea_apps s3_storages cloud_provider_tokens integration_tokens dns_zones managed_dns_records ssl_certificates image_scan_policies image_scan_ignores volume_backups shared_environment_variables team_shared_environment_variables") {
+	for _, section := range strings.Fields("ssl_certificates image_scan_policies image_scan_ignores team_shared_environment_variables") {
 		if len(list(b[section])) > 0 || len(object(b[section])) > 0 {
 			return nil, fmt.Errorf("Import of %s is not supported. No records were created.", section)
 		}
 	}
-	if len(list(b["private_keys"])) > 1 || len(list(b["destinations"])) > 1000 {
+	if len(list(b["private_keys"])) > 1000 || len(list(b["destinations"])) > 1000 {
 		return nil, errors.New("Unsupported transfer bundle size.")
 	}
 	material := store.String(k["private_key"])
@@ -176,6 +201,12 @@ func ImportHost(ctx context.Context, a *app.App, team int64, b map[string]any, p
 	}
 	var host *store.Row
 	err := a.DB.Tx(func(db *store.DB) error {
+		if preserve {
+			if archive := Archive(db, team, store.String(h["uuid"])); archive != nil {
+				replaceArchive(db, archive)
+				result["warnings"] = []string{}
+			}
+		}
 		if db.Exists("servers", "ip=? AND port=?", h["ip"], h["port"]) {
 			return fmt.Errorf("A server with IP/domain %s and SSH port %s already exists on this instance. Remove it first.", h["ip"], store.String(h["port"]))
 		}
@@ -227,6 +258,7 @@ func ImportHost(ctx context.Context, a *app.App, team int64, b map[string]any, p
 			}
 		}
 		db.Update(st, settings)
+		imp := importer{db, host, preserve, map[string]*store.Row{"servers:" + store.String(h["uuid"]): host, "private_keys:" + store.String(k["uuid"]): key}}
 		defaultDest := db.One("standalone_dockers", "server_id=?", host.ID())
 		for _, value := range list(b["destinations"]) {
 			d := object(value)
@@ -245,12 +277,18 @@ func ImportHost(ctx context.Context, a *app.App, team int64, b map[string]any, p
 			if preserve && d["uuid"] != nil && db.ByUUID(table, d["uuid"]) == nil {
 				vals["uuid"] = d["uuid"]
 			}
+			var dest *store.Row
 			if table == "standalone_dockers" && defaultDest != nil {
+				dest = defaultDest
 				db.Update(defaultDest, vals)
 				defaultDest = nil
 			} else {
-				db.Create(table, vals)
+				dest = db.Create(table, vals)
 			}
+			imp.records["dest:"+store.String(d["uuid"])] = dest
+		}
+		if e := imp.workloads(b); e != nil {
+			return e
 		}
 		result["server_uuid"] = host.UUID()
 		result["private_key_uuid"] = key.UUID()
@@ -305,6 +343,7 @@ func Claim(ctx context.Context, a *app.App, h *store.Row) (map[string]any, error
 		return nil, errors.New("Could not write the ownership marker.")
 	}
 	t["status"] = "claimed"
+	t["finish"] = newChecklist(a.DB, h)
 	t["claimed_at"] = now
 	t["claim"] = claim
 	delete(t, "owner_marker_conflict")

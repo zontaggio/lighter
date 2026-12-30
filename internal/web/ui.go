@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"jangada/internal/store"
 )
@@ -276,6 +277,15 @@ func wordsFor(name string) (label, help string) {
 	return strings.ToUpper(label[:1]) + label[1:], ""
 }
 
+// moment shows a time, which app.js moves to the zone of the browser.
+func moment(t time.Time) template.HTML {
+	if t.IsZero() {
+		return ""
+	}
+	t = t.UTC()
+	return template.HTML(`<time datetime="` + t.Format(time.RFC3339) + `">` + t.Format("2006-01-02 15:04") + `</time>`)
+}
+
 func (f Form) ready() Form {
 	f.Submit = cmp.Or(f.Submit, "Save")
 	f.Fields = slices.Clone(f.Fields)
@@ -302,6 +312,11 @@ func render(part any) (template.HTML, error) {
 	case template.HTML:
 		return p, nil
 	case string:
+		if len(p) >= len("2006-01-02 15:04:05") && p[4] == '-' && p[13] == ':' {
+			if t := store.ParseTime(p); !t.IsZero() {
+				return moment(t), nil
+			}
+		}
 		return template.HTML(template.HTMLEscapeString(p)), nil
 	case []any:
 		var all strings.Builder
@@ -334,4 +349,35 @@ func render(part any) (template.HTML, error) {
 		return template.HTML(b.String()), err
 	}
 	return template.HTML(template.HTMLEscapeString(text(part))), nil
+}
+
+// Chart draws time and value pairs, with a zero baseline for positive measurements.
+type Chart struct {
+	Label, Unit string
+	Series      [][2]float64
+}
+
+func (c Chart) Points() string {
+	if len(c.Series) == 0 {
+		return ""
+	}
+	from, to := c.Series[0][0], c.Series[len(c.Series)-1][0]
+	low, high := 0., 0.
+	for _, p := range c.Series {
+		low = min(low, p[1])
+		high = max(high, p[1])
+	}
+	var line strings.Builder
+	for _, p := range c.Series {
+		x := 600 * (p[0] - from) / max(1, to-from)
+		y := 116. - 112*(p[1]-low)/max(1, high-low)
+		fmt.Fprintf(&line, "%.1f,%.1f ", x, y)
+	}
+	return line.String()
+}
+func (c Chart) Latest() string {
+	if len(c.Series) == 0 {
+		return "No samples"
+	}
+	return fmt.Sprintf("%.2f %s", c.Series[len(c.Series)-1][1], c.Unit)
 }

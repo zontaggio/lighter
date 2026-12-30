@@ -89,6 +89,7 @@ async function after(at, data) {
     return
   }
   const done = data.toast || at.dataset.done
+  if (data.progress) return progress(data.progress)
   if (data.show) await show(data.show)
   const next = data.redirect || at.dataset.then
   if (at.dataset.pick) {
@@ -595,3 +596,33 @@ function start(root = document) {
   $$('[data-source]', root).forEach(follow)
 }
 document.addEventListener('DOMContentLoaded', () => { start(); live() })
+
+
+// A job reports its steps while the dialog is open.
+async function progress(url) {
+  const dialog = el('dialog')
+  const close = el('button', { type: 'button', className: 'plain', textContent: '×', onclick: () => dialog.close() })
+  close.setAttribute('aria-label', 'Close')
+  const title = el('h2', { id: 'progress-title' }), list = el('ol'), note = el('p')
+  dialog.setAttribute('aria-labelledby', title.id)
+  dialog.append(el('header', {}, title, close), list, note)
+  dialog.onclose = () => { document.body.append($('#toasts')); dialog.remove(); refresh(true) }
+  document.body.append(dialog)
+  dialog.showModal()
+  while (dialog.open) {
+    const { ok, data } = await send('GET', url)
+    note.textContent = data.message || ''
+    if (!ok) break
+    title.textContent = data.title
+    list.setAttribute('aria-label', data.label)
+    list.replaceChildren(...data.steps.map((step, i) => {
+      const state = data.states[i]
+      const icon = el('span', { textContent: ({ Done: '✓', Failed: '✕', Waiting: '○' })[state] || '…' })
+      icon.setAttribute('role', 'img')
+      icon.setAttribute('aria-label', state)
+      return el('li', {}, icon, ' ' + step)
+    }))
+    if (data.finished) break
+    await new Promise(resolve => setTimeout(resolve, 700))
+  }
+}

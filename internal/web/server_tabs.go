@@ -1,0 +1,447 @@
+package web
+
+import (
+	"fmt"
+	"net"
+	"regexp"
+	"strings"
+
+	"jangada/internal/access"
+	"jangada/internal/api"
+	"jangada/internal/app"
+	"jangada/internal/remote"
+	"jangada/internal/server"
+	"jangada/internal/store"
+	"jangada/internal/valid"
+)
+
+func (s *Server) serverTabs() {
+	s.tab("server", "Security", "Host vulnerabilities", "security/host-vulnerabilities", serverAdmin, hostFindings)
+	s.tab("server", "Sentinel", "Traffic analytics", "analytics", serverAdmin, s.trafficPage)
+	s.api.UI("PATCH /server/{uuid}/cloud-token", api.Ready, s.assignCloudToken)
+	s.api.UI("PATCH /server/{uuid}/traffic", api.Ready, s.changeTraffic)
+	for _, name := range []string{"proxy", "sentinel"} {
+		label := app.Headline(name) + " logs"
+		s.tab("server", app.Headline(name), label, name+"/logs", serverAdmin, func(x *place) []any {
+			if !app.Functional(x.DB, x.Row) {
+				return []any{Alert{"warn", "Validate the server first."}}
+			}
+			return []any{logOf(label, "/logs?server="+x.Row.UUID()+"&container=coolify-"+name)}
+		})
+	}
+	s.tab("server", "Security", "Security", "security", serverAdmin, func(x *place) []any {
+		st := app.SettingsOf(x.DB, x.Row)
+		return []any{Facts{{"Reachable", st.Bool("is_reachable")}, {"Usable", st.Bool("is_usable")}, {"Terminal access", st.Bool("is_terminal_enabled")}, {"Automatic security updates", st.Bool("is_auto_security_updates_enabled")}}, hostButton(x, "Check connection", "server_connection_check"), Link{Label: "SSH host key", URL: x.URL + "/security/host-key"}, Link{Label: "Terminal access", URL: x.URL + "/terminal-access"}}
+	})
+	s.tab("server", "Security", "SSH host key", "security/host-key", serverAdmin, func(x *place) []any {
+		st := app.SettingsOf(x.DB, x.Row)
+		return []any{Facts{{"Trusted since", st.Str("ssh_host_key_trusted_at")}, {"Source", st.Str("ssh_host_key_source")}, {"Pending key", st.Str("ssh_host_key_pending")}}, Form{Action: "POST " + x.API + "/host-key/reset", Fields: []any{Field{Name: "ssh_host_key", Label: "Trusted host key", Type: "code", Value: st.Str("ssh_host_key")}}, Submit: "Update host key"}}
+	})
+	s.tab("server", "Proxy", "Proxy", "proxy", serverAdmin, s.proxyPage)
+	s.tab("server", config, "Private key", "private-key", serverAdmin, s.serverKey)
+	s.tab("server", "", "Resources", "resources", nil, s.serverResources)
+	s.tab("server", "Sentinel", "Metrics", "metrics", nil, s.metrics)
+	for _, page := range []struct{ title, path, fields string }{
+		{"Docker cleanup", "docker-cleanup", "docker_cleanup_frequency #docker_cleanup_threshold ?force_docker_cleanup ?delete_unused_volumes ?delete_unused_networks ?disable_application_image_retention"},
+		{"Images", "image-scanning", "?is_image_scan_enabled #image_scan_memory_mb #image_scan_cpus #image_scan_syft_timeout #image_scan_grype_timeout"},
+		{"Sentinel", "sentinel", "?is_metrics_enabled ?is_sentinel_debug_enabled !sentinel_token sentinel_custom_url #sentinel_metrics_refresh_rate_seconds #sentinel_metrics_history_days #sentinel_push_interval_seconds #traffic_topn #traffic_sample_threshold #traffic_retention_1h_days #traffic_retention_1d_days traffic_ip_mode ?is_geoip_enabled #geoip_refresh_days !geoip_maxmind_license_key"},
+		{"Log drains", "log-drains", "?is_logdrain_newrelic_enabled !logdrain_newrelic_license_key logdrain_newrelic_base_uri ?is_logdrain_axiom_enabled logdrain_axiom_dataset_name !logdrain_axiom_api_key logdrain_axiom_domain ?is_logdrain_cloudwatch_enabled logdrain_cloudwatch_region logdrain_cloudwatch_group logdrain_cloudwatch_stream_prefix ?is_logdrain_custom_enabled :logdrain_custom_config :logdrain_custom_config_parser"},
+		{"Cloudflare tunnel", "cloudflare-tunnel", "?is_cloudflare_tunnel"},
+	} {
+		group := config
+		if page.title == "Sentinel" {
+			group = page.title
+		}
+		s.tab("server", group, page.title, page.path, serverAdmin, func(x *place) []any {
+			st := app.SettingsOf(x.DB, x.Row)
+			path := x.API + "/" + page.path
+			out := []any{Form{Action: "PATCH " + path, Fields: hostFields(st, page.fields), Submit: "Save"}}
+			switch page.path {
+			case "docker-cleanup":
+				table := Table{Head: []string{"Started", "Finished", "Status", "Message"}, Empty: "No cleanup runs."}
+				for _, r := range s.DB.All("docker_cleanup_executions", "server_id=? ORDER BY created_at DESC LIMIT 100", x.Row.ID()) {
+					table.Rows = append(table.Rows, Row{Cells: []any{r.Str("created_at"), r.Str("finished_at"), statusBadge(r.Str("status")), r.Str("message")}})
+				}
+				out = append(out, Button{Label: "Run cleanup", Action: "POST " + path + "/run", Confirm: &Confirm{Title: "Remove unused Docker data?", Checks: []Field{{Name: "delete_unused_volumes", Label: "Delete unused volumes"}, {Name: "delete_unused_networks", Label: "Delete unused networks"}}}}, table)
+			case "sentinel":
+				out = append(out, hostButton(x, "Start Sentinel", "start_sentinel"), hostButton(x, "Stop Sentinel", "stop_sentinel"))
+			}
+			return out
+		})
+	}
+	s.tab("server", config, "Swarm", "swarm", serverAdmin, func(x *place) []any {
+		if !usesSwarm(x.Ctx) {
+			return []any{Text("Docker Swarm is deprecated and cannot be enabled for new teams.")}
+		}
+		return []any{hostSettings(x, "?is_swarm_manager ?is_swarm_worker")}
+	})
+	s.tab("server", config, "Advanced", "advanced", serverAdmin, s.hostAdvanced)
+	s.tab("server", "Security", "Terminal access", "terminal-access", serverAdmin, func(x *place) []any { return []any{hostSettings(x, "?is_terminal_enabled")} })
+	s.tab("server", "Security", "Security patches", "patches", serverAdmin, s.hostPatches)
+	s.tab("server", config, "Transfer", "transfer", serverAdmin, s.hostTransfer)
+	s.tab("server", config, "Registries", "registries", serverAdmin, s.hostRegistries)
+	s.tab("server", config, "Cloud provider", "cloud", func(x *place) bool { return serverAdmin(x) && server.CloudProvider(x.Row) != "" }, s.hostCloud)
+	s.tab("server", config, "Sysbox", "sysbox", serverAdmin, func(x *place) []any {
+		return []any{Text("Install the Sysbox runtime for isolated containers."), hostButton(x, "Install Sysbox", "install_sysbox")}
+	})
+	s.tab("server", config, "Delete", "delete", func(x *place) bool { return x.Row.ID() != 0 && x.can("delete") }, func(x *place) []any {
+		return []any{Button{Kind: "danger", Label: "Delete server", Action: "DELETE " + x.API, Then: "/servers", Confirm: &Confirm{Title: "Delete server?", Password: true, Label: "Server name", Value: x.Row.Str("name")}}}
+	})
+	s.api.UI("POST /server/{uuid}/finish", api.Ready, s.finishTransfer)
+	s.api.UI("POST /server/{uuid}/jobs/{kind}", api.Ready, s.hostJob)
+	s.api.UI("PATCH /server/{uuid}/settings", api.Ready, s.changeHostSettings)
+}
+func hostFields(r *store.Row, fields string) []any {
+	var out []any
+	for _, field := range strings.Fields(fields) {
+		name := strings.TrimLeft(field, "?#:!")
+		f := Field{Name: name, Type: map[byte]string{'?': "check", '#': "number", ':': "code", '!': "password"}[field[0]], Value: r.Get(name)}
+		if f.Type == "password" {
+			f.Value = nil
+			if !r.Blank(name) {
+				f.Placeholder = "Already set"
+			}
+		}
+		out = append(out, f)
+	}
+	return out
+}
+func hostSettings(x *place, fields string) Form {
+	return Form{Action: "PATCH /ui" + x.URL + "/settings", Fields: hostFields(app.SettingsOf(x.DB, x.Row), fields), Submit: "Save"}
+}
+func hostButton(x *place, label, kind string) Button {
+	return Button{Label: label, Action: "POST /ui" + x.URL + "/jobs/" + kind, Confirm: &Confirm{Title: label + "?"}}
+}
+func (s *Server) hostJob(c *api.Ctx) (int, any) {
+	h := s.placeOf(c, "server").Row
+	c.Authorize("update", h)
+	if server.Transferred(h) {
+		c.Fail(422, "This server has been transferred.")
+	}
+	kind := c.Param("kind")
+	args := map[string]any{"server": h.ID(), "manual": true}
+	st := app.SettingsOf(c.DB, h)
+	switch kind {
+	case "start_proxy", "stop_proxy":
+		args["force"] = kind == "start_proxy"
+		c.Authorize("manageProxy", h)
+	case "server_connection_check", "start_sentinel", "server_patch_check", "server_cloud_provider_status_check", "install_sysbox", "get_containers_status":
+	case "stop_sentinel":
+		s.DB.Update(st, map[string]any{"is_sentinel_enabled": false})
+	case "reboot_server":
+		if h.ID() == 0 {
+			c.Fail(422, "Cannot reboot the local server.")
+		}
+	case "rotate_private_key":
+		old := c.DB.One("private_keys", "team_id=? AND id=?", c.Team, h.Int("private_key_id"))
+		next := c.DB.One("private_keys", "team_id=? AND uuid=?", c.Team, c.Str("private_key_uuid"))
+		if old == nil || next == nil || old.ID() == next.ID() {
+			c.Fail(422, "Choose a different private key.")
+		}
+		c.Authorize("update", old)
+		c.Authorize("view", next)
+		c.ServerProgress.Store("rotation:"+h.UUID(), "Queued")
+		args["old_private_key_id"] = old.ID()
+		args["new_private_key_id"] = next.ID()
+	case "update_packages":
+		manager := store.String(st.Map("patch_check_result")["package_manager"])
+		if err := server.UpdatePackage(c.R.Context(), c.App, h, manager, nil, true); err != nil {
+			c.Fail(422, err.Error())
+		}
+		kind = "server_patch_check"
+	default:
+		c.Fail(404, "Unknown action.")
+	}
+	c.Jobs.Push(kind, args)
+	return 200, map[string]string{"toast": "Queued."}
+}
+func usesSwarm(c *api.Ctx) bool {
+	return c.DB.Exists("servers", "team_id=? AND (id IN (SELECT server_id FROM server_settings WHERE is_swarm_manager OR is_swarm_worker) OR id IN (SELECT server_id FROM swarm_dockers))", c.Team)
+}
+func (s *Server) changeHostSettings(c *api.Ctx) (int, any) {
+	h := s.placeOf(c, "server").Row
+	c.Authorize("update", h)
+	if server.Transferred(h) {
+		c.Fail(422, "This server has been transferred.")
+	}
+	if (c.Has("is_swarm_manager") || c.Has("is_swarm_worker")) && !usesSwarm(c) {
+		c.Fail(422, "Docker Swarm is deprecated and cannot be enabled for new teams.")
+	}
+	fields := strings.Fields("is_swarm_manager is_swarm_worker is_terminal_enabled force_disabled concurrent_builds deployment_queue_limit connection_timeout dynamic_timeout server_disk_usage_notification_threshold wildcard_domain server_timezone is_auto_security_updates_enabled auto_security_updates_time")
+	rules := valid.Rules{}
+	for _, name := range fields {
+		rules[name] = []any{"integer", "min:1", "max:86400"}
+	}
+	for _, name := range []string{"is_swarm_manager", "is_swarm_worker", "is_terminal_enabled", "force_disabled", "is_auto_security_updates_enabled"} {
+		rules[name] = []any{"boolean"}
+	}
+	rules["server_disk_usage_notification_threshold"] = []any{"integer", "between:1,100"}
+	rules["server_timezone"] = []any{"string", "max:128", regexp.MustCompile("^[A-Za-z0-9_+/-]+$")}
+	rules["wildcard_domain"] = []any{"nullable", "string", "url"}
+	rules["auto_security_updates_time"] = []any{"string", regexp.MustCompile("^([01][0-9]|2[0-3]):[0-5][0-9]$")}
+	c.Check(fields, rules)
+	st := app.SettingsOf(c.DB, h)
+	st.Fill(c.Only(fields...))
+	if c.Has("is_auto_security_updates_enabled") || c.Has("auto_security_updates_time") {
+		if err := server.ConfigureAutomaticSecurityUpdates(c.R.Context(), c.App, h, store.String(st.Map("patch_check_result")["package_manager"]), st.Bool("is_auto_security_updates_enabled"), st.Str("auto_security_updates_time")); err != nil {
+			c.Fail(422, err.Error())
+		}
+	}
+	c.DB.Save(st)
+	return 200, map[string]string{"toast": "Saved."}
+}
+func (s *Server) hostAdvanced(x *place) []any {
+	st := app.SettingsOf(x.DB, x.Row)
+	role := Field{Name: "server_role", Label: "Server role", Type: "select", Value: st.Str("server_role"), Options: []Option{{Value: "deployment", Label: "Deployment"}, {Value: "build", Label: "Build"}, {Value: "both", Label: "Both"}}}
+	return []any{Form{Action: "PATCH " + x.API, Fields: []any{role}, Submit: "Save role"}, hostSettings(x, "wildcard_domain server_timezone #concurrent_builds #deployment_queue_limit #connection_timeout #dynamic_timeout #server_disk_usage_notification_threshold ?force_disabled"), Button{Label: "Reset SSH host key", Action: "POST " + x.API + "/host-key/reset", Confirm: &Confirm{Title: "Forget the trusted SSH host key?", Password: true}}}
+}
+func (s *Server) serverKey(x *place) []any {
+	k := x.DB.Find("private_keys", x.Row.Get("private_key_id"))
+	if k == nil {
+		return []any{Alert{"warn", "No private key assigned."}}
+	}
+	facts := Facts{{"Fingerprint", k.Str("fingerprint")}}
+	if status, ok := x.ServerProgress.Load("rotation:" + x.Row.UUID()); ok {
+		facts = append(facts, Fact{"Rotation", status})
+	}
+	return []any{facts, Form{Action: "PATCH " + x.API, Fields: keyPicker(x.Ctx, k.UUID()), Submit: "Save"}, Form{Title: "Rotate private key", Note: "Install the replacement on all eligible servers using this key. Each server must accept the new key before the old one is removed.", Action: "POST /ui" + x.URL + "/jobs/rotate_private_key", Fields: keyPicker(x.Ctx, "")[:1], Submit: "Rotate key"}}
+}
+func (s *Server) managedResources(x *place, d *store.Row) Table {
+	managed := Table{Head: []string{"Resource", "Type", "Status"}, Empty: "No managed resources."}
+	for _, t := range access.ResourceTables {
+		for _, r := range server.Resources(x.DB, x.Row, t) {
+			if d != nil && (r.Int("destination_id") != d.ID() || r.Str("destination_type") != app.Class(d.T.Name)) {
+				continue
+			}
+			if !x.Actor.Allow("view", r) {
+				continue
+			}
+			e := x.DB.Find("environments", r.Get("environment_id"))
+			if e == nil {
+				continue
+			}
+			p := x.DB.Find("projects", e.Get("project_id"))
+			if p == nil {
+				continue
+			}
+			managed.Rows = append(managed.Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}, app.Headline(t), statusBadge(s.status(r))}})
+		}
+	}
+	return managed
+}
+func (s *Server) serverResources(x *place) []any {
+	out := []any{s.managedResources(x, nil)}
+	if !x.can("update") {
+		return out
+	}
+	other := Table{Head: []string{"Unmanaged container", "Image", "Status"}, Empty: "No unmanaged containers."}
+	rows, err := server.Unmanaged(x.R.Context(), x.App, x.Row)
+	if err != nil {
+		return append(out, Alert{"warn", "Could not list unmanaged containers."})
+	}
+	for _, r := range rows {
+		other.Rows = append(other.Rows, Row{Cells: []any{r.Names, r.Image, statusBadge(r.State)}})
+	}
+	return append(out, hostButton(x, "Refresh status", "get_containers_status"), other)
+}
+
+func (s *Server) hostPatches(x *place) []any {
+	st := app.SettingsOf(x.DB, x.Row)
+	data := st.Map("patch_check_result")
+	out := []any{hostButton(x, "Check updates", "server_patch_check")}
+	if st.Str("patch_check_error") != "" {
+		out = append(out, Alert{"warn", st.Str("patch_check_error")})
+	}
+	if len(data) == 0 {
+		return out
+	}
+	table := Table{Head: []string{"Package", "Installed", "Available", "Security"}, Empty: "No updates."}
+	updates, _ := data["updates"].([]any)
+	for _, v := range updates {
+		m, _ := v.(map[string]any)
+		table.Rows = append(table.Rows, Row{Cells: []any{m["package"], m["current_version"], m["new_version"], m["security"]}})
+	}
+	out = append(out, Facts{{"Last checked", st.Str("patch_checked_at")}, {"Reboot required", data["reboot_required"]}}, table, hostSettings(x, "?is_auto_security_updates_enabled auto_security_updates_time"))
+	if len(updates) > 0 {
+		out = append(out, hostButton(x, "Install all updates", "update_packages"))
+	}
+	if x.Row.ID() != 0 {
+		out = append(out, hostButton(x, "Reboot server", "reboot_server"))
+	}
+	return out
+}
+func (s *Server) hostTransfer(x *place) []any {
+	meta := x.Row.Map("server_metadata")
+	out := transferSteps(x)
+	for _, key := range []string{"migration", "transfer"} {
+		if state, ok := meta[key].(map[string]any); ok {
+			out = append(out, Facts{{app.Headline(key), state["status"]}, {"Target", state["target_instance_url"]}, {"Last error", state["error"]}})
+		}
+	}
+	if server.Transferred(x.Row) {
+		return append(out, Text("This server has been transferred."))
+	}
+	if x.Row.ID() == 0 {
+		return append(out, Text("The local server cannot be transferred."))
+	}
+	return append(out, Form{Title: "Move to another instance", Note: "The target receives the server configuration and SSH key. After the transfer this instance stops managing the server.", Action: "POST " + x.API + "/migrate", Fields: []any{Field{Name: "target_url", Label: "Target URL", Required: true}, Field{Name: "target_token", Label: "Target API token", Type: "password", Required: true}}, Submit: "Start transfer"})
+}
+func (s *Server) hostCloud(x *place) []any {
+	var details Facts
+	for _, p := range strings.Fields("hetzner_server digitalocean_droplet hostinger_virtual_machine vultr_instance") {
+		if !x.Row.Blank(p + "_id") {
+			details = append(details, Fact{app.Headline(p), x.Row.Str(p + "_id")}, Fact{"Status", x.Row.Str(p + "_status")})
+		}
+	}
+	field := Field{Name: "cloud_provider_token_uuid", Type: "select", Label: "Cloud token", Required: true}
+	for _, token := range x.DB.All("cloud_provider_tokens", "team_id=? AND provider=? ORDER BY name", x.Team, server.CloudProvider(x.Row)) {
+		if !x.Actor.Allow("view", token) {
+			continue
+		}
+		field.Options = append(field.Options, Option{Label: token.Str("name"), Value: token.UUID()})
+		if token.ID() == x.Row.Int("cloud_provider_token_id") {
+			field.Value = token.UUID()
+		}
+	}
+	return []any{details, hostButton(x, "Refresh provider status", "server_cloud_provider_status_check"), Form{Action: "PATCH /ui" + x.URL + "/cloud-token", Fields: []any{field}, Submit: "Validate and save"}}
+}
+func (s *Server) hostRegistries(x *place) []any {
+	path := x.API + "/registries"
+	out := []any{Form{Action: "POST " + path, Fields: []any{Field{Name: "registry", Label: "Registry", Placeholder: "docker.io"}, Field{Name: "username", Label: "Username"}, Field{Name: "password", Label: "Password", Type: "password"}}, Submit: "Log in"}}
+	if !app.Functional(x.DB, x.Row) {
+		return append(out, Alert{"warn", "Validate the server to read its registry logins."})
+	}
+	raw, e := remote.RunRaw(x.R.Context(), s.Remote, x.Row, `cat "$HOME/.docker/config.json" 2>/dev/null || true`)
+	if e != nil {
+		return append(out, Alert{"warn", "Cannot read Docker configuration."})
+	}
+	table := Table{Head: []string{"Registry", "Username", "Actions"}, Empty: "No registry logins."}
+	for _, r := range api.RegistryRows(raw) {
+		m := r.(map[string]any)
+		name := store.String(m["registry"])
+		url := path + "/" + name
+		table.Rows = append(table.Rows, Row{Cells: []any{name, m["username"], []any{Button{Label: "Check", Action: "POST " + url + "/check"}, Button{Label: "Log out", Action: "DELETE " + url, Confirm: &Confirm{Title: "Log out of " + name + "?"}}}}})
+	}
+	return append(out, table)
+}
+
+func (s *Server) proxyPage(x *place) []any {
+	h := x.Row
+	st := app.SettingsOf(x.DB, h)
+	proxy := h.Map("proxy")
+	path := x.API + "/proxy"
+	kind := Field{Name: "proxy_type", Label: "Proxy type", Type: "select", Value: server.ProxyType(h)}
+	for _, name := range strings.Fields("TRAEFIK CADDY NONE") {
+		kind.Options = append(kind.Options, Option{Value: name, Label: name})
+	}
+	out := []any{Form{Action: "PATCH " + path, Fields: []any{kind}, Submit: "Save proxy type"}}
+	if kind.Value == "NONE" {
+		return out
+	}
+	if !h.Blank("traefik_outdated_info") {
+		out = append(out, Alert{"warn", "A newer version of Traefik is available."})
+	}
+	config := store.String(proxy["last_saved_proxy_configuration"])
+	if kind.Value == "TRAEFIK" && strings.Contains(config, "--api.insecure=true") && strings.Contains(config, "--api.dashboard=true") {
+		out = append(out, Button{Label: "Traefik dashboard", URL: "http://" + net.JoinHostPort(h.Str("ip"), "8080") + "/dashboard/"})
+	}
+	if config == "" {
+		config = server.DefaultProxy(x.App, h)
+	}
+	out = append(out, Facts{{"Status", proxy["status"]}, {"Traefik version", h.Str("detected_traefik_version")}}, hostButton(x, "Start proxy", "start_proxy"), hostButton(x, "Stop proxy", "stop_proxy"), Button{Label: "Restart proxy", Action: "POST " + path + "/restart", Confirm: &Confirm{Title: "Restart proxy?"}},
+		Form{Action: "PUT " + path + "/configuration", Fields: []any{Field{Name: "configuration", Label: "Proxy configuration", Value: config, Type: "code"}}, Submit: "Save configuration"},
+		Form{Title: "Redirect", Action: "PATCH " + path, Fields: []any{Field{Name: "redirect_enabled", Label: "Enable redirect", Type: "check", Value: proxy["redirect_enabled"]}, Field{Name: "redirect_url", Label: "Redirect URL", Value: proxy["redirect_url"]}, Field{Name: "proxy_error_page", Label: "Error page", Type: "code", Value: h.Str("proxy_error_page")}, Field{Name: "generate_exact_labels", Label: "Generate exact labels", Type: "check", Value: st.Bool("generate_exact_labels")}, Field{Name: "traefik_certificate_resolver", Label: "Certificate resolver", Value: st.Str("traefik_certificate_resolver")}}, Submit: "Save"})
+
+	return out
+}
+func (s *Server) metrics(x *place) []any {
+	if !app.SettingsOf(x.DB, x.Row).Bool("is_metrics_enabled") {
+		return []any{Text("Enable Sentinel metrics to view charts.")}
+	}
+	client := server.SentinelClient{App: x.App, Server: x.Row}
+	span := x.R.URL.Query().Get("span")
+	if span != "30d" && span != "7d" {
+		span = "24h"
+	}
+	client.Prefetch(x.R.Context(), span)
+	out := []any{Query{Fields: []any{Field{Name: "span", Label: "Time range", Type: "select", Value: span, Options: []Option{{Label: "24 hours", Value: "24h"}, {Label: "7 days", Value: "7d"}, {Label: "30 days", Value: "30d"}}}}}}
+	for _, item := range []struct{ key, label, unit string }{{"cpu", "CPU", "%"}, {"memory", "Memory", "bytes"}, {"disk", "Root disk", "%"}, {"load", "Load", ""}, {"network", "Network", "bytes/s"}} {
+		points, err := client.History(x.R.Context(), item.key, span)
+		if err != nil {
+			out = append(out, Alert{"warn", "Could not load " + item.label + "."})
+			continue
+		}
+		if item.key == "network" {
+			out = append(out, Chart{"Received", item.unit, points["rx"]}, Chart{"Sent", item.unit, points["tx"]})
+		} else {
+			out = append(out, Chart{item.label, item.unit, points[item.key]})
+		}
+	}
+	return out
+}
+func (s *Server) fleet(c *api.Ctx) *Page {
+	if !c.Actor.WholeTeam(c.Team) {
+		c.Fail(403, "Access denied.")
+	}
+	table := Table{Head: []string{"Server", "CPU", "Used memory", "Disk", "Load"}, Empty: "No servers with Sentinel metrics enabled."}
+	for _, h := range c.DB.All("servers", "team_id=? ORDER BY name", c.Team) {
+		if !c.Actor.Allow("view", h) || !app.SettingsOf(c.DB, h).Bool("is_metrics_enabled") {
+			continue
+		}
+		client := server.SentinelClient{App: c.App, Server: h}
+		m, err := client.Summary(c.R.Context())
+		cells := []any{Link{Label: h.Str("name"), URL: "/server/" + h.UUID() + "/metrics"}}
+		if err != nil {
+			cells = append(cells, Badge{"Offline", "warn"}, "", "", "")
+		} else {
+			cells = append(cells, fmt.Sprint(m["cpu"], "%"), m["memUsed"], fmt.Sprint(m["diskPercent"], "%"), m["load1"])
+		}
+		table.Rows = append(table.Rows, Row{Cells: cells})
+	}
+	return &Page{Title: "Fleet", Live: true, Body: []any{table}}
+}
+
+func (s *Server) finishTransfer(c *api.Ctx) (int, any) {
+	h := s.placeOf(c, "server").Row
+	c.Authorize("transfer", h)
+	if c.Str("action") == "check_all" {
+		c.Jobs.PushOnce("transfer-check:"+h.UUID(), "check_transfer_finish_steps", map[string]any{"server": h.ID()})
+	} else if err := server.FinishStep(c.R.Context(), c.App, h, c.Str("key"), c.Str("action"), c.Actor.User.ID()); err != nil {
+		c.Fail(422, err.Error())
+	}
+	return 200, map[string]string{"toast": "Transfer updated."}
+}
+
+func transferSteps(x *place) []any {
+	state := server.FinishState(x.Row)
+	if state == nil || !x.can("transfer") {
+		return nil
+	}
+	table := Table{Head: []string{"Transfer step", "Status", "Result", "Actions"}}
+	path := "POST /ui" + x.URL + "/finish"
+	action := func(label, kind, key string) Button {
+		return Button{Label: label, Action: path, Body: map[string]any{"action": kind, "key": key}}
+	}
+	items, _ := state["items"].([]any)
+	for _, v := range items {
+		row, _ := v.(map[string]any)
+		key, typ := store.String(row["key"]), store.String(row["type"])
+		buttons := []any{}
+		if state["finished_at"] == nil {
+			if typ != "previous_ssh_key" && typ != "github_app_urls" {
+				buttons = append(buttons, action("Check", "check", key))
+			}
+			if typ == "server_connection" || typ == "sentinel" {
+				buttons = append(buttons, action("Fix", "fix", key))
+			}
+			buttons = append(buttons, action("Mark done", "done", key))
+		}
+		table.Rows = append(table.Rows, Row{Cells: []any{row["label"], row["status"], row["message"], buttons}})
+	}
+	if state["finished_at"] != nil {
+		return []any{table, Facts{{"Finished", state["finished_at"]}, {"Skipped", state["skipped"]}}}
+	}
+	done := action("Finish transfer", "finish", "")
+	done.Confirm = &Confirm{Title: "Finish transfer?", Text: "Open steps will be recorded as skipped."}
+	return []any{table, action("Check all", "check_all", ""), done}
+}

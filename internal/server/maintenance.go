@@ -16,6 +16,23 @@ import (
 )
 
 func registerMaintenance(a *app.App) {
+	a.Jobs.Register("close_server_data_directories", app.Kind{Run: func(j app.Job) error {
+		for _, h := range a.DB.All("servers", "user='root'") {
+			if !Transferred(h) && !j.Bool("dry_run") {
+				queueCheck(a, h, "close_server_data_directory")
+			}
+		}
+		return nil
+	}})
+	a.Jobs.Register("close_server_data_directory", app.Kind{Timeout: time.Minute, Run: func(j app.Job) error {
+		h := a.DB.Find("servers", j.Int("server"))
+		if h == nil || Transferred(h) || h.Str("user") != "root" || !app.Functional(a.DB, h) {
+			return nil
+		}
+		dir := remote.Quote(a.BasePath)
+		remote.Try(j.Context, a.Remote, h, "mkdir -p "+dir+" && chmod 700 "+dir)
+		return nil
+	}})
 	a.Jobs.Register("regenerate_ssl_cert", app.Kind{Tries: 3, Backoff: time.Minute, Run: func(j app.Job) error { return regenerate(a, j) }})
 	a.Jobs.Register("check_traefik_version", app.Kind{Tries: 3, Run: func(j app.Job) error {
 		versions := traefikVersions(a)

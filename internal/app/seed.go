@@ -116,8 +116,11 @@ func StrongPassword(v any) []string {
 	return errs
 }
 
+// PasswordCost makes each guess of a password take a quarter of a second. Tests lower it.
+var PasswordCost = 12
+
 func HashPassword(password string) string {
-	h, err := bcrypt.GenerateFromPassword([]byte(password[:min(len(password), 72)]), 12)
+	h, err := bcrypt.GenerateFromPassword([]byte(password[:min(len(password), 72)]), PasswordCost)
 	if err != nil {
 		panic(err)
 	}

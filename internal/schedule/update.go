@@ -156,6 +156,9 @@ func update(a *app.App, j app.Job, kind string) error {
 			r = fresh
 		}
 	}
+	if kind == "check_for_updates" && a.Jobs.Has("check_traefik_version") {
+		a.Jobs.Push("check_traefik_version", nil)
+	}
 	changes := args{}
 	if newer(r.Helper.Version, settings.Str("helper_version")) {
 		changes["helper_version"] = r.Helper.Version

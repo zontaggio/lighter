@@ -6,6 +6,7 @@ import (
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 	"jangada/internal/store"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -73,5 +74,98 @@ func TestChecks(t *testing.T) {
 	}
 	if e := UpdatePackage(ctx, a, s, "apt", []string{"curl", "curl"}, false); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestServerJobs(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	db := a.DB
+	h := db.Find("servers", 0)
+	notices := map[string]int{}
+	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error { notices[j.Str("event")]++; return nil }})
+	connected := false
+	a.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "owner.json") && !connected:
+			return remote.Result{Code: 1, Stderr: "offline"}
+		case strings.Contains(cmd, "docker version"):
+			return remote.Result{Stdout: `{"Server":{"Version":"29.1.1"}}`}
+		case strings.Contains(cmd, "docker container inspect"):
+			return remote.Result{Stdout: `{"Name":"/coolify-proxy","State":{"Status":"running"},"Config":{"Labels":{"coolify.managed":"true"}}}`}
+		case strings.Contains(cmd, "coolify-sentinel"):
+			return remote.Result{Stdout: "running"}
+		case strings.Contains(cmd, "os-release"):
+			return remote.Result{Stdout: "ID=ubuntu"}
+		case strings.Contains(cmd, "apt list"):
+			return remote.Result{Stdout: "curl/noble-security 8.1 amd64 [upgradable from: 8.0]"}
+		}
+		return remote.Result{}
+	}}
+	for range 4 {
+		if probe(t.Context(), a, h) == nil {
+			t.Fatal("connection should have failed")
+		}
+	}
+	if app.Functional(db, h) {
+		t.Fatal("host still usable")
+	}
+	connected = true
+	db.Update(app.SettingsOf(db, h), payload{"is_sentinel_enabled": true})
+	for _, kind := range []string{"server_connection_check", "server_storage_check", "server_patch_check", "server_check", "docker_cleanup"} {
+		a.Jobs.Push(kind, payload{"server": 0, "percentage": 96})
+		a.Jobs.Drain()
+	}
+	if !app.Functional(db, h) || db.Find("servers", 0).Map("proxy")["status"] != "running" {
+		t.Fatal("server did not recover")
+	}
+	for _, event := range []string{"unreachable", "reachable", "server_patch_check", "high_disk_usage", "docker_cleanup_success"} {
+		if notices[event] != 1 {
+			t.Errorf("%s: %v", event, notices)
+		}
+	}
+	unused := a.KeyPath("unused")
+	if err := os.WriteFile(unused, []byte("unused"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(unused, old, old); err != nil {
+		t.Fatal(err)
+	}
+	a.Jobs.Push("cleanup_unused_ssh_keys", nil)
+	a.Jobs.Drain()
+	if _, err := os.Stat(unused); !os.IsNotExist(err) {
+		t.Fatal("unused key remained")
+	}
+}
+
+func TestUnreachableCleanup(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	db := a.DB
+	notices := map[string]int{}
+	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error { notices[j.Str("event")]++; return nil }})
+	h := db.Create("servers", payload{"user": "root", "ip": "192.0.2.88", "team_id": 0, "port": 22, "private_key_id": 0, "name": "offline"})
+	st := app.SettingsOf(db, h)
+	db.Update(st, payload{"ssh_host_key_pending": "pending"})
+	a.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Code: 1, Stderr: "offline"} }}
+	for range 3 {
+		probe(t.Context(), a, h)
+	}
+	cleanup(a, app.Job{Context: t.Context()}, h)
+	a.Jobs.Drain()
+	for _, event := range []string{"host_key_changed", "unreachable", "docker_cleanup_failed"} {
+		if notices[event] != 1 {
+			t.Error(notices)
+		}
+	}
+	for _, id := range []int64{0, h.ID()} {
+		db.Exec("UPDATE servers SET unreachable_count=4,updated_at=? WHERE id=?", store.Now().AddDate(0, 0, -8), id)
+		db.Create("notification_throttles", payload{"notifiable_type": app.Class("servers"), "notifiable_id": id, "notification": `App\Notifications\Server\Unreachable`, "sent_at": store.Now()})
+	}
+	a.Jobs.Push("cleanup_unreachable_servers", nil)
+	a.Jobs.Drain()
+	if !app.SettingsOf(db, h).Bool("force_disabled") || app.SettingsOf(db, db.Find("servers", 0)).Bool("force_disabled") {
+		t.Error("incorrect unreachable cleanup scope")
 	}
 }

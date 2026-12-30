@@ -4,7 +4,6 @@ import (
 	"html/template"
 	"strconv"
 	"strings"
-	"time"
 
 	"jangada/internal/account"
 	"jangada/internal/api"
@@ -338,14 +337,6 @@ func (s *Server) auditPage(c *api.Ctx) *Page {
 			Field{Name: "action", Label: "Action", Type: "select", Value: q.Get("action"), Options: actions},
 			Field{Name: "source", Label: "Source", Type: "select", Value: q.Get("source"), Options: []Option{{Value: "", Label: "All sources"}, {Value: "ui", Label: "UI"}, {Value: "api", Label: "API"}, {Value: "system", Label: "System"}}}}},
 		t, pager(c, page, len(rows) > auditPageSize)}})
-}
-
-// moment shows a time in the zone of the browser.
-func moment(t time.Time) any {
-	if t.IsZero() {
-		return ""
-	}
-	return HTML(`<time datetime="` + t.UTC().Format(time.RFC3339) + `">` + t.UTC().Format("2006-01-02 15:04") + `</time>`)
 }
 
 // pager links to the pages before and after.

@@ -111,6 +111,9 @@ func createCloudServer(c *Ctx, p string) (int, any) {
 	c.NeedJSON()
 	rules := maps.Clone(cloudTokenRules)
 	maps.Copy(rules, providerRules[p])
+	if c.Session != nil {
+		rules["scan_images"] = []any{"boolean"}
+	}
 	fields := []string{}
 	messages := valid.Messages{}
 	for k := range rules {
@@ -142,6 +145,9 @@ func createCloudServer(c *Ctx, p string) (int, any) {
 	host, result, e := server.Provision(c.R.Context(), c.App, c.DB, t, k, c.In)
 	if e != nil {
 		c.Fail(500, "Failed to create "+providerNames[p]+" server.")
+	}
+	if c.Session != nil && c.Bool("scan_images", false) {
+		c.DB.Update(app.SettingsOf(c.DB, host), map[string]any{"is_image_scan_enabled": true})
 	}
 	if instant {
 		c.Jobs.Push("validate_new_cloud_server", map[string]any{"server": host.ID()})

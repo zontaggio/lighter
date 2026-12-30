@@ -99,7 +99,7 @@ func DefaultProxy(a *app.App, s *store.Row) string {
 		} else {
 			traefik.Set("labels", labels)
 			if logs {
-				services.Set("traefik-logrotate", doc.New("container_name", "coolify-proxy-logrotate", "image", "alpine:3.24", "restart", "unless-stopped", "network_mode", "none", "volumes", []string{path + ":/traefik"}, "labels", []string{"coolify.managed=true"}, "entrypoint", []string{"/bin/sh", "-c", strings.ReplaceAll(rotate, "$", "$$")}))
+				services.Set("traefik-logrotate", logRotation(path))
 			}
 		}
 	default:
@@ -241,4 +241,8 @@ func GetProxyConfiguration(ctx context.Context, a *app.App, s *store.Row, force 
 		return "", errors.New("Could not get or generate proxy configuration")
 	}
 	return strings.TrimSpace(config), SaveProxy(ctx, a, s, config)
+}
+
+func logRotation(path string) *doc.Map {
+	return doc.New("container_name", "coolify-proxy-logrotate", "image", "alpine:3.24", "restart", "unless-stopped", "network_mode", "none", "volumes", []string{path + ":/traefik"}, "labels", []string{"coolify.managed=true"}, "entrypoint", []string{"/bin/sh", "-c", strings.ReplaceAll(rotate, "$", "$$")})
 }

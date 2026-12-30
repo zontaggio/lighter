@@ -68,6 +68,7 @@ func newServer(a *app.App, s *api.Server, mux pageMux) *Server {
 	w.runnerPages()
 	w.settingsPages()
 	w.projectPages()
+	w.serverPages()
 	w.sourcePages()
 	w.page("/project/{project}/environment/{environment}/new", w.newResource)
 	w.terminalPages()

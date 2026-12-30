@@ -204,7 +204,7 @@ func (a *App) serverHooks() {
 			}
 			old := store.String(r.Original("ip"))
 			r.Set("ip", ip)
-			if r.Stored && old != ip && old != "" && old != placeholderIP && ip != placeholderIP {
+			if r.Stored && old != ip && old != "" && old != placeholderIP && !r.Dirty("ip_previous") {
 				r.Set("ip_previous", old)
 			}
 		}

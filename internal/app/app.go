@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -58,13 +59,15 @@ func ConfigFromEnv() Config {
 
 type App struct {
 	Config
-	DB       *store.DB
-	Jobs     *Jobs
-	Events   *Hub
-	Limits   *Limiter
-	Remote   remote.Runner
-	HTTP     *http.Client // for calls to other services
-	settings atomic.Pointer[store.Row]
+	DB             *store.DB
+	Jobs           *Jobs
+	Events         *Hub
+	Limits         *Limiter
+	Remote         remote.Runner
+	HTTP           *http.Client // for calls to other services
+	ServerProgress sync.Map     // validation and key rotation by server UUID
+	SentinelCache  sync.Map     // server UUID to the cached Sentinel responses for this instance
+	settings       atomic.Pointer[store.Row]
 
 	// OpenShell starts a command with a terminal on a server.
 	OpenShell func(ctx context.Context, server *store.Row, command string, columns, rows int) (remote.Shell, error)

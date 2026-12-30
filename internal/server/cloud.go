@@ -376,3 +376,32 @@ func cloudStatus(ctx context.Context, a *app.App, s *store.Row) error {
 	a.DB.Update(s, changes)
 	return nil
 }
+
+// CloudProvider identifies the provider from the machine, even after the token was removed.
+func CloudProvider(h *store.Row) string {
+	for name, api := range providers {
+		if !h.Blank(api.field + "_id") {
+			return name
+		}
+	}
+	return ""
+}
+
+func AssignCloudToken(ctx context.Context, a *app.App, h, t *store.Row) error {
+	p := CloudProvider(h)
+	if p == "" || Transferred(h) || h.Int("team_id") != t.Int("team_id") || t.Str("provider") != p {
+		return errors.New("This token cannot be used for this server.")
+	}
+	api := providers[p]
+	id := h.Str(api.field + "_id")
+	v, _, e := cloudRequest(ctx, a, p, t.Str("token"), "GET", api.machines+"/"+url.PathEscape(id), nil)
+	machine := object(object(v)[api.key])
+	if p == "hostinger" {
+		machine = object(v)
+	}
+	if e != nil || store.String(machine["id"]) != id {
+		return errors.New("The token cannot access this server.")
+	}
+	a.DB.Update(h, map[string]any{"cloud_provider_token_id": t.ID()})
+	return nil
+}

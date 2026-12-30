@@ -9,14 +9,12 @@ import (
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/env"
+	"jangada/internal/server"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
 
 type card = map[string]any
-
-// CanvasServerData reads optional Sentinel metrics or unmanaged containers from the server package.
-var CanvasServerData func(*Ctx, *store.Row, string) map[string]any
 
 func canvasPath(path string) string {
 	if rest, ok := strings.CutPrefix(path, "/api/ui/canvas/"); ok {
@@ -70,15 +68,19 @@ var canvasRoutes = func() router {
 	}
 	for _, data := range []string{"usage", "containers"} {
 		routes.on("GET /servers/{uuid}/canvas/"+data, "", func(c *Ctx) (int, any) {
-			server := c.Server(c.Param("uuid"))
-			c.Authorize("view", server)
-			if CanvasServerData != nil {
-				return 200, CanvasServerData(c, server, data)
-			}
+			h := c.Server(c.Param("uuid"))
+			c.Authorize("view", h)
 			if data == "usage" {
-				return 200, card{"cpu": nil, "memory": nil, "disk": nil}
+				client := server.SentinelClient{App: c.App, Server: h}
+				return 200, client.Usage(c.R.Context())
 			}
-			return 200, card{"nodes": []card{}}
+			nodes := []card{}
+			link := "/server/" + h.UUID() + "/resources"
+			containers, _ := server.Unmanaged(c.R.Context(), c.App, h)
+			for _, r := range containers {
+				nodes = append(nodes, card{"id": "container:" + r.ID, "type": "container", "name": r.Names, "status": r.State, "zone": h.UUID(), "extra_zones": []string{}, "urls": []string{}, "subtitle": r.Image, "children": []card{}, "link": link, "context": "Unmanaged containers", "context_link": link})
+			}
+			return 200, card{"nodes": nodes}
 		})
 	}
 	return routes.routes

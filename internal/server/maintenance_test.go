@@ -65,3 +65,33 @@ func TestRenewCertificate(t *testing.T) {
 		t.Fatal("renewal")
 	}
 }
+
+func TestServerMaintenance(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	db := a.DB
+	h := db.Find("servers", 0)
+	db.Update(app.SettingsOf(db, h), payload{"is_reachable": true, "is_usable": true})
+	SetProxy(db, h, payload{"type": "TRAEFIK", "status": "running"})
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result { return remote.Result{Stdout: "traefik:v3.8.0"} }}
+	a.Remote = fake
+	a.Jobs.Push("close_server_data_directories", payload{"dry_run": true})
+	a.Jobs.Drain()
+	if len(fake.Calls()) != 0 {
+		t.Error("dry run opened a connection")
+	}
+	a.Jobs.Push("close_server_data_directories", nil)
+	a.Jobs.Push("check_traefik_version", nil)
+	a.Jobs.Drain()
+	commands := strings.Join(fake.Calls(), "\n")
+	if !strings.Contains(commands, "chmod 700") || !strings.Contains(commands, "inspect") {
+		t.Error(commands)
+	}
+	other := db.Create("servers", payload{"name": "Other", "ip": "192.0.2.66", "team_id": 0, "user": "deploy", "private_key_id": 0, "port": 22})
+	db.Update(app.SettingsOf(db, other), payload{"is_reachable": true, "is_usable": true})
+	a.Jobs.Push("close_server_data_directory", payload{"server": other.ID()})
+	a.Jobs.Drain()
+	if len(fake.Calls()) != 0 {
+		t.Error("changed permissions for a non-root account")
+	}
+}

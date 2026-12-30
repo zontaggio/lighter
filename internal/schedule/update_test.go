@@ -54,3 +54,17 @@ func TestReleaseChannels(t *testing.T) {
 		t.Fatal(files)
 	}
 }
+
+func TestProxyVersionDispatch(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	var checks int
+	a.Jobs.Register("check_traefik_version", app.Kind{Run: func(app.Job) error { checks++; return nil }})
+	a.VersionsURL = "https://example.invalid/releases"
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 200, `{"stable":{"coolify":{"version":"4.7.14"}}}` })
+	a.Jobs.Push("check_for_updates", nil)
+	a.Jobs.Drain()
+	if checks != 1 {
+		t.Fatal("missed scheduled proxy version check")
+	}
+}
