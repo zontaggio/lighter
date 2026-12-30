@@ -112,7 +112,7 @@ func applicationPlacement(c *Ctx, r *store.Row) *store.Row {
 		c.Fail(400, "Server has no destinations.")
 	}
 	dest := ds[0]
-	if len(ds) > 1 {
+	if len(ds) > 1 || c.Has("destination_uuid") {
 		if !c.Has("destination_uuid") {
 			c.Fail(400, "Server has multiple destinations and you do not set destination_uuid.")
 		}

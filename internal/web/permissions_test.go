@@ -58,10 +58,10 @@ func TestPagePermissions(t *testing.T) {
 				if path := pages[kind]; path != "" {
 					parts[i] = path[strings.LastIndex(path, "/")+1:]
 				} else {
-					parts[i] = "fixture"
+					parts[i] = apptest.PathSample(t, p)
 				}
 			default:
-				parts[i] = "1"
+				parts[i] = apptest.PathSample(t, p)
 			}
 		}
 		return strings.Join(parts, "/")
@@ -73,6 +73,10 @@ func TestPagePermissions(t *testing.T) {
 				t.Errorf("unclassified route %s", pattern)
 			}
 			continue // fallback and separately tested canvas router
+		}
+		req := httptest.NewRequest(method, fill(path), nil)
+		if _, got := mux.Handler(req); got != pattern {
+			t.Errorf("page %s resolved to %s", pattern, got)
 		}
 		want := 302
 		switch path {
@@ -87,7 +91,6 @@ func TestPagePermissions(t *testing.T) {
 		case "/logs", "/user/passkeys", "/passkeys/confirm":
 			want = 404
 		}
-		req := httptest.NewRequest(method, fill(path), nil)
 		rec := httptest.NewRecorder()
 		w.ServeHTTP(rec, req)
 		if rec.Code != want || want == 302 && rec.Header().Get("Location") != "/login" {
@@ -143,17 +146,46 @@ func TestMemberResourceReads(t *testing.T) {
 	d.Update(app, body{"git_https_password": marker, "manual_webhook_secret_github": marker})
 	d.Update(db, body{"postgres_password": marker})
 	root.must("POST", "/v1/applications/"+app.UUID()+"/envs", body{"key": "TEST_SECRET", "value": marker})
-	for _, role := range []string{"other", "member", "viewer"} {
+	service := d.One("services", "1")
+	part := d.Create("service_applications", body{"service_id": service.ID(), "name": "web"})
+	q := d.Create("application_deployment_queues", body{"application_id": app.ID(), "deployment_uuid": "fixture-deployment", "status": "finished"})
+	p := d.Create("projects", body{"team_id": 0, "name": "Other project"})
+	sibling := d.Create("applications", body{"name": "Sibling", "environment_id": d.One("environments", "project_id=?", p.ID()).ID(), "destination_type": app.Get("destination_type"), "destination_id": 0, "build_pack": "dockerimage", "git_repository": "", "git_branch": ""})
+	for _, role := range []string{"other", "member", "viewer", "isolated"} {
 		u := x.user(role + "@example.org")
 		if role != "other" {
 			d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
-			if role == "viewer" {
+			if role == "isolated" {
+				root.must("PATCH", "/ui/team/members/"+u.Str("id")+"/access", body{"grant_read": []any{"resource:" + sibling.UUID()}})
+			} else if role == "viewer" {
 				root.must("PATCH", "/ui/team/members/"+u.Str("id")+"/access", body{"grant_read": []any{"resource:" + app.UUID()}})
 			}
 		}
 		b := x.login(u.Str("email"), rootPassword)
 		if role != "other" {
 			b.must("POST", "/ui/team/switch", body{"team": 0})
+		}
+		if role != "viewer" {
+			want := 404
+			if role == "member" {
+				want = 403
+			}
+			for _, path := range []string{"/ui/applications/" + app.UUID() + "/maintenance", "/ui/databases/" + db.UUID() + "/settings", "/ui/services/" + service.UUID() + "/fields"} {
+				b.refused(want, "", "PATCH", path, body{})
+			}
+			fill := strings.NewReplacer("{part}", part.UUID(), "{deployment}", q.Str("deployment_uuid"))
+			for _, tab := range x.web.tabs {
+				for _, kind := range tab.Kinds {
+					path := strings.TrimSuffix(pages[kind]+"/"+fill.Replace(tab.Path), "/")
+					if strings.Contains(path, "{") || pages[kind] == "" {
+						t.Fatal("need a tab fixture for", kind, tab.Path)
+					}
+					code, page := b.open(path)
+					if code != 404 && (role != "member" || code != 200) || strings.Contains(page, marker) {
+						t.Errorf("%s GET %s = %d, expected a permitted page without secrets or 404", role, path, code)
+					}
+				}
+			}
 		}
 		for _, tc := range []struct {
 			path string
@@ -164,7 +196,7 @@ func TestMemberResourceReads(t *testing.T) {
 			{"/api/v1/applications/" + app.UUID(), true}, {"/api/v1/applications/" + app.UUID() + "/envs", true}, {"/api/v1/databases/" + db.UUID(), false},
 		} {
 			want := 200
-			if role == "other" || role == "viewer" && !tc.app || strings.HasSuffix(tc.path, "/logs") || strings.HasSuffix(tc.path, "/terminal") {
+			if role == "other" || role == "isolated" || role == "viewer" && !tc.app || strings.HasSuffix(tc.path, "/logs") || strings.HasSuffix(tc.path, "/terminal") {
 				want = 404
 			}
 			req, _ := http.NewRequest("GET", x.url+tc.path, nil)

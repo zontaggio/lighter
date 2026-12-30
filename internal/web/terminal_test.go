@@ -180,6 +180,9 @@ func TestTerminalRevoked(t *testing.T) {
 	}
 	for name, lose := range map[string]func(b *browser, id int64){
 		"logout": func(b *browser, _ int64) { b.must("POST", "/ui/logout", nil) },
+		"membership": func(_ *browser, id int64) {
+			x.app.DB.Exec("DELETE FROM team_user WHERE team_id = 0 AND user_id = ?", id)
+		},
 		"role": func(_ *browser, id int64) {
 			x.app.DB.Exec("UPDATE team_user SET role = 'member' WHERE user_id = ?", id)
 		},

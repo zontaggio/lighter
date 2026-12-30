@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/session"
 	"jangada/internal/store"
@@ -50,16 +51,19 @@ func TestRouteAbilities(t *testing.T) {
 			parts := slices.Clone(rt.parts)
 			for i, p := range parts {
 				if strings.HasPrefix(p, "{") {
-					parts[i] = "fixture"
+					parts[i] = apptest.PathSample(t, p)
 				}
 			}
 			path := "/" + strings.Join(parts, "/")
+			if rt.ui {
+				continue
+			}
+			if found, _, _ := s.routes.find(rt.method, path); found != rt {
+				t.Errorf("route does not resolve to its registration: %s %s", rt.method, path)
+			}
 			switch path {
 			case "/feedback", "/sentinel/push":
 				continue // public feedback and agent authentication
-			}
-			if rt.ui {
-				continue
 			}
 			if rt.noAuth || len(rt.ability) == 0 {
 				t.Errorf("missing ability on %s", path)
@@ -109,13 +113,37 @@ func TestCanvasPermissions(t *testing.T) {
 	w := httptest.NewRecorder()
 	f.Sessions.Start(w, httptest.NewRequest("GET", "/", nil), session.Session{User: 0, Team: 0})
 	cookie := w.Result().Cookies()[0]
+	other := f.DB.Create("teams", card{"name": "Other", "show_boarding": false})
+	f.DB.Create("team_user", card{"team_id": other.ID(), "user_id": 0, "role": "owner"})
+	login := httptest.NewRecorder()
+	f.Sessions.Start(login, httptest.NewRequest("GET", "/", nil), session.Session{User: 0, Team: other.ID()})
+	stranger := login.Result().Cookies()[0]
+	target := f.DB.Create("services", card{"name": "Stack", "environment_id": e.ID(), "server_id": 0, "docker_compose_raw": "services: {}"})
+	link := f.DB.Create("resource_links", card{"environment_id": e.ID(), "source_type": app.Class("applications"), "source_id": f.row.ID(), "target_type": app.Class("services"), "target_id": target.ID()})
 	for kind, group := range canvasRoutes.groups {
 		for _, rt := range group {
 			id := p.UUID()
 			if kind == "servers" {
 				id = f.DB.Find("servers", 0).UUID()
 			}
-			path := "/canvas/api/" + strings.NewReplacer("{uuid}", id, "{environment}", e.UUID(), "{link}", "1", "{scope}", "project").Replace(strings.Join(rt.parts, "/"))
+			path := "/canvas/api/" + strings.NewReplacer("{uuid}", id, "{environment}", e.UUID(), "{link}", link.UUID(), "{scope}", "project").Replace(strings.Join(rt.parts, "/"))
+			if found, _, _ := canvasRoutes.find(rt.method, strings.TrimPrefix(path, "/canvas/api")); found != rt {
+				t.Errorf("canvas registration mismatch: %s %s", rt.method, path)
+			}
+			if strings.Contains(path, "{") {
+				t.Fatal("need a canvas fixture for", path)
+			}
+			if slices.Contains(rt.parts, "{uuid}") {
+				req := httptest.NewRequest(rt.method, path, strings.NewReader("{}"))
+				req.AddCookie(stranger)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Requested-With", "Jangada")
+				rec := httptest.NewRecorder()
+				f.ServeCanvas(rec, req)
+				if rec.Code != 404 && rec.Code != 403 {
+					t.Errorf("other team %s %s = %d", rt.method, path, rec.Code)
+				}
+			}
 			req := httptest.NewRequest(rt.method, path, nil)
 			req.Header.Set("X-Requested-With", "Jangada")
 			rec := httptest.NewRecorder()
@@ -132,6 +160,112 @@ func TestCanvasPermissions(t *testing.T) {
 					t.Errorf("missing header %s %s = %d", rt.method, path, rec.Code)
 				}
 			}
+		}
+	}
+}
+
+// The bearer ability and the user's grants are independent. Exercise the
+// same resource through both layers, including a scoped token of the owner.
+func TestResourceHandlerPermissions(t *testing.T) {
+	for table, field := range map[string]string{"applications": "manual_webhook_secret_github", "standalone_postgresqls": "postgres_password", "services": "docker_compose_raw"} {
+		t.Run(table, func(t *testing.T) {
+			f := commonFixture(t, table)
+			db := f.DB
+			marker := "fixture_" + table + "_" + field
+			db.Update(f.row, card{field: marker})
+			other := db.Create("teams", card{"name": "Another"})
+			db.Create("team_user", card{"team_id": other.ID(), "user_id": 0, "role": "owner"})
+			sibling := db.Create("applications", card{"name": "Sibling", "environment_id": f.row.Get("environment_id"), "destination_id": 0, "destination_type": f.row.Get("destination_type"), "build_pack": "dockerimage", "git_repository": "", "git_branch": ""})
+			grant := card{"scope": "resource", "uuid": sibling.UUID(), "levels": []string{"read"}}
+			member := func(name string, access any) int64 {
+				u := db.Create("users", card{"name": name, "email": name + "@example.org", "password": "x"})
+				db.Create("team_user", card{"team_id": 0, "user_id": u.ID(), "role": "member", "access": access})
+				return u.ID()
+			}
+			for _, tc := range []struct {
+				name       string
+				user, team int64
+				abilities  []string
+				extra      card
+				get, write int
+				secret     bool
+			}{
+				{"another team", 0, other.ID(), []string{"root"}, nil, 404, 404, false},
+				{"another resource", member("viewer", []card{grant}), 0, []string{"read"}, card{"scopes": []card{grant}}, 404, 403, false},
+				{"scoped token", 0, 0, []string{"read", "write", "delete"}, card{"scopes": []card{grant}}, 404, 404, false},
+				{"member", member("reader", nil), 0, []string{"read"}, nil, 200, 403, false},
+				{"read", 0, 0, []string{"read"}, nil, 200, 403, false},
+				{"sensitive", 0, 0, []string{"read", "read:sensitive"}, nil, 200, 403, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					fixture := *f
+					fixture.t = t
+					fixture.token, _ = CreateToken(db, tc.user, tc.team, tc.name, tc.abilities, tc.extra)
+					data := fixture.call("GET", "", "", tc.get)
+					if strings.Contains(string(store.AppendJSON(nil, data)), marker) != tc.secret {
+						t.Error("unexpected visibility of", field)
+					}
+					fixture.call("PATCH", "", `{"name":"Changed"}`, tc.write)
+					fixture.call("DELETE", "", "", tc.write)
+					if r := db.Find(table, f.row.ID()); r == nil || r.Str("name") != "Sample" || r.Str(field) != marker {
+						t.Fatal("resource changed")
+					}
+				})
+			}
+		})
+	}
+}
+
+// An explicit destination must belong to the chosen server even when it
+// has a single network. Never substitute a default for another team's UUID.
+func TestApplicationPlacementReferences(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	team := d.Create("teams", card{"name": "Other"})
+	p := d.Create("projects", card{"name": "Other", "team_id": team.ID()})
+	e := d.One("environments", "project_id=?", p.ID())
+	key := d.Create("private_keys", card{"team_id": team.ID(), "name": "Other", "private_key": d.Find("private_keys", 0).Str("private_key")})
+	host := d.Create("servers", card{"team_id": team.ID(), "name": "Other", "ip": "192.0.2.1", "private_key_id": key.ID()})
+	dest := d.Create("standalone_dockers", card{"server_id": host.ID(), "name": "Other", "network": "other"})
+	here := d.Find("environments", f.row.Int("environment_id"))
+	f.path = "/api/v1/applications"
+	for key, row := range map[string]*store.Row{"project_uuid": p, "environment_uuid": e, "server_uuid": host, "destination_uuid": dest} {
+		input := card{"project_uuid": d.Find("projects", here.Int("project_id")).UUID(), "environment_uuid": here.UUID(), "server_uuid": d.Find("servers", 0).UUID(), "docker_registry_image_name": "nginx", "ports_exposes": "80"}
+		input[key] = row.UUID()
+		want := 404
+		if key == "destination_uuid" {
+			want = 422
+		}
+		f.call("POST", "/dockerimage", string(store.AppendJSON(nil, input)), want)
+		if d.Count("applications", "") != 1 {
+			t.Fatal("application created with foreign", key)
+		}
+	}
+
+	for kind, field := range map[string]string{"private-github-app": "github_app_uuid", "private-gitlab-app": "gitlab_app_uuid", "private-gitea-app": "gitea_app_uuid", "private-deploy-key": "private_key_uuid"} {
+		row := key
+		if field != "private_key_uuid" {
+			table := strings.TrimSuffix(field, "_uuid") + "s"
+			row = d.Create(table, card{"team_id": team.ID(), "name": "Private", "html_url": "https://example.org", "api_url": "https://example.org", "is_system_wide": false})
+		}
+		input := card{"project_uuid": d.Find("projects", here.Int("project_id")).UUID(), "environment_uuid": here.UUID(), "server_uuid": d.Find("servers", 0).UUID(), "git_repository": "org/project", "git_branch": "main", "build_pack": "dockerfile", field: row.UUID()}
+		f.call("POST", "/"+kind, string(store.AppendJSON(nil, input)), 404)
+		if d.Count("applications", "") != 1 {
+			t.Fatal("application created with foreign", field)
+		}
+	}
+}
+
+func TestBackupStorageReferences(t *testing.T) {
+	f := commonFixture(t, "standalone_postgresqls")
+	team := f.DB.Create("teams", card{"name": "Other"})
+	storage := f.DB.Create("s3_storages", card{"team_id": team.ID(), "name": "Other", "key": "key", "secret": "secret", "bucket": "example", "region": "us-east-1", "endpoint": "https://example.org"})
+	for _, v := range []card{{"s3_storage_uuid": storage.UUID()}, {"s3_storage_uuids": []any{storage.UUID()}}} {
+		v["frequency"] = "daily"
+		v["save_s3"] = true
+		f.call("POST", "/backups", string(store.AppendJSON(nil, v)), 422)
+		if f.DB.Count("scheduled_database_backups", "") != 0 {
+			t.Fatal("backup created with foreign S3 storage")
 		}
 	}
 }
