@@ -28,6 +28,9 @@ type Request struct {
 }
 type remoteRecord struct{ ID, Type, Name, Content, Comment string }
 
+// OwnershipComment marks a record at the provider as made by this instance.
+func OwnershipComment(id string) string { return comment(id) }
+
 func comment(id string) string {
 	instance := os.Getenv("APP_ID")
 	if instance == "" {

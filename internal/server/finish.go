@@ -36,6 +36,22 @@ func newChecklist(db *store.DB, h *store.Row) payload {
 	add("server_connection", "server", "Connection to the server")
 	add("sentinel", "server", "Sentinel sends its data to this instance")
 	add("previous_ssh_key", "server", "Remove the SSH key of the previous instance from the server")
+	runners := db.One("github_runner_configs", "server_id=?", h.ID())
+	source := func(table string, id any) {
+		src := db.One(table, "id=? AND team_id=? AND is_public=0 AND is_system_wide=0", id, h.Int("team_id"))
+		if src != nil && table == "github_apps" {
+			add("github_app_webhook", src.UUID(), "GitHub webhook for "+src.Str("name"))
+			add("github_app_urls", src.UUID(), "Setup and callback URLs of "+src.Str("name"))
+		} else if src != nil && table == "gitlab_apps" {
+			add("gitlab_webhook", src.UUID(), "GitLab webhook for "+src.Str("name"))
+		}
+	}
+	if runners != nil {
+		source("github_apps", runners.Get("github_app_id"))
+		add("github_runners", runners.UUID(), "GitHub runners on this server")
+	}
+	// Applications that used a system-wide source of the other instance, or one that this instance lacks.
+	lost := list(object(h.Map("server_metadata")["transfer"])["git_source_applications"])
 	rows := Resources(db, h, "applications")
 	for _, svc := range Resources(db, h, "services") {
 		rows = append(rows, db.All("service_applications", "service_id=?", svc.ID())...)
@@ -43,21 +59,12 @@ func newChecklist(db *store.DB, h *store.Row) payload {
 	for _, r := range rows {
 		if r.T.Name == "applications" {
 			if !r.Null("source_id") {
-				add("git_source", r.UUID(), "Git source for "+r.Str("name"))
-				if table := app.TableOf(r.Str("source_type")); table == "github_apps" || table == "gitlab_apps" {
-					src := db.One(table, "id=? AND team_id=? AND is_public=0 AND is_system_wide=0", r.Int("source_id"), h.Int("team_id"))
-					if src != nil && table == "github_apps" {
-						add("github_app_webhook", src.UUID(), "GitHub webhook for "+src.Str("name"))
-						add("github_app_urls", src.UUID(), "Setup and callback URLs of "+src.Str("name"))
-					} else if src != nil {
-						add("gitlab_webhook", src.UUID(), "GitLab webhook for "+src.Str("name"))
-					}
-				}
+				source(app.TableOf(r.Str("source_type")), r.Get("source_id"))
 			}
-			for _, p := range strings.Fields("github gitlab gitea bitbucket") {
-				if key := "manual_webhook_secret_" + p; r.Has(key) && !r.Blank(key) {
-					add("manual_webhook", r.UUID(), "Manual webhook for "+r.Str("name"))
-				}
+			if slices.Contains(lost, any(r.UUID())) {
+				add("git_source", r.UUID(), "Git source for "+r.Str("name"))
+			} else if manualWebhook(db, r) {
+				add("manual_webhook", r.UUID(), "Manual webhook for "+r.Str("name"))
 			}
 		}
 		for _, address := range strings.Split(r.Str("fqdn"), ",") {
@@ -85,6 +92,11 @@ func checkItem(ctx context.Context, a *app.App, h *store.Row, item payload) (str
 		return "action", "No webhook arrived since the transfer."
 	}
 	switch typ {
+	case "github_runners":
+		if a.DB.Exists("github_runner_configs", "server_id=? AND is_enabled=1", h.ID()) {
+			return "ok", "GitHub runners are enabled."
+		}
+		return "action", "Disabled after the transfer. Enable them when the GitHub App sends its webhooks here."
 	case "manual_webhook":
 		return receipt("application")
 	case "gitlab_webhook":

@@ -21,6 +21,14 @@ import (
 )
 
 func (s *Server) picturePages() {
+	s.ProjectIcon = func(p *store.Row) ([]byte, error) {
+		_, path, _ := picturePath(p)
+		if path == "" || p.Str("icon_path") != path {
+			return nil, errors.New("no icon")
+		}
+		return s.pictureFile("GET", path, p.Int("icon_s3_storage_id"), nil)
+	}
+	s.SaveProjectIcon = s.storePicture
 	for _, path := range []string{"/profile/avatar", "/team/{team_id}/avatar", "/team/members/{user_id}/avatar", "/project/{project}/icon"} {
 		s.page(path, s.picture)
 	}
@@ -173,32 +181,48 @@ func (s *Server) savePicture(c *api.Ctx) (int, any) {
 	if path == "" {
 		c.Fail(400, "Unable to store the project icon: the project UUID is not valid.")
 	}
-	old := r.Int(field + "_s3_storage_id")
-	remove := c.R.Method == "DELETE"
-	changes := body{field + "_path": nil, field + "_storage_type": nil, field + "_s3_storage_id": nil, "updated_at": store.Now()}
-	var id int64
-	if !remove {
-		data := uploadedJPEG(c, field)
-		kind := "local"
-		if s.Settings().Str("avatar_storage_type") == "s3" {
-			id = s.Settings().Int("avatar_s3_storage_id")
-			if id != 0 {
-				kind = "s3"
-				changes[field+"_s3_storage_id"] = id
+	if c.R.Method == "DELETE" {
+		if r.Str(field+"_path") == path {
+			if err := s.removePicture(r, field, path); err != nil {
+				c.Fail(400, "Unable to remove the "+strings.ToLower(title)+".")
 			}
 		}
-		if _, err := s.pictureFile("PUT", path, id, data); err != nil {
-			c.Fail(400, "Unable to store the "+strings.ToLower(title)+".")
-		}
-		changes[field+"_path"], changes[field+"_storage_type"] = path, kind
+		c.DB.Update(r, body{field + "_path": nil, field + "_storage_type": nil, field + "_s3_storage_id": nil, "updated_at": store.Now()})
+	} else if err := s.storePicture(r, uploadedJPEG(c, field)); err != nil {
+		c.Fail(400, "Unable to store the "+strings.ToLower(title)+".")
 	}
-	if (remove || old != id) && r.Str(field+"_path") == path && (old != 0 || r.Str(field+"_storage_type") != "s3") {
-		if _, err := s.pictureFile("DELETE", path, old, nil); err != nil && remove {
-			c.Fail(400, "Unable to remove the "+strings.ToLower(title)+".")
-		}
-	}
-	c.DB.Update(r, changes)
 	return 200, body{}
+}
+
+func (s *Server) removePicture(r *store.Row, field, path string) error {
+	id := r.Int(field + "_s3_storage_id")
+	if id == 0 && r.Str(field+"_storage_type") == "s3" {
+		return nil // The storage is gone.
+	}
+	_, err := s.pictureFile("DELETE", path, id, nil)
+	return err
+}
+
+func (s *Server) storePicture(r *store.Row, data []byte) error {
+	field, path, _ := picturePath(r)
+	if path == "" {
+		return errors.New("invalid UUID")
+	}
+	changes := body{field + "_path": path, field + "_storage_type": "local", field + "_s3_storage_id": nil, "updated_at": store.Now()}
+	id := int64(0)
+	if s.Settings().Str("avatar_storage_type") == "s3" {
+		if id = s.Settings().Int("avatar_s3_storage_id"); id != 0 {
+			changes[field+"_storage_type"], changes[field+"_s3_storage_id"] = "s3", id
+		}
+	}
+	if _, err := s.pictureFile("PUT", path, id, data); err != nil {
+		return err
+	}
+	if r.Str(field+"_path") == path && r.Int(field+"_s3_storage_id") != id {
+		s.removePicture(r, field, path)
+	}
+	s.DB.Update(r, changes)
+	return nil
 }
 
 func uploadedJPEG(c *api.Ctx, field string) []byte {

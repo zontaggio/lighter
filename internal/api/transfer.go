@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"net"
-	"net/url"
 	"strings"
 	"time"
 
@@ -45,27 +44,13 @@ func transferStatus(c *Ctx) (int, any) {
 	}
 	return 200, map[string]any{"server_uuid": h.UUID(), "transfer": transfer, "migration": migration}
 }
-func targetError(address string) string {
-	u, e := url.Parse(address)
-	if e != nil || u.Hostname() == "" || u.Scheme == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "A valid target instance URL is required (e.g. https://coolify.example.com)."
-	}
-	if u.Scheme != "https" {
-		return "The target instance URL must use https, because the transfer sends credentials."
-	}
-	ip := net.ParseIP(u.Hostname())
-	if strings.EqualFold(u.Hostname(), "localhost") || ip != nil && (!ip.IsGlobalUnicast() || ip.IsPrivate()) {
-		return "The target URL must be a public address."
-	}
-	return ""
-}
 func completeTransfer(c *Ctx) (int, any) {
 	h := c.Server(c.Param("uuid"))
 	c.Authorize("update", h)
 	c.Check(nil, valid.Rules{"export_id": {"nullable", "string"}, "target_instance_url": {"nullable", "string"}})
 	address := strings.TrimRight(c.Str("target_instance_url"), "/")
 	if address != "" {
-		if e := targetError(address); e != "" {
+		if e := server.TargetError(address); e != "" {
 			panic(app.InvalidAll(valid.Errors{"target_instance_url": {e}}))
 		}
 	}
@@ -84,7 +69,7 @@ func migrateServer(c *Ctx) (int, any) {
 	c.Authorize("transfer", h)
 	c.NeedJSON()
 	c.Check([]string{"target_url", "target_token"}, valid.Rules{"target_url": {"required", "string", "url"}, "target_token": {"required", "string"}}, valid.Messages{"target_url.required": "This field is required.", "target_token.required": "This field is required."})
-	if e := targetError(c.Str("target_url")); e != "" {
+	if e := server.TargetError(c.Str("target_url")); e != "" {
 		c.Fail(422, e)
 	}
 	m, e := server.StartMigration(c.R.Context(), c.App, h, c.Str("target_url"), c.Str("target_token"))
@@ -184,9 +169,9 @@ func importServer(c *Ctx) (status int, response any) {
 		panic(app.InvalidAll(valid.Errors{"preserve_uuids": {"Adopt mode keeps the running containers, so it needs the original UUIDs. Import with preserve_uuids=true."}}))
 	}
 	if c.Bool("dry_run", false) {
-		return 200, server.PreviewBundle(c.DB, b, c.Bool("preserve_uuids", true))
+		return 200, server.PreviewBundle(c.App, c.Team, b, c.Bool("preserve_uuids", true))
 	}
-	result, e := server.ImportHost(c.R.Context(), c.App, c.Team, b, c.Bool("preserve_uuids", true))
+	result, e := server.ImportHost(c.R.Context(), c.App, c.Team, b, c.Bool("preserve_uuids", true), c.Bool("adopt_mode", true))
 	if e != nil {
 		c.Fail(422, e.Error())
 	}

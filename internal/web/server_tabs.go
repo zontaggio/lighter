@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -173,6 +174,7 @@ func (s *Server) serverTabs() {
 		return []any{Button{Kind: "danger", Label: "Delete server", Action: action, Then: "/servers", Confirm: confirm}}
 	})
 	s.api.UI("POST /server/{uuid}/finish", api.Ready, s.finishTransfer)
+	s.api.UI("POST /server/{uuid}/transfer-back", api.Ready, s.transferBack)
 	s.api.UI("POST /server/{uuid}/jobs/{kind}", api.Ready, s.hostJob)
 	s.api.UI("PATCH /server/{uuid}/settings", api.Ready, s.changeHostSettings)
 }
@@ -583,20 +585,109 @@ func (s *Server) patchTable(x *place, updates []any, manager string) Section {
 	return out
 }
 func (s *Server) hostTransfer(x *place) []any {
-	meta := x.Row.Map("server_metadata")
-	out := transferSteps(x)
-	for _, key := range []string{"migration", "transfer"} {
-		if state, ok := meta[key].(map[string]any); ok {
-			out = append(out, Facts{{headline(key), state["status"]}, {"Target", state["target_instance_url"]}, {"Last error", state["error"]}})
-		}
-	}
-	if server.Transferred(x.Row) {
-		return append(out, Text("This server has been transferred."))
-	}
 	if x.Row.ID() == 0 {
-		return append(out, Text("The local server cannot be transferred."))
+		return []any{Alert{"warn", "The local server cannot be transferred."}}
 	}
-	return append(out, Form{Title: "Move to another instance", Note: "The target receives the server configuration and SSH key. After the transfer this instance stops managing the server.", Action: "POST " + x.API + "/migrate", Fields: []any{Field{Name: "target_url", Label: "Target URL", Required: true}, Field{Name: "target_token", Label: "Target API token", Type: "password", Required: true}}, Submit: "Start transfer"})
+	meta := x.Row.Map("server_metadata")
+	transfer, _ := meta["transfer"].(map[string]any)
+	migration, _ := meta["migration"].(map[string]any)
+	list := func(v any) []any { items, _ := v.([]any); return items }
+	away := server.Transferred(x.Row)
+	state := Badge{"Managed here", "ok"}
+	switch {
+	case migration["status"] == "running":
+		state = Badge{"Transferring", "busy"}
+	case away:
+		state = Badge{"Transferred away", "warn"}
+	}
+	out := []any{state}
+	if conflict, _ := transfer["owner_marker_conflict"].(map[string]any); conflict != nil && !away {
+		owner := cmp.Or(store.String(conflict["instance_url"]), "an unknown instance")
+		out = append(out, Alert{"warn", "Another instance may claim this server. The owner file on the server names a claim of " + owner + ", but it is older than the claim of this instance or its URL is not valid, so this instance keeps managing the server. If you did not transfer the server, check who can write files on it."})
+	}
+	out = append(out, transferSteps(x)...)
+	target := store.String(migration["target_url"])
+	switch migration["status"] {
+	case "running":
+		out = append(out, Alert{"info", "The server is being transferred to " + target + ". You can leave this page; the transfer continues in the background."})
+	case "failed":
+		title := "Transfer failed. "
+		if migration["phase"] == "checks" {
+			title = "A check failed. The transfer did not start. "
+		}
+		out = append(out, Alert{"bad", title + store.String(migration["error"])})
+	case "unknown":
+		out = append(out, Alert{"warn", "Transfer result unknown. The transfer stopped before this instance could confirm the result. Check whether " + target + " manages this server. If it does, call POST /api/v1/servers/" + x.Row.UUID() + "/transfer/complete on this instance. If it does not, transfer again."})
+	case "succeeded":
+		out = append(out, Alert{"ok", target + " now manages this server. Automations are disabled on this instance."})
+		var steps []any
+		if address := store.String(migration["target_server_url"]); server.Linkable(address) {
+			steps = append(steps, Button{Label: "Open the server on the target", URL: address})
+		}
+		table := Table{Head: []string{"Finish on the target"}}
+		for _, step := range list(migration["checklist"]) {
+			table.Rows = append(table.Rows, Row{Cells: []any{step}})
+		}
+		if len(table.Rows) > 0 {
+			steps = append(steps, table)
+		}
+		out = append(out, steps...)
+	}
+	for _, warning := range list(migration["warnings"]) {
+		out = append(out, Alert{"warn", store.String(warning)})
+	}
+	var lines strings.Builder
+	for _, raw := range list(migration["log"]) {
+		entry, _ := raw.(map[string]any)
+		fmt.Fprintln(&lines, store.String(entry["at"]), store.String(entry["message"]))
+	}
+	if lines.Len() > 0 {
+		out = append(out, Log{Label: "Transfer log", Text: lines.String()})
+	}
+	if !x.can("transfer") {
+		return out
+	}
+	if away {
+		if back, _ := transfer["transfer_back"].(map[string]any); back != nil {
+			out = append(out, Alert{"info", store.String(back["from"]) + " started the transfer back at " + store.String(back["requested_at"]) + ". When it finishes, this instance manages the server again. If it does not, read the transfer log of the server on the other instance."})
+		}
+		// The transfer back sends a token of this team, so an address that was only read from the server is not suggested.
+		manager := store.String(transfer["target_instance_url"])
+		if store.ToBool(transfer["claimed_by_marker"]) || server.TargetError(manager) != "" {
+			manager = ""
+		}
+		return append(out, Alert{"warn", "This instance sends a new API token of your team to the other instance. Continue only if you trust it."}, Form{Title: "Transfer back", Note: "Undo the transfer. The instance that manages the server now transfers it back here, with all changes made there. This archive is replaced only when the import here succeeds, and the other instance keeps an archive. If the other instance is lost, use Take management on the server page.", Action: "POST /ui" + x.URL + "/transfer-back", Fields: []any{
+			Field{Name: "manager_url", Label: "Instance that manages the server now", Value: manager, Placeholder: "https://jangada.example.com", Required: true},
+			Field{Name: "manager_token", Label: "API token of that instance", Type: "password", Required: true, Help: "A token with root, or with read:sensitive and write, from an admin or owner of that instance."},
+			Field{Name: "instance_url", Label: "URL of this instance", Value: s.instanceURL(), Required: true, Help: "The other instance reaches this instance here, with a token that expires in one hour."},
+		}, Submit: "Transfer back"})
+	}
+	if migration["status"] == "running" {
+		return out
+	}
+	return append(out, Alert{"warn", "All secrets of this server and its resources are sent to the target instance: private keys, credentials, and every environment variable value, also locked ones. Continue only if you trust that instance."}, Form{Title: "Move to another instance", Note: "This exports the server with its resources and imports it on the target, which then manages it. The containers keep running, and this instance stops managing the server. The server, the target, and the token are checked first; if a check fails, nothing is changed.", Action: "POST " + x.API + "/migrate", Fields: []any{
+		Field{Name: "target_url", Label: "Target URL", Placeholder: "https://jangada.example.com", Required: true, Help: "It must use https."},
+		Field{Name: "target_token", Label: "Target API token", Type: "password", Required: true, Help: "A token of the target with root, or with write and deploy. It is used only for this transfer."},
+	}, Submit: "Start transfer"})
+}
+
+func (s *Server) instanceURL() string {
+	return strings.TrimRight(cmp.Or(s.Settings().Str("fqdn"), s.URL), "/")
+}
+
+func (s *Server) transferBack(c *api.Ctx) (int, any) {
+	h := s.placeOf(c, "server").Row
+	c.Authorize("transfer", h)
+	if !server.Transferred(h) {
+		c.Fail(422, "Only a server that was transferred to another instance can be transferred back.")
+	}
+	token, row := api.CreateToken(c.DB, c.Actor.User.ID(), h.Int("team_id"), server.TransferBackToken(h.UUID()), []string{"write", "deploy"}, body{"expires_at": store.Now().Add(time.Hour)})
+	if err := server.TransferBack(c.R.Context(), c.App, h, c.Str("manager_url"), c.Str("manager_token"), c.Str("instance_url"), token); err != nil {
+		c.DB.Delete(row)
+		c.Fail(422, err.Error())
+	}
+	c.Audit("ui.server.transfer_back", body{"team_id": c.Team, "server_uuid": h.UUID(), "from": c.Str("manager_url")})
+	return 200, body{"message": "The other instance started the transfer back."}
 }
 func (s *Server) hostCloud(x *place) []any {
 	var details Facts

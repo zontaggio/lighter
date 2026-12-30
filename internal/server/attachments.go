@@ -1,7 +1,7 @@
 package server
 
 import (
-	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -26,12 +26,22 @@ func (e *exporter) attachments(r *store.Row, m payload) error {
 	if table == "applications" {
 		for _, preview := range e.db.All("application_previews", "application_id=?", r.ID()) {
 			item := selected(preview, "uuid "+previewFields)
+			e.refs[fmt.Sprint(app.Class("application_previews"), ":", preview.ID())] = payload{"kind": "preview", "uuid": preview.UUID()}
 			for _, vol := range e.db.All("local_persistent_volumes", "resource_type=? AND resource_id=?", app.Class("application_previews"), preview.ID()) {
 				attrs := attributes(vol)
 				attrs["uuid"] = vol.UUID()
 				addItem(item, "persistent_storages", attrs)
+				if err := e.backups(vol, m, true); err != nil {
+					return err
+				}
 			}
 			addItem(m, "previews", item)
+		}
+		for _, id := range e.db.Ints("SELECT id FROM application_previews WHERE application_id=? AND deleted_at IS NOT NULL", r.ID()) {
+			e.refs[fmt.Sprint(app.Class("application_previews"), ":", id)] = nil
+		}
+		if e.db.Exists("application_deployment_queues", "application_id=? AND pull_request_id<>0 AND github_deployment_id IS NOT NULL AND coalesce(github_deployment_state,'')<>'inactive'", r.ID()) {
+			e.warn("Deployment history is not transferred, so the target instance cannot mark the GitHub Deployments of current preview deployments as inactive when their pull requests close. Mark them as inactive on GitHub, or redeploy the previews on the target instance.")
 		}
 	}
 	if slices.Contains(access.DatabaseTables, table) || table == "service_databases" {
@@ -44,9 +54,9 @@ func (i *importer) attachments(r *store.Row, m payload) error {
 	db, team, table := i.db, i.host.Int("team_id"), r.T.Name
 	for _, v := range list(m["tags"]) {
 		data := object(v)
-		name := strings.TrimSpace(store.String(data["name"]))
+		name := strings.ToLower(strings.TrimSpace(store.String(data["name"])))
 		if name == "" {
-			return errors.New("Tag name missing.")
+			continue
 		}
 		tag := db.One("tags", "team_id=? AND name=?", team, name)
 		if tag == nil {
@@ -162,18 +172,28 @@ func (i *importer) backup(r *store.Row, data payload, volume bool) error {
 		uuids = append([]any{uuid}, uuids...)
 	}
 	for _, v := range uuids {
-		storage := i.records["s3_storages:"+store.String(v)]
-		if storage == nil {
-			return errors.New("Backup storage not found.")
-		}
-		if !slices.Contains(ids, storage.ID()) {
+		if storage := i.records["s3_storages:"+store.String(v)]; storage != nil && !slices.Contains(ids, storage.ID()) {
 			ids = append(ids, storage.ID())
 		}
 	}
 	if len(ids) > 0 {
 		b.Set("s3_storage_id", ids[0])
-	} else if store.ToBool(data["had_s3_storage"]) {
-		return errors.New("Missing backup destination.")
+	} else {
+		if store.ToBool(data["had_s3_storage"]) || len(uuids) > 0 {
+			what, name := "database", "name"
+			if volume {
+				what = "volume"
+				if !r.Has(name) {
+					name = "mount_path"
+				}
+			}
+			if b.Bool("save_s3") {
+				i.warn("Backup of %s %s: S3 upload was turned off because its S3 storage was not found.", what, r.Str(name))
+			} else {
+				i.warn("Backup of %s %s: its S3 storage was not found; select it again.", what, r.Str(name))
+			}
+		}
+		b.Set("save_s3", false)
 	}
 	if err := i.save(b, data); err != nil {
 		return err
@@ -214,6 +234,9 @@ func (i *importer) preview(r *store.Row, data payload) (*store.Row, error) {
 		}
 	}
 	copyFields(preview, data, previewFields)
+	if !i.adopt {
+		preview.Set("status", "exited")
+	}
 	preview.Fill(payload{"application_id": r.ID(), "deleted_at": nil})
 	if preview.Blank("status") {
 		preview.Set("status", "exited")

@@ -681,7 +681,7 @@ func (a *App) variableHooks() {
 			r.Set("value", EdgeBreaks(r.Str("value")))
 		}
 		r.Set("key", strings.TrimSpace(r.Str("key")))
-		if r.Dirty("key") && !valid.EnvKeyPattern.MatchString(r.Str("key")) {
+		if _, moved := r.Extra["moved"]; !moved && r.Dirty("key") && !valid.EnvKeyPattern.MatchString(r.Str("key")) {
 			panic(Invalid("key", "The key must start with a letter or underscore and contain only letters, digits, underscores and dots."))
 		}
 	}
@@ -697,7 +697,7 @@ func (a *App) variableHooks() {
 		r.Set("is_shared", IsShared(r.Str("value")))
 	})
 	on(db, "environment_variables", store.Created, func(d *store.DB, r *store.Row) {
-		if r.Str("resourceable_type") != Class("applications") || r.Bool("is_preview") {
+		if _, moved := r.Extra["moved"]; moved || r.Str("resourceable_type") != Class("applications") || r.Bool("is_preview") {
 			return
 		}
 		if d.Exists("environment_variables", "key = ? AND resourceable_type = ? AND resourceable_id = ? AND is_preview = 1", r.Str("key"), r.Str("resourceable_type"), r.Get("resourceable_id")) {

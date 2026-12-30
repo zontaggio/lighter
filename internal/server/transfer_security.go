@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -92,8 +91,7 @@ func (i *importer) securityTarget(m payload) *store.Row {
 
 var vulnerabilityID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
 
-func (i *importer) security(b, result payload) {
-	warn := func(msg string) { result["warnings"] = append(result["warnings"].([]string), msg) }
+func (i *importer) security(b payload) {
 	for _, raw := range list(b["ssl_certificates"]) {
 		m := object(raw)
 		cert := i.db.New("ssl_certificates", payload{"server_id": i.host.ID()})
@@ -126,12 +124,19 @@ func (i *importer) security(b, result payload) {
 			case "0", "false":
 				mode = "off"
 			default:
-				warn("Skipped invalid legacy gate setting.")
-				continue
+				mode = "invalid"
 			}
 		}
-		if r == nil || !slices.Contains([]string{"", "strict", "on", "off"}, store.String(mode)) || !slices.Contains([]string{"", "block", "deploy"}, store.String(m["on_scan_error"])) || !slices.Contains([]string{"", "true", "false", "1", "0"}, store.String(m["count_medium"])) {
-			warn("Skipped invalid image scan policy or missing scope.")
+		if r == nil {
+			i.warn("Vulnerability scan rules were not imported, because their server or application is not in the bundle. Set the scan rules again.")
+			continue
+		}
+		if !slices.Contains([]string{"", "strict", "on", "off"}, store.String(mode)) || !slices.Contains([]string{"", "block", "deploy"}, store.String(m["on_scan_error"])) || !slices.Contains([]string{"", "true", "false", "1", "0"}, store.String(m["count_medium"])) {
+			owner := "application " + r.Str("name")
+			if r == i.host {
+				owner = "the server"
+			}
+			i.warn("The vulnerability scan rules of %s were not imported, because they are not valid. Set the scan rules again.", owner)
 			continue
 		}
 		i.db.Create("image_scan_policies", payload{"scope_type": app.Class(r.T.Name), "scope_id": r.ID(), "gate_mode": mode, "on_scan_error": m["on_scan_error"], "count_medium": m["count_medium"]})
@@ -140,8 +145,22 @@ func (i *importer) security(b, result payload) {
 		m := object(raw)
 		r := i.securityTarget(m)
 		id, pkg, reason := store.String(m["vulnerability_id"]), store.String(m["package"]), store.String(m["reason"])
-		if r == nil || r.T.Name == "services" || id == "" && pkg == "" || id != "" && !vulnerabilityID.MatchString(id) || len(pkg) > 214 || strings.TrimSpace(reason) == "" || len(reason) > 500 || m["expires_at"] != nil && store.ParseTime(store.String(m["expires_at"])).IsZero() {
-			warn("Skipped invalid image scan ignore or missing resource.")
+		wrong := id == "" && pkg == "" || id != "" && !vulnerabilityID.MatchString(id) || len(pkg) > 214 || strings.TrimSpace(reason) == "" || len(reason) > 500 || m["expires_at"] != nil && store.ParseTime(store.String(m["expires_at"])).IsZero()
+		if r == nil || r.T.Name == "services" || wrong {
+			label, why := id, "it is not valid"
+			if label == "" {
+				label = "an unknown entry"
+				if pkg != "" {
+					label = "package " + pkg
+				}
+			}
+			if r == nil || r.T.Name == "services" {
+				why = "its resource is not in the bundle"
+			}
+			i.warn("The vulnerability ignore for %s was not imported, because %s.", label, why)
+			continue
+		}
+		if i.db.Exists("image_scan_ignores", "team_id=? AND resource_type=? AND resource_id=? AND coalesce(vulnerability_id,'')=? AND coalesce(package,'')=?", i.host.Int("team_id"), app.Class(r.T.Name), r.ID(), id, pkg) {
 			continue
 		}
 		i.db.Create("image_scan_ignores", payload{"resource_type": app.Class(r.T.Name), "resource_id": r.ID(), "team_id": i.host.Int("team_id"), "vulnerability_id": m["vulnerability_id"], "package": m["package"], "reason": reason, "expires_at": m["expires_at"]})
@@ -153,9 +172,13 @@ func (i *importer) secretLink(r *store.Row, m payload) error {
 	if link == nil {
 		return nil
 	}
-	token := i.records["integration_tokens:"+store.String(link["integration_token_uuid"])]
+	kind := strings.ToUpper(app.Snake(r.T.Name)[:1]) + app.Snake(r.T.Name)[1:]
+	if slices.Contains(access.DatabaseTables, r.T.Name) {
+		kind = "Database"
+	}
+	token := i.token(store.String(link["integration_token_uuid"]), kind+" "+r.Str("name")+": its secret manager token was not found on this instance; link the secret manager source again.")
 	if token == nil {
-		return errors.New("Secret manager token missing from transfer.")
+		return nil
 	}
 	row := i.db.New("secret_manager_links", payload{"resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID(), "integration_token_id": token.ID(), "settings": link["settings"]})
 	return i.save(row, link)

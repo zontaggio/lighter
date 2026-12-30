@@ -73,6 +73,9 @@ type App struct {
 	Remote          remote.Runner
 	HTTP            *http.Client // for calls to other services
 	ValidateStorage func(context.Context, *App, *store.Row) error
+	// ProjectIcon and SaveProjectIcon read and replace the picture of a project.
+	ProjectIcon     func(project *store.Row) ([]byte, error)
+	SaveProjectIcon func(project *store.Row, jpeg []byte) error
 	ServerProgress  sync.Map // server checks, cached addresses and validation progress
 	SentinelCache   sync.Map // server UUID to the cached Sentinel responses for this instance
 	ImageScans      sync.Map // state of the image scanner by server or resource

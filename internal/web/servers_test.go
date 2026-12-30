@@ -1730,7 +1730,7 @@ func TestImportPreflight(t *testing.T) {
 		{bundle, "destinations", []any{body{"network": "bad;net"}}, "network"}, {proxy, "last_saved_settings", "bad;hash", "last_saved_settings"}, {proxy, "redirect_url", "https://example.test\nline", "redirect_url"},
 		{env, "services", []any{body{"applications": []any{body{"name": "bad;name"}}}}, "name"}, {env, "services", []any{body{"databases": []any{body{"attributes": body{"name": "bad;name"}}}}}, "name"},
 		{bundle, "ssl_certificates", []any{body{"ssl_certificate": "file:///invalid"}}, "ssl_certificate"}, {bundle, "ssl_certificates", []any{body{"ssl_private_key": "file:///invalid"}}, "ssl_private_key"},
-		{bundle, "warnings", make([]string, 1001), "warnings"}, {bundle, "coolify_version", "99.0.0", "Upgrade this instance"}, {env, "databases", []any{body{"type": "Application"}}, "Unknown database type"},
+		{bundle, "warnings", make([]string, 1001), "warnings"}, {bundle, "coolify_version", "99.0.0", "Upgrade this instance"}, {env, "databases", []any{body{"type": "Application"}}, "Unsupported database type"},
 	} {
 		old, exists := tc.m[tc.k]
 		tc.m[tc.k] = tc.v

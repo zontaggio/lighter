@@ -29,7 +29,7 @@ func TestImportHost(t *testing.T) {
 	if errs := BundleErrors(b); len(errs) > 0 {
 		t.Fatal(errs)
 	}
-	result, e := ImportHost(t.Context(), a, 0, b, true)
+	result, e := ImportHost(t.Context(), a, 0, b, true, true)
 	if e != nil || result["claimed"] != true || result["server_uuid"] != "imported" {
 		t.Fatal(e, result["warnings"])
 	}
@@ -37,7 +37,7 @@ func TestImportHost(t *testing.T) {
 	if !strings.Contains(strings.Join(fake.Calls(), "\n"), "owner.json") || a.DB.Count("standalone_dockers", "server_id=?", h.ID()) != 2 || app.SettingsOf(a.DB, h).Str("server_role") != "deployment" {
 		t.Fatal("import")
 	}
-	if _, e = ImportHost(t.Context(), a, 0, b, true); e == nil {
+	if _, e = ImportHost(t.Context(), a, 0, b, true, true); e == nil {
 		t.Fatal("duplicate")
 	}
 	if released(a, h, `{"claim_id":"new","claimed_at":"2020-01-01T00:00:00Z","instance_url":"https://other.test"}`) {
@@ -50,7 +50,7 @@ func TestImportHost(t *testing.T) {
 	if Validate(t.Context(), a, h, true, 0) == nil {
 		t.Error("validated transferred host")
 	}
-	if _, err := ImportHost(t.Context(), a, 0, b, true); err != nil {
+	if _, err := ImportHost(t.Context(), a, 0, b, true, true); err != nil {
 		t.Fatal(err)
 	}
 	if returned := a.DB.ByUUID("servers", "imported"); returned == nil || Transferred(returned) {
@@ -175,21 +175,13 @@ func TestTransferWorkloads(t *testing.T) {
 	d.Create("s3_storages", payload{"team_id": 0, "name": "unrelated", "key": "example", "secret": "example"})
 	d.Create("projects", payload{"team_id": 0, "name": "Other"})
 	d.Create("servers", payload{"ip": "192.0.2.62", "name": "Other", "port": 22, "private_key_id": 0, "team_id": 0, "user": "root"})
-	vb := object(list(b["volume_backups"])[0])
-	refs := vb["s3_storage_uuids"]
-	vb["s3_storage_uuids"] = []any{"unknown"}
-	if _, err := ImportHost(t.Context(), dst, 0, b, true); err == nil || d.ByUUID("servers", h.UUID()) != nil {
-		t.Fatal("missing backup storage did not roll back")
+	taken := d.Create("projects", payload{"team_id": 0, "name": "Taken"})
+	conflict := d.Create("services", payload{"uuid": svc.UUID(), "name": "taken", "server_id": 0, "environment_id": d.One("environments", "project_id=?", taken.ID()).ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "docker_compose_raw": "services: {}"})
+	if _, err := ImportHost(t.Context(), dst, 0, b, true, true); err == nil || !strings.Contains(err.Error(), "service UUID") || d.ByUUID("servers", h.UUID()) != nil || d.ByUUID("projects", project.UUID()) != nil {
+		t.Fatal("a UUID that is in use did not roll back the import", err)
 	}
-	vb["s3_storage_uuids"] = refs
-	zoneRef := object(list(b["managed_dns_records"])[0])
-	original := zoneRef["dns_provider_zone_uuid"]
-	zoneRef["dns_provider_zone_uuid"] = "missing"
-	if _, err := ImportHost(t.Context(), dst, 0, b, true); err == nil || d.ByUUID("servers", h.UUID()) != nil {
-		t.Fatal("broken dependency did not roll back")
-	}
-	zoneRef["dns_provider_zone_uuid"] = original
-	if _, err := ImportHost(t.Context(), dst, 0, b, true); err != nil {
+	d.Purge(conflict)
+	if _, err := ImportHost(t.Context(), dst, 0, b, true, true); err != nil {
 		t.Fatal(err)
 	}
 	moved := d.ByUUID("servers", h.UUID())
@@ -312,7 +304,7 @@ func TestPreviewOwnership(t *testing.T) {
 	preview := db.Create("application_previews", payload{"application_id": old.ID(), "fqdn": domain, "pull_request_id": 42, "pull_request_html_url": "https://example.test/42"})
 	volume := db.Create("local_persistent_volumes", payload{"name": "data", "mount_path": "/data", "resource_type": app.Class("application_previews"), "resource_id": preview.ID()})
 	data := payload{"uuid": preview.UUID(), "fqdn": domain, "pull_request_id": 42, "pull_request_html_url": "https://example.test/42"}
-	imp := importer{db, h, true, map[string]*store.Row{}}
+	imp := importer{db: db, host: h, preserve: true, adopt: true, records: map[string]*store.Row{}}
 	other := db.Create("teams", payload{"name": "other"})
 	db.Update(project, payload{"team_id": other.ID()})
 	for _, archived := range []bool{false, true} {
@@ -351,7 +343,7 @@ func TestBundleFields(t *testing.T) {
 		db["ports_mappings"] = ports
 		db["public_port"] = "543"
 		attrs["docker_compose_domains"] = `{"web":{"domain":"https://app.example.com"},"db":{"domain":""}}`
-		if errs := transferFieldErrors(b); len(errs) > 0 {
+		if errs := contentErrors(b); len(errs) > 0 {
 			t.Fatal(ports, errs)
 		}
 	}
@@ -370,7 +362,7 @@ func TestBundleFields(t *testing.T) {
 	} {
 		old := tc.m[tc.key]
 		tc.m[tc.key] = tc.value
-		if errs := transferFieldErrors(b); len(errs) == 0 {
+		if errs := contentErrors(b); len(errs) == 0 {
 			t.Error(tc.key, tc.value)
 		}
 		tc.m[tc.key] = old
@@ -409,7 +401,7 @@ func TestTransferSettings(t *testing.T) {
 			t.Error(errs)
 			return 422, ""
 		}
-		if _, err := ImportHost(t.Context(), dst, 0, b, true); err != nil {
+		if _, err := ImportHost(t.Context(), dst, 0, b, true, true); err != nil {
 			t.Error(err)
 			return 422, ""
 		}
@@ -447,7 +439,7 @@ func TestTransferSettings(t *testing.T) {
 func TestSingleBackupDestination(t *testing.T) {
 	d := apptest.New(t).DB
 	s := d.Create("s3_storages", payload{"team_id": 0, "name": "old", "key": "example", "secret": "example"})
-	i := importer{d, d.Find("servers", 0), false, map[string]*store.Row{"s3_storages:" + s.UUID(): s}}
+	i := importer{db: d, host: d.Find("servers", 0), records: map[string]*store.Row{"s3_storages:" + s.UUID(): s}}
 	for _, volume := range []bool{true, false} {
 		base, _ := backupTables(volume)
 		table := "standalone_postgresqls"

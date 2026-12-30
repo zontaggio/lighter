@@ -149,6 +149,9 @@ func Register(a *app.App) {
 		if name == "restart_proxy" {
 			kind.Timeout = 2 * time.Minute
 		}
+		if name == "migrate_server_to_instance" {
+			kind.Timeout = migrationTimeout
+		}
 		switch name {
 		case "docker_cleanup":
 			kind.Timeout = cleanupTimeout
