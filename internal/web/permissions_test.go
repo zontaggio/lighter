@@ -1,0 +1,183 @@
+package web
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"jangada/internal/api"
+	"jangada/internal/apptest"
+	"jangada/internal/session"
+)
+
+type pagePatterns struct {
+	http.ServeMux
+	paths []string
+}
+
+func (m *pagePatterns) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	m.paths = append(m.paths, pattern)
+	m.ServeMux.HandleFunc(pattern, h)
+}
+
+func TestPagePermissions(t *testing.T) {
+	a := apptest.New(t)
+	a.Remote = &apptest.Remote{}
+	s := api.New(a)
+	mux := &pagePatterns{}
+	w := newServer(a, s, mux)
+	x := &site{T: t, app: a, web: w}
+	pages := x.resources()
+	db := a.DB
+	db.Exec("UPDATE teams SET show_boarding=0")
+	other := x.user("other@example.org")
+	sessionFor := func(user, team int64) *http.Cookie {
+		rec := httptest.NewRecorder()
+		s.Sessions.Start(rec, httptest.NewRequest("GET", "/", nil), session.Session{User: user, Team: team})
+		return rec.Result().Cookies()[0]
+	}
+	owner := sessionFor(0, 0)
+	stranger := sessionFor(other.ID(), api.StoredTeam(db, other))
+	fill := func(pattern string) string {
+		parts := strings.Split(pattern, "/")
+		for i, p := range parts {
+			if !strings.HasPrefix(p, "{") {
+				continue
+			}
+			switch p {
+			case "{$}":
+				parts[i] = ""
+			case "{project}":
+				parts[i] = db.One("projects", "name='sea'").UUID()
+			case "{environment}":
+				parts[i] = db.One("environments", "1").UUID()
+			case "{uuid}":
+				kind := strings.TrimSuffix(parts[i-1], "s")
+				if path := pages[kind]; path != "" {
+					parts[i] = path[strings.LastIndex(path, "/")+1:]
+				} else {
+					parts[i] = "fixture"
+				}
+			default:
+				parts[i] = "1"
+			}
+		}
+		return strings.Join(parts, "/")
+	}
+	for _, pattern := range mux.paths {
+		method, path, ok := strings.Cut(pattern, " ")
+		if !ok {
+			if pattern != "/" && pattern != "/canvas/api/" {
+				t.Errorf("unclassified route %s", pattern)
+			}
+			continue // fallback and separately tested canvas router
+		}
+		want := 302
+		switch path {
+		case "/assets/{name}":
+			continue // static assets
+		case "/login", "/register", "/two-factor-challenge", "/forgot-password", "/reset-password/{token}", "/auth/link", "/auth/{provider}/redirect", "/auth/{provider}/callback", "/passkeys/login", "/passkeys/login/options":
+			continue // login and account recovery
+		case "/events", "/user/passkeys/options", "/passkeys/confirm/options":
+			want = 401
+		case "/terminal/{id}":
+			want = 204 // halt EventSource retries
+		case "/logs", "/user/passkeys", "/passkeys/confirm":
+			want = 404
+		}
+		req := httptest.NewRequest(method, fill(path), nil)
+		rec := httptest.NewRecorder()
+		w.ServeHTTP(rec, req)
+		if rec.Code != want || want == 302 && rec.Header().Get("Location") != "/login" {
+			t.Errorf("guest %s = %d", pattern, rec.Code)
+		}
+		for _, h := range []string{"Content-Security-Policy", "Referrer-Policy", "X-Content-Type-Options", "X-Frame-Options"} {
+			if rec.Header().Get(h) == "" {
+				t.Errorf("%s missing %s", pattern, h)
+			}
+		}
+		if strings.HasPrefix(path, "/project/{project}") || strings.HasPrefix(path, "/server/{uuid}") || strings.HasPrefix(path, "/deployment-log/") {
+			rec = httptest.NewRecorder()
+			req.AddCookie(stranger)
+			w.ServeHTTP(rec, req)
+			if rec.Code != 404 {
+				t.Errorf("other team %s = %d", pattern, rec.Code)
+			}
+		}
+	}
+	for method, path := range s.UIActions {
+		req := httptest.NewRequest(method, fill(path), nil)
+		req.AddCookie(owner)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != 404 {
+			t.Errorf("without page header %s %s = %d", method, path, rec.Code)
+		}
+		switch path {
+		case "/api/ui/login", "/api/ui/logout", "/api/ui/register", "/api/ui/two-factor", "/api/ui/forgot-password", "/api/ui/reset-password", "/api/ui/auth/link", "/api/ui/passkeys/login", "/api/ui/passkeys/login/options":
+			continue // before login
+		}
+		req = httptest.NewRequest(method, fill(path), nil)
+		req.Header.Set("X-Requested-With", "Jangada")
+		rec = httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != 401 {
+			t.Errorf("guest %s %s = %d", method, path, rec.Code)
+		}
+	}
+}
+
+// Normal membership grants team read access. A resource viewer may see
+// only that resource, and neither reader gets sensitive values.
+func TestMemberResourceReads(t *testing.T) {
+	x := start(t)
+	x.app.Remote = &apptest.Remote{}
+	pages := x.resources()
+	d := x.app.DB
+	root := x.root()
+	app := d.One("applications", "1")
+	db := d.One("standalone_postgresqls", "1")
+	const marker = "private-column-fixture"
+	d.Update(app, body{"git_https_password": marker, "manual_webhook_secret_github": marker})
+	d.Update(db, body{"postgres_password": marker})
+	root.must("POST", "/v1/applications/"+app.UUID()+"/envs", body{"key": "TEST_SECRET", "value": marker})
+	for _, role := range []string{"other", "member", "viewer"} {
+		u := x.user(role + "@example.org")
+		if role != "other" {
+			d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+			if role == "viewer" {
+				root.must("PATCH", "/ui/team/members/"+u.Str("id")+"/access", body{"grant_read": []any{"resource:" + app.UUID()}})
+			}
+		}
+		b := x.login(u.Str("email"), rootPassword)
+		if role != "other" {
+			b.must("POST", "/ui/team/switch", body{"team": 0})
+		}
+		for _, tc := range []struct {
+			path string
+			app  bool
+		}{
+			{pages["application"], true}, {pages["application"] + "/domains", true}, {pages["database"] + "/danger", false},
+			{pages["application"] + "/logs", true}, {pages["application"] + "/terminal", true},
+			{"/api/v1/applications/" + app.UUID(), true}, {"/api/v1/applications/" + app.UUID() + "/envs", true}, {"/api/v1/databases/" + db.UUID(), false},
+		} {
+			want := 200
+			if role == "other" || role == "viewer" && !tc.app || strings.HasSuffix(tc.path, "/logs") || strings.HasSuffix(tc.path, "/terminal") {
+				want = 404
+			}
+			req, _ := http.NewRequest("GET", x.url+tc.path, nil)
+			req.Header.Set("X-Requested-With", "Jangada")
+			res, err := b.http.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil || res.StatusCode != want || strings.Contains(string(raw), marker) {
+				t.Errorf("%s GET %s = %d, want %d without secrets", role, tc.path, res.StatusCode, want)
+			}
+		}
+	}
+}

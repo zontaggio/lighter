@@ -371,7 +371,7 @@ func Invite(a *app.App, db *store.DB, team *store.Row, email, role, via string, 
 			password := app.Secret(32)
 			if user == nil {
 				name, _, _ := strings.Cut(email, "@")
-				user = d.Create("users", map[string]any{"name": name, "email": email, "password": app.HashPassword(password), "force_password_reset": true, "created_by_invitation": true})
+				d.Create("users", map[string]any{"name": name, "email": email, "password": app.HashPassword(password), "force_password_reset": true, "created_by_invitation": true})
 			} else {
 				d.Update(user, map[string]any{"password": app.HashPassword(password)})
 			}

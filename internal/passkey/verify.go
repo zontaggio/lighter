@@ -120,8 +120,8 @@ func (o object) public() any {
 		}
 	case -7:
 		if o[1] == 2 && o[-1] == 1 && len(x) == 32 && len(y) == 32 {
-			pub := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
-			if pub.Curve.IsOnCurve(pub.X, pub.Y) {
+			pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, x...), y...))
+			if err == nil {
 				return pub
 			}
 		}

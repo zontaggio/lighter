@@ -16,7 +16,7 @@ import (
 func TestTunnel(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Upgrade") != "websocket" || len(r.Header.Get("Sec-WebSocket-Key")) != 24 {
-			http.Error(w, "no", 403)
+			http.Error(w, "no", http.StatusForbidden)
 			return
 		}
 		conn, in, _ := w.(http.Hijacker).Hijack()

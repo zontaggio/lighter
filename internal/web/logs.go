@@ -69,7 +69,7 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 	}
 	if !c.Actor.Admin(c.Team) || !c.Actor.WholeTeam(c.Team) {
 		if owner := s.ownerOf(r.Context(), server, name); owner == nil || !c.Actor.Allow("viewSensitive", owner) {
-			http.Error(w, "You may not see this log.", 403)
+			http.Error(w, "You may not see this log.", http.StatusForbidden)
 			return
 		}
 	}

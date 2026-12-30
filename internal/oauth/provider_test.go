@@ -2,6 +2,8 @@ package oauth
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -127,6 +129,33 @@ func TestIssuerNormalization(t *testing.T) {
 	} {
 		if got := base(raw); got != want {
 			t.Errorf("base(%s) = %s", raw, got)
+		}
+	}
+}
+
+func TestES256(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point, err := key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwk := claims{"kty": "EC", "crv": "P-256", "x": b64.EncodeToString(point[1:33]), "y": b64.EncodeToString(point[33:])}
+	hash := sha256.Sum256([]byte("fixture"))
+	r, s, err := ecdsa.Sign(rand.Reader, key, hash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...)
+	if !verify(jwk, "ES256", hash[:], sig) {
+		t.Fatal("valid signature refused")
+	}
+	for _, x := range [][]byte{point[1:32], make([]byte, 32), point[1:34]} {
+		jwk["x"] = b64.EncodeToString(x)
+		if verify(jwk, "ES256", hash[:], sig) {
+			t.Fatal("invalid key accepted")
 		}
 	}
 }

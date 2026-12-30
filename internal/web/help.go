@@ -1,8 +1,6 @@
 package web
 
 import (
-	"bytes"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -15,30 +13,23 @@ import (
 )
 
 func (s *Server) helpPage(c *api.Ctx) *Page {
-	return &Page{Title: "Help", Body: []any{Form{Note: "Send your account email, subject and description to Coolify support. Do not include passwords or tokens.", Action: "POST /ui/help", Submit: "Send feedback", Done: "Feedback sent.", Fields: []any{Field{Name: "subject", Label: "Subject", Required: true, Max: 600}, Field{Name: "description", Label: "Description", Type: "area", Required: true, Max: 1000}}}}}
+	return &Page{Title: "Help", Body: []any{Form{Note: "Your message goes to the owner of this instance by mail, with your address. Do not include passwords or tokens.", Action: "POST /ui/help", Submit: "Send message", Done: "Message sent.", Fields: []any{Field{Name: "subject", Label: "Subject", Required: true, Max: 600}, Field{Name: "description", Label: "Description", Type: "area", Required: true, Max: 1000}}}}}
 }
 
 func (s *Server) feedback(c *api.Ctx) (int, any) {
 	c.Check(nil, valid.Rules{"subject": {"required", "string", "min:3", "max:600"}, "description": {"required", "string", "min:10", "max:1000"}})
 	s.tooMany("help:"+c.Actor.User.Str("id"), 3, 30*time.Second, "Too many requests.")
-	from := c.Actor.User.Str("email")
-	subject := strings.Join(strings.Fields(c.Str("subject")), " ")
-	text := c.Str("description")
-	sent := false
-	if account.MailOn(s.App) {
-		sent = s.Mail != nil && s.Mail("feedback@coollabs.io", "help", map[string]string{"subject": subject, "description": text, "from": from}) == nil
-	} else {
-		data, _ := json.Marshal(body{"content": "User: " + from + " with subject: " + subject + " has the following problem: " + text})
-		client := *s.HTTP
-		client.Timeout = 10 * time.Second
-		res, err := client.Post("https://app.coolify.io/api/feedback", "application/json", bytes.NewReader(data))
-		if err == nil {
-			res.Body.Close()
-			sent = res.StatusCode/100 == 2
-		}
+	// Coolify sends this to its own support, which can not help with a fork.
+	owner := s.DB.Find("users", 0)
+	if owner == nil || !account.MailOn(s.App) {
+		c.Fail(400, "Transactional emails are not active.")
 	}
-	if !sent {
-		c.Fail(502, "Feedback could not be sent. Please try again later or contact us on Discord.")
+	if s.Mail(owner.Str("email"), "help", map[string]string{
+		"subject":     strings.Join(strings.Fields(c.Str("subject")), " "),
+		"description": c.Str("description"),
+		"from":        c.Actor.User.Str("email"),
+	}) != nil {
+		c.Fail(502, "The mail could not be sent. Please try again later.")
 	}
 	return 200, body{}
 }

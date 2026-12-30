@@ -19,9 +19,13 @@ func TestAssertionAlgorithms(t *testing.T) {
 	c.Response.AuthenticatorData = encode(auth)
 	digest := sha256.Sum256(append(auth, c.client("get")...))
 	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	ecKey := append([]byte{0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32}, ec.X.FillBytes(make([]byte, 32))...)
+	point, err := ec.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey := append([]byte{0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32}, point[1:33]...)
 	ecKey = append(ecKey, 0x22, 0x58, 32)
-	ecKey = append(ecKey, ec.Y.FillBytes(make([]byte, 32))...)
+	ecKey = append(ecKey, point[33:]...)
 	ecSig, _ := ecdsa.SignASN1(rand.Reader, ec, digest[:])
 	rs, _ := rsa.GenerateKey(rand.Reader, 2048)
 	rsKey := append([]byte{0xa4, 1, 3, 3, 0x39, 1, 0, 0x20, 0x59, 1, 0}, rs.N.Bytes()...)
@@ -31,6 +35,14 @@ func TestAssertionAlgorithms(t *testing.T) {
 		c.Response.Signature = encode(pair.sig)
 		if n, ok := c.Verify(encode(pair.key), "", 0); !ok || n != 1 {
 			t.Fatal("valid assertion refused")
+		}
+		if _, ok := c.Verify(encode(pair.key), "", 1); ok {
+			t.Error("non-increasing counter accepted")
+		}
+		wrongOrigin := c
+		wrongOrigin.Origins = []string{"https://other.example.org"}
+		if _, ok := wrongOrigin.Verify(encode(pair.key), "", 0); ok {
+			t.Error("unregistered origin accepted")
 		}
 		pair.sig[0] ^= 1
 		c.Response.Signature = encode(pair.sig)

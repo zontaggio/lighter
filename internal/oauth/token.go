@@ -35,11 +35,12 @@ func verify(key claims, alg string, hash, sig []byte) bool {
 		}
 		return rsa.VerifyPKCS1v15(&rsa.PublicKey{N: n, E: int(e.Int64())}, crypto.SHA256, hash, sig) == nil
 	case "ES256":
-		x, y := number("x"), number("y")
-		if key["kty"] != "EC" || key["crv"] != "P-256" || len(sig) != 64 || !elliptic.P256().IsOnCurve(x, y) {
+		x, y := decode(str(key, "x")), decode(str(key, "y"))
+		if key["kty"] != "EC" || key["crv"] != "P-256" || len(sig) != 64 || len(x) != 32 || len(y) != 32 {
 			return false
 		}
-		return ecdsa.Verify(&ecdsa.PublicKey{Curve: elliptic.P256(), X: x, Y: y}, hash, new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:]))
+		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, x...), y...))
+		return err == nil && ecdsa.Verify(pub, hash, new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:]))
 	}
 	return false
 }

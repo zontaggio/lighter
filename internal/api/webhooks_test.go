@@ -1,6 +1,9 @@
 package api
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -160,7 +163,10 @@ func TestSourceCallbacks(t *testing.T) {
 			t.Fatal("missing manifest")
 		}
 		state := address.Query().Get("state")
-		if invoke(state, "redirect", 0) != n+1 || invoke(state, "redirect", 0) != n+1 {
+		if invoke(state, "redirect", 0) != n+1 {
+			t.Fatal(provider, "state not redeemed")
+		}
+		if invoke(state, "redirect", 0) != n+1 {
 			t.Fatal(provider, "state redemption", calls)
 		}
 		src = a.DB.Find(table, src.ID())
@@ -186,6 +192,24 @@ func TestSourceCallbacks(t *testing.T) {
 			}
 		} else if src.Str("access_token") != "access" {
 			t.Error("access token")
+		}
+	}
+}
+
+func TestWebhookSignatures(t *testing.T) {
+	for _, provider := range []string{"github", "gitlab", "gitea", "bitbucket"} {
+		d := delivery{provider: provider, raw: []byte("fixture")}
+		if d.validSignature("") || d.validSignature("secret") {
+			t.Fatal(provider, "empty signature")
+		}
+		d.signature = "secret"
+		if provider != "gitlab" {
+			mac := hmac.New(sha256.New, []byte("secret"))
+			mac.Write(d.raw)
+			d.signature = hex.EncodeToString(mac.Sum(nil))
+		}
+		if !d.validSignature("secret") || d.validSignature("") || d.validSignature("other") {
+			t.Fatal(provider, "signature mismatch")
 		}
 	}
 }

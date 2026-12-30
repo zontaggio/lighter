@@ -76,6 +76,7 @@ func loadSchema() map[string]*Table {
 		names := make([]string, len(r.Cols))
 		for i, c := range r.Cols {
 			col := Column{Name: c[0].(string), Kind: Kind(c[1].(string)[0]), Nullable: c[2].(bool), Default: c[3], Hidden: c[4].(bool)}
+			col.Hidden = col.Hidden || col.Kind == Encrypted || col.Kind == EncryptedJSON
 			if f, ok := col.Default.(float64); ok && col.Kind == Int {
 				col.Default = int64(f)
 			}

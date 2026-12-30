@@ -28,10 +28,15 @@ import (
 	"jangada/internal/terminal"
 )
 
+type pageMux interface {
+	http.Handler
+	HandleFunc(string, func(http.ResponseWriter, *http.Request))
+}
+
 type Server struct {
 	*app.App
 	api       *api.Server
-	mux       *http.ServeMux
+	mux       pageMux
 	tabs      []*tab
 	terminals *terminal.Terminals
 	// Mail sends a mail of the instance, such as a link to reset a password.
@@ -44,8 +49,11 @@ type Server struct {
 type View func(c *api.Ctx) *Page
 
 func New(a *app.App, s *api.Server) *Server {
-	w := &Server{App: a, api: s, mux: http.NewServeMux(), terminals: terminal.New(a), RootWindowEnds: time.Now().Add(account.SetupWindow)}
-	w.mux.Handle("GET /assets/{name}", http.HandlerFunc(serveAsset))
+	return newServer(a, s, http.NewServeMux())
+}
+func newServer(a *app.App, s *api.Server, mux pageMux) *Server {
+	w := &Server{App: a, api: s, mux: mux, terminals: terminal.New(a), RootWindowEnds: time.Now().Add(account.SetupWindow)}
+	w.mux.HandleFunc("GET /assets/{name}", serveAsset)
 	w.mux.HandleFunc("GET /events", w.events)
 	w.mux.HandleFunc("GET /logs", w.containerLog)
 	w.mux.HandleFunc("/canvas/api/", s.ServeCanvas)
@@ -314,7 +322,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	c := s.api.Open(w, r)
 	s.api.SignIn(c)
 	if !signedIn(c) || c.Blocked() != "" {
-		http.Error(w, "Log in again.", 401)
+		http.Error(w, "Log in again.", http.StatusUnauthorized)
 		return
 	}
 	messages, stop := s.Events.Subscribe(c.Team)

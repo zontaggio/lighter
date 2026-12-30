@@ -368,7 +368,7 @@ func key(k string) string {
 
 var (
 	numeric     = regexp.MustCompile(`^[ \t\n\r\v\f]*[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?[ \t\n\r\v\f]*$`)
-	mustEscape  = regexp.MustCompile("[\\x00-\\x1f]|\\x7f|\\x{85}|\\x{a0}|\\x{2028}|\\x{2029}")
+	mustEscape  = regexp.MustCompile(`[\x00-\x1f]|\x7f|\x{85}|\x{a0}|\x{2028}|\x{2029}`)
 	mustQuote   = regexp.MustCompile("[\\s\\v\\x{85}\\p{Z}'\":{}\\[\\],&*#?]|\\A[\\-?|<>=!%@`\\p{Zs}\\x{FEFF}]")
 	otherNumber = regexp.MustCompile(`^[+-]?[0-9][0-9_]*(\.[0-9_]+)?$|^[+-]?0o[0-7_]+$|^0x[0-9a-fA-F_]+$|^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(([Tt]|[ \t]+)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(\.[0-9]*)?([ \t]*(Z|[-+][0-9]{1,2}(:[0-9]{2})?))?)?$`)
 	reserved    = []string{"null", "~", "true", "false", "y", "n", "yes", "no", "on", "off", ".inf", ".nan", "..."}

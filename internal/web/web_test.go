@@ -21,10 +21,9 @@ import (
 
 type site struct {
 	*testing.T
-	app   *app.App
-	web   *Server
-	url   string
-	mails []map[string]string
+	app *app.App
+	web *Server
+	url string
 }
 
 func start(t *testing.T) *site {
@@ -33,11 +32,7 @@ func start(t *testing.T) *site {
 	s := api.New(a)
 	w := New(a, s)
 	x := &site{T: t, app: a, web: w}
-	w.Mail = func(to, event string, data map[string]string) error {
-		data["to"], data["event"] = to, event
-		x.mails = append(x.mails, data)
-		return nil
-	}
+	w.Mail = func(string, string, map[string]string) error { return nil }
 	mux := http.NewServeMux()
 	mux.Handle("/api/", s)
 	mux.Handle("/", w)
@@ -265,19 +260,28 @@ func TestFirstUser(t *testing.T) {
 
 func TestPasswordReset(t *testing.T) {
 	x := start(t)
+	mail := make(chan map[string]string, 2)
+	x.web.Mail = func(to, event string, data map[string]string) error {
+		data["to"] = to
+		mail <- data
+		return nil
+	}
 	old := x.root()
 	b := x.browser()
 	b.refused(400, "Transactional emails are not active", "POST", "/ui/forgot-password", body{"email": "root@example.com"})
 	x.app.UpdateSettings(body{"smtp_enabled": true})
 	b.must("POST", "/ui/forgot-password", body{"email": "nobody@example.com"})
 	b.must("POST", "/ui/forgot-password", body{"email": "Root@example.com"})
-	for i := 0; len(x.mails) == 0 && i < 100; i++ {
-		time.Sleep(10 * time.Millisecond)
+	var message map[string]string
+	select {
+	case message = <-mail:
+		if message["to"] != "root@example.com" {
+			t.Fatal("unexpected recipient")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("reset mail was not delivered")
 	}
-	if len(x.mails) != 1 || x.mails[0]["to"] != "root@example.com" {
-		t.Fatalf("mails: %v", x.mails)
-	}
-	link, _ := url.Parse(x.mails[0]["url"])
+	link, _ := url.Parse(message["url"])
 	b.sees(link.RequestURI(), "Reset password")
 	token := strings.TrimPrefix(link.Path, "/reset-password/")
 	in := body{"email": "root@example.com", "token": token, "password": "N3w!password", "password_confirmation": "N3w!password"}
@@ -331,7 +335,7 @@ func TestInvitationOfKnownUser(t *testing.T) {
 		return to.RequestURI()
 	}
 	first := link()
-	path, query, _ := strings.Cut(first, "?")
+	path, _, _ := strings.Cut(first, "?")
 	if status, _ := other.open(first); status != 400 {
 		t.Errorf("another user sees the invitation: %d", status)
 	}
@@ -343,7 +347,7 @@ func TestInvitationOfKnownUser(t *testing.T) {
 		t.Errorf("the expired invitation = %d", status)
 	}
 	first = link()
-	path, query, _ = strings.Cut(first, "?")
+	path, query, _ := strings.Cut(first, "?")
 	ana.sees(first, "Accept invitation")
 	ana.must("POST", "/ui"+path, body{"token": strings.TrimPrefix(query, "token=")})
 	ana.sees("/team", "Root Team")
@@ -546,15 +550,18 @@ func TestBoarding(t *testing.T) {
 func TestHelpAndVerification(t *testing.T) {
 	x := start(t)
 	b := x.root()
-	b.sees("/help", "Send feedback")
+	b.sees("/help", "Send message")
 	b.refused(422, "subject", "POST", "/ui/help", body{})
 	msg := body{"subject": "Feedback", "description": "Something went wrong."}
-	b.must("POST", "/ui/help", msg)
+	b.refused(400, "Transactional emails are not active", "POST", "/ui/help", msg)
 	x.app.UpdateSettings(body{"smtp_enabled": true})
-	b.must("POST", "/ui/help", msg)
-	if x.mails[0]["to"] != "feedback@coollabs.io" {
-		t.Fatal("recipient")
+	x.web.Mail = func(to, event string, data map[string]string) error {
+		if to != "root@example.com" || event != "help" || data["from"] != to {
+			t.Error("recipient", to, event, data)
+		}
+		return nil
 	}
+	b.must("POST", "/ui/help", msg)
 	x.app.DB.Exec("UPDATE users SET email_verified_at=NULL WHERE id=0")
 	b.sees("/verify", "Send verification email")
 	mail := make(chan string, 1)

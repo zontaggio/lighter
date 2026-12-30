@@ -112,3 +112,32 @@ func TestReencrypt(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+// Both response encoders must omit encrypted values even when a new column
+// wasn't explicitly marked hidden in the imported schema.
+func TestEncryptedColumns(t *testing.T) {
+	db := open(t)
+	const marker = "private-column-fixture"
+	for name, table := range db.tables {
+		row := db.New(name)
+		for _, col := range table.Cols {
+			switch col.Kind {
+			case Encrypted:
+				row.Set(col.Name, marker)
+			case EncryptedJSON:
+				row.Set(col.Name, map[string]any{"secret": marker})
+			default:
+				continue
+			}
+			if !strings.Contains(string(AppendJSON(nil, row.Get(col.Name))), marker) {
+				t.Fatal(name, col.Name)
+			}
+		}
+		view := Show{Row: row}
+		for _, v := range []any{view, view.ToMap()} {
+			if strings.Contains(string(AppendJSON(nil, v)), marker) {
+				t.Errorf("%s exposed an encrypted column", name)
+			}
+		}
+	}
+}
