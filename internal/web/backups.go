@@ -1,11 +1,16 @@
 package web
 
 import (
+	"math"
+	"mime"
+	"net/http"
 	"net/url"
 	pathpkg "path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"jangada/internal/api"
 	"jangada/internal/app"
@@ -248,13 +253,13 @@ func backupSection(x *place, b *store.Row, path string, volume bool) Section {
 	logs := Table{Head: []string{"Created", "Status", "Size", "Archive", "Actions"}, Empty: "No executions yet."}
 	for _, e := range x.DB.All(key+"_executions", key+"_id=? ORDER BY id DESC LIMIT 100", b.ID()) {
 		var actions []any
-		if x.can("viewSensitive") && e.Str("status") == "success" && !e.Bool("local_storage_deleted") {
+		if x.can("viewSensitive") && e.Str("status") == "success" && (!e.Bool("local_storage_deleted") || database.HasReplica(x.DB, b, e)) {
 			actions = append(actions, Button{Label: "Download", URL: "/backups/" + x.Kind + "/" + pathpkg.Base(x.URL) + "/" + b.UUID() + "/" + e.UUID()})
 		}
 		if !volume && x.can("delete") {
 			actions = append(actions, Button{Label: "Delete", Action: "DELETE " + path + "/executions/" + e.UUID(), Confirm: &Confirm{Title: "Delete backup?", Password: true}})
 		}
-		logs.Rows = append(logs.Rows, Row{Cells: []any{e.Str("created_at"), e.Str("status"), e.Str("size"), e.Str("filename"), actions}})
+		logs.Rows = append(logs.Rows, Row{Cells: []any{e.Str("created_at"), e.Str("status"), backupSize(e.Int("size")), e.Str("filename"), actions}})
 	}
 	section.Body = append(section.Body, logs)
 	if x.can("delete") {
@@ -290,12 +295,31 @@ func (s *Server) archivePage(c *api.Ctx) *Page {
 		if owner == nil || owner.T.Name != x.Row.T.Name || owner.ID() != x.Row.ID() {
 			continue
 		}
-		e := c.DB.One(key+"_executions", key+"_id=? AND uuid=? AND local_storage_deleted=0 AND status='success'", b.ID(), c.Param("execution"))
+		e := c.DB.One(key+"_executions", key+"_id=? AND uuid=? AND status='success'", b.ID(), c.Param("execution"))
 		if e == nil {
 			continue
 		}
 		file := e.Str("filename")
 		if filepath.Clean(file) != file || !strings.HasPrefix(file, filepath.Clean(c.BasePath)+"/backups/") {
+			continue
+		}
+		if e.Bool("local_storage_deleted") {
+			if n, _ := c.Limits.Hit("download:"+c.Actor.User.Str("id"), time.Minute); n > 30 {
+				c.Fail(429, "Too many downloads.")
+			}
+			ok, err := database.StreamReplica(c.R.Context(), c.App, app.ServerOf(c.DB, x.Row), b, e, func(size int64) {
+				h := c.W.Header()
+				h.Set("Content-Type", "application/octet-stream")
+				h.Set("Cache-Control", "private, no-store")
+				h.Set("Content-Length", strconv.FormatInt(size, 10))
+				h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(file)}))
+			}, c.W)
+			if err != nil {
+				panic(http.ErrAbortHandler)
+			}
+			if ok {
+				return nil
+			}
 			continue
 		}
 		return sendArchive(c, app.ServerOf(c.DB, x.Row), "", file, false)
@@ -386,4 +410,15 @@ func replaceBackupStorage(c *api.Ctx) (int, any) {
 	c.SyncBackup(b, v, targets, true)
 	c.Audit(event, body{"backup_uuid": b.UUID(), "changed_fields": fields})
 	return 200, body{}
+}
+
+func backupSize(size int64) string {
+	v := float64(size)
+	for _, unit := range []string{"B", "KB", "MB", "GB", "TB"} {
+		if v < 1024 || unit == "TB" {
+			return strconv.FormatFloat(math.Round(v*100)/100, 'f', -1, 64) + " " + unit
+		}
+		v /= 1024
+	}
+	return ""
 }

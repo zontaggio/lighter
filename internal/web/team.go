@@ -185,7 +185,18 @@ func (s *Server) membersPage(c *api.Ctx) *Page {
 		p.Note = Text(fmt.Sprintf("%d of %d members %s not have two-factor authentication enabled", missing, len(members.Rows), verb))
 	}
 	pending := Table{Head: []string{"Email", "Role", "Via", "Link", ""}, Empty: "No pending invitations."}
-	for _, i := range s.DB.All("team_invitations", "team_id = ? ORDER BY id", c.Team) {
+	order := "id"
+	var sorts []any
+	for _, field := range []string{"email", "role", "via"} {
+		for _, direction := range []string{"asc", "desc"} {
+			key := field + "-" + direction
+			if c.R.URL.Query().Get("sort") == key {
+				order = field + " " + direction + ", id"
+			}
+			sorts = append(sorts, Link{Label: app.Headline(field) + " " + direction, URL: "/team/members?sort=" + key})
+		}
+	}
+	for _, i := range s.DB.All("team_invitations", "team_id = ? ORDER BY "+order, c.Team) {
 		state := any(HTML(`<input readonly aria-label="Invitation link" value="` + template.HTMLEscapeString(i.Str("link")) + `">`))
 		if account.Expired(i) {
 			state = Badge{"Expired", "warn"}
@@ -202,7 +213,7 @@ func (s *Server) membersPage(c *api.Ctx) *Page {
 		via = append(via, Option{Value: "email", Label: "Send an email"})
 	}
 	p.Actions = []any{Button{Label: "Invite member", Kind: "primary", Opens: "invite"}}
-	p.Body = append(p.Body, Section{Title: "Pending invitations", Body: []any{pending}},
+	p.Body = append(p.Body, Section{Title: "Pending invitations", Body: append(sorts, pending)},
 		Dialog{ID: "invite", Title: "Invite member", Body: []any{Form{Action: "POST /ui/team/invitations", Submit: "Invite", Fields: append([]any{
 			Field{Name: "email", Label: "Email", Type: "email", Required: true},
 			Field{Name: "role", Label: "Role", Type: "select", Value: "member", Options: allowed},

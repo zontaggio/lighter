@@ -51,6 +51,9 @@ func TestSavedStorage(t *testing.T) {
 	if err != nil || len(warnings) != 3 {
 		t.Fatal(err, warnings)
 	}
+	if m.Map("services").Map("web").Has("exclude_from_hc") {
+		t.Fatal("custom field in output")
+	}
 	mounts := m.Map("services").Map("web").List("volumes")
 	if mounts[0] != r.UUID()+"_data:/data" || mounts[1] != "/data/coolify/services/"+r.UUID()+"/local:/host" || mounts[2] != r.UUID()+"_cache:/cache" {
 		t.Fatal(mounts)
@@ -103,6 +106,7 @@ func TestComposeLongBindOptions(t *testing.T) {
 services:
   web:
     image: nginx
+    exclude_from_hc: true
     environment:
       - FOO # keep this too
     volumes:
@@ -125,6 +129,9 @@ services:
 		m, err := Parse(db, r, 0)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if m.Map("services").Map("web").Has("exclude_from_hc") {
+			t.Fatal("custom field in output")
 		}
 		mounts := m.Map("services").Map("web").List("volumes")
 		if mounts[1].(*doc.Map).Str("source") != r.UUID()+"_data-volume-pgdata" {
@@ -386,6 +393,85 @@ func TestComposeEdits(t *testing.T) {
 			if got := d.One("environment_variables", "key=? AND is_preview=0", k).Str("value"); got != "saved-"+k || values.Str(k) != ref {
 				t.Error(table, k, got, values.Str(k))
 			}
+		}
+	}
+}
+
+func TestNetworkVariables(t *testing.T) {
+	db := apptest.New(t).DB
+	project := db.Create("projects", map[string]any{"name": "test", "team_id": 0})
+	e := db.One("environments", "project_id=?", project.ID())
+	const raw = `services:
+  web:
+    image: nginx
+    networks: [shared,other,plain]
+networks:
+  shared:
+    external: true
+    name: ${SHARED_NETWORK:-traefik_public}
+  other:
+    external: true
+    name: ${OTHER_NETWORK}
+  plain:
+    name: fixed-network
+`
+	r := db.Create("services", map[string]any{"name": "stack", "environment_id": e.ID(), "server_id": 0, "docker_compose_raw": raw})
+	for _, want := range []string{"traefik_public", "changed"} {
+		if _, err := Parse(db, r, 0); err != nil {
+			t.Fatal(err)
+		}
+		v := db.One("environment_variables", "key='SHARED_NETWORK'")
+		other := db.One("environment_variables", "key='OTHER_NETWORK'")
+		if v == nil || v.Str("value") != want || other == nil || !other.Blank("value") || !strings.Contains(r.Str("docker_compose"), "${SHARED_NETWORK:-traefik_public}") || db.Exists("environment_variables", "key LIKE '%fixed%'") {
+			t.Fatal(want)
+		}
+		db.Update(v, map[string]any{"value": "changed"})
+	}
+}
+
+func TestServiceNames(t *testing.T) {
+	for _, c := range " `$();|&<>\n\r/\\'\"" {
+		if safeName.MatchString("web" + string(c) + "app") {
+			t.Error(c)
+		}
+	}
+	for _, name := range []string{"web", "db-1", "node_2", "api.v2"} {
+		if !safeName.MatchString(name) {
+			t.Error(name)
+		}
+	}
+}
+
+func TestServiceDomainOwner(t *testing.T) {
+	db := apptest.New(t).DB
+	p := db.Create("projects", map[string]any{"name": "test", "team_id": 0})
+	e := db.One("environments", "project_id=?", p.ID())
+	const raw = `services:
+  storage:
+    image: nginx
+    environment: [SERVICE_URL_STORAGE_3900, SERVICE_URL_STORAGE_3902]
+  worker:
+    image: nginx
+    environment: [SERVICE_FQDN_STORAGE_3900]
+`
+	r := db.Create("services", map[string]any{"name": "stack", "environment_id": e.ID(), "server_id": 0, "docker_compose_raw": raw, "compose_parsing_version": 3})
+	if _, err := Parse(db, r, 0); err != nil {
+		t.Fatal(err)
+	}
+	owner := db.One("service_applications", "name='storage'")
+	worker := db.One("service_applications", "name='worker'")
+	if !worker.Blank("fqdn") {
+		t.Fatal("duplicate domain")
+	}
+	db.Update(owner, map[string]any{"fqdn": "https://s3.example.com:3900,https://books.example.com:3902"})
+	db.Update(worker, map[string]any{"fqdn": "https://worker.example.com"})
+	if _, err := Parse(db, r, 0); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"SERVICE_URL_STORAGE": "https://s3.example.com", "SERVICE_URL_STORAGE_3900": "https://s3.example.com:3900", "SERVICE_URL_STORAGE_3902": "https://books.example.com:3902", "SERVICE_FQDN_STORAGE_3902": "books.example.com:3902"} {
+		v := db.One("environment_variables", "key=?", key)
+		if v == nil || v.Str("value") != want {
+			t.Error(key, v.Str("value"))
 		}
 	}
 }

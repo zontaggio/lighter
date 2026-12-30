@@ -10,16 +10,29 @@ import (
 
 func (s *Server) sqliteConnections(x *place) []any {
 	var options []Option
+	v := x.DB.One(resource.Volumes, resource.Scope+" AND host_path IS NULL ORDER BY id", app.Class(x.Row.T.Name), x.Row.ID())
+	volume := ""
+	if v != nil {
+		volume = v.Str("name")
+	}
 	linked := Table{Head: []string{"Application", "Mount path", ""}, Empty: "No linked applications."}
 	for _, a := range s.visible(x.Ctx, "applications", "1=1 ORDER BY name") {
 		server := app.ServerOf(x.DB, a)
 		if server == nil || server.ID() != app.ServerOf(x.DB, x.Row).ID() || !x.Actor.Allow("update", a) {
 			continue
 		}
+		if resource.ComposeVolume(a, volume) {
+			linked.Rows = append(linked.Rows, Row{Cells: []any{a.Str("name"), "Docker Compose", "Edit the Compose file to unlink."}})
+			continue
+		}
 		if v := x.DB.One("local_persistent_volumes", "resource_type=? AND resource_id=? AND standalone_sqlite_id=?", app.Class(a.T.Name), a.ID(), x.Row.ID()); v != nil {
 			linked.Rows = append(linked.Rows, Row{Cells: []any{a.Str("name"), v.Str("mount_path"), Button{Label: "Unlink", Action: "DELETE /ui" + x.API + "/connections/" + a.UUID(), Confirm: &Confirm{Title: "Unlink application?"}}}})
 		} else {
-			options = append(options, Option{Value: a.UUID(), Label: a.Str("name")})
+			label := a.Str("name")
+			if a.Str("build_pack") == "dockercompose" {
+				label += " · Docker Compose"
+			}
+			options = append(options, Option{Value: a.UUID(), Label: label})
 		}
 	}
 	return []any{linked, Form{Title: "Connect Application", Action: "POST /ui" + x.API + "/connections", Fields: []any{Field{Name: "application_uuid", Label: "Application", Type: "select", Options: options, Required: true}, Field{Name: "mount_path", Label: "Mount path", Value: "/var/lib/sqlite", Required: true}}, Submit: "Connect"}}
@@ -32,6 +45,9 @@ func sqliteConnection(c *api.Ctx) (int, any) {
 	}
 	id := c.Param("application")
 	if c.R.Method == "POST" {
+		if c.Has("volume_name") || c.Has("volume") {
+			c.Fail(422, "The volume is chosen by the database.")
+		}
 		id = c.Str("application_uuid")
 	}
 	a := c.Application(id)
@@ -56,6 +72,9 @@ func sqliteConnection(c *api.Ctx) (int, any) {
 			c.Fail(422, "Database volume unavailable.")
 		}
 		name := v.Str("name")
+		if resource.ComposeVolume(a, name) {
+			c.Fail(422, "This volume is already declared in Docker Compose.")
+		}
 		if a.Str("build_pack") == "dockercompose" {
 			return 200, body{"show": body{"title": "Docker Compose", "label": "Compose snippet", "text": "Merge the volume into the application service.", "value": "services:\n  app:\n    volumes:\n      - " + name + ":" + mount + "\nvolumes:\n  " + name + ":\n    external: true"}}
 		}

@@ -671,3 +671,11 @@ var magicKey = regexp.MustCompile(`^SERVICE_(FQDN|URL|USER|PASSWORD|PASSWORDWITH
 func IsMagic(key string) bool { return magicKey.MatchString(key) }
 
 func randomMinute() string { return fmt.Sprintf("%d 0 * * *", rand.IntN(60)) }
+
+// StopGracePeriod also handles values saved before range validation.
+func StopGracePeriod(settings *store.Row) int64 {
+	if n := settings.Int("stop_grace_period"); n >= 1 && n <= 3600 {
+		return n
+	}
+	return 30
+}

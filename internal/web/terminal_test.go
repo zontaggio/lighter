@@ -141,6 +141,20 @@ func TestTerminal(t *testing.T) {
 	x.shells("exited false")
 	b.refused(422, "not running", "POST", "/ui/terminal", size(body{"container": "web-1"}))
 
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "docker inspect") {
+			return remote.Result{Stdout: "running false"}
+		}
+		return remote.Result{Code: 1}
+	}}
+	x.app.Remote = fake
+	b.refused(422, "No shell", "POST", "/ui/terminal", size(body{"container": "web-1"}))
+	fake.Calls()
+	x.app.DB.Update(x.app.DB.ByUUID("servers", server), body{"server_metadata": body{"transfer": body{"status": "transferred"}}})
+	b.refused(403, "disabled", "POST", "/ui/terminal", size(body{"container": "web-1"}))
+	if len(fake.Calls()) != 0 {
+		t.Fatal("contacted transferred server")
+	}
 	rows := x.app.DB.All("audit_events", "event LIKE 'terminal.%' ORDER BY id")
 	if len(rows) != 4 || rows[1].Str("event") != "terminal.session.ended" || rows[1].Map("metadata")["reason"] != "exited" || rows[1].Str("actor_email") != "root@example.com" {
 		t.Error("the audit log has", len(rows), "rows")

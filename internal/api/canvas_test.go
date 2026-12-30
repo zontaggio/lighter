@@ -106,7 +106,14 @@ func TestCanvas(t *testing.T) {
 	if len(request("GET", path, "", 200)["links"].([]any)) != 1 {
 		t.Fatal("missing variable link")
 	}
+	d.Create("environment_variables", card{"resourceable_id": d.ByUUID("applications", x).ID(), "resourceable_type": app.Class("applications"), "key": "COMPOSITE", "value": "a-{{team.COLOR}}"})
 	request("DELETE", path+"/links/"+id+"|"+x, "", 200)
+	if d.Exists("environment_variables", "key='COLOR'") || d.Count("environment_variables", "key='COMPOSITE'") != 2 {
+		t.Fatal("unlink changed embedded references or left preview copy")
+	}
+	request("POST", path+"/links", `{"source":"`+id+`","target":"`+x+`"}`, 201)
+	d.Delete(variable)
+	request("DELETE", path+"/links/missing:COLOR|"+x, "", 200)
 	for _, p := range []string{"/projects", "/servers", "/tags", "/dashboard", "/projects/" + p.UUID()} {
 		request("GET", p+"/canvas", "", 200)
 	}

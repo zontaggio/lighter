@@ -610,3 +610,32 @@ func TestRollbackImages(t *testing.T) {
 		t.Error(rows)
 	}
 }
+
+func TestSourceDeleteRollback(t *testing.T) {
+	a := apptest.New(t)
+	New(a)
+	d := a.DB
+	key, _, err := sshkey.Generate(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := d.Create("private_keys", card{"name": "fixture", "team_id": 0, "private_key": key})
+	src := d.Create("github_apps", card{"api_url": "https://api.github.com", "html_url": "https://github.com", "team_id": 0, "name": "demo", "private_key_id": private.ID()})
+	d.Exec("CREATE TRIGGER refuse_delete BEFORE DELETE ON github_apps BEGIN SELECT RAISE(ABORT,'blocked'); END")
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("expected a rollback")
+			}
+		}()
+		d.Delete(src)
+	}()
+	if d.Find("private_keys", private.ID()) == nil || d.Find("github_apps", src.ID()) == nil {
+		t.Fatal("partial source deletion")
+	}
+	d.Exec("DROP TRIGGER refuse_delete")
+	d.Delete(d.Find("github_apps", src.ID()))
+	if d.Find("private_keys", private.ID()) != nil {
+		t.Fatal("unused key retained")
+	}
+}

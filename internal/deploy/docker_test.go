@@ -202,3 +202,18 @@ func TestDeploymentValues(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticImage(t *testing.T) {
+	_, r := setup(t)
+	for _, image := range []string{"nginx:1.27-alpine", "nginx:alpine\nother", "nginx:alpine;other"} {
+		r.Set("static_image", image)
+		func() {
+			defer func() {
+				if reason, ok := recover().(abort); !ok || !strings.Contains(string(reason), "is not supported") {
+					t.Fatal("invalid static image accepted")
+				}
+			}()
+			(&deployment{r: r}).static("")
+		}()
+	}
+}

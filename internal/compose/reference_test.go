@@ -413,3 +413,33 @@ func TestComposeImageTags(t *testing.T) {
 		}
 	}
 }
+
+func TestServicePortSuffix(t *testing.T) {
+	for _, kind := range []string{"URL", "FQDN"} {
+		for _, service := range strings.Fields("MYAPP MY_API REDIS_CACHE_SERVER REDIS2_MASTER WEB3_APP APP_3.14 APP_1e5") {
+			for _, port := range []string{"", "0", "80", "8080", "99999"} {
+				key := "SERVICE_" + kind + "_" + service
+				if port != "" {
+					key += "_" + port
+				}
+				if m := domainKey.FindStringSubmatch(key); m == nil || m[2] != service || m[3] != port {
+					t.Errorf("%s: %v", key, m)
+				}
+			}
+		}
+	}
+}
+
+func TestMinioDomains(t *testing.T) {
+	db := apptest.New(t).DB
+	p := parser{vars: map[string]*store.Row{}}
+	for key, value := range map[string]string{"MINIO_BROWSER_REDIRECT_URL": "https://console.example.com", "MINIO_SERVER_URL": "https://s3.example.com"} {
+		p.vars[key] = db.New("environment_variables", map[string]any{"key": key, "value": value})
+	}
+	for _, image := range []string{"pgsty/silo", "docker.io/pgsty/silo", "ghcr.io/coollabsio/minio"} {
+		part := db.New("service_applications", map[string]any{"image": image + ":test"})
+		if got := p.specialDomains(part, ""); got != "https://console.example.com:9001,https://s3.example.com:9000" {
+			t.Error(image, got)
+		}
+	}
+}

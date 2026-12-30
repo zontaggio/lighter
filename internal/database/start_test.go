@@ -320,3 +320,26 @@ func TestRedisListURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyConfig(t *testing.T) {
+	a, r, f := fixture(t, "standalone_redis", map[string]any{"is_public": true, "public_port": 16379})
+	for _, ipv6 := range []bool{false, true} {
+		f.Reply = func(cmd string) remote.Result {
+			if ipv6 && strings.Contains(cmd, "EnableIPv6") {
+				return remote.Result{Stdout: "true"}
+			}
+			return remote.Result{}
+		}
+		r.Set("public_port_timeout", 0)
+		if err := Proxy(t.Context(), a, r); err != nil {
+			t.Fatal(err)
+		}
+		cmd := strings.Join(f.Calls(), "\n")
+		_, raw, _ := strings.Cut(cmd, "echo '")
+		raw, _, _ = strings.Cut(raw, "'")
+		conf, err := base64.StdEncoding.DecodeString(raw)
+		if err != nil || strings.Contains(string(conf), "listen [::]") != ipv6 || !strings.Contains(string(conf), "proxy_timeout 3600s") || !strings.Contains(string(conf), "resolver 127.0.0.11") || !strings.Contains(string(conf), "proxy_pass $upstream") || strings.Count(cmd, "/docker-compose.yaml ") < 2 {
+			t.Fatal(string(conf), err)
+		}
+	}
+}

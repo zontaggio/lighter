@@ -87,3 +87,21 @@ func TestWithdraw(t *testing.T) {
 		}
 	}
 }
+
+func TestWithdrawRollback(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	i := Invite(a, d, d.Find("teams", 0), "pending@example.org", "member", "link", nil)
+	d.Exec("CREATE TRIGGER refuse_withdraw BEFORE DELETE ON team_invitations BEGIN SELECT RAISE(ABORT,'blocked'); END")
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("expected blocked deletion")
+			}
+		}()
+		Withdraw(a, d, i)
+	}()
+	if !d.Exists("users", "email=?", "pending@example.org") || d.Find("team_invitations", i.ID()) == nil {
+		t.Fatal("partial revocation")
+	}
+}

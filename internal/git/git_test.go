@@ -47,6 +47,7 @@ func TestURLs(t *testing.T) {
 		input, repo string
 		port        int
 	}{
+		{"user.name@host:2200/org/project.git", "user.name@host:org/project.git", 2200},
 		{"git@host:2200/org/project.git", "git@host:org/project.git", 2200},
 		{"git@[::1]:222/a/b", "git@[::1]:a/b", 222},
 		{"git@host:a/b", "git@host:a/b", 22},
@@ -55,6 +56,11 @@ func TestURLs(t *testing.T) {
 	} {
 		if got, p := Convert(c.input); got != c.repo || p != c.port {
 			t.Error(got, p)
+		}
+	}
+	for _, source := range []string{"deploy@host:2222/org/project.git", "ssh://deploy@host:22/org/project.git", "git@host:org/project", "https://host/org/project.git"} {
+		if RepositoryPath(source) != "org/project" {
+			t.Error(source)
 		}
 	}
 	for html, want := range map[string]string{"https://github.com": "https://api.github.com", "https://org.ghe.com": "https://api.org.ghe.com", "https://self:44/path": "https://self:44/api/v3"} {

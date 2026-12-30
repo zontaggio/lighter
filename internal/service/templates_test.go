@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"regexp"
 
 	"os"
 	"strings"
@@ -76,7 +77,18 @@ func TestTemplates(t *testing.T) {
 	p := db.Create("projects", map[string]any{"name": "test", "team_id": 0})
 	e := db.One("environments", "project_id = ?", p.ID())
 	dest := db.One("standalone_dockers", "server_id = 0")
+	httpVar := regexp.MustCompile(`(?m)^\s*(?:- SERVICE_(?:URL|FQDN)_([A-Z0-9_]+)$|SERVICE_(?:URL|FQDN)_([A-Z0-9_]+):)`)
+	port := regexp.MustCompile(`_[0-9]+$`)
+	removed := regexp.MustCompile(`(?m)^\s*image:\s*['"]?(?:(?:quay|docker)\.io/)?minio/(?:minio|mc)(?:[:@'"]|$)`)
 	for name, template := range catalog() {
+		if removed.MatchString(template.Compose) {
+			t.Error(name, "removed MinIO image")
+		}
+		for _, m := range httpVar.FindAllStringSubmatch(template.Compose, -1) {
+			if !port.MatchString(m[1]+m[2]) && !template.Ignore && template.Port == "" {
+				t.Error(name, "missing HTTP port", m[0])
+			}
+		}
 		t.Run(name, func(t *testing.T) {
 			r := db.Create("services", map[string]any{"name": name, "service_type": name, "docker_compose_raw": template.Compose, "server_id": 0, "environment_id": e.ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": dest.ID()})
 			db.Update(r, map[string]any{"uuid": "referenceservice00000001"})

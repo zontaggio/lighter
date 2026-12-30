@@ -44,15 +44,22 @@ END { if (!found) exit 1 }
 const lockKeys = `set -eu
 f="$HOME/.ssh/authorized_keys"
 test -f "$f"
-lock="$HOME/.ssh/.coolify-authorized-keys.lock"
-attempt=0
-until (set -C; : > "$lock") 2>/dev/null; do
- attempt=$((attempt+1))
- test "$attempt" -lt 30 || exit 1
- sleep 1
-done
+test -w "$HOME/.ssh" || { echo 'Cannot write to ~/.ssh' >&2; exit 1; }
+lock=""
+if command -v flock >/dev/null; then
+ exec 9<"$HOME/.ssh"
+ flock -w 30 9
+else
+ lock="$HOME/.ssh/.coolify-authorized-keys.lock"
+ attempt=0
+ until (set -C; : > "$lock") 2>/dev/null; do
+  attempt=$((attempt+1))
+  test "$attempt" -lt 30 || exit 1
+  sleep 1
+ done
+fi
 tmp=""
-trap 'rm -f "$lock"; if test -n "$tmp"; then rm -f "$tmp" "$tmp.lines"; fi' EXIT
+trap 'if test -n "$lock"; then rm -f "$lock"; fi; if test -n "$tmp"; then rm -f "$tmp" "$tmp.lines"; fi' EXIT
 tmp=$(mktemp "$f.cpk-XXXXXX")
 cp -p "$f" "$tmp"
 `
@@ -155,7 +162,8 @@ func rotateKey(ctx context.Context, a *app.App, h, old, next *store.Row) error {
 	}
 	line := replacement + " coolify-" + next.UUID()
 	script := lockKeys + fmt.Sprintf("awk -v type=%s -v key=%s -v replacement=%s %s \"$f\" > \"$tmp.lines\"\n", remote.Quote(typ), remote.Quote(data), remote.Quote(line), remote.Quote(rotateLines))
-	_, err := remote.RunRaw(ctx, a.Remote, h, script+`while IFS= read -r entry; do grep -qxF -- "$entry" "$f" || printf '\n%s\n' "$entry" >> "$f"; done < "$tmp.lines"`)
+	_, err := remote.RunRaw(ctx, a.Remote, h, script+`while IFS= read -r entry; do grep -qxF -- "$entry" "$tmp" || printf '\n%s\n' "$entry" >> "$tmp"; done < "$tmp.lines"
+mv -f "$tmp" "$f"`)
 	if err != nil {
 		return errors.New("Could not add the new key.")
 	}

@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 	"jangada/internal/sshkey"
 	"jangada/internal/store"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -422,5 +424,59 @@ func TestOfflineDestinations(t *testing.T) {
 	a.Jobs.Drain()
 	if !app.SettingsOf(d, h).Bool("force_disabled") || !Transferred(d.Find("servers", h.ID())) {
 		t.Fatal("re-enabled transferred server")
+	}
+}
+
+func TestSentinelTraffic(t *testing.T) {
+	a := apptest.New(t)
+	s := a.DB.Find("servers", 0)
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	st := app.SettingsOf(a.DB, s)
+	SetProxy(a.DB, s, map[string]any{"type": "TRAEFIK"})
+	for _, enabled := range []bool{false, true} {
+		for _, geo := range []bool{false, true} {
+			a.DB.Update(st, map[string]any{"is_traffic_analytics_enabled": enabled, "traffic_topn": 42, "traffic_ip_mode": "off", "is_geoip_enabled": geo, "geoip_maxmind_license_key": "fixture"})
+			if err := StartSentinel(t.Context(), a, s, ""); err != nil {
+				t.Fatal(err)
+			}
+			cmd := strings.Join(fake.Calls(), "\n")
+			raw, err := base64.StdEncoding.DecodeString(regexp.MustCompile("[a-zA-Z0-9+/]{100,}={0,2}").FindString(cmd))
+			if err != nil || !strings.Contains(cmd, "--restart unless-stopped") || !strings.Contains(cmd, "--userns host --pid host") {
+				t.Fatal("launch options")
+			}
+			for key, want := range map[string]bool{"TRAFFIC_ENABLED=true": enabled, "TRAFFIC_TOPN=42": enabled, "TRAFFIC_IP_MODE=off": enabled, "GEOIP_MAXMIND_LICENSE_KEY=fixture": geo && enabled} {
+				if strings.Contains(string(raw), key) != want {
+					t.Fatal(key, enabled, geo)
+				}
+			}
+			if i := strings.Index(cmd, "touch "); (i >= 0) != enabled || i > strings.Index(cmd, "docker run") {
+				t.Fatal("access log")
+			}
+		}
+	}
+}
+
+func TestSentinelSchedule(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	s := a.DB.Find("servers", 0)
+	st := app.SettingsOf(a.DB, s)
+	a.DB.Update(st, map[string]any{"server_timezone": "Asia/Kathmandu"})
+	for i := range 24 {
+		now := time.Date(2026, 12, 30, i, 15, 0, 0, time.UTC)
+		for _, minute := range []int{-1, 0, 0} {
+			scheduleServer(a, s, now.Add(time.Duration(minute)*time.Minute))
+			count := len(a.DB.Rows("SELECT 1 FROM jobs WHERE kind='check_and_start_sentinel'"))
+			if (minute < 0 && count != 0) || (minute == 0 && count != 1) {
+				t.Fatal(i, minute, count)
+			}
+		}
+		a.DB.Exec("DELETE FROM jobs")
+	}
+	a.DB.Update(st, map[string]any{"server_role": "build"})
+	scheduleServer(a, s, time.Date(2026, 12, 30, 1, 15, 0, 0, time.UTC))
+	if a.DB.Value("SELECT 1 FROM jobs WHERE kind='check_and_start_sentinel'") != nil {
+		t.Fatal("build server")
 	}
 }

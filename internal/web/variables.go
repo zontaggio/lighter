@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"jangada/internal/access"
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/doc"
@@ -81,7 +82,7 @@ func (s *Server) variablePages() {
 		})
 	}
 	s.page("/shared-variables", func(c *api.Ctx) *Page {
-		return &Page{Title: "Shared Variables", Tabs: sharedTabs(c), Body: []any{Text("Choose a scope to manage shared variables.")}}
+		return &Page{Title: "Shared Variables", Tabs: sharedTabs(c), Body: []any{Text("Choose a scope to manage shared variables."), s.sharedUsage(c)}}
 	})
 	s.api.UI("PATCH /variables/{kind}/{uuid}/secret-manager", api.Ready, func(c *api.Ctx) (int, any) {
 		v := variableScope(c, c.Param("kind"))
@@ -692,4 +693,46 @@ func (v variableSet) filters() Query {
 		fields = append(fields, Field{Name: flag, Type: "check", Label: app.Headline(flag), Value: q.Get(flag) != ""})
 	}
 	return Query{Fields: fields}
+}
+
+func (s *Server) sharedUsage(c *api.Ctx) Table {
+	out := Table{Head: []string{"Variable", "Scope", "Used by"}, Search: "Search variables"}
+	used := map[int64]int{}
+	missing := 0
+	for _, table := range access.ResourceTables {
+		for _, r := range s.visible(c, table, "1=1") {
+			seen := map[int64]bool{}
+			e := env.New(c.DB, r)
+			for _, v := range c.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=0", app.Class(table), r.ID()) {
+				for _, ref := range env.Refs(v.Str("value")) {
+					if shared := e.Shared(ref); shared == nil {
+						missing++
+					} else if !seen[shared.ID()] {
+						seen[shared.ID()] = true
+						used[shared.ID()]++
+					}
+				}
+			}
+		}
+	}
+	for _, v := range c.DB.All("shared_environment_variables", "team_id=? ORDER BY type,key", c.Team) {
+		kind := v.Str("type")
+		if !slices.Contains([]string{"team", "project", "environment", "server"}, kind) {
+			continue
+		}
+		owner := c.DB.Find(kind+"s", v.Int(kind+"_id"))
+		if owner == nil || !c.Actor.Allow("viewSharedVariables", owner) {
+			continue
+		}
+		n := used[v.ID()]
+		label := fmt.Sprintf("%d resources", n)
+		if n == 1 {
+			label = "1 resource"
+		}
+		out.Rows = append(out.Rows, Row{Cells: []any{kind + "." + v.Str("key"), owner.Str("name"), label}})
+	}
+	if missing > 0 {
+		out.Rows = append(out.Rows, Row{Cells: []any{fmt.Sprintf("%d missing references", missing), "", ""}})
+	}
+	return out
 }

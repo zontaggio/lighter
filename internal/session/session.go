@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -70,7 +72,7 @@ func (s *Store) forget(user int64) {
 
 // cookieName differs without HTTPS, because a browser does not let plain HTTP replace a Secure cookie of the same host.
 func cookieName(r *http.Request) string {
-	if app.Secure(r) {
+	if _, err := strconv.ParseBool(os.Getenv("SESSION_SECURE_COOKIE")); err == nil || app.Secure(r) {
 		return "jangada_session"
 	}
 	return "jangada_session_http"
@@ -146,7 +148,11 @@ func (s *Store) Start(w http.ResponseWriter, r *http.Request, x Session) {
 func cut(s string, n int) string { return s[:min(len(s), n)] }
 
 func (s *Store) cookie(w http.ResponseWriter, r *http.Request, value string, age int) {
-	http.SetCookie(w, &http.Cookie{Name: cookieName(r), Value: value, Path: "/", MaxAge: age, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: app.Secure(r)})
+	secure, err := strconv.ParseBool(os.Getenv("SESSION_SECURE_COOKIE"))
+	if err != nil {
+		secure = app.Secure(r)
+	}
+	http.SetCookie(w, &http.Cookie{Name: cookieName(r), Value: value, Path: "/", MaxAge: age, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: secure})
 }
 
 // Save merges only what this request changed. An older request must not undo

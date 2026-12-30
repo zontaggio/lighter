@@ -1,11 +1,14 @@
 package server
 
 import (
+	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
+	"jangada/internal/store"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSentinelMetrics(t *testing.T) {
@@ -46,7 +49,11 @@ func TestSentinelMetrics(t *testing.T) {
 	if _, e := c.Traffic(t.Context(), "app", "test", "breakdown/other", "7d", 0); e == nil {
 		t.Fatal("invalid dimension")
 	}
-	if !strings.Contains(strings.Join(fake.Calls(), "\n"), "/resource/test/traffic/breakdown/country?") {
+	calls := strings.Join(fake.Calls(), "\n")
+	if !strings.Contains(calls, "-H @- ") || !strings.Contains(calls, "\nAuthorization: Bearer "+app.SettingsOf(a.DB, c.Server).Str("sentinel_token")+"\n") {
+		t.Fatal("missing header on stdin")
+	}
+	if !strings.Contains(calls, "/resource/test/traffic/breakdown/country?") {
 		t.Fatal("scope")
 	}
 }
@@ -55,7 +62,7 @@ func TestSentinelBatch(t *testing.T) {
 	a := apptest.New(t)
 	c := SentinelClient{a, a.DB.Find("servers", 0)}
 	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
-		if !strings.Contains(cmd, "COOLIFY_SENTINEL_SCRIPT") || strings.Count(cmd, "curl ") != 6 {
+		if !strings.Contains(cmd, "COOLIFY_SENTINEL_SCRIPT") || strings.Count(cmd, "curl ") != 6 || strings.Count(cmd, "-H @- ") != 6 || strings.Count(cmd, "\nAuthorization: Bearer "+app.SettingsOf(a.DB, c.Server).Str("sentinel_token")+"\n") != 6 {
 			t.Error("expected six metrics in one command")
 		}
 		return remote.Result{Stdout: strings.Join([]string{`{"cpu":{"percent":12}}`, "[]", "[]", "[]", "[]", "[]"}, "\x1e")}
@@ -195,4 +202,58 @@ func TestTrafficAvailability(t *testing.T) {
 	traffic("sample", true, 1)
 	traffic("other", false, 2)
 	traffic("another", false, 2)
+}
+
+func TestTrafficCache(t *testing.T) {
+	a := apptest.New(t)
+	c := SentinelClient{a, a.DB.Find("servers", 0)}
+	st := app.SettingsOf(a.DB, c.Server)
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	fetch := func(span string) (any, error) { return c.Traffic(t.Context(), "", "", "overview", span, 0) }
+	a.DB.Update(st, map[string]any{"is_reachable": false})
+	if _, err := fetch("24h"); err == nil || len(fake.Calls()) != 0 {
+		t.Fatal("unreachable")
+	}
+	a.DB.Update(st, map[string]any{"is_reachable": true})
+	fake.Reply = func(string) remote.Result {
+		return remote.Result{Code: 1, Stderr: "No such container: coolify-sentinel"}
+	}
+	if _, err := fetch("24h"); err == nil || !strings.Contains(err.Error(), "No such container") {
+		t.Fatal(err)
+	}
+	if _, err := fetch("7d"); err == nil || len(fake.Calls()) != 1 {
+		t.Fatal("failure was not cached")
+	}
+	c.cache(true).offline = time.Time{}
+	fake.Reply = func(string) remote.Result { return remote.Result{Stdout: "null"} }
+	if _, err := fetch("24h"); err == nil || err.Error() != "Traffic analytics returned an invalid response." {
+		t.Fatal(err)
+	}
+	fake.Calls()
+	old := store.Now
+	defer func() { store.Now = old }()
+	now := time.Date(2026, 9, 30, 10, 0, 5, 0, time.UTC)
+	store.Now = func() time.Time { return now }
+	fake.Reply = func(string) remote.Result { return remote.Result{Stdout: `{"requests":7}`} }
+	for range 2 {
+		v, err := fetch("24h")
+		if err != nil || object(v)["requests"] != float64(7) {
+			t.Fatal(v, err)
+		}
+		now = now.Add(30 * time.Second)
+	}
+	calls := fake.Calls()
+	if len(calls) != 1 || !strings.Contains(calls[0], "2026-09-29T10%3A01%3A00Z") || !strings.Contains(calls[0], "--max-time") {
+		t.Fatal("unexpected range, timeout or cache miss")
+	}
+	fake.Reply = func(string) remote.Result { return remote.Result{Stdout: "404 page not found"} }
+	for range 2 {
+		if v, err := fetch("7d"); err != nil || len(object(v)) != 0 {
+			t.Fatal(v, err)
+		}
+	}
+	if calls := fake.Calls(); len(calls) != 1 || !strings.Contains(calls[0], "2026-09-23T10%3A02%3A00Z") {
+		t.Fatal("missing route not cached")
+	}
 }

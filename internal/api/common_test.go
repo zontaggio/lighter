@@ -162,6 +162,9 @@ func TestScheduledTask(t *testing.T) {
 	}
 	f.call("DELETE", path, "", 200)
 	f.call("GET", path+"/executions", "", 404)
+	if tasks := f.call("GET", "/scheduled-tasks", "", 200); len(tasks.([]any)) != 0 {
+		t.Fatal("task still listed")
+	}
 }
 
 func TestCloneApplication(t *testing.T) {
@@ -1301,6 +1304,49 @@ func TestPreviewQueue(t *testing.T) {
 		}
 		if status("active") != "cancelled-by-user" || status("next") != "in_progress" {
 			t.Error(direct, status("active"), status("next"))
+		}
+	}
+}
+
+func TestApplicationStopFailure(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.DB.Update(f.row, card{"status": "running:healthy"})
+	for _, state := range []string{"unreachable", "denied", "success"} {
+		f.DB.Update(f.DB.One("server_settings", "server_id=0"), card{"is_usable": true, "is_reachable": state != "unreachable"})
+		fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if strings.Contains(cmd, "docker ps") {
+				return remote.Result{Stdout: `{"ID":"abc","Names":"app"}`}
+			}
+			if state == "denied" {
+				return remote.Result{Code: 1, Stderr: "denied"}
+			}
+			return remote.Result{}
+		}}
+		f.Remote = fake
+		err := f.Jobs.RunStep(t.Context(), "stop_application", card{"id": f.row.ID()})
+		running := strings.HasPrefix(f.DB.Find("applications", f.row.ID()).Str("status"), "running")
+		if (err != nil) != running || running == (state == "success") || state == "unreachable" && len(fake.Calls()) > 0 {
+			t.Fatal(state, err, running)
+		}
+	}
+}
+
+func TestStoredTeam(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	u := d.Find("users", 0)
+	if StoredTeam(d, u) != 0 {
+		t.Fatal("only team")
+	}
+	team := d.Create("teams", card{"name": "Other"})
+	d.Create("team_user", card{"team_id": team.ID(), "user_id": u.ID(), "role": "member"})
+	for _, v := range []struct {
+		last any
+		want int64
+	}{{nil, -1}, {999, -1}, {team.ID(), team.ID()}, {0, 0}} {
+		d.Update(u, card{"current_team_id": v.last})
+		if got := StoredTeam(d, u); got != v.want {
+			t.Error(v, got)
 		}
 	}
 }

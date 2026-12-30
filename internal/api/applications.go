@@ -409,6 +409,15 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		if (create || r.Dirty("build_pack", "docker_registry_image_name")) && deploy.ImageOutsideAccess(d, c.Actor, c.Team, r) {
 			c.Fail(403, "A resource that you cannot change uses the Docker image "+r.Str("docker_registry_image_name")+". Set a different Docker image name.")
 		}
+		if create || r.Dirty("docker_registry_image_name") || r.Dirty("build_pack") {
+			if other := deploy.ImageBuilder(d, r, c.Team); other != nil {
+				owner := "Another application of this team"
+				if c.Actor.Allow("view", other) {
+					owner = "The application " + other.Str("name")
+				}
+				return app.Invalid("docker_registry_image_name", owner+" also builds the Docker image "+r.Str("docker_registry_image_name")+". Set a different Docker image name for each application.")
+			}
+		}
 		checkApplicationDomains(c, d, r)
 		checkContainerNames(d, r, server, settings)
 		d.Save(r)

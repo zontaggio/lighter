@@ -148,15 +148,15 @@ func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 	if port == "" {
 		port = "25"
 	}
-	conn, e := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", net.JoinHostPort(target, port))
+	address, cfg := smtpAddress(host, target, port)
+	conn, e := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", address)
 	if e != nil {
 		return errors.New("SMTP connection failed")
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(timeout))
-	cfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	mode := s.Str("smtp_encryption")
-	implicit := mode == "tls" || mode == "" && port == "465"
+	implicit, startTLS := smtpModes(mode, port)
 	if implicit {
 		conn = tls.Client(conn, cfg)
 	}
@@ -165,12 +165,16 @@ func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 		return e
 	}
 	defer client.Close()
-	if domain := s.Str("smtp_ehlo_domain"); domain != "" {
+	domain := s.Str("smtp_ehlo_domain")
+	if domain == "" && !instance {
+		domain = a.Settings().Str("smtp_ehlo_domain")
+	}
+	if domain != "" {
 		if e = client.Hello(domain); e != nil {
 			return e
 		}
 	}
-	if ok, _ := client.Extension("STARTTLS"); !implicit && mode != "none" && (ok || mode == "starttls") {
+	if ok, _ := client.Extension("STARTTLS"); startTLS && (ok || mode == "starttls") {
 		if e = client.StartTLS(cfg); e != nil {
 			return e
 		}
@@ -215,4 +219,13 @@ func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 		return e
 	}
 	return client.Quit()
+}
+
+func smtpModes(mode, port string) (implicit, startTLS bool) {
+	implicit = mode == "tls" || mode == "" && port == "465"
+	return implicit, !implicit && mode != "none"
+}
+
+func smtpAddress(host, target, port string) (string, *tls.Config) {
+	return net.JoinHostPort(target, port), &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 }

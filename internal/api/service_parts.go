@@ -191,6 +191,9 @@ func updatePart(c *Ctx, kind string) (int, any) {
 	}
 	force := false
 	if kind == "applications" && c.Session != nil {
+		if c.Has("image") && !part.Blank("image") && !c.Filled("image") {
+			panic(app.Invalid("image", "The image field is required."))
+		}
 		if c.Has("url") && !c.Bool("override_port", false) {
 			m, _ := doc.ParseMap(r.Str("docker_compose_raw"))
 			port := compose.ServicePort(m.Map("services").Map(part.Str("name")), r.Str("service_type"))

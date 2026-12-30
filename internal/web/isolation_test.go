@@ -75,7 +75,7 @@ func (x *site) estate(team, user int64) map[string]string {
 		"applications": application.UUID(), "databases": database.UUID(), "services": service.UUID(), "servers": server.UUID(), "projects": project.UUID(),
 		"application": application.UUID(), "database": database.UUID(), "service": service.UUID(), "server": server.UUID(), "project": project.UUID(),
 		"{application}": application.UUID(), "{project}": project.UUID(), "{environment}": environment.UUID(),
-		"applications/{part}": part.UUID(), "container/{part}": part.UUID(), "databases/{part}": partDB.UUID(),
+		"applications/{part}": part.UUID(), "container/{part}": part.UUID(), "{legacy...}": part.UUID(), "databases/{part}": partDB.UUID(),
 		"s3-storages": s3.UUID(), "storages": s3.UUID(), "keys": key.UUID(), "private-key": key.UUID(), "destinations": docker.UUID(), "destination": docker.UUID(), "environment": environment.UUID(), "{destination}": other.UUID(),
 		"cloud-tokens":       add("cloud_provider_tokens", body{"provider": "hetzner"}).UUID(),
 		"cloud-init-scripts": add("cloud_init_scripts", nil).UUID(),

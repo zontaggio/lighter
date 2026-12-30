@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 
+	"jangada/internal/app"
 	"jangada/internal/dns"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -134,16 +135,21 @@ func (c *Ctx) sharedVariables(kind string) (int, any) {
 	if v == nil && (kind == "team" || kind == "server") {
 		c.AuthorizeCreate(table, nil)
 	}
-	if c.Has("key") && (v == nil || v.Str("key") != c.Str("key")) && c.DB.Exists(table, where+" AND key = ?", append(args, c.Str("key"))...) {
-		if v == nil {
-			c.Fail(409, variableExists)
-		}
+	if v != nil && c.Has("key") && v.Str("key") != c.Str("key") && c.DB.Exists(table, where+" AND key = ?", append(args, c.Str("key"))...) {
 		c.Fail(409, "Environment variable already exists with this key.")
 	}
 	if v == nil {
 		data := maps.Clone(c.In)
 		data["type"], data["team_id"], data[kind+"_id"] = kind, c.Team, parent.ID()
-		v = c.DB.Create(table, data)
+		if err := c.DB.Tx(func(db *store.DB) error {
+			if db.Exists(table, where+" AND key = ?", append(args, c.Str("key"))...) {
+				return app.Fail(409, variableExists)
+			}
+			v = db.Create(table, data)
+			return nil
+		}); err != nil {
+			panic(err)
+		}
 		audit("created")
 		return 201, map[string]any{"id": v.ID()}
 	}

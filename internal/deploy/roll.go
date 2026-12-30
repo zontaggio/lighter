@@ -92,16 +92,8 @@ func (d *deployment) command(key string) {
 	d.host("docker exec " + name + " sh -c " + remote.Quote(cmd))
 }
 
-func (d *deployment) stopGrace() int64 {
-	seconds := d.s.Int("stop_grace_period")
-	if seconds < 1 || seconds > 3600 {
-		return 30
-	}
-	return seconds
-}
-
 func (d *deployment) stop(name string) {
-	d.call(d.server, fmt.Sprintf("docker stop --time=%d %s", d.stopGrace(), remote.Quote(name)), true)
+	d.call(d.server, fmt.Sprintf("docker stop --time=%d %s", app.StopGracePeriod(d.s), remote.Quote(name)), true)
 	d.call(d.server, remove(name), true)
 }
 func (d *deployment) inspectLabels(image string) {
@@ -223,7 +215,7 @@ func (d *deployment) health() {
 		return
 	}
 	d.call(d.server, "timeout -k 5s 30s docker logs -n 100 "+name, true)
-	d.call(d.server, fmt.Sprintf("docker stop --time=%d %s", d.stopGrace(), name), true)
+	d.call(d.server, fmt.Sprintf("docker stop --time=%d %s", app.StopGracePeriod(d.s), name), true)
 	fail("Container is unhealthy.")
 }
 

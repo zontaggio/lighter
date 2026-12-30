@@ -136,3 +136,18 @@ func ImageOutsideAccess(d *store.DB, actor *access.Actor, team int64, r *store.R
 	}
 	return false
 }
+
+// ImageBuilder finds a second writer to the same registry repository. Different
+// tags still collide because builds push a commit tag as well.
+func ImageBuilder(db *store.DB, r *store.Row, team int64) *store.Row {
+	if r.Blank("docker_registry_image_name") || r.Str("build_pack") == "dockerimage" || r.Str("build_pack") == "dockercompose" {
+		return nil
+	}
+	key := imageRepository(r.Str("docker_registry_image_name"))
+	for _, other := range db.All("applications", "id != ? AND docker_registry_image_name IS NOT NULL AND build_pack NOT IN ('dockerimage','dockercompose') AND environment_id IN (SELECT e.id FROM environments e JOIN projects p ON e.project_id=p.id WHERE p.team_id=?)", r.ID(), team) {
+		if imageRepository(other.Str("docker_registry_image_name")) == key {
+			return other
+		}
+	}
+	return nil
+}

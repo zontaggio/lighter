@@ -384,11 +384,14 @@ func connectCanvas(c *Ctx, scope string, owner *store.Row, index map[string]*sto
 		if !found {
 			c.Fail(404, "Link not found.")
 		}
-		if len(embedded) > 0 {
+		if len(embedded) > 0 && len(embedded) == len(rows) {
 			c.Fail(422, strings.Join(embedded, ", ")+" on "+target.Str("name")+" uses "+ref+" inside a longer value. Edit it on the resource.")
 		}
 		c.DB.Tx(func(d *store.DB) error {
 			for _, v := range rows {
+				if slices.Contains(embedded, v.Str("key")) {
+					continue
+				}
 				if target.Has("docker_compose") && strings.Contains(target.Str("docker_compose"), v.Str("key")) {
 					c.Fail(422, "Cannot remove "+v.Str("key")+" from "+target.Str("name")+". The variable is used in the Docker Compose file.")
 				}

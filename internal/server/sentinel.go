@@ -111,6 +111,10 @@ func StopSentinel(ctx context.Context, a *app.App, s *store.Row) {
 }
 func StartSentinel(ctx context.Context, a *app.App, s *store.Row, version string) error {
 	defer lockSentinel(a, s)()
+	s = a.DB.Find("servers", s.ID())
+	if s == nil {
+		return nil
+	}
 	st := app.SettingsOf(a.DB, s)
 	if !SentinelEnabled(s, st) || !app.Functional(a.DB, s) {
 		return nil
@@ -131,12 +135,14 @@ func StartSentinel(ctx context.Context, a *app.App, s *store.Row, version string
 	env := []string{"TOKEN=" + st.Str("sentinel_token"), fmt.Sprint("DEBUG=", st.Bool("is_sentinel_debug_enabled")), "PUSH_ENDPOINT=" + endpoint, "PUSH_INTERVAL_SECONDS=" + st.Str("sentinel_push_interval_seconds"), fmt.Sprint("COLLECTOR_ENABLED=", st.Bool("is_metrics_enabled")), "COLLECTOR_REFRESH_RATE_SECONDS=" + st.Str("sentinel_metrics_refresh_rate_seconds"), "COLLECTOR_RETENTION_PERIOD_DAYS=" + st.Str("sentinel_metrics_history_days")}
 	dir := a.BasePath + "/sentinel"
 	file := remote.Quote(dir + ".env")
+	prep := []string{"mkdir -p " + remote.Quote(dir)}
 	mount, network := "", ""
 	if s.ID() == 0 {
 		network = " --network coolify"
 	}
 	if st.Bool("is_traffic_analytics_enabled") && (ProxyType(s) == "TRAEFIK" || ProxyType(s) == "CADDY") {
 		path := strings.TrimSuffix(ProxyPath(a, s), "/")
+		prep = append(prep, "mkdir -p "+remote.Quote(path), "touch "+remote.Quote(path+"/access.log"))
 		mount = " -v " + remote.Quote(path+":"+path+":ro")
 		env = append(env, "TRAFFIC_ENABLED=true", "TRAFFIC_PROXY_TYPE=auto", "TRAFFIC_ACCESS_LOG_PATH="+path+"/access.log", fmt.Sprint("GEOIP_ENABLED=", st.Bool("is_geoip_enabled")))
 		for _, k := range []string{"traffic_topn", "traffic_sample_threshold", "traffic_retention_1h_days", "traffic_retention_1d_days", "geoip_refresh_days", "traffic_ip_mode"} {
@@ -158,7 +164,8 @@ func StartSentinel(ctx context.Context, a *app.App, s *store.Row, version string
 	cmd := "docker run -d" + network + " --env-file " + file + " --name coolify-sentinel --restart unless-stopped -v /var/run/docker.sock:/var/run/docker.sock -v " + remote.Quote(dir+":/app/db") + mount + ` --userns host --pid host --health-cmd "curl --fail http://127.0.0.1:8888/api/health || exit 1" --health-start-period 120s --health-interval 10s --health-retries 3 --add-host=host.docker.internal:host-gateway --label coolify.managed=true ` + remote.Quote(registry+"/coollabsio/sentinel:"+version)
 	script := "set -e\numask 077\ntrap " + remote.Quote("rm -f "+file) + " EXIT\nrm -f " + file + "\necho " + remote.Quote(base64.StdEncoding.EncodeToString([]byte(strings.Join(env, "\n")+"\n"))) + " | base64 -d > " + file + "\n" + cmd
 	a.DB.Update(s, map[string]any{"sentinel_updated_at": store.Now().Add(-6000 * time.Minute), "sentinel_waiting_since": store.Now()})
-	_, e := remote.Run(ctx, a.Remote, s, "docker rm -f coolify-sentinel || true", "mkdir -p "+remote.Quote(dir), "sh -c "+remote.Quote(script), "chown -R 9999:root "+remote.Quote(dir), "chmod -R 700 "+remote.Quote(dir))
+	commands := append(prep, "docker rm -f coolify-sentinel || true", "sh -c "+remote.Quote(script), "chown -R 9999:root "+remote.Quote(dir), "chmod -R 700 "+remote.Quote(dir))
+	_, e := remote.Run(ctx, a.Remote, s, commands...)
 	if e == nil {
 		a.DB.Update(st, map[string]any{"is_sentinel_enabled": true})
 	}
@@ -173,8 +180,11 @@ type sentinelCache struct {
 	offline   time.Time
 }
 
-func (c SentinelClient) cache() *sentinelCache {
+func (c SentinelClient) cache(traffic bool) *sentinelCache {
 	key := c.Server.UUID()
+	if traffic {
+		key += ":traffic"
+	}
 	value, _ := c.App.SentinelCache.LoadOrStore(key, &sentinelCache{})
 	return value.(*sentinelCache)
 }
@@ -185,7 +195,12 @@ func (c SentinelClient) fetch(ctx context.Context, urls []string) (map[string]st
 	if !app.Functional(c.App.DB, c.Server) || Transferred(c.Server) {
 		return nil, errors.New("Sentinel is unavailable on this server.")
 	}
-	cache := c.cache()
+	traffic := len(urls) > 0 && strings.Contains(urls[0], "/traffic/")
+	ttl := 10 * time.Second
+	if traffic {
+		ttl = time.Minute
+	}
+	cache := c.cache(traffic)
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	now := store.Now()
@@ -194,7 +209,7 @@ func (c SentinelClient) fetch(ctx context.Context, urls []string) (map[string]st
 	}
 	if !now.Before(cache.until) || len(cache.responses) > 40 {
 		cache.responses = map[string]string{}
-		cache.until = now.Add(10 * time.Second)
+		cache.until = now.Add(ttl)
 	}
 	out := map[string]string{}
 	var missing []string
@@ -220,18 +235,26 @@ func (c SentinelClient) fetch(ctx context.Context, urls []string) (map[string]st
 	if len(commands) > 1 {
 		cmd = "docker exec -i coolify-sentinel sh -s <<'COOLIFY_SENTINEL_SCRIPT'\n" + strings.Join(commands, "\nprintf '\\036'\n") + "\nCOOLIFY_SENTINEL_SCRIPT"
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	raw, err := remote.Run(ctx, c.App.Remote, c.Server, cmd)
 	if err != nil {
 		if ctx.Err() == nil {
 			cache.offline = now.Add(time.Minute)
 		}
-		return nil, errors.New("Could not fetch Sentinel metrics.")
+		return nil, fmt.Errorf("Could not fetch Sentinel metrics: %w", err)
 	}
 	parts := strings.Split(raw, "\x1e")
 	if len(parts) != len(missing) {
 		return nil, errors.New("incomplete Sentinel response")
 	}
 	for i, endpoint := range missing {
+		if traffic && strings.TrimSpace(parts[i]) == "404 page not found" {
+			parts[i] = "{}"
+		}
+		if traffic && (strings.TrimSpace(parts[i]) == "null" || !json.Valid([]byte(parts[i]))) {
+			return nil, errors.New("Traffic analytics returned an invalid response.")
+		}
 		if json.Valid([]byte(parts[i])) {
 			out[endpoint] = parts[i]
 			cache.responses[endpoint] = parts[i]

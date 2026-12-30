@@ -27,30 +27,43 @@ func TestServicePages(t *testing.T) {
 	b.sees(url+"/domains", "Required port: 8080", "Generate Domain for site")
 	site := db.One("service_applications", "service_id=? AND name='site'", r.ID())
 	data := db.One("service_databases", "service_id=?", r.ID())
-	b.sees(url+"/container/"+site.UUID(), "Restart site", "nginx")
+	for _, id := range []string{site.UUID(), data.UUID()} {
+		for _, suffix := range []string{"", "/advanced"} {
+			b.redirects(url+"/"+id+suffix, url)
+		}
+	}
+	b.redirects(url+"/import-backup/"+data.UUID(), url+"/database-backups")
+	b.redirects(url+"/"+data.UUID()+"/import", url+"/database-backups")
+	b.sees(url+"/container/"+site.UUID(), "Restart site", "nginx", "max_restart_count", "traefik_certificate_resolver")
 	b.sees(url+"/container/"+data.UUID(), "Restart data", "public_port")
 	b.refused(422, "public_port_timeout", "PATCH", path+"/databases/"+data.UUID(), body{"public_port_timeout": 0})
 	b.must("PATCH", path+"/databases/"+data.UUID(), body{"public_port": 23456, "public_port_timeout": 1})
 	b.sees(url+"/container/"+data.UUID(), "23456")
 	edit := path + "/applications/" + site.UUID()
-	db.Update(site, body{"restart_count": 5, "restart_limit_reached": true})
-	for _, v := range []any{-1, 1.5, "unlimited"} {
-		b.refused(422, "max_restart_count", "PATCH", edit, body{"max_restart_count": v})
+	db.Update(site, body{"restart_limit_reached": true, "restart_count": 10})
+	for _, bad := range []any{-1, 1.5, "unlimited"} {
+		b.refused(422, "max_restart_count", "PATCH", edit, body{"max_restart_count": bad})
 	}
-	b.must("PATCH", edit, body{"max_restart_count": 0})
-	if row := db.Find("service_applications", site.ID()); row.Int("restart_count") != 0 || row.Int("max_restart_count") != 0 || row.Bool("restart_limit_reached") {
-		t.Fatal("restart limit not reset")
+	b.refused(422, "traefik_certificate_resolver", "PATCH", edit, body{"traefik_certificate_resolver": "bad resolver"})
+	b.refused(422, "image", "PATCH", edit, body{"image": ""})
+	for _, v := range []any{"letsencrypt", "custom-name", nil} {
+		b.must("PATCH", edit, body{"traefik_certificate_resolver": v, "max_restart_count": 0})
+		saved := db.Find("service_applications", site.ID())
+		if saved.Int("max_restart_count") != 0 || saved.Bool("restart_limit_reached") || saved.Int("restart_count") != 0 || saved.Get("traefik_certificate_resolver") != v {
+			t.Fatal("service settings", v)
+		}
 	}
-	u := x.user("limit@example.test")
-	db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
-	reader := x.login(u.Str("email"), rootPassword)
-	reader.must("POST", "/ui/team/switch", body{"team": 0})
-	reader.refused(403, "", "PATCH", edit, body{"max_restart_count": 10})
 	b.refused(422, "Required port", "PATCH", edit, body{"url": "https://blog.example.org"})
 	b.refused(409, "conflicts", "PATCH", edit, body{"url": "http://web.example.com:8080"})
 	b.must("PATCH", edit, body{"url": "https://blog.example.org:8080", "human_name": "Reader"})
 	b.sees(url+"/domains", "blog.example.org")
 	b.sees(url+"/container/"+site.UUID(), "Reader")
+	u := x.user("service-member@example.org")
+	db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	member := x.login(u.Str("email"), rootPassword)
+	member.must("POST", "/ui/team/switch", body{"team": 0})
+	member.refused(403, "", "PATCH", edit, body{"max_restart_count": 12, "traefik_certificate_resolver": "other"})
+	member.refused(403, "", "PATCH", path, body{"connect_to_docker_network": false})
 	action := "/ui/services/" + r.UUID() + "/container/"
 	b.must("POST", action+site.UUID()+"/convert", nil)
 	moved := db.One("service_databases", "service_id=? AND name='site'", r.ID())
@@ -104,10 +117,10 @@ func TestServiceCreation(t *testing.T) {
 	if db.ByUUID("services", id).Str("docker_compose_raw") == "services: [" {
 		t.Error("invalid change persisted")
 	}
-	fields["docker_compose_raw"] = base64.StdEncoding.EncodeToString([]byte("services:\n  web:\n    image: nginx\n"))
+	fields["docker_compose_raw"] = base64.StdEncoding.EncodeToString([]byte("# source comment\nservices:\n  web:\n    image: nginx\n"))
 	id = b.must("POST", "/v1/services", fields)["uuid"].(string)
 	r := db.ByUUID("services", id)
-	if !r.Bool("connect_to_docker_network") {
+	if !strings.Contains(r.Str("docker_compose_raw"), "# source comment") || !r.Bool("connect_to_docker_network") {
 		t.Error("missing compose network")
 	}
 	p := db.One("service_applications", "service_id=?", r.ID())
@@ -164,9 +177,15 @@ func TestServiceChanges(t *testing.T) {
 	compose := func(contents string) body {
 		return body{"docker_compose_raw": base64.StdEncoding.EncodeToString([]byte("services:\n" + contents))}
 	}
-	first := "  web: {image: nginx}\n"
+	first := "  web: {image: nginx} # source comment\n"
 	both := first + "  api: {image: nginx}\n"
 	b.must("PATCH", path, compose(both))
+	b.refused(422, "is_container_label_escape_enabled", "PATCH", path, body{"is_container_label_escape_enabled": "invalid"})
+	b.must("PATCH", path, body{"is_container_label_escape_enabled": false, "connect_to_docker_network": true})
+	savedStack := d.Find("services", s.ID())
+	if savedStack.Bool("is_container_label_escape_enabled") || !savedStack.Bool("connect_to_docker_network") || savedStack.Str("docker_compose_raw") != "services:\n"+both {
+		t.Fatal("switch changed compose")
+	}
 	b.must("PATCH", path, body{"urls": []body{{"name": "web", "url": "https://example.org/Route"}, {"name": "api", "url": "https://example.org/route"}}})
 	api := d.One("service_applications", "service_id=? AND name='api'", s.ID())
 	if api.Str("fqdn") != "https://example.org/route" {
@@ -181,6 +200,26 @@ func TestServiceChanges(t *testing.T) {
 	if saved.Bool("is_removed_from_compose") || saved.Str("fqdn") != api.Str("fqdn") {
 		t.Error("lost settings")
 	}
+	b.must("PATCH", path, compose("  web: {build: .}\n  api: {image: nginx, environment: [SERVICE_URL_API_80]}\n"))
+	built := d.One("service_applications", "service_id=? AND name='web'", s.ID())
+	b.must("PATCH", path+"/applications/"+built.UUID(), body{"url": "https://built.example.org"})
+	if !d.Find("service_applications", built.ID()).Blank("image") {
+		t.Fatal("added image")
+	}
+	urls := func(v any) body { return body{"urls": []body{{"name": "api", "url": v}}} }
+	b.refused(422, "", "PATCH", path, urls("https://api.example.org/{{team.KEY}}"))
+	b.must("PATCH", path, urls("https://api.example.org"))
+	for key, want := range map[string]string{"SERVICE_URL_API": "https://api.example.org", "SERVICE_FQDN_API": "api.example.org", "SERVICE_FQDN_API_80": "api.example.org:80", "SERVICE_URL_API_80": "https://api.example.org:80"} {
+		v := d.One("environment_variables", "key=?", key)
+		if v == nil || v.Str("value") != want {
+			t.Fatal(key)
+		}
+	}
+	b.must("PATCH", path, urls(nil))
+	if !d.Find(api.T.Name, api.ID()).Blank("fqdn") {
+		t.Fatal("removed domain returned")
+	}
+	b.must("PATCH", path, compose(both))
 	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result { return remote.Result{Code: 1, Stderr: "invalid compose"} }}
 	b.refused(422, "Docker Compose rejected", "PATCH", path, compose(first))
 	if d.Find("services", s.ID()).Str("docker_compose_raw") != "services:\n"+both {

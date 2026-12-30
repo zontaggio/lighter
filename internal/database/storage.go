@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -139,6 +140,11 @@ func listBucket(ctx context.Context, a *app.App, s *store.Row, pathStyle bool) e
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if why := notify.Validate(a, "endpoint", s.Str("endpoint")); why != "" {
+		return errors.New(why)
+	}
 	u.RawQuery = "list-type=2&max-keys=1"
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
@@ -248,6 +254,10 @@ func ObjectSize(ctx context.Context, a *app.App, server, s *store.Row, file stri
 const rcloneImage = "/rclone/rclone:1.75.2@sha256:2687085f718d3c628f7fdfb77c52a1d344332aed543110bb88088f2c70d43eb5"
 
 func rclone(ctx context.Context, a *app.App, server, s *store.Row, op, local, file string) (string, error) {
+	return runRclone(ctx, a, server, s, op, local, file, nil)
+}
+
+func runRclone(ctx context.Context, a *app.App, server, s *store.Row, op, local, file string, output func(bool, string)) (string, error) {
 	config, prefix, err := rcloneConfig(a.DB, s)
 	if err != nil {
 		return "", err
@@ -283,6 +293,8 @@ func rclone(ctx context.Context, a *app.App, server, s *store.Row, op, local, fi
 	switch op {
 	case "stream":
 		script = strings.Replace(script, "&& rclone", "&& set -o pipefail && tar -czf - -C /source . | rclone", 1) + "rcat " + remote.Quote(object)
+	case "cat":
+		script += "--retries 1 cat " + remote.Quote(object)
 	case "stat":
 		script += "lsjson --stat " + remote.Quote(object)
 	case "probe":
@@ -298,7 +310,7 @@ func rclone(ctx context.Context, a *app.App, server, s *store.Row, op, local, fi
 	default:
 		return "", errors.New("Invalid storage operation.")
 	}
-	res, err := a.Remote.Do(ctx, remote.Call{Server: server, Command: cmd + " " + remote.Quote(image) + " -c " + remote.Quote(script), Input: config})
+	res, err := a.Remote.Do(ctx, remote.Call{Server: server, Command: cmd + " " + remote.Quote(image) + " -c " + remote.Quote(script), Input: config, Stream: output != nil, Output: output})
 	if err != nil || res.Code != 0 {
 		return "", fmt.Errorf("Storage %s failed.", op)
 	}
@@ -448,4 +460,61 @@ func signBucket(s *store.Row, req *http.Request, payload string) {
 	req.Header.Set("X-Amz-Date", date)
 	req.Header.Set("X-Amz-Content-Sha256", awsHash(payload))
 	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%x", s.Str("key"), scope, headers, signature))
+}
+
+const liveReplica = "execution_id=? AND s3_uploaded=1 AND s3_storage_deleted=0"
+
+func HasReplica(db *store.DB, b, x *store.Row) bool {
+	return db.Exists(replicaTable(b), liveReplica, x.ID())
+}
+
+// StreamReplica tries the next copy only before sending the first byte.
+// Rclone uses the same pinned host key for SFTP reads as for uploads.
+func StreamReplica(ctx context.Context, a *app.App, server, b, x *store.Row, begin func(int64), out io.Writer) (bool, error) {
+	file := x.Str("filename")
+	for _, rep := range a.DB.All(replicaTable(b), liveReplica+" ORDER BY id", x.ID()) {
+		s := a.DB.One("s3_storages", "id=? AND team_id=?", rep.Int("s3_storage_id"), b.Int("team_id"))
+		if s == nil {
+			continue
+		}
+		size := ObjectSize(ctx, a, server, s, file)
+		if size < 0 {
+			continue
+		}
+		if size == 0 {
+			begin(0)
+			return true, nil
+		}
+		stream, cancel := context.WithCancel(ctx)
+		var sent int64
+		var writeErr error
+		_, _ = runRclone(stream, a, server, s, "cat", "", file, func(stderr bool, chunk string) {
+			if stderr || writeErr != nil || sent >= size || chunk == "" {
+				return
+			}
+			if sent == 0 {
+				begin(size)
+			}
+			n, e := io.WriteString(out, chunk[:min(int64(len(chunk)), size-sent)])
+			sent += int64(n)
+			if e != nil {
+				writeErr = e
+				cancel()
+			}
+		})
+		cancel()
+		if writeErr != nil {
+			return true, writeErr
+		}
+		if sent == size {
+			return true, nil
+		}
+		if sent > 0 {
+			return true, io.ErrUnexpectedEOF
+		}
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+	}
+	return false, nil
 }

@@ -99,6 +99,11 @@ func TestValues(t *testing.T) {
 	e.Fetch = func(*store.Row) (map[string]string, error) {
 		return map[string]string{"ONE": "$1'", "JSON": `{"password":"$ecret"}`, "ARRAY": `["value # not a comment"]`, "QUOTE": `{"password":"it's $ecret"}`}, nil
 	}
+	for _, value := range []string{"", "{{team.KE\u200bY}}", "{{team.KE\x00Y}}", "{{te\u200bam.KEY}}"} {
+		if e.Resolve(value, nil) != value {
+			t.Error("invalid reference expanded")
+		}
+	}
 	real := func(value string) any { return e.Real(variable(a, db, store.RandomString(9, "ABC"), value), true, nil) }
 	for value, want := range map[string]string{
 		"{{team.KEY}}/{{ project.KEY }}": "from team/from project", "{{environment.KEY}} {{server.KEY}}": "from environment from server",
@@ -296,5 +301,31 @@ func TestLogSecretBatch(t *testing.T) {
 	}
 	if len(d.Rows("SELECT 1 FROM pragma_index_list('application_settings') l JOIN pragma_index_info(l.name) i WHERE i.name='application_id'")) == 0 {
 		t.Error("application settings are not indexed")
+	}
+}
+
+func TestServiceValues(t *testing.T) {
+	a, r := setup(t)
+	e := New(a.DB, r)
+	for i, tc := range []struct{ value, want, flag string }{
+		{"it's", `"it's"`, ""},
+		{"$SERVICE_USER:${SERVICE_PASSWORD}", `"$SERVICE_USER:${SERVICE_PASSWORD}"`, ""},
+		{" {\"price\":\"$HOME\"}", `" {\"price\":\"\$HOME\"}"`, ""},
+		{"line 'one'\nline $two", "\"line 'one'\nline \\$two\"", "is_multiline"},
+		{"it's \"quoted\" $HOME `text`", "\"it's \\\"quoted\\\" \\$HOME `text`\"", "is_literal"},
+	} {
+		var flags []string
+		if tc.flag != "" {
+			flags = append(flags, tc.flag)
+		}
+		got, _, err := e.ForDotenv(variable(a, r, "TEST_"+store.String(i), tc.value, flags...))
+		if err != nil || got != tc.want {
+			t.Errorf("%d got %q, %v", i, got, err)
+		}
+	}
+	for _, v := range []string{`{"http-basic":{"host":{"username":"user"}}}`, `["one","two"]`} {
+		if got := e.Real(variable(a, r, store.RandomString(9, "ABC"), v, "is_literal"), true, nil); got != v {
+			t.Fatal("JSON changed")
+		}
 	}
 }

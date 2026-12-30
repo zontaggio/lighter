@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
@@ -14,16 +15,30 @@ import (
 )
 
 func TestStatus(t *testing.T) {
-	db := apptest.New(t).DB
+	a := apptest.New(t)
+	db := a.DB
+	r := db.New("services", map[string]any{"uuid": "starting"})
+	a.Limits.Hit("start-service:"+r.UUID(), time.Hour)
+	if got := CurrentStatus(a, r, nil); got != "starting:unhealthy" {
+		t.Fatal(got)
+	}
 	for _, tc := range []struct{ states, want string }{
 		{"", "unknown:unknown:excluded"}, {"running:healthy", "running:healthy"}, {"exited", "exited"}, {"running:unknown exited", "degraded:unhealthy"},
 		{"running:unknown running:unhealthy", "running:unhealthy"}, {"running:healthy running:starting", "running:starting"}, {"running:healthy created", "starting:unknown"},
 		{"restarting:unknown", "degraded:unhealthy"}, {"paused", "paused:unknown"}, {"dead", "degraded:unhealthy"}, {"running:unknown:excluded", "running:unknown:excluded"},
 		{"running:healthy exited:excluded", "running:healthy"}, {"exited:excluded", "exited"},
+		{"running:healthy running:unknown", "running:unknown"}, {"running:healthy running:unhealthy", "running:unhealthy"},
+		{"running:healthy starting:unknown", "starting:unknown"}, {"running:", "running:healthy"}, {"removing", "degraded:unhealthy"}, {"created", "starting:unknown"},
+		{"running:healthy:excluded exited:excluded", "degraded:unhealthy:excluded"}, {"running:healthy:excluded", "running:healthy:excluded"},
+		{"running:healthy running:healthy", "running:healthy"},
 	} {
 		parts := []*store.Row{db.New("service_applications", map[string]any{"is_removed_from_compose": true, "status": "dead"})}
-		for _, s := range strings.Fields(tc.states) {
-			parts = append(parts, db.New("service_databases", map[string]any{"status": s}))
+		for i, s := range strings.Fields(tc.states) {
+			table := "service_applications"
+			if i > 0 {
+				table = "service_databases"
+			}
+			parts = append(parts, db.New(table, map[string]any{"status": s}))
 		}
 		if got := Status(parts); got != tc.want {
 			t.Errorf("%q: got %s want %s", tc.states, got, tc.want)
@@ -57,6 +72,18 @@ func TestJobs(t *testing.T) {
 	}
 	part := Parts(db, r)[0]
 	db.Update(part, map[string]any{"fqdn": "https://example.com:8080/api"})
+	originalPorts := part.Get("domain_port_overrides")
+	ConfigurationChanged(a, r, true)
+	db.Update(part, map[string]any{"domain_port_overrides": map[string]any{"example.com": 8081, "other.com": 80}})
+	if !ConfigurationChanged(a, r, false) {
+		t.Error("missed port change")
+	}
+	ConfigurationChanged(a, r, true)
+	db.Update(part, map[string]any{"domain_port_overrides": map[string]any{"other.com": 80, "example.com": 8081}})
+	if ConfigurationChanged(a, r, false) {
+		t.Error("port order")
+	}
+	db.Update(part, map[string]any{"domain_port_overrides": originalPorts})
 	if URL(part) != "https://example.com:8080/api" {
 		t.Fatal(URL(part))
 	}
@@ -79,12 +106,29 @@ func TestJobs(t *testing.T) {
 		a.Jobs.Push(tc.kind, map[string]any{"table": row.T.Name, "id": row.ID(), "force": true})
 		a.Jobs.Drain()
 		calls := strings.Join(fake.Calls(), "\n")
+		if tc.kind == "restart_service" {
+			check := strings.Index(calls, "up --no-start --no-recreate < /dev/null")
+			stop := strings.Index(calls, "docker stop ")
+			if check < 0 || stop < check || strings.Index(calls, " up -d ") < stop || !strings.Contains(calls, "set -e") {
+				t.Fatal("unsafe restart order")
+			}
+		}
+		if strings.Contains(calls, " up -d ") && strings.LastIndex(calls, " coolify-proxy") < strings.LastIndex(calls, " up -d ") {
+			t.Fatal("missing proxy connection")
+		}
 		if !strings.Contains(calls, tc.contains) {
 			t.Fatalf("%s: missing %q", tc.kind, tc.contains)
 		}
 	}
 	if refreshes := refreshes.Load(); refreshes != 3 {
 		t.Fatalf("got %d status refreshes", refreshes)
+	}
+	if err := start(t.Context(), a, r, nil, true, false, true); err != nil {
+		t.Fatal(err)
+	}
+	latest := strings.Join(fake.Calls(), "\n")
+	if strings.Contains(latest, "docker stop ") || !strings.Contains(latest, " pull < /dev/null") || strings.Index(latest, " pull ") > strings.Index(latest, " up -d ") {
+		t.Fatal("pull latest restart")
 	}
 	db.Update(part, map[string]any{"restart_count": 4})
 	a.Jobs.Push("stop_service_application", map[string]any{"table": part.T.Name, "id": part.ID(), "remove_container": true, "reset_restart_count": false})
@@ -277,6 +321,14 @@ func TestServiceEvents(t *testing.T) {
 	for _, want := range []string{"docker tag 'docker.io/library/nginx@sha256:", "|| docker pull 'nginx'", "docker network connect --alias 'web-", "coolify-log-drain", "--no-start", " start < /dev/null"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("missing %s", want)
+		}
+	}
+	if strings.Index(calls, "--no-start") > strings.Index(calls, "connect --alias") || strings.Index(calls, "connect --alias") > strings.Index(calls, " start < /dev/null") || !strings.Contains(calls, "grep -qxF") {
+		t.Fatal("network connection order")
+	}
+	for _, line := range strings.Split(calls, "\n") {
+		if strings.HasPrefix(line, "docker compose ") && (!strings.Contains(line, "/docker-compose.yml") || !strings.HasSuffix(line, " < /dev/null")) {
+			t.Fatal("compose invocation")
 		}
 	}
 	if strings.Contains(calls, "connect --alias 'init-") {

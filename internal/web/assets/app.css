@@ -172,13 +172,13 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 .console .screen { flex: 1; min-height: 0 }
 [aria-pressed=true] { border-color: var(--accent) }
 .sided { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 1.5rem; align-items: start }
-.side { display: flex; flex-direction: column; position: sticky; top: 1rem }
+.side { display: flex; flex-direction: column; position: sticky; top: 1rem; max-height: calc(100dvh - 2rem); overflow-y: auto }
 .side a { padding: .3rem .6rem; border-radius: 6px; color: var(--muted); text-decoration: none }
 .side a:hover { color: var(--text) }
 .side a[aria-current] { background: var(--panel); color: var(--text); font-weight: 550 }
 .logtools { display: flex; gap: .5rem; margin-bottom: .5rem }
 .logtools input { max-width: 22rem }
-@media (max-width: 800px) { .sided { grid-template-columns: minmax(0, 1fr) } .side { flex-flow: row; overflow-x: auto; position: static; white-space: nowrap }
+@media (max-width: 800px) { .sided { grid-template-columns: minmax(0, 1fr) } .side { flex-flow: row; overflow-x: auto; position: static; max-height: none; white-space: nowrap }
   .tabs { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap } }
 .picture { border-radius: 50%; vertical-align: middle; margin-inline-end: .4rem } .avatar .picture { margin: 0 }
 [data-scale="80"] { zoom: .8 }

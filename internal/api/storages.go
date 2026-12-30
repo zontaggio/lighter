@@ -102,6 +102,9 @@ func storages(c *Ctx, r *store.Row) (int, any) {
 				if readonly {
 					c.Fail(422, "This storage is read-only (managed by docker-compose or service definition) and cannot be deleted.")
 				}
+				if table == resource.Volumes {
+					checkSQLiteUsers(c, r)
+				}
 				resource.CheckBackup(c.DB, v)
 				if table == resource.Files {
 					if err := resource.FileOperation(c.R.Context(), c.App, v, nil, "delete"); err != nil {
@@ -109,6 +112,7 @@ func storages(c *Ctx, r *store.Row) (int, any) {
 					}
 				}
 				c.DB.Delete(v)
+				c.StorageAudit(r, v, "deleted", nil)
 				return 200, msg("Storage deleted.")
 			}
 			if readonly {
@@ -130,7 +134,17 @@ func storages(c *Ctx, r *store.Row) (int, any) {
 			if persistent && c.Has("name") {
 				checkVolumeName(c, owner, c.Str("name"), v.ID())
 			}
-			c.DB.Update(v, c.Only("is_preview_suffix_enabled", "mount_path", "content", "name"))
+			fields := c.Only("is_preview_suffix_enabled", "mount_path", "content", "name")
+			var keys []string
+			for _, k := range slices.Sorted(maps.Keys(fields)) {
+				if store.String(v.Get(k)) != store.String(fields[k]) {
+					keys = append(keys, k)
+				}
+			}
+			c.DB.Update(v, fields)
+			if len(keys) > 0 {
+				c.StorageAudit(r, v, "updated", keys)
+			}
 			if changed {
 				c.Jobs.Push("server_storage_save", map[string]any{"id": v.ID()})
 			}
@@ -176,6 +190,7 @@ func createStorage(c *Ctx, r, owner *store.Row, show func(*store.Row) map[string
 		checkVolumeName(c, owner, name, 0)
 		data["name"] = name
 		v := c.DB.Create(resource.Volumes, data)
+		c.StorageAudit(r, v, "created", nil)
 		return 201, pick([]*store.Row{v}, "name", "mount_path", "id", "uuid", "created_at", "updated_at", "resource_id", "resource_type")[0]
 	}
 	checkStorageFields(c)
@@ -233,11 +248,18 @@ func createStorage(c *Ctx, r, owner *store.Row, show func(*store.Row) map[string
 		data["content"] = c.In["content"]
 	}
 	data["mount_path"], data["fs_path"], data["is_directory"] = mount, source, dir
-	out := show(c.DB.Create(resource.Files, data))
+	v := c.DB.Create(resource.Files, data)
+	c.StorageAudit(r, v, "created", nil)
+	out := show(v)
 	for _, k := range []string{"is_host_file", "content", "is_preview_suffix_enabled", "chmod", "chown", "variable_fs_path", "is_based_on_git"} {
 		if _, ok := data[k]; !ok {
 			delete(out, k)
 		}
 	}
 	return 201, out
+}
+
+func (c *Ctx) StorageAudit(r, v *store.Row, action string, fields []string) {
+	kind := resourceKind(r)
+	c.Audit("api."+kind+".storage_"+action, map[string]any{"team_id": c.Team, kind + "_uuid": r.UUID(), "storage_uuid": v.UUID(), "storage_type": v.T.Name, "changed_fields": fields})
 }

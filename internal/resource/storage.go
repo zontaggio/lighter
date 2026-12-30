@@ -449,3 +449,55 @@ func ReadOnly(d *store.DB, base string, r, owner, v *store.Row) bool {
 	}
 	return false
 }
+
+// ComposeVolume reports whether the application declares an existing Docker volume.
+func ComposeVolume(r *store.Row, name string) bool {
+	if name == "" || r.Str("build_pack") != "dockercompose" {
+		return false
+	}
+	raw, err := doc.ParseMap(r.Str("docker_compose_raw"))
+	if err != nil {
+		return false
+	}
+	volumes := raw.Map("volumes")
+	for _, key := range volumes.Keys() {
+		v := volumes.Map(key)
+		if v.Get("external") != true {
+			continue
+		}
+		n := v.Str("name")
+		if n == "" {
+			n = key
+		}
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// SQLiteUsers includes Compose applications whose external mounts have no storage row.
+func SQLiteUsers(a *app.App, d *store.DB, r *store.Row) []*store.Row {
+	if r.T.Name != "standalone_sqlites" {
+		return nil
+	}
+	v := d.One(Volumes, Scope+" AND host_path IS NULL ORDER BY id", app.Class(r.T.Name), r.ID())
+	team, ok := a.TeamOf(d, r)
+	server := app.ServerOf(d, r)
+	if !ok || server == nil || v == nil {
+		return nil
+	}
+	var out []*store.Row
+	for _, candidate := range d.All("applications", "build_pack='dockercompose' OR id IN (SELECT resource_id FROM local_persistent_volumes WHERE resource_type=? AND standalone_sqlite_id=?)", app.Class("applications"), r.ID()) {
+		if owner, ok := a.TeamOf(d, candidate); !ok || owner != team {
+			continue
+		}
+		if host := app.ServerOf(d, candidate); host == nil || host.ID() != server.ID() {
+			continue
+		}
+		if ComposeVolume(candidate, v.Str("name")) || d.Exists(Volumes, Scope+" AND standalone_sqlite_id=?", app.Class("applications"), candidate.ID(), r.ID()) {
+			out = append(out, candidate)
+		}
+	}
+	return out
+}

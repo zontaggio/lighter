@@ -61,6 +61,12 @@ func TestStorageTab(t *testing.T) {
 	b.must("POST", path, body{"type": "file", "content": "demo-data", "mount_path": "/app/settings"})
 	b.sees(pages["application"]+"/persistent-storage", "/data", "demo-data", "Convert to directory", "Load from server")
 	file := x.app.DB.One("local_file_volumes", "1")
+	for _, value := range []string{"demo-data", "changed-data"} {
+		b.must("PATCH", path, body{"type": "file", "uuid": file.UUID(), "content": value})
+	}
+	if x.app.DB.Count("audit_events", "event='ui.application.storage_created'") != 2 || x.app.DB.Count("audit_events", "event='ui.application.storage_updated' AND metadata LIKE '%content%'") != 1 || x.app.DB.Exists("audit_events", "metadata LIKE '%demo-data%' OR metadata LIKE '%changed-data%'") {
+		t.Error("storage audit")
+	}
 	b.refused(404, "", "POST", "/ui/storage/database/"+x.app.DB.One("standalone_postgresqls", "1").UUID()+"/"+file.UUID()+"/convert", body{})
 }
 

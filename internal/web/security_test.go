@@ -287,3 +287,40 @@ func TestKeyAudit(t *testing.T) {
 	b.must("DELETE", path, nil)
 	check("deleted", 1)
 }
+
+func TestCredentialRoles(t *testing.T) {
+	x := start(t)
+	x.root()
+	d := x.app.DB
+	u := x.user("operator@example.org")
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'admin')", u.ID())
+	b := x.login(u.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	b.sees("/team/audit", "Audit log")
+	b.sees(integrationPath, "Vault")
+	x.app.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 200, "{}" })
+	path := "/v1" + integrationPath
+	data := body{"name": "Test", "provider": "vault", "token": "fixture-hidden", "metadata": body{"base_url": "https://example.com"}}
+	id := b.must("POST", path, data)["uuid"].(string)
+	b.must("PATCH", path+"/"+id, body{"name": "Updated"})
+	if !d.Exists("audit_events", "team_id=0 AND event='ui.integration_token.updated'") {
+		t.Fatal("missing team audit")
+	}
+	token := d.Create("cloud_provider_tokens", body{"team_id": 0, "provider": "hetzner", "name": "Mock cloud", "token": "demo"})
+	source := d.Create("github_apps", body{"team_id": 0, "name": "Git", "api_url": "https://api.github.com", "html_url": "https://github.com"})
+	d.Exec("UPDATE team_user SET role='member' WHERE team_id=0 AND user_id=?", u.ID())
+	b.refused(403, "", "GET", "/v1/github-apps/"+source.UUID()+"/repositories", nil)
+	if status, html := b.open("/servers/new/hetzner?token=" + token.UUID()); status == 200 || strings.Contains(html, "Mock cloud") {
+		t.Fatal("demoted member accessed token", status)
+	}
+	if code, _ := b.open("/team/audit"); code != 403 {
+		t.Fatal(code)
+	}
+	b.refused(403, "", "POST", path, data)
+	b.refused(403, "", "PATCH", path+"/"+id, body{"name": "Denied"})
+	b.refused(403, "", "POST", "/v1/cloud-init-scripts", body{"name": "Demo", "script": "echo test"})
+	d.Exec("DELETE FROM team_user WHERE team_id=0 AND user_id=?", u.ID())
+	if _, html := b.open("/team/audit"); strings.Contains(html, "ui.integration_token.updated") {
+		t.Fatal("former member saw team audit")
+	}
+}

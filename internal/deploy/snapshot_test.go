@@ -105,3 +105,24 @@ func TestApplicationSnapshotPHP(t *testing.T) {
 		t.Fatal("generated preview variables")
 	}
 }
+
+func TestSharedBuildChange(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	shared := db.Create("shared_environment_variables", map[string]any{"team_id": 0, "type": "team", "key": "VERSION", "value": "first"})
+	db.Create("environment_variables", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "key": "VER", "value": "{{team.VERSION}}", "is_buildtime": true})
+	before := Snapshot(a, db, r)
+	if reachesBuilder(before, Snapshot(a, db, r)) {
+		t.Fatal("unchanged")
+	}
+	db.Update(shared, map[string]any{"value": "second"})
+	after := Snapshot(a, db, r)
+	if !reachesBuilder(before, after) {
+		t.Fatal("missed changed variable")
+	}
+	before = Snapshot(a, db, r)
+	delete(before["sections"].(map[string]any), "shared_variables")
+	if reachesBuilder(before, after) {
+		t.Fatal("legacy snapshot")
+	}
+}

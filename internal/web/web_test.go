@@ -552,6 +552,7 @@ func TestDeleteAccounts(t *testing.T) {
 func TestTokenOrder(t *testing.T) {
 	x := start(t)
 	b := x.root()
+	b.sees("/security/api-tokens", "data-abilities", "aria-describedby", "Everything, also secrets", "Read sensitive data")
 	for name, permissions := range map[string][]any{"delete": {"delete"}, "deploy,read": {"read", "deploy"}} {
 		b.must("POST", "/ui/tokens", body{"description": name, "permissions": permissions, "scope_mode": "team", "expires_in": "7"})
 		token := x.app.DB.One("personal_access_tokens", "name=?", name)
@@ -755,6 +756,9 @@ func TestTeamMenu(t *testing.T) {
 	x := start(t)
 	b := x.root()
 	b.sees("/", "New team")
+	for _, name := range []string{"Team's", "<b>name</b>"} {
+		b.refused(422, "name", "POST", "/ui/team", body{"name": name})
+	}
 	search := func(user *browser, query string, visible bool, paths ...string) {
 		t.Helper()
 		found := map[string]bool{}
@@ -1313,6 +1317,40 @@ func TestAdminDeletion(t *testing.T) {
 			b.must("DELETE", "/ui/users/"+target.Str("id"), nil)
 			if d.Find("users", target.ID()) != nil {
 				t.Error("not removed", role)
+			}
+		}
+	}
+}
+
+func TestInvitationOrder(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	for _, name := range []string{"carol", "alice", "bob"} {
+		b.must("POST", "/ui/team/invitations", body{"email": name + "@example.org", "role": "member", "via": "link"})
+	}
+	for order, first := range map[string]string{"email-asc": "alice", "email-desc": "carol", "unknown": "carol", "role-asc": "carol", "via-desc": "carol"} {
+		code, html := b.open("/team/members?sort=" + order)
+		if code != 200 || strings.Index(html, first+"@example.org") < 0 || strings.Index(html, first+"@example.org") > strings.Index(html, "bob@example.org") {
+			t.Error(order, code)
+		}
+	}
+}
+
+func TestSettingsNavigation(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	b.sees(x.resources()["application"], `class="side"`, "data-search", "Domains", "General")
+	for asset, parts := range map[string][]string{
+		"app.css": {"body > nav {", "height: 100vh; overflow: auto", "max-height: calc(100dvh - 2rem); overflow-y: auto"},
+		"app.js":  {"#main nav a", "#main h2, #main h3", "links.has(label)", "Tab for global search", "field.focus()"},
+	} {
+		data, err := files.ReadFile("assets/" + asset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range parts {
+			if !strings.Contains(string(data), part) {
+				t.Error(part)
 			}
 		}
 	}

@@ -50,7 +50,7 @@ func (s *Server) instanceBackupPage(c *api.Ctx) *Page {
 			if e.Int("size") > 0 {
 				archive = Link{Label: "Download " + filepath.Base(e.Str("filename")), URL: "/settings/backup/" + e.UUID()}
 			}
-			logs.Rows = append(logs.Rows, Row{Cells: []any{e.Str("created_at"), e.Str("status"), archive, e.Str("size"), e.Bool("s3_uploaded")}})
+			logs.Rows = append(logs.Rows, Row{Cells: []any{e.Str("created_at"), e.Str("status"), archive, backupSize(e.Int("size")), e.Bool("s3_uploaded")}})
 		}
 	}
 	p.Body = append(p.Body, logs, Section{Title: "Restore the instance", Body: []any{Text("Stop Jangada. Preserve the existing data directory and unpack the archive into a new private directory. Set DATA_DIR to that directory and APP_KEY to the contents of the archived APP_KEY file. Remove that file after securely storing the key. Start the same Jangada version and verify sign-in and SSH connectivity. Never reuse WAL or SHM files from the old database.")}})

@@ -35,7 +35,11 @@ func TestAccountRemoval(t *testing.T) {
 		t.Fatal("project exists")
 	}
 	d.Delete(project)
+	wide := d.Create("github_apps", map[string]any{"api_url": "https://api.github.com", "html_url": "https://github.com", "name": "shared", "is_system_wide": true, "team_id": id})
 	DeleteTeam(a, d, d.Find("teams", id), admin.ID())
+	if src := d.Find("github_apps", wide.ID()); src == nil || src.Int("team_id") != 0 {
+		t.Fatal("lost shared source")
+	}
 	next := d.One("team_user", "user_id = ?", admin.ID()).Int("team_id")
 	DeleteUser(a, d, admin)
 	if d.Find("teams", next) != nil || d.Find("teams", id) != nil {

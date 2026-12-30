@@ -252,3 +252,27 @@ func TestPeriodicUnique(t *testing.T) {
 		t.Fatal("lock not released")
 	}
 }
+
+func TestServingContainer(t *testing.T) {
+	a := apptest.New(t)
+	r := a.DB.New("applications", args{"build_pack": "dockerfile"})
+	task := a.DB.New("scheduled_tasks", args{})
+	for _, tc := range []struct{ old, new, want string }{
+		{"healthy", "health: starting", "old"}, {"healthy", "unhealthy", "old"}, {"healthy", "healthy", "new"}, {"healthy", "", "new"}, {"unhealthy", "health: starting", "new"}, {"healthy", "exited", "old"}, {"exited", "exited", ""},
+	} {
+		row := func(name, date, status string) string {
+			state := "running"
+			if status == "exited" {
+				state = status
+			}
+			return `{"Names":"` + name + `","State":"` + state + `","CreatedAt":"2026-10-25 ` + date + `","Status":"Up (` + status + `)"}`
+		}
+		a.Remote = &apptest.Remote{Reply: func(string) remote.Result {
+			return remote.Result{Stdout: row("old", "02:30:00 +0200 CEST", tc.old) + "\n" + row("new", "02:10:00 +0100 CET", tc.new)}
+		}}
+		got, err := containers(a, app.Job{Context: t.Context()}, a.DB.Find("servers", 0), r, task)
+		if err != nil || strings.Join(got, ",") != tc.want {
+			t.Fatal(tc, got, err)
+		}
+	}
+}

@@ -96,6 +96,9 @@ func scanReport(x *place) []any {
 	if result.Off != nil {
 		parts = append(parts, Text("Image scanning is off for this "+store.String(result.Off)+"."))
 	}
+	if result.Off == nil && result.Security["action"] != nil {
+		parts = append(parts, Text(store.String(result.Security["action"])))
+	}
 	reports := Table{Head: []string{"Image", "Status", "Last checked"}, Empty: "No reports yet."}
 	packages := Table{Head: []string{"Package", "Version", "Type", "Image", "Package URL"}, Search: "Search packages", Empty: "No packages recorded."}
 	for _, im := range result.Images {

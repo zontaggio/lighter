@@ -58,7 +58,16 @@ func TestSharedVariablePages(t *testing.T) {
 		page := "/shared-variables/" + v.page
 		b.sees(page, "Developer View")
 		b.must("POST", v.endpoint, body{"key": "LOCATION", "value": "island"})
+		b.refused(409, "already exists", "POST", v.endpoint, body{"key": "LOCATION", "value": "other"})
 		b.sees(page, v.scope+".LOCATION", "island")
+		if v.scope == "team" {
+			appRow := d.One("applications", "1")
+			b.must("POST", "/applications/"+appRow.UUID()+"/envs", body{"key": "COUNTRY", "value": "{{team.LOCATION}} {{team.MISSING}}"})
+			b.sees("/shared-variables", "team.LOCATION", "1 resource", "1 missing")
+			if _, html := b.open("/shared-variables"); strings.Contains(html, "island") {
+				t.Fatal("overview exposed value")
+			}
+		}
 		b.must("POST", "/ui/variables/"+v.scope+"/"+v.id, body{"variables": "LOCATION=coast"})
 		row := d.One("shared_environment_variables", "type = ? AND key='LOCATION'", v.scope)
 		path := v.endpoint + "/" + row.Str("id")

@@ -104,9 +104,20 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	call("GET", path, root, "", "", 404)
 	call("POST", "/imports", root, "application/json", body, 422)
 	call("POST", "/imports", root, "application/json", `{"source":"server","path":"/tmp/../test.sql"}`, 422)
-	storage := a.DB.Create("s3_storages", map[string]any{"team_id": 0, "name": "Imports", "key": "test", "secret": "sample", "bucket": "example", "endpoint": "https://s3.amazonaws.com", "is_usable": true})
+	for _, file := range []string{"plain.sql", "archive.sql.gz", "exportação"} {
+		req := `{"source":"server","path":"/tmp/` + file + `"}`
+		call("POST", "/imports", root, "application/json", req, 202)
+		a.Jobs.Drain()
+		if calls := strings.Join(a.Remote.(*apptest.Remote).Calls(), "\n"); !strings.Contains(calls, "/tmp/"+file) {
+			t.Fatal(file)
+		}
+	}
+	storage := a.DB.Create("s3_storages", map[string]any{"team_id": 0, "name": "Imports", "key": "test", "secret": "synthetic-storage-secret", "region": "us-east-2", "bucket": "example", "endpoint": "https://s3.amazonaws.com", "is_usable": true})
 	body = `{"source":"s3","path":"backup.sql","s3_storage_uuid":"` + storage.UUID() + `"}`
 	call("POST", "/imports", root, "application/json", body, 202)
+	if a.DB.Value("SELECT 1 FROM jobs WHERE args LIKE '%synthetic-storage-secret%'") != nil || a.DB.Value("SELECT 1 FROM activity_log WHERE properties LIKE '%synthetic-storage-secret%'") != nil {
+		t.Fatal("stored credentials")
+	}
 	a.Jobs.Drain()
 	if calls := strings.Join(a.Remote.(*apptest.Remote).Calls(), "\n"); !strings.Contains(calls, "copyto") || !strings.Contains(calls, "storage:example/backup.sql") {
 		t.Fatal("did not download")

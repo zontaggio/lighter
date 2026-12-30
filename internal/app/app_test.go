@@ -420,3 +420,96 @@ func TestHostFormatting(t *testing.T) {
 		}
 	}
 }
+
+func TestApplicationSettings(t *testing.T) {
+	r := start(t).DB.New("application_settings")
+	for i, v := range []any{true, false, "1", "0", 1, 0} {
+		r.Set("is_static", v)
+		if r.Get("is_static") != (i%2 == 0) {
+			t.Errorf("is_static %v", v)
+		}
+	}
+	for _, k := range strings.Fields("is_spa is_build_server_enabled is_preserve_repository_enabled is_container_label_escape_enabled is_container_label_readonly_enabled use_build_secrets is_auto_deploy_enabled is_force_https_enabled is_debug_enabled is_preview_deployments_enabled is_pr_deployments_public_enabled is_git_submodules_enabled is_git_lfs_enabled is_git_shallow_clone_enabled") {
+		if r.Set(k, "1").Get(k) != true {
+			t.Error(k)
+		}
+	}
+	for _, tc := range []struct {
+		raw  any
+		want int64
+	}{{nil, 30}, {0, 30}, {-10, 30}, {3601, 30}, {1, 1}, {"60", 60}, {300, 300}, {3600, 3600}} {
+		r.Set("stop_grace_period", tc.raw)
+		if got := StopGracePeriod(r); got != tc.want || r.Null("stop_grace_period") != (tc.raw == nil) {
+			t.Errorf("%v: %d", tc.raw, got)
+		}
+	}
+}
+
+func TestHostKeyMode(t *testing.T) {
+	for input, want := range map[string]string{"": "warn", "Enforce": "enforce", " enforce ": "enforce", " OFF ": "off", "warn": "warn", "enforec": "warn"} {
+		t.Setenv("SSH_HOST_KEY_CHECKING", input)
+		if got := ConfigFromEnv().HostKeys; got != want {
+			t.Error(input, got)
+		}
+	}
+}
+
+func TestHostKeyReset(t *testing.T) {
+	a := start(t)
+	s := a.DB.Find("servers", 0)
+	for _, field := range []string{"name", "ip", "port", "is_cloudflare_tunnel"} {
+		st := SettingsOf(a.DB, s)
+		a.DB.Update(st, map[string]any{"ssh_host_key": "known"})
+		switch field {
+		case "name":
+			a.DB.Update(s, map[string]any{field: "renamed"})
+		case "ip":
+			a.DB.Update(s, map[string]any{field: "192.0.2.48"})
+		case "port":
+			a.DB.Update(s, map[string]any{field: 2222})
+		default:
+			a.DB.Update(st, map[string]any{field: true})
+		}
+		if (SettingsOf(a.DB, s).Str("ssh_host_key") == "known") != (field == "name") {
+			t.Error(field)
+		}
+	}
+}
+
+func TestTeamEvents(t *testing.T) {
+	h := NewHub()
+	a, stop := h.Subscribe(0)
+	defer stop()
+	b, other := h.Subscribe(2)
+	defer other()
+	for _, kind := range []string{"database_proxy_stopped", "service_status_changed", "sentinel_updated"} {
+		h.Send(Message{Team: 2, Type: kind})
+		if len(a) != 0 || len(b) != 1 || (<-b).Type != kind {
+			t.Error(kind)
+		}
+	}
+}
+
+func TestServerCA(t *testing.T) {
+	d := start(t).DB
+	d.Exec("DELETE FROM ssl_certificates")
+	if CA(d, 0) != nil {
+		t.Fatal("missing authority")
+	}
+	cert, err := CreateCA(d, 0)
+	if err != nil || CA(d, 0) == nil || CA(d, 1) != nil {
+		t.Fatal("server authority", err)
+	}
+	d.Update(cert, map[string]any{"is_ca_certificate": false})
+	if CA(d, 0) != nil {
+		t.Fatal("non-authority certificate")
+	}
+}
+
+func TestAuditSecrets(t *testing.T) {
+	data := map[string]any{"nested": []any{map[string]any{"password": "ab", "name": "visible"}}}
+	item := Redact(data, "").(map[string]any)["nested"].([]any)[0].(map[string]any)
+	if item["password"] != "[REDACTED]" || item["name"] != "visible" {
+		t.Fatal("nested redaction")
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
 	"jangada/internal/sshkey"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -38,5 +40,39 @@ func TestRotate(t *testing.T) {
 	}
 	if v, _ := a.ServerProgress.Load("rotation:" + h.UUID()); v != "Old key removed" {
 		t.Error(v)
+	}
+}
+
+func TestAuthorizedKeys(t *testing.T) {
+	home := t.TempDir()
+	dir := home + "/.ssh"
+	file := dir + "/authorized_keys"
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("recovery\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(cmd string) error {
+		c := exec.Command("sh", "-c", lockKeys+cmd)
+		c.Env = append(os.Environ(), "HOME="+home)
+		return c.Run()
+	}
+	if run(`rm "$tmp"; mv "$tmp" "$f"`) == nil {
+		t.Fatal("lost temporary file")
+	}
+	for _, key := range []string{"first", "second"} {
+		t.Run(key, func(t *testing.T) {
+			if err := run(`echo ` + key + ` >> "$tmp"; mv "$tmp" "$f"`); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	b, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(b), "recovery\nfirst\nsecond") {
+		t.Fatal("lost key", err)
+	}
+	if stat, err := os.Stat(file); err != nil || stat.Mode().Perm() != 0600 {
+		t.Fatal("mode changed")
 	}
 }

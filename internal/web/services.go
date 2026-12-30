@@ -16,6 +16,28 @@ import (
 )
 
 func (s *Server) servicePages() {
+	s.page("/project/{project}/environment/{environment}/service/{uuid}/{legacy...}", func(c *api.Ctx) *Page {
+		x := s.placeOf(c, "service")
+		id, sub, _ := strings.Cut(x.Param("legacy"), "/")
+		if id == "import-backup" {
+			id, sub = sub, "backups"
+		}
+		for _, part := range service.Parts(x.DB, x.Row) {
+			if part.UUID() != id {
+				continue
+			}
+			switch sub {
+			case "", "advanced":
+				goTo(x.URL)
+			case "backups", "import":
+				if part.T.Name == "service_databases" {
+					goTo(x.URL + "/database-backups")
+				}
+			}
+		}
+		x.Fail(404, "Resource not found.")
+		return nil
+	})
 	s.tab("service", config, "General", "", nil, s.serviceGeneral)
 	s.tab("service", config, "Compose", "compose", func(x *place) bool { return x.can("viewSensitive") }, func(x *place) []any {
 		return []any{Form{Action: "PATCH " + x.API, Fields: []any{composeField(x.Row.Str("docker_compose_raw"), !x.can("update"))}, Submit: "Save Compose", Then: x.URL}}

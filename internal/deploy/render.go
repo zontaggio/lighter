@@ -158,8 +158,9 @@ func (d *deployment) generate() string {
 		}
 		svc.Set("healthcheck", doc.New("test", []string{"CMD-SHELL", cmd}, "interval", r.Str("health_check_interval")+"s", "timeout", r.Str("health_check_timeout")+"s", "retries", r.Int("health_check_retries"), "start_period", r.Str("health_check_start_period")+"s"))
 	}
-	if seconds := d.s.Int("stop_grace_period"); seconds > 0 {
-		svc.Set("stop_grace_period", fmt.Sprintf("%ds", d.stopGrace()))
+	if !d.s.Null("stop_grace_period") {
+		seconds := app.StopGracePeriod(d.s)
+		svc.Set("stop_grace_period", fmt.Sprintf("%ds", seconds))
 	}
 	if cpuset := d.r.Str("limits_cpuset"); cpuset != "" {
 		svc.Set("cpuset", cpuset)

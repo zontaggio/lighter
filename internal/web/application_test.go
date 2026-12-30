@@ -21,7 +21,7 @@ func TestNewResource(t *testing.T) {
 	db := x.app.DB
 	db.Exec("UPDATE server_settings SET is_usable=1,is_reachable=1")
 	db.Exec("UPDATE servers SET ip='10.1.1.1'")
-	b.sees(path, "Configure Docker Image", "Search services", "Configure PostgreSQL", "Configure SQLite")
+	b.sees(path, "Configure Docker Image", "Search services", "Updated 2026-11-16", "template=wordpress-with-mysql", "Configure PostgreSQL", "Configure SQLite")
 	for kind, label := range map[string]string{"dockerimage": "Image name", "dockerfile": "Dockerfile", "public": "Repository", "compose": "Docker Compose", "service&template=wordpress-with-mysql": "Wordpress", "private-gitlab-app": "No credentials"} {
 		b.sees(path+"?type="+kind, label)
 	}
@@ -253,6 +253,16 @@ func TestCreateFromNewResource(t *testing.T) {
 		tc.input["project_uuid"] = d.One("projects", "name='sea'").UUID()
 		tc.input["environment_uuid"] = d.One("environments", "1").UUID()
 		tc.input["server_uuid"] = d.Find("servers", 0).UUID()
+		if tc.kind == "public" {
+			tc.input["static_image"] = "nginx:1.27-alpine"
+			b.refused(422, "static_image", "POST", tc.endpoint, tc.input)
+			tc.input["static_image"] = "nginx:alpine"
+			existing := d.One("applications", "name='web'")
+			d.Update(existing, body{"build_pack": "dockerfile", "docker_registry_image_name": "ghcr.io/example/web"})
+			tc.input["docker_registry_image_name"] = "ghcr.io/example/web"
+			b.refused(422, "also builds", "POST", tc.endpoint, tc.input)
+			tc.input["docker_registry_image_name"] = "ghcr.io/example/other"
+		}
 		if tc.input["git_repository"] != nil {
 			b.sees(base+"/new?type="+tc.kind, "Base Directory", "Publish Directory")
 			for _, key := range []string{"base_directory", "publish_directory"} {
@@ -270,6 +280,17 @@ func TestCreateFromNewResource(t *testing.T) {
 		if strings.Contains(tc.endpoint, "applications") {
 			r := d.ByUUID("applications", out["uuid"].(string))
 			b.sees(base+"/application/"+r.UUID(), "General")
+			if tc.kind == "public" {
+				path := "/v1/applications/" + r.UUID()
+				b.refused(422, "static_image", "PATCH", path, body{"static_image": "nginx:other"})
+				if d.Find("applications", r.ID()).Str("static_image") != "nginx:alpine" {
+					t.Fatal("invalid image saved")
+				}
+				b.must("PATCH", path, body{"static_image": "nginx:alpine"})
+				b.refused(422, "also builds", "PATCH", path, body{"docker_registry_image_name": "ghcr.io/example/web"})
+				d.Update(r, body{"docker_registry_image_name": "ghcr.io/example/web"})
+				b.must("PATCH", path, body{"description": "Other change"})
+			}
 			if tc.input["git_repository"] != nil && (r.Str("base_directory") != "/apps/web" || r.Str("publish_directory") != "/dist/web") {
 				t.Error(tc.kind, r.Str("base_directory"), r.Str("publish_directory"))
 			}

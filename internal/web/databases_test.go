@@ -141,9 +141,36 @@ func TestEnginePages(t *testing.T) {
 			a := db.One("applications", "name='web'")
 			path := "/ui/databases/" + id + "/connections"
 			b.sees(p+"/connections", "Connect Application")
+			b.refused(422, "volume", "POST", path, body{"application_uuid": a.UUID(), "mount_path": "/data", "volume_name": "other"})
 			b.must("POST", path, body{"application_uuid": a.UUID(), "mount_path": "/data"})
+			b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+			b.refused(422, "mounted by web", "DELETE", "/v1/databases/"+id, nil)
 			b.sees(p+"/connections", "Unlink")
 			b.must("DELETE", path+"/"+a.UUID(), nil)
+			db.Update(a, body{"build_pack": "dockercompose"})
+			in := body{"application_uuid": a.UUID(), "mount_path": "/data"}
+			snippet := b.must("POST", path, in)["show"].(body)["value"].(string)
+			if !strings.Contains(snippet, "external: true") || !strings.Contains(snippet, "sqlite-data-"+id+":/data") {
+				t.Fatal(snippet)
+			}
+			if db.Exists("local_persistent_volumes", "standalone_sqlite_id IS NOT NULL") {
+				t.Fatal("compose mount persisted")
+			}
+			for _, name := range []string{"sqlite-data-" + id, "data"} {
+				raw := "services:\n  web:\n    image: nginx\n    volumes: [" + name + ":/data]\nvolumes:\n  " + name + ":\n    external: true\n    name: sqlite-data-" + id
+				db.Update(a, body{"docker_compose_raw": raw})
+				b.sees(p+"/connections", "Edit the Compose file to unlink.")
+				b.refused(422, "already declared", "POST", path, in)
+				b.refused(422, "mounted by web", "DELETE", "/v1/databases/"+id, nil)
+			}
+			member := x.user("database-member@example.org")
+			m := x.login(member.Str("email"), rootPassword)
+			if code, _ := m.open(p + "/connections"); code != 404 {
+				t.Fatal(code)
+			}
+			db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", member.ID())
+			m.must("POST", "/ui/team/switch", body{"team": 0})
+			m.refused(403, "", "POST", path, in)
 		}
 	}
 }
@@ -331,6 +358,14 @@ func TestStorageSchedules(t *testing.T) {
 		got := d.Find(table, schedule.ID())
 		if !got.Null("s3_storage_id") || got.Bool("save_s3") || got.Bool("disable_local_backup") {
 			t.Fatal("last storage removed without local fallback")
+		}
+	}
+}
+
+func TestBackupSize(t *testing.T) {
+	for n, want := range map[int64]string{0: "0 B", 512: "512 B", 1024: "1 KB", 1536: "1.5 KB", 2 << 10: "2 KB", 1 << 20: "1 MB", 1572864: "1.5 MB", 5 << 20: "5 MB", 1 << 30: "1 GB", 10 << 30: "10 GB", 1 << 40: "1 TB"} {
+		if got := backupSize(n); got != want {
+			t.Error(n, got)
 		}
 	}
 }

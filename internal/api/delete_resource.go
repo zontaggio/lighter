@@ -168,7 +168,7 @@ func (s *Server) removeRemote(j app.Job, r *store.Row) error {
 				}
 				commands = append(commands, "rm -rf -- "+paths)
 			}
-			if volumes {
+			if volumes && len(resource.SQLiteUsers(s.App, s.DB, r)) == 0 {
 				for _, v := range s.DB.All(resource.Volumes, resource.Scope, app.Class(r.T.Name), r.ID()) {
 					if !v.Blank("host_path") || !v.Null("standalone_sqlite_id") || !valid.VolumeNamePattern.MatchString(v.Str("name")) || s.DB.Exists(resource.Volumes, "name = ? AND id != ?", v.Str("name"), v.ID()) {
 						continue
@@ -203,8 +203,8 @@ func (s *Server) removeApplicationContainers(ctx context.Context, host, r *store
 	grace := int64(30)
 	if pr == 0 {
 		pr = -1 // Include previews even when their database rows have already gone.
-		if settings := s.DB.One("application_settings", "application_id = ?", r.ID()); settings != nil && settings.Int("stop_grace_period") > 0 {
-			grace = settings.Int("stop_grace_period")
+		if settings := s.DB.One("application_settings", "application_id = ?", r.ID()); settings != nil {
+			grace = app.StopGracePeriod(settings)
 		}
 	}
 	items, err := appContainers(ctx, s.App, host, r, pr)

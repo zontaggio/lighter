@@ -95,3 +95,24 @@ func TestConcurrentTeamSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestCookieSecurity(t *testing.T) {
+	s := New(apptest.New(t))
+	for _, tc := range []struct {
+		setting, proto, name string
+		secure               bool
+	}{
+		{"", "", "jangada_session_http", false}, {"", "https", "jangada_session", true}, {"false", "https", "jangada_session", false}, {"false", "", "jangada_session", false}, {"true", "", "jangada_session", true},
+	} {
+		t.Setenv("SESSION_SECURE_COOKIE", tc.setting)
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Header.Set("X-Forwarded-Proto", tc.proto)
+		w := httptest.NewRecorder()
+		s.Start(w, req, Session{User: 0})
+		c := w.Result().Cookies()[0]
+		req.AddCookie(c)
+		if c.Name != tc.name || c.Secure != tc.secure || s.Get(req) == nil {
+			t.Errorf("%v: %s secure=%t", tc, c.Name, c.Secure)
+		}
+	}
+}

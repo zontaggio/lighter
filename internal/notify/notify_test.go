@@ -36,6 +36,11 @@ func TestTargets(t *testing.T) {
 			t.Error(host)
 		}
 	}
+	for _, raw := range []string{"ftp://1.1.1.1", "https://name@1.1.1.1", "https://1.1.1.1.", "//1.1.1.1", "https://bad..example", "http://[::1]"} {
+		if Validate(a, "endpoint", raw) == "" {
+			t.Error(raw)
+		}
+	}
 	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { t.Fatal("blocked address reached transport"); return 500, "" })
 	for _, host := range []string{"[::ffff:169.254.169.254]", "[64:ff9b:1::7f00:1]"} {
 		for _, ch := range []string{"webhook", "slack", "discord"} {
@@ -51,7 +56,7 @@ func TestTargets(t *testing.T) {
 		}
 	}
 	a.UpdateSettings(data{"webhook_allowed_internal_hosts": []string{"10.0.0.0/8", "127.0.0.1", "0.0.0.0/0", "::/0"}})
-	for _, host := range []string{"127.0.0.1", "169.254.169.254", "[fe80::1234]", "168.63.129.16", "100.100.100.200", "[fd00:ec2::254]"} {
+	for _, host := range []string{"127.0.0.1", "169.254.169.254", "[::ffff:169.254.169.254]", "[fd20:ce::254]", "[fd00:42::42]", "[fe80::1234]", "168.63.129.16", "100.100.100.200", "[fd00:ec2::254]"} {
 		if Validate(a, "webhook_url", "http://"+host) == "" {
 			t.Error(host)
 		}
@@ -631,5 +636,32 @@ func TestTeamChannels(t *testing.T) {
 			t.Error(ch)
 		}
 		a.DB.Update(r, data{key: false})
+	}
+}
+
+func TestSMTPModes(t *testing.T) {
+	for _, tc := range []struct {
+		mode, port      string
+		implicit, start bool
+	}{
+		{"none", "25", false, false}, {"none", "465", false, false}, {"tls", "25", true, false}, {"", "465", true, false}, {"starttls", "587", false, true}, {"", "25", false, true},
+	} {
+		i, s := smtpModes(tc.mode, tc.port)
+		if i != tc.implicit || s != tc.start {
+			t.Error(tc)
+		}
+	}
+}
+
+func TestSMTPAddress(t *testing.T) {
+	for _, tc := range []struct{ host, target, address, want string }{
+		{"Mail.Example.org.", "192.0.2.1", "192.0.2.1:25", "mail.example.org"},
+		{"mail.example.org", "2001:db8::1", "[2001:db8::1]:25", "mail.example.org"},
+		{"[2001:db8::1]", "2001:db8::1", "[2001:db8::1]:25", "2001:db8::1"},
+	} {
+		address, cfg := smtpAddress(smtpHost(tc.host), tc.target, "25")
+		if address != tc.address || cfg.ServerName != tc.want || cfg.InsecureSkipVerify {
+			t.Error(tc)
+		}
 	}
 }

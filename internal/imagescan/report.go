@@ -220,6 +220,7 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 	owners := Owners(db, r)
 	status := "not_checked"
 	var reason, action, checked, eol any
+	actions := []any{}
 	var problems, exploits, critical, high, medium int
 	for _, owner := range owners {
 		if result.Off != nil {
@@ -237,6 +238,14 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 				eol = summary["eol"]
 			}
 			checked = iso(s, "scanned_at")
+			if summary["eol_distro"] != nil {
+				if plan := recommendation(owner, s, nil); plan != nil {
+					actions = addAction(actions, plan)
+					state = "update_available"
+				} else {
+					state = "no_fix"
+				}
+			}
 			for _, item := range s.List("findings") {
 				f, ok := item.(Fields)
 				if !ok {
@@ -264,6 +273,10 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 					fix = "ignored"
 				} else if relevant(f, policy.CountMedium) {
 					problems++
+					if plan := recommendation(owner, s, f); plan != nil {
+						actions = addAction(actions, plan)
+						fix = "fixed"
+					}
 					if f["kev"] == true {
 						exploits++
 					}
@@ -317,8 +330,15 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 	if status == "no_fix" {
 		action = "No fix released yet. Coolify checks daily."
 	}
+	if len(actions) > 0 {
+		first := actions[0].(Fields)
+		action = first["sentence"]
+		if len(list(first["fixed_ids"])) == problems && problems > 0 {
+			action = headline(status, first, problems, exploits, critical, high, medium)
+		}
+	}
 	label := map[string]string{"ok": "No action needed", "not_checked": "Not checked", "update_now": "Update now", "update_available": "Security update", "no_fix": "No fix yet", "check_needed": "Check needed"}[status]
-	result.Security = Fields{"status": status, "label": label, "action": action, "check_reason": reason, "problem_count": problems, "exploited_count": exploits, "any_exploited": exploits > 0, "critical_count": critical, "high_count": high, "medium_count": medium, "eol": eol, "checked_at": checked, "actions": []any{}}
+	result.Security = Fields{"status": status, "label": label, "action": action, "check_reason": reason, "problem_count": problems, "exploited_count": exploits, "any_exploited": exploits > 0, "critical_count": critical, "high_count": high, "medium_count": medium, "eol": eol, "checked_at": checked, "actions": actions}
 	slices.SortStableFunc(result.Findings, func(x, y Fields) int {
 		if x["kev"] != y["kev"] {
 			if x["kev"] == true {

@@ -245,7 +245,7 @@ func stopApplication(a *app.App, j app.Job) error {
 	if target != nil {
 		ss = nil
 	}
-	grace := a.DB.One("application_settings", "application_id=?", r.ID()).Int("stop_grace_period")
+	grace := app.StopGracePeriod(a.DB.One("application_settings", "application_id=?", r.ID()))
 	var failures []error
 	for _, server := range append(ss, app.ServerOf(a.DB, r)) {
 		if server == nil || !app.Functional(a.DB, server) {
@@ -267,10 +267,7 @@ func stopApplication(a *app.App, j app.Job) error {
 		}
 		for _, x := range items {
 			name := remote.Quote(x.Names)
-			stop := "docker stop "
-			if grace > 0 {
-				stop += fmt.Sprintf("--time %d ", grace)
-			}
+			stop := fmt.Sprintf("docker stop --time %d ", grace)
 			commands := []string{stop + name}
 			if remove {
 				commands = append(commands, "docker rm -f "+name)

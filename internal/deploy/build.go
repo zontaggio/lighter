@@ -363,8 +363,8 @@ func packages(m *doc.Map) {
 
 func (d *deployment) static(built string) string {
 	image := d.r.Str("static_image")
-	if !safeImage.MatchString(image) {
-		fail("Invalid static image.")
+	if image != "nginx:alpine" {
+		fail("The static image '" + image + "' is not supported.")
 	}
 	d.helper("docker pull " + remote.Quote(image))
 	cpus, _ := strconv.ParseFloat(d.r.Str("limits_cpus"), 64)
@@ -406,6 +406,9 @@ func (d *deployment) push() {
 	}
 	db := d.a.DB
 	team := d.project.Int("team_id")
+	if ImageBuilder(db, d.r, team) != nil {
+		fail("Another application of this team also builds the Docker image " + d.r.Str("docker_registry_image_name") + ". Set a different Docker image name for each application.")
+	}
 	for _, m := range db.All("team_user", "team_id = ? AND role = 'member'", team) {
 		actor := access.Actor{DB: db, User: db.Find("users", m.Get("user_id"))}
 		if actor.Can(access.Write, d.r) && ImageOutsideAccess(db, &actor, team, d.r) {

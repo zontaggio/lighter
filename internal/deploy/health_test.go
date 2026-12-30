@@ -54,12 +54,6 @@ func TestDockerHealth(t *testing.T) {
 	if strings.Contains(d.generate(), "stop_grace_period:") {
 		t.Error("unexpected grace period")
 	}
-	for sec, want := range map[any]int64{nil: 30, 0: 30, -10: 30, 3601: 30, 1: 1, 300: 300, 3600: 3600} {
-		d.s.Set("stop_grace_period", sec)
-		if d.stopGrace() != want {
-			t.Error(sec, d.stopGrace())
-		}
-	}
 	d.s.Set("stop_grace_period", 42)
 	if !strings.Contains(d.generate(), "stop_grace_period: 42s") {
 		t.Error("missing grace period")

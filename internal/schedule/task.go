@@ -101,6 +101,9 @@ func containers(a *app.App, j app.Job, s, p, t *store.Row) ([]string, error) {
 			continue
 		}
 		names = append(names, name)
+		if created, err := time.Parse("2006-01-02 15:04:05 -0700 MST", item.CreatedAt); err == nil {
+			item.CreatedAt = created.UTC().Format(time.RFC3339)
+		}
 		score := "1" + item.CreatedAt
 		if strings.Contains(item.Status, "(unhealthy)") || strings.Contains(item.Status, "(health: starting)") {
 			score = "0" + item.CreatedAt

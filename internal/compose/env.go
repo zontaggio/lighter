@@ -178,6 +178,16 @@ func (p *parser) declarations() {
 						}
 					}
 					p.domainVars(key, domain, port)
+					if port != "" && part.Has("domain_port_overrides") {
+						overrides := part.Map("domain_port_overrides")
+						for _, d := range strings.Split(part.Str("fqdn"), ",") {
+							if d != domain && store.String(overrides[d]) == port {
+								p.save("SERVICE_URL_"+key+"_"+port, d+":"+port, false, true)
+								p.save("SERVICE_FQDN_"+key+"_"+port, strings.TrimPrefix(strings.TrimPrefix(d, "https://"), "http://")+":"+port, false, true)
+								break
+							}
+						}
+					}
 				} else if !p.domains.Has(n) {
 					domain := p.address(n)
 					if m[1] == "URL" {

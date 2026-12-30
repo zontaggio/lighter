@@ -69,7 +69,12 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 			if v := q.Get("category"); v != "" && item.Category != v {
 				continue
 			}
-			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Label: headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan}})
+			updated := ""
+			if item.LastUpdated != "" {
+				day, _, _ := strings.Cut(item.LastUpdated, "T")
+				updated = "Updated " + day
+			}
+			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Label: headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan, updated}})
 		}
 		options := []Option{{Label: "All categories"}}
 		for _, name := range slices.Sorted(maps.Keys(categories)) {

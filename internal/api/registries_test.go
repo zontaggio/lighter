@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/deploy"
 	"strings"
 	"testing"
 )
@@ -25,5 +26,30 @@ func TestRegistryUsage(t *testing.T) {
 	rows := registryUsage(&Ctx{App: a, DB: a.DB}, h, RegistryRows(`{"auths":{"docker.io":{"username":"demo"}},"credHelpers":{"docker.io":"test"}}`))
 	if len(rows) != 2 || rows[0].(map[string]any)["username"] != "demo" || rows[1].(map[string]any)["logged_in"] != false || len(rows[1].(map[string]any)["used_by"].([]any)) != 1 {
 		t.Error(rows)
+	}
+}
+
+func TestRegistryHosts(t *testing.T) {
+	for _, raw := range []string{"", "null", "invalid"} {
+		if len(RegistryRows(raw)) != 0 {
+			t.Error(raw)
+		}
+	}
+	for _, host := range strings.Fields("ghcr.io localhost registry.example.com:5000 192.0.2.10:5000 [2a01:4f8::1] [2a01:4f8::1]:5000 [::ffff:192.0.2.1]:5000") {
+		rows := RegistryRows(`{"auths":{"` + host + `":[]}}`)
+		if len(rows) != 1 || rows[0].(card)["registry"] != host || deploy.RegistryFromImage(host+"/team/app:1") != host {
+			t.Error(host)
+		}
+	}
+	for _, host := range []string{"ghcr.io;id", "[2a01:4f8::1$(id)]:5000", "[2a01:4f8::1 ]", "[2a01:4f8::zz]", "[2a01:4f8::1", "2a01:4f8::1]", "[]"} {
+		if registryHost.MatchString(host) {
+			t.Error(host)
+		}
+	}
+	for entry, want := range map[string]any{`{"auth":"%%%"}`: nil, `{"auth":"dXNlcjpwYTpzcw=="}`: "user", `{"auth":"dXNlcjpwYTpzcw==","username":"robot$ci"}`: "robot$ci"} {
+		rows := RegistryRows(`{"auths":{"ghcr.io":` + entry + `},"credHelpers":{"ghcr.io":"gh"}}`)
+		if len(rows) != 1 || rows[0].(card)["username"] != want || rows[0].(card)["source"] != "auths" {
+			t.Error(entry)
+		}
 	}
 }

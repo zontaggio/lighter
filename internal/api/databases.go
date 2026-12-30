@@ -13,6 +13,7 @@ import (
 	"jangada/internal/database"
 	"jangada/internal/env"
 	"jangada/internal/remote"
+	"jangada/internal/resource"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -403,15 +404,7 @@ func deleteDatabase(c *Ctx) (int, any) {
 	r := c.Database(c.Param("uuid"))
 	c.Authorize("delete", r)
 	c.NeedPassword()
-	if database.Type(r) == "sqlite" {
-		var names []string
-		for _, row := range c.DB.Rows("SELECT DISTINCT a.name FROM local_persistent_volumes v JOIN applications a ON v.resource_id = a.id WHERE v.resource_type = ? AND v.standalone_sqlite_id = ? AND a.deleted_at IS NULL", app.Class("applications"), r.ID()) {
-			names = append(names, store.String(row[0]))
-		}
-		if len(names) > 0 {
-			c.Fail(422, "This database volume is mounted by "+strings.Join(names, ", ")+". Remove those mounts before deleting the database.")
-		}
-	}
+	checkSQLiteUsers(c, r)
 	c.DB.Delete(r)
 	args := map[string]any{"table": r.T.Name, "id": r.ID()}
 	for _, key := range strings.Fields("delete_volumes delete_connected_networks delete_configurations docker_cleanup delete_backups") {
@@ -473,4 +466,18 @@ func databaseLogs(c *Ctx) (int, any) {
 	}
 	known, locked := env.New(c.DB, r).LogSecrets(c.DB.All("environment_variables", "resourceable_type = ? AND resourceable_id = ?", app.Class(r.T.Name), r.ID()), true)
 	return 200, map[string]any{"logs": env.RedactText(logs, known, locked)}
+}
+
+func checkSQLiteUsers(c *Ctx, r *store.Row) {
+	var names []string
+	for _, a := range resource.SQLiteUsers(c.App, c.DB, r) {
+		if !c.Actor.Allow("view", a) {
+			names = []string{"another application"}
+			break
+		}
+		names = append(names, a.Str("name"))
+	}
+	if len(names) > 0 {
+		c.Fail(422, "This database volume is mounted by "+strings.Join(names, ", ")+". Remove those mounts before deleting the database.")
+	}
 }

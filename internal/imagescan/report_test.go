@@ -176,3 +176,74 @@ func TestAlertState(t *testing.T) {
 		t.Fatal("duplicate digest", n)
 	}
 }
+
+func TestSecurityRules(t *testing.T) {
+	for _, tc := range []struct {
+		severity    string
+		epss, score any
+		kev, count  bool
+		level       int
+		want        bool
+	}{
+		{"low", nil, nil, true, false, 2, true}, {"low", nil, nil, false, true, 0, false},
+		{"high", .1, 7, false, false, 1, true}, {"critical", .09, 9.8, false, false, 0, true},
+		{"medium", .2, 6.5, false, false, 0, true}, {"medium", nil, nil, false, true, 0, true}, {"medium", nil, nil, false, false, 0, false},
+		{"high", .1, nil, false, false, 1, true},
+	} {
+		f := Fields{"severity": tc.severity, "epss": tc.epss, "cvssScore": tc.score, "kev": tc.kev}
+		if signal(f) != tc.level || relevant(f, tc.count) != tc.want {
+			t.Error(tc)
+		}
+		f["type"], f["namespace"] = "apk", "nvd:cpe"
+		if relevant(f, true) {
+			t.Error("CPE-only match")
+		}
+	}
+}
+
+func TestSecurityActions(t *testing.T) {
+	db := apptest.New(t).DB
+	r := db.New("applications", Fields{"build_pack": "dockerfile"})
+	f := Fields{"id": "ghsa-123", "aliases": []any{"CVE-2026-001"}, "fixState": "fixed", "fixedIn": "3.0.0", "version": "2.0.0", "package": "lib", "type": "apk"}
+	for _, tc := range []struct {
+		kind   string
+		better bool
+		want   string
+	}{
+		{"line", true, "update_image"}, {"same_tag", true, "pull_latest"}, {"major", true, ""}, {"line", false, ""},
+	} {
+		entry := Fields{"kind": tc.kind, "better": tc.better, "ref": "image:1.1", "fixed_ids": []any{"cve-2026-001"}}
+		s := db.New("image_scans", Fields{"candidates": Fields{"entries": []any{entry}}})
+		if got := store.String(recommendation(r, s, f)["type"]); got != tc.want {
+			t.Error(tc, got)
+		}
+	}
+	s := db.New("image_scans", Fields{"builds_image": true})
+	for _, tc := range []struct{ pack, kind, want string }{
+		{"dockerfile", "apk", "rebuild"}, {"dockerfile", "npm", "upgrade_package"}, {"dockerfile", "binary", ""}, {"dockerimage", "rpm", "rebuild_in_ci"}, {"static", "deb", ""},
+	} {
+		r.Set("build_pack", tc.pack)
+		f["type"] = tc.kind
+		if got := store.String(recommendation(r, s, f)["type"]); got != tc.want {
+			t.Error(tc, got)
+		}
+	}
+}
+
+func TestSecuritySentences(t *testing.T) {
+	action := Fields{"type": "update_image", "sentence": "Update to 16.4-alpine.", "fixed_ids": []any{"one", "two"}}
+	for _, tc := range []struct {
+		status string
+		n, kev int
+		want   string
+	}{
+		{"update_now", 1, 1, "This image has a security problem that attackers are using. Update to 16.4-alpine to fix it."},
+		{"update_now", 3, 1, "This image has 3 security problems that attackers are using. Update to 16.4-alpine to fix 2 of them."},
+		{"update_now", 2, 0, "This image has 2 security problems that attackers are likely to use. Update to 16.4-alpine to fix them."},
+		{"update_available", 3, 0, "Update to 16.4-alpine. This fixes 3 serious problems (1 critical, 2 high). Attackers are not known to use them."},
+	} {
+		if got := headline(tc.status, action, tc.n, tc.kev, 1, 2, 0); got != tc.want {
+			t.Error(got)
+		}
+	}
+}

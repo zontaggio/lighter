@@ -65,6 +65,33 @@ func TestBackupReplicas(t *testing.T) {
 		t.Fatal(err)
 	}
 	x := a.DB.One(executionTable(b), "1=1")
+	t.Run("stream replica", func(t *testing.T) {
+		prior := f.Reply
+		defer func() { f.Reply = prior }()
+		if !HasReplica(a.DB, b, x) {
+			t.Fatal("no replica")
+		}
+		rep := a.DB.One(replicaTable(b), "s3_uploaded=0")
+		a.DB.Update(rep, map[string]any{"s3_uploaded": true})
+		defer a.DB.Update(rep, map[string]any{"s3_uploaded": false})
+		for _, available := range []bool{true, false} {
+			f.Reply = func(cmd string) remote.Result {
+				if strings.Contains(cmd, "lsjson") {
+					return remote.Result{Stdout: `{"Size":4}`}
+				}
+				if available && strings.Contains(cmd, "storage:replica/") {
+					return remote.Result{Stdout: "data-more"}
+				}
+				return remote.Result{Code: 1}
+			}
+			var buf strings.Builder
+			var size int64
+			ok, err := StreamReplica(t.Context(), a, app.ServerOf(a.DB, r), b, x, func(n int64) { size = n }, &buf)
+			if err != nil || ok != available || ok && (buf.String() != "data" || size != 4) || !ok && size != 0 {
+				t.Fatal(ok, err, size, buf.String())
+			}
+		}
+	})
 	if x.Bool("s3_uploaded") || x.Bool("local_storage_deleted") || x.Str("status") != "success" || x.Int("size") != 123 || !strings.Contains(x.Str("message"), "replica") || a.DB.Count(replicaTable(b), "s3_uploaded = 1") != 1 {
 		t.Fatal(x.Str("message"), f.Calls())
 	}
@@ -88,6 +115,13 @@ func TestStorageValidation(t *testing.T) {
 	})
 	if err := ValidateStorage(t.Context(), a, s); err != nil || s.Bool("use_path_style_endpoint") || !s.Bool("is_usable") {
 		t.Fatal(err)
+	}
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { t.Error("contacted invalid storage"); return 500, "" })
+	for _, endpoint := range []string{"http://127.0.0.1", "http://169.254.169.254", "http://[::1]", "https://10.0.0.1"} {
+		s.Set("endpoint", endpoint)
+		if ValidateStorage(t.Context(), a, s) == nil {
+			t.Error(endpoint)
+		}
 	}
 	for host, want := range map[string]bool{"oss-cn-hangzhou.aliyuncs.com": false, "cos.ap.myqcloud.com": false, "aliyuncs.com.example.com": true, "s3.amazonaws.com": true} {
 		if PathStyle(host) != want {
@@ -190,6 +224,13 @@ func TestServiceDatabaseBackups(t *testing.T) {
 			t.Fatal(err)
 		}
 		calls := strings.Join(f.Calls(), "\n")
+		if strings.Contains(tc.bin, "dump") && (tc.bin == "mysqldump" || tc.bin == "mariadb-dump") {
+			for _, piece := range []string{"unset MYSQL_PWD", `-u "$user" -N`, `export MYSQL_PWD="$root_password"`} {
+				if !strings.Contains(calls, piece) {
+					t.Error(piece)
+				}
+			}
+		}
 		if !strings.Contains(calls, tc.bin) || !strings.Contains(calls, tc.env) || !strings.Contains(calls, "db-"+service.UUID()) {
 			t.Fatal(tc.image, calls)
 		}
@@ -407,5 +448,18 @@ func TestRevalidationRestart(t *testing.T) {
 	q.Drain()
 	if a.DB.Value("SELECT count(*) FROM jobs WHERE key=?", key) != int64(0) {
 		t.Fatal("abandoned lock")
+	}
+}
+
+func TestClickhouseVolume(t *testing.T) {
+	a, r, f := fixture(t, "standalone_clickhouses", map[string]any{"clickhouse_admin_password": "test"})
+	server := app.ServerOf(a.DB, r)
+	f.Reply = func(string) remote.Result { return remote.Result{Stdout: "volume orphan"} }
+	if err := Start(t.Context(), a, r); err == nil || !strings.Contains(err.Error(), "anonymous") {
+		t.Fatal(err)
+	}
+	a.DB.Create("local_persistent_volumes", map[string]any{"resource_id": r.ID(), "resource_type": app.Class(r.T.Name), "mount_path": "/var/lib/clickhouse", "name": "orphan"})
+	if anonymous(t.Context(), a, r, server) {
+		t.Error("managed volume")
 	}
 }

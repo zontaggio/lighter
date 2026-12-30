@@ -440,12 +440,16 @@ set -- -u root
 `
 		if w.resource.T.Name == "service_databases" {
 			login += strings.ReplaceAll(`if ! CLIENT -u root -N -e 'SELECT 1' >/dev/null 2>&1; then
+  root_password=$MYSQL_PWD
   unset MYSQL_PWD
   if ! CLIENT -u root -N -e 'SELECT 1' >/dev/null 2>&1; then
     user=${MARIADB_USER:-$MYSQL_USER}
-    [ -n "$user" ] || exit 1
     export MYSQL_PWD="${MARIADB_PASSWORD:-$MYSQL_PASSWORD}"
-    set -- -u "$user" --no-tablespaces
+    if [ -n "$user" ] && CLIENT -u "$user" -N -e 'SELECT 1' >/dev/null 2>&1; then
+      set -- -u "$user" --no-tablespaces
+    else
+      export MYSQL_PWD="$root_password"
+    fi
   fi
 fi
 `, "CLIENT", w.kind)
