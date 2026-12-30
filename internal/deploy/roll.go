@@ -274,8 +274,12 @@ func (d *deployment) roll() {
 	if d.r.Bool("health_check_enabled") || d.r.Bool("custom_healthcheck_found") {
 		d.health()
 	}
-	d.drain(d.old())
-	for _, name := range d.old() {
+	// Another deployment may have started a container while this one was becoming healthy.
+	remaining := func() []string {
+		return slices.DeleteFunc(d.old(), func(name string) bool { return !slices.Contains(old, name) })
+	}
+	d.drain(remaining())
+	for _, name := range remaining() {
 		d.stop(name)
 	}
 }

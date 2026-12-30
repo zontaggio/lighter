@@ -148,6 +148,26 @@ func TestPrivateApplications(t *testing.T) {
 	}
 	target := d.One("applications", "name='github'")
 	targetPath := "applications/" + target.UUID()
+	public := d.One("applications", "name='public'")
+	publicPath := "applications/" + public.UUID()
+	lab := d.Create("gitlab_apps", card{"name": "public gitlab", "team_id": 0, "api_url": "https://gitlab.com/api/v4", "html_url": "https://gitlab.com", "is_public": true})
+	d.Update(public, card{"source_id": lab.ID(), "source_type": app.Class("gitlab_apps"), "repository_project_id": nil})
+	api("PATCH", publicPath, card{"git_repository": "https://gitlab.com/org/new.git"}, 200)
+	if d.Find("applications", public.ID()).Str("git_repository") != "https://gitlab.com/org/new.git" {
+		t.Error("public repository not saved")
+	}
+	uninstalled := d.Create("github_apps", card{"name": "uninstalled", "team_id": 0, "api_url": "https://api.github.com", "html_url": "https://github.com", "app_id": 6, "private_key_id": private.ID()})
+	api("PATCH", publicPath, card{"github_app_uuid": uninstalled.UUID()}, 404)
+	d.Update(uninstalled, card{"team_id": team.ID(), "installation_id": 123})
+	api("PATCH", publicPath, card{"github_app_uuid": uninstalled.UUID()}, 404)
+	for _, kind := range []string{"dockerimage", "dockerfile", "private-deploy-key"} {
+		api("PATCH", "applications/"+d.One("applications", "name=?", kind).UUID(), card{"github_app_uuid": source.UUID()}, 422)
+	}
+	api("PATCH", publicPath, card{"github_app_uuid": source.UUID(), "git_repository": "org/demo"}, 200)
+	if got := d.Find("applications", public.ID()); got.Int("source_id") != source.ID() || got.Str("source_type") != app.Class("github_apps") || got.Int("repository_project_id") != 888 || got.Str("git_repository") != "org/demo" {
+		t.Fatal("source switch")
+	}
+	d.Update(public, card{"source_id": nil, "source_type": nil})
 	for repo, status := range map[string]int{"org/limited": 429, "org/missing": 404} {
 		out := api("POST", "applications/private-github-app", card{"project_uuid": project.UUID(), "environment_name": "production", "server_uuid": d.Find("servers", 0).UUID(), "github_app_uuid": source.UUID(), "git_repository": repo, "git_branch": "main", "build_pack": "nixpacks", "autogenerate_domain": false}, status)
 		if !strings.Contains(out, map[int]string{429: "GitHub API rate limit exceeded", 404: "Repository not found"}[status]) {

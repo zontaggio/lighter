@@ -15,6 +15,21 @@ import (
 	"testing"
 )
 
+func TestProxyStopTeam(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	for _, args := range []payload{{"server": 0}, {"server": 0, "team": 1}, {"server": 0, "team": 0}} {
+		if err := a.Jobs.RunStep(t.Context(), "stop_proxy", args); err != nil {
+			t.Fatal(err)
+		}
+		if (len(fake.Calls()) > 0) != (args["team"] == 0) {
+			t.Error("proxy stop scope", args)
+		}
+	}
+}
+
 func TestProxy(t *testing.T) {
 	a := apptest.New(t)
 	s := a.DB.Find("servers", 0)
@@ -55,6 +70,9 @@ func TestProxy(t *testing.T) {
 		}
 		if e = StopProxy(ctx, a, s, true, 30); e != nil {
 			t.Fatal(e)
+		}
+		if a.DB.Find("servers", s.ID()).Map("proxy")["status"] != "exited" {
+			t.Fatal("proxy still in transition")
 		}
 		if ok, _ := CheckProxy(ctx, a, s, false); ok {
 			t.Fatal("force stop ignored")
@@ -168,6 +186,9 @@ func TestContainers(t *testing.T) {
 	check("degraded:unhealthy")
 	out = `{"Config":{"Labels":{"coolify.applicationUuid":"` + r.UUID() + `"}},"State":{"Status":"exited"},"RestartCount":0}`
 	check("exited")
+	if len(d.Rows("SELECT id FROM jobs WHERE kind='stop_application'")) != 2 {
+		t.Fatal("stopped an exited application")
+	}
 	row := d.Find("applications", r.ID())
 	missing(d, row)
 	if row.Int("restart_count") != 3 || !row.Bool("restart_limit_reached") {

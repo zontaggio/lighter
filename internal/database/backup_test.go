@@ -772,6 +772,9 @@ func TestCloneDestinations(t *testing.T) {
 			j.Args["target_server_id"] = to.ID()
 		}
 		f.Reply = func(cmd string) remote.Result {
+			if strings.Contains(cmd, "mktemp") {
+				return remote.Result{Stdout: "/var/tmp/jangada-clone.A123456789"}
+			}
 			if strings.Contains(cmd, "volume inspect") {
 				return remote.Result{Stdout: tc.info}
 			}
@@ -1378,5 +1381,40 @@ func TestOrphanVolumeArchives(t *testing.T) {
 	status = 204
 	if err := a.Jobs.RunStep(t.Context(), "delete_orphan_volume_backup", job); err != nil || d.Find(volumes, b.ID()) != nil || d.Find(x.T.Name, x.ID()) != nil || calls != 2 || len(f.Calls()) != 0 {
 		t.Error("cleanup", err, calls)
+	}
+}
+
+func TestVolumeCloneArchives(t *testing.T) {
+	a, _, f := fixture(t, "standalone_redis", map[string]any{})
+	host := a.DB.Create("servers", map[string]any{"name": "target", "team_id": 0, "ip": "192.0.2.10", "private_key_id": 0})
+	j := app.Job{Context: t.Context(), Args: map[string]any{"source_server_id": 0, "target_server_id": host.ID(), "source_volume": "src", "target_volume": "dst"}}
+	for _, k := range []string{"source_volume", "target_volume"} {
+		saved := j.Args[k]
+		j.Args[k] = "vol/../other"
+		if cloneVolume(a, j) == nil || len(f.Calls()) != 0 {
+			t.Fatal(k)
+		}
+		j.Args[k] = saved
+	}
+	for _, user := range []string{"deploy", "root"} {
+		a.DB.Exec("UPDATE servers SET user=?", user)
+		for _, fail := range []bool{false, true} {
+			f.Reply = func(cmd string) remote.Result {
+				switch {
+				case strings.Contains(cmd, "volume inspect"):
+					return remote.Result{Stdout: `[{"Driver":"local"}]`}
+				case strings.Contains(cmd, "mktemp"):
+					return remote.Result{Stdout: "/var/tmp/jangada-clone.A123456789"}
+				case fail && strings.Contains(cmd, "tar -C /source"):
+					return remote.Result{Code: 1}
+				}
+				return remote.Result{}
+			}
+			err := cloneVolume(a, j)
+			calls := strings.Join(f.Calls(), "\n")
+			if (err != nil) != fail || strings.Count(calls, "rm -rf --") != 2 || user == "deploy" && strings.Count(calls, "mktemp -d") != 2 || user == "root" && strings.Count(calls, "mkdir -m 700") != 2 || strings.Contains(calls, "/tmp/clone-") {
+				t.Error(user, fail, err, calls)
+			}
+		}
 	}
 }

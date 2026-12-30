@@ -130,6 +130,11 @@ func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn
 			if !safeName.MatchString(name) {
 				return unsafe("service name", name)
 			}
+			// A second Compose file can supply the service definition.
+			if !p.service && p.services.Get(name) == nil {
+				s = doc.New()
+				p.services.Set(name, s)
+			}
 			if s == nil {
 				return fmt.Errorf("Invalid Docker Compose service: %s", name)
 			}
@@ -167,15 +172,27 @@ func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn
 		if p.rename && p.warn != nil {
 			p.warnPreviewHosts()
 		}
-		p.declarations()
+		var production []*store.Row
 		if p.publicPreview {
 			// Production variables are copied into the preview namespace on creation.
 			// An unchanged copy is not available to code from another repository.
-			for _, v := range d.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=0", app.Class("applications"), r.ID()) {
+			production = d.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=0", app.Class("applications"), r.ID())
+			for _, v := range production {
 				key := v.Str("key")
-				if other := p.vars[key]; other != nil && p.env.SameValue(other, v) {
-					delete(p.vars, key)
+				if other := p.vars[key]; app.IsMagic(key) && other != nil && other.Str("value") == v.Str("value") {
+					var replacement any
+					if g := generated.FindStringSubmatch(key); g != nil {
+						replacement = generate(g[1], g[2])
+					}
+					d.Update(other, map[string]any{"value": replacement})
 				}
+			}
+		}
+		p.declarations()
+		for _, v := range production {
+			key := v.Str("key")
+			if other := p.vars[key]; other != nil && p.env.SameValue(other, v) {
+				delete(p.vars, key)
 			}
 		}
 		var clean *doc.Map

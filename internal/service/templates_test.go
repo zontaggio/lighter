@@ -26,6 +26,15 @@ func TestTemplates(t *testing.T) {
 	if name, _, ok := Lookup("denoKV"); !ok || name != "deno-kv" {
 		t.Fatal(name)
 	}
+	_, altcha, ok := Lookup("altcha")
+	if !ok || altcha.Port != "8080" || altcha.Logo != "svgs/altcha.svg" || altcha.Category != "security" || strings.Contains(altcha.Compose, "busybox wget") {
+		t.Fatal("invalid ALTCHA template")
+	}
+	for _, part := range []string{"ghcr.io/altcha-org/sentinel:${ALTCHA_VERSION:-1.43.0}", "SERVICE_URL_ALTCHA_8080", "DEFAULT_ROOT_PASSWORD=${SERVICE_PASSWORD_ALTCHA}", "altcha-data:/data", "grep -q ':1F90 ' /proc/net/tcp /proc/net/tcp6", "volumes:\n  altcha-data:"} {
+		if !strings.Contains(altcha.Compose, part) {
+			t.Error("missing ALTCHA setting", part)
+		}
+	}
 	const file = "testdata/templates.json.gz"
 	expected := map[string]string{}
 	full := map[string]string{}

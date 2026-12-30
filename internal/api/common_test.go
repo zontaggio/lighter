@@ -92,7 +92,9 @@ func TestResourceVariables(t *testing.T) {
 			}
 			for _, item := range list {
 				m := item.(map[string]any)
-				if m["is_coolify"] != true || m["is_shown_once"] != true || m["value"] != nil || m["real_value"] != nil {
+				_, value := m["value"]
+				_, real := m["real_value"]
+				if m["is_coolify"] != true || m["is_shown_once"] != true || value || real {
 					t.Fatal(m)
 				}
 			}
@@ -101,6 +103,12 @@ func TestResourceVariables(t *testing.T) {
 				t.Fatal(vars)
 			}
 			f.call("DELETE", "/envs/"+v["uuid"].(string), "", 200)
+			if table == "standalone_postgresqls" {
+				ordinary := f.call("GET", "/envs", "", 200).([]any)
+				if len(ordinary) != 1 || ordinary[0].(card)["value"] != "abc" {
+					t.Fatal("ordinary variable missing")
+				}
+			}
 			tags := f.call("POST", "/tags", `{"tag_names":["Test","test"]}`, 201).([]any)
 			if len(tags) != 1 {
 				t.Fatal(tags)
@@ -1793,5 +1801,47 @@ volumes:
 		if strings.Contains(calls, "'live'") || strings.Contains(calls, "'shared'") || !strings.Contains(calls, "docker volume rm -f '"+r.UUID()+"_data'") || strings.Contains(calls, "docker volume rm -f '"+r.UUID()+"_shared'") != (table == "services") || table == "applications" && strings.Contains(calls, "docker compose") {
 			t.Fatal(table, calls)
 		}
+	}
+}
+
+func TestKeyFormatsAndDescriptions(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.path = "/api/v1/security/keys"
+	if msg := f.call("POST", "", `{"private_key":"PuTTY-User-Key-File-3: ssh-ed25519"}`, 422).(card)["message"]; !strings.Contains(msg.(string), "PuTTY") {
+		t.Error(msg)
+	}
+	for _, bits := range []int{0, 2048} {
+		key, _, err := sshkey.Generate(bits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		desc, want := "0", "0"
+		if bits == 0 {
+			desc, want = "", "Created by Jangada via API"
+			key = base64.StdEncoding.EncodeToString([]byte(key))
+		}
+		raw, _ := json.Marshal(card{"private_key": key, "description": desc})
+		id := f.call("POST", "", string(raw), 201).(card)["uuid"].(string)
+		if row := f.DB.ByUUID("private_keys", id); row.Str("description") != want || row.Int("team_id") != 0 {
+			t.Error("description or team", bits)
+		}
+		if bits == 0 {
+			f.DB.Exec("UPDATE private_keys SET private_key=? WHERE uuid=?", f.DB.Crypt().Encrypt("  legacy material  "), id)
+			f.call("PATCH", "/"+id, `{"name":"renamed"}`, 201)
+			if row := f.DB.ByUUID("private_keys", id); row.Str("private_key") != "legacy material\n" || row.Str("name") != "renamed" {
+				t.Error("legacy rename")
+			}
+			f.call("PATCH", "/"+id, `{"private_key":"changed material"}`, 422)
+		}
+	}
+}
+
+func TestPreviewRequiresNumber(t *testing.T) {
+	f := commonFixture(t, "applications")
+	for _, raw := range []string{`{}`, `{"pull_request_id":0}`, `{"pull_request_id":-1}`} {
+		f.call("POST", "/previews", raw, 422)
+	}
+	if f.DB.Count("application_previews", "") != 0 || f.DB.Count("application_deployment_queues", "") != 0 {
+		t.Error("invalid preview queued")
 	}
 }

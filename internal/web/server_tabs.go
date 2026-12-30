@@ -205,6 +205,7 @@ func (s *Server) hostJob(c *api.Ctx) (int, any) {
 	switch kind {
 	case "start_proxy", "stop_proxy":
 		args["force"] = kind == "start_proxy"
+		args["team"] = h.Int("team_id")
 		c.Authorize("manageProxy", h)
 	case "server_connection_check", "start_sentinel", "server_patch_check", "server_cloud_provider_status_check", "install_sysbox", "get_containers_status":
 	case "restore_sentinel":

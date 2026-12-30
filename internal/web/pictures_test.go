@@ -130,7 +130,7 @@ func TestPictureStorage(t *testing.T) {
 	files := map[string][]byte{}
 	db.Update(storage, body{"endpoint": "https://s3.amazonaws.com", "bucket": "images"})
 	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
-		if r.URL.Query().Get("X-Amz-Signature") == "" || !strings.Contains(r.URL.Path, "avatars/") {
+		if r.URL.Query().Get("X-Amz-Signature") == "" || (!strings.Contains(r.URL.Path, "avatars/") && !strings.Contains(r.URL.Path, "project-icons/")) {
 			t.Error("unsigned or wrong object")
 		}
 		path := r.URL.Path
@@ -143,12 +143,17 @@ func TestPictureStorage(t *testing.T) {
 		return 200, string(files[path])
 	})
 	b.upload("/profile/avatar", "avatar", img.Bytes(), 200)
+	uuid := b.must("POST", "/v1/projects", body{"name": "images"})["uuid"].(string)
+	icon := "/project/" + uuid + "/icon"
+	b.upload(icon, "icon", img.Bytes(), 200)
+	b.sees("/projects", icon+"?v=")
 	b.sees("/profile", "/profile/avatar?v=")
 	if status, raw := b.open("/profile/avatar"); status != 200 || raw != img.String() {
 		t.Fatal("bad proxy response")
 	}
 	x.app.UpdateSettings(body{"image_cdn_url": "https://cdn.example/"})
 	b.sees("/profile", "https://cdn.example/avatars/0/avatar.jpg?v=")
+	b.sees("/projects", "https://cdn.example/project-icons/"+uuid+"/icon.jpg?v=")
 	b.upload("/team/avatar", "avatar", img.Bytes(), 200)
 	b.sees("/team", "https://cdn.example/team-avatars/0/avatar.jpg?v=")
 	b.must("DELETE", "/ui/team/avatar", nil)
@@ -157,7 +162,9 @@ func TestPictureStorage(t *testing.T) {
 	if status, _ := b.open("/profile/avatar"); status != 404 {
 		t.Error(status)
 	}
+	b.sees("/projects", icon+"?v=")
 	db.Update(storage, body{"is_usable": true})
+	b.must("DELETE", "/ui"+icon, nil)
 	x.app.UpdateSettings(body{"avatar_storage_type": "local"})
 	b.upload("/profile/avatar", "avatar", img.Bytes(), 200)
 	if len(files) > 0 {

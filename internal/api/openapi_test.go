@@ -23,7 +23,11 @@ func TestOpenAPI(t *testing.T) {
 		Type       any
 		Items      *schema
 		Required   []string
-		Properties map[string]any
+		Properties map[string]*schema
+
+		Default     any
+		Minimum     any
+		Description string
 	}
 	type content struct {
 		Required bool
@@ -31,6 +35,12 @@ func TestOpenAPI(t *testing.T) {
 	}
 	var api struct {
 		Paths map[string]map[string]struct {
+			ID         string `yaml:"operationId"`
+			Security   []map[string][]string
+			Parameters []struct {
+				Name, In string
+				Required bool
+			}
 			RequestBody content `yaml:"requestBody"`
 			Responses   map[string]content
 		}
@@ -62,9 +72,8 @@ func TestOpenAPI(t *testing.T) {
 	if creates == 0 {
 		t.Fatal("missing environment creation schemas")
 	}
-	install, _ := api.Paths["/servers/{uuid}/validate"]["post"].RequestBody.Content["application/json"].Schema.Properties["install"].(map[string]any)
-	description, _ := install["description"].(string)
-	if install["type"] != "boolean" || install["default"] != false || !strings.Contains(description, "restart the Docker daemon") {
+	install := api.Paths["/servers/{uuid}/validate"]["post"].RequestBody.Content["application/json"].Schema.Properties["install"]
+	if install == nil || install.Type != "boolean" || install.Default != false || !strings.Contains(install.Description, "restart the Docker daemon") {
 		t.Error("validation installation option", install)
 	}
 	if count != 335 {
@@ -108,8 +117,8 @@ func TestOpenAPI(t *testing.T) {
 			t.Error("missing message", action)
 		}
 	}
-	limit, _ := api.Paths[application]["patch"].RequestBody.Content["application/json"].Schema.Properties["max_restart_count"].(map[string]any)
-	if limit["minimum"] != 0 || limit["description"] != "Maximum Docker restart count before Jangada stops the container. Set to 0 to disable the limit." {
+	limit := api.Paths[application]["patch"].RequestBody.Content["application/json"].Schema.Properties["max_restart_count"]
+	if limit == nil || limit.Minimum != 0 || limit.Description != "Maximum Docker restart count before Jangada stops the container. Set to 0 to disable the limit." {
 		t.Error(limit)
 	}
 	fields := func(s schema, keys string) {
@@ -146,5 +155,32 @@ func TestOpenAPI(t *testing.T) {
 				t.Error(method, path)
 			}
 		}
+	}
+
+	properties := api.Components.Schemas["Application"].Properties
+	if properties["settings"] == nil || properties[""] != nil {
+		t.Error("application settings")
+	}
+	deployments := answer("/deployments/applications/{uuid}")
+	countField, list := deployments.Properties["count"], deployments.Properties["deployments"]
+	if deployments.Type != "object" || countField == nil || countField.Type != "integer" || list == nil || list.Type != "array" || list.Items == nil || list.Items.Ref != "#/components/schemas/ApplicationDeploymentQueue" {
+		t.Error("deployment envelope")
+	}
+	audit := api.Paths["/audit-events"]["get"]
+	var filters []string
+	for _, p := range audit.Parameters {
+		filters = append(filters, p.Name)
+	}
+	if audit.ID != "list-audit-events" || len(audit.Security) != 1 || len(audit.Security[0]) != 1 || audit.Security[0]["bearerAuth"] == nil || len(audit.Security[0]["bearerAuth"]) != 0 || strings.Join(filters, ",") != "per_page,page,search,action,source" {
+		t.Error("audit operation")
+	}
+	for _, status := range []string{"200", "401", "403", "422"} {
+		if _, ok := audit.Responses[status]; !ok {
+			t.Error("audit response", status)
+		}
+	}
+	patch := api.Paths["/security/keys/{uuid}"]["patch"]
+	if _, ok := api.Paths["/security/keys"]["patch"]; ok || patch.ID != "update-private-key" || len(patch.Parameters) == 0 || patch.Parameters[0].Name != "uuid" || patch.Parameters[0].In != "path" || !patch.Parameters[0].Required {
+		t.Error("private key update path")
 	}
 }

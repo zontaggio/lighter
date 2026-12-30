@@ -241,6 +241,17 @@ networks:
 		if env.Str("COOLIFY_RESOURCE_UUID") != r.UUID() || env.Str("MY_UUID") != "${COOLIFY_RESOURCE_UUID}" || env.Str("COOLIFY_CONTAINER_NAME") == "" || d.Count("environment_variables", "") != 0 || m.Map("networks").Map("mynet").Str("name") != "${COOLIFY_RESOURCE_UUID:-mynet}" {
 			t.Error(table, env.Keys())
 		}
+		if table == "applications" {
+			preview, err := Parse(d, r, 7)
+			if err != nil || env.Str("COOLIFY_BRANCH") != `"main"` || preview.Map("services").Map("web-pr-7").Map("environment").Str("COOLIFY_BRANCH") != `"pull/7/head"` {
+				t.Error("wrong application branch", err)
+			}
+			d.Update(d.One("application_settings", "application_id=?", r.ID()), map[string]any{"include_coolify_default_variables": false})
+			result, err := Parse(d, r, 0)
+			if err != nil || result.Map("services").Map("web").Map("environment").Has("COOLIFY_APP_NAME") {
+				t.Error("application defaults not disabled", err)
+			}
+		}
 		v := d.Create("environment_variables", map[string]any{"resourceable_type": app.Class(table), "resourceable_id": r.ID(), "key": "COOLIFY_RESOURCE_UUID", "value": "custom"})
 		if _, err = Parse(d, r, 0); err != nil || d.Find("environment_variables", v.ID()).Str("value") != "custom" {
 			t.Error(table, err)
@@ -318,6 +329,16 @@ func TestPreviewNetworksAndSecrets(t *testing.T) {
 				t.Error("secret reuse across environments or rotation on parse")
 			}
 		}
+		if !tc.shared {
+			d.Update(r, map[string]any{"docker_compose_raw": "services:\n  api: {build: .}\n  postgres:\n"})
+			m, err := Parse(d, r, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := m.Map("services").Map("postgres").Str("container_name"); got != "postgres-"+r.UUID()+"-pr-7" {
+				t.Error(got)
+			}
+		}
 	}
 }
 
@@ -378,6 +399,58 @@ func TestParentBindCompatibility(t *testing.T) {
 			}
 			if got := m.Map("services").Map("web").List("volumes")[0]; got != want+":/data" {
 				t.Error(table, saved, got)
+			}
+		}
+	}
+}
+
+func TestPreviewSecretCopies(t *testing.T) {
+	for _, tc := range []struct{ public, legacy, changed bool }{
+		{}, {changed: true}, {public: true}, {public: true, changed: true}, {public: true, legacy: true},
+	} {
+		d := apptest.New(t).DB
+		p := d.Create("projects", map[string]any{"team_id": 0, "name": "shop"})
+		r := d.Create("applications", map[string]any{"name": "web", "environment_id": d.One("environments", "project_id=?", p.ID()).ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "git_repository": "org/repo", "git_branch": "main", "build_pack": "dockercompose", "docker_compose_raw": "services: {web: {image: nginx, environment: {TOKEN: '${SERVICE_PASSWORD_DB}'}}}"})
+		d.Exec("UPDATE application_settings SET is_preview_deployments_enabled=1, is_pr_deployments_public_enabled=?", tc.public)
+		d.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 7, "pull_request_html_url": "https://example.org/pull/7", "is_same_repository": !tc.public, "keeps_production_values": tc.legacy})
+		const key = "SERVICE_PASSWORD_DB"
+		if _, err := Parse(d, r, 0); err != nil {
+			t.Fatal(err)
+		}
+		production := d.One("environment_variables", "key=? AND is_preview=0", key).Str("value")
+		if production == "" || d.Exists("environment_variables", "key=? AND is_preview=1", key) {
+			t.Fatal("generated secret copied")
+		}
+		value := production
+		if tc.changed {
+			value = "custom"
+		}
+		d.Create("environment_variables", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "is_preview": true, "key": key, "value": value})
+		for range 2 {
+			if _, err := Parse(d, r, 7); err != nil {
+				t.Fatal(err)
+			}
+			got := d.One("environment_variables", "key=? AND is_preview=1", key).Str("value")
+			if got == "" || d.Count("environment_variables", "key=? AND is_preview=1", key) != 1 || (got != value) != (tc.public && !tc.legacy && !tc.changed && value == production) {
+				t.Fatal("unexpected preview secret", tc)
+			}
+			value = got
+		}
+	}
+}
+
+func TestPreviewVariableCopies(t *testing.T) {
+	d := apptest.New(t).DB
+	p := d.Create("projects", map[string]any{"team_id": 0, "name": "shop"})
+	r := d.Create("applications", map[string]any{"name": "web", "environment_id": d.One("environments", "project_id=?", p.ID()).ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "git_repository": "org/repo", "git_branch": "main", "build_pack": "dockercompose"})
+	for copied, keys := range map[bool]string{
+		true:  "DATABASE_HOST SERVICE_URL_DB SERVICE_FQDN_DB SERVICE_PASSWORD_DB_MAIN",
+		false: "SERVICE_PASSWORD_DB SERVICE_PASSWORD_64_DB SERVICE_PASSWORDWITHSYMBOLS_DB SERVICE_USER_DB SERVICE_LOWERCASEUSER_DB SERVICE_BASE64_DB SERVICE_BASE64_64_DB SERVICE_BASE64_128_DB SERVICE_REALBASE64_DB SERVICE_HEX_32_DB SERVICE_SUPABASEANON_DB SERVICE_SUPABASESERVICE_DB",
+	} {
+		for _, key := range strings.Fields(keys) {
+			d.Create("environment_variables", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "key": key, "value": "example"})
+			if v := d.One("environment_variables", "key=? AND is_preview=1", key); (v != nil) != copied || copied && v.Str("value") != "example" {
+				t.Error(key)
 			}
 		}
 	}

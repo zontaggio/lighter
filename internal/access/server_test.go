@@ -18,7 +18,7 @@ func TestServerPolicies(t *testing.T) {
 		}
 		actor := access.Actor{DB: db, User: user}
 		admin := role == "owner" || role == "admin"
-		if actor.Allow("view", key) != admin || actor.Allow("update", key) != admin || actor.Allow("view", dest) != (role != "outside") || actor.Allow("delete", dest) != admin || actor.Allow("transfer", db.Find("servers", 0)) != (role == "owner") {
+		if actor.Allow("view", key) != admin || actor.Allow("update", key) != admin || actor.Allow("delete", key) != admin || actor.Allow("view", dest) != (role != "outside") || actor.Allow("delete", dest) != admin || actor.Allow("transfer", db.Find("servers", 0)) != (role == "owner") {
 			t.Error(role)
 		}
 	}

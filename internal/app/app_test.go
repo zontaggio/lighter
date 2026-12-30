@@ -312,8 +312,10 @@ func TestAuditHeartbeat(t *testing.T) {
 	if !d.Exists("audit_events", "team_id=? AND event='ui.application.updated' AND changes NOT LIKE '%sample%'", team.ID()) {
 		t.Error("missing change or password exposed")
 	}
+	d.Update(r, map[string]any{"custom_network_aliases": "web,worker"})
 	before = d.Count("audit_events", "1")
-	d.Update(r, map[string]any{"name": "new", "git_https_password": "sample", "restart_count": "2"})
+	r = d.Find("applications", r.ID())
+	d.Update(r, map[string]any{"name": "new", "git_https_password": "sample", "restart_count": "2", "custom_network_aliases": []any{"web", "worker"}})
 	if d.Count("audit_events", "1") != before {
 		t.Error("unchanged values audited")
 	}
@@ -636,5 +638,18 @@ func TestPublicIPs(t *testing.T) {
 	a.InitPublicIPs(t.Context())
 	if a.Settings().Str("public_ipv4") != "203.0.113.21" {
 		t.Fatal("overwrote concurrent update")
+	}
+}
+
+func TestNetworkAliases(t *testing.T) {
+	r := start(t).DB.New("applications")
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{{nil, ""}, {[]any{}, ""}, {[]any{"api.internal"}, "api.internal"}, {[]any{"api.internal", "api.local"}, "api.internal,api.local"}} {
+		r.Set("custom_network_aliases", tc.value)
+		if got := strings.Join(NetworkAliases(r), ","); got != tc.want {
+			t.Error(tc, got)
+		}
 	}
 }

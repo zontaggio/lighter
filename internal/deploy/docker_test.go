@@ -10,6 +10,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/compose"
+	"jangada/internal/doc"
 	"jangada/internal/dockeropts"
 )
 
@@ -264,6 +265,38 @@ func TestContainerNames(t *testing.T) {
 		if n := d.containerName("stamp"); n != tc.want {
 			t.Error(tc, n)
 		}
+	}
+}
+
+func TestDockerOptionRendering(t *testing.T) {
+	a, r := setup(t)
+	e := a.DB.Find("environments", r.Get("environment_id"))
+	d := deployment{a: a, r: r, s: a.DB.One("application_settings", "application_id=?", r.ID()), server: a.DB.Find("servers", 0), environment: e, project: a.DB.Find("projects", e.Get("project_id")), uuid: r.UUID(), network: "test", port: "80"}
+	Queue(a, a.DB, r, Options{})
+	d.q = a.DB.One(queues, "")
+	r.Set("custom_network_aliases", "custom-alias").Set("custom_docker_run_options", `--ip 10.0.0.2 --entrypoint "/bin/echo hello world"`)
+	for _, consistent := range []bool{false, true} {
+		d.s.Set("is_consistent_container_name_enabled", consistent).Set("custom_internal_name", "web")
+		d.container = d.containerName("stamp")
+		m, err := doc.ParseMap(d.generate())
+		if err != nil {
+			t.Fatal(err)
+		}
+		services := m.Map("services")
+		svc := services.Map(services.Keys()[0])
+		network := svc.Map("networks").Map("test")
+		if svc.Str("entrypoint") != "/bin/echo hello world" || network.Str("ipv4_address") != "10.0.0.2" || !slices.Contains(network.List("aliases"), any("custom-alias")) {
+			t.Fatal("lost custom Docker settings", consistent)
+		}
+	}
+	logs := func() string { return a.DB.Find(queues, d.q.ID()).Str("logs") }
+	if strings.Contains(logs(), "Unsupported Docker options") {
+		t.Fatal("supported options produced a warning")
+	}
+	r.Set("custom_docker_run_options", "--unsupported=value --other")
+	d.generate()
+	if !strings.Contains(logs(), "Unsupported Docker options: --unsupported, --other") {
+		t.Error("missing deployment warning", logs())
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/remote"
+	"jangada/internal/resource"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -337,20 +338,29 @@ func cloneVolume(a *app.App, j app.Job) (failure error) {
 	}
 	tmp.Close()
 	defer os.Remove(tmp.Name())
-	path := "/tmp/clone-" + store.NewID() + ".tar.gz"
-	defer remote.Try(context.WithoutCancel(j.Context), a.Remote, from, "rm -f -- "+q(path))
-	defer remote.Try(context.WithoutCancel(j.Context), a.Remote, to, "rm -f -- "+q(path))
-	archive := "docker run --rm -v " + q(src) + ":/source:ro alpine:3.22 tar -C /source -czf - . > " + q(path)
+	source, err := resource.CloneDirectory(j.Context, a, from)
+	if err != nil {
+		return err
+	}
+	defer remote.Try(context.WithoutCancel(j.Context), a.Remote, from, "rm -rf -- "+q(source))
+	target, err := resource.CloneDirectory(j.Context, a, to)
+	if err != nil {
+		return err
+	}
+	defer remote.Try(context.WithoutCancel(j.Context), a.Remote, to, "rm -rf -- "+q(target))
+	source += "/volume.tar.gz"
+	target += "/volume.tar.gz"
+	archive := "docker run --rm -v " + q(src) + ":/source:ro alpine:3.22 tar -C /source -czf - . > " + q(source)
 	if _, err := remote.RunRaw(j.Context, a.Remote, from, "umask 077", archive); err != nil {
 		return err
 	}
-	if err := a.Remote.Download(j.Context, from, path, tmp.Name()); err != nil {
+	if err := a.Remote.Download(j.Context, from, source, tmp.Name()); err != nil {
 		return err
 	}
-	if err := a.Remote.Upload(j.Context, to, tmp.Name(), path); err != nil {
+	if err := a.Remote.Upload(j.Context, to, tmp.Name(), target); err != nil {
 		return err
 	}
-	_, err = remote.Run(j.Context, a.Remote, to, fmt.Sprintf("docker run --rm -i -v %s:/target alpine:3.22 tar -C /target -xzf - < %s", q(dst), q(path)))
+	_, err = remote.Run(j.Context, a.Remote, to, fmt.Sprintf("docker run --rm -i -v %s:/target alpine:3.22 tar -C /target -xzf - < %s", q(dst), q(target)))
 	return err
 }
 

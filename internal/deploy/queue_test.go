@@ -362,3 +362,25 @@ func TestGitStepHints(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueCommitSelection(t *testing.T) {
+	for _, tc := range []struct{ configured, explicit, want string }{
+		{"", "", "HEAD"}, {"default", "", "default"}, {"default", "selected", "selected"}, {"bad ref", "", ""}, {"default", "-invalid", ""},
+	} {
+		a, r := setup(t)
+		r.Set("git_commit_sha", tc.configured)
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					if problem, ok := p.(*app.Problem); !ok || tc.want != "" || problem.Status != 400 || a.DB.Count(queues, "") != 0 {
+						t.Fatal(tc, p)
+					}
+				}
+			}()
+			Queue(a, a.DB, r, Options{Commit: tc.explicit})
+			if tc.want == "" || a.DB.One(queues, "").Str("commit") != tc.want {
+				t.Error(tc)
+			}
+		}()
+	}
+}

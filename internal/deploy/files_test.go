@@ -76,4 +76,41 @@ func TestDeploymentFiles(t *testing.T) {
 			t.Error(file, err)
 		}
 	}
+
+	d.pack = "dockercompose"
+	for _, pr := range []int64{0, 42} {
+		d.pr = pr
+		d.s.Set("include_coolify_default_variables", pr == 0)
+		d.project.Set("name", "Shop $live")
+		d.server.Set("ip", "203.0.113.7")
+		d.uuid = r.UUID()
+		d.builtins = d.coolify()
+		if d.builtins.Has("COOLIFY_APP_NAME") || d.builtins.Str("COOLIFY_RESOURCE_UUID") != r.UUID() {
+			t.Fatal("unexpected build variables")
+		}
+		d.vars = nil
+		for _, key := range strings.Fields("LEGACY UNSET NIXPACKS_PHP_ROOT_DIR NIXPACKS_PHP_FALLBACK_PATH NIXPACKS_SPA_OUTPUT_DIR RAILPACK_SKIP_MIGRATIONS NIXPACKS_NODE_VERSION RAILPACK_NODE_VERSION") {
+			v := db.New("environment_variables", map[string]any{"key": key, "is_runtime": true, "is_preview": pr != 0, "preserve_compose_null": key == "LEGACY"})
+			if key != "LEGACY" && key != "UNSET" {
+				v.Set("value", "test")
+			}
+			d.vars = append(d.vars, v)
+		}
+		d.runtime()
+		data, err := os.ReadFile(work + "/.env")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), `COOLIFY_RESOURCE_UUID="`+r.UUID()+`"`) || strings.Contains(string(data), `COOLIFY_PROJECT_NAME="Shop \$live"`) != (pr == 0) || strings.Contains(string(data), `COOLIFY_SERVER_IP="203.0.113.7"`) != (pr == 0) {
+			t.Error("unexpected runtime defaults", pr)
+		}
+		for _, key := range strings.Fields(`LEGACY="" NIXPACKS_PHP_ROOT_DIR= NIXPACKS_PHP_FALLBACK_PATH= NIXPACKS_SPA_OUTPUT_DIR= RAILPACK_SKIP_MIGRATIONS=`) {
+			if !strings.Contains(string(data), key) {
+				t.Error(pr, "missing", key)
+			}
+		}
+		if strings.Contains(string(data), "NODE_VERSION=") || strings.Contains(string(data), "UNSET=") {
+			t.Error(pr, "build-only or unset value in runtime file")
+		}
+	}
 }

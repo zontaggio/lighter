@@ -237,6 +237,9 @@ func saveCompose(c *api.Ctx) (int, any) {
 			}
 			r.Set("docker_compose_location", location)
 		}
+		if c.Bool("automatic", false) && !r.Blank("docker_compose_raw") && !r.Dirty("docker_compose_location") {
+			return 200, body{}
+		}
 		var err error
 		raw, err = deploy.LoadCompose(c.R.Context(), c.App, r)
 		if err != nil {
@@ -254,6 +257,12 @@ func saveCompose(c *api.Ctx) (int, any) {
 		c.Fail(422, err.Error())
 	}
 	err = c.DB.Tx(func(d *store.DB) error {
+		if c.R.Method == "POST" && c.Bool("automatic", false) {
+			current := d.Find("applications", r.ID())
+			if current == nil || current.Str("docker_compose_raw") != r.Str("docker_compose_raw") {
+				return nil
+			}
+		}
 		if err := env.CheckCompose(d, r, r.Str("docker_compose_raw"), raw, c.Bool("automatic", false)); err != nil {
 			return err
 		}

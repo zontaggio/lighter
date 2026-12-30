@@ -91,6 +91,7 @@ func TestServerTabs(t *testing.T) {
 		b.sees(path+"/"+test.tab, "Save")
 		b.must("PATCH", apiPath+"/"+test.tab, test.data)
 	}
+	b.refused(422, "logdrain_axiom_domain", "PATCH", apiPath+"/log-drains", body{"logdrain_axiom_domain": "https://example.org/path"})
 	b.refused(422, "", "PATCH", apiPath+"/log-drains", body{"is_logdrain_axiom_enabled": true, "logdrain_axiom_dataset_name": "test"})
 	b.must("PATCH", apiPath+"/log-drains", body{"is_logdrain_axiom_enabled": true, "logdrain_axiom_dataset_name": "test", "logdrain_axiom_api_key": "synthetic", "logdrain_axiom_domain": "eu-central-1.aws.edge.axiom.co"})
 	b.sees(path+"/log-drains", "eu-central-1.aws.edge.axiom.co")
@@ -143,6 +144,9 @@ func TestServerTabs(t *testing.T) {
 	}
 	if !x.app.DB.Exists("audit_events", "event='ui.proxy.started' AND team_id=0") {
 		t.Error("missing proxy start audit")
+	}
+	if x.app.DB.Value("SELECT 1 FROM jobs WHERE kind='stop_proxy' AND json_extract(args,'$.team')=0 AND json_extract(args,'$.server')=?", x.app.DB.ByUUID("servers", id).ID()) == nil {
+		t.Fatal("proxy stop missing team")
 	}
 	b.refused(404, "Unknown", "POST", ui+"/jobs/delete_server", body{})
 	b.sees(path+"/private-key", "Rotate private key")

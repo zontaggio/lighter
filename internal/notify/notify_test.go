@@ -105,7 +105,7 @@ func TestTargetLimit(t *testing.T) {
 func TestChannels(t *testing.T) {
 	a := apptest.New(t)
 	Register(a)
-	configs := map[string]data{"email": {"resend_enabled": true, "resend_from_address": "sender@example.com"}, "telegram": {"telegram_token": "test", "telegram_chat_id": "123"}, "discord": {"discord_webhook_url": "https://discord.example.com"}, "slack": {"slack_webhook_url": "https://hooks.slack.com/test"}, "webhook": {"webhook_url": "https://hook.example.com"}, "pushover": {"pushover_user_key": "test"}}
+	configs := map[string]data{"email": {"resend_enabled": true, "resend_from_address": "sender@example.com"}, "telegram": {"telegram_token": "test", "telegram_chat_id": "123"}, "discord": {"discord_webhook_url": "https://discord.example.com"}, "slack": {"slack_webhook_url": "https://hooks.slack.com/test"}, "webhook": {"webhook_url": "https://hook.example.com"}, "pushover": {"pushover_user_key": "test", "pushover_api_token": "app-token"}}
 	for ch, values := range configs {
 		if ch != "email" {
 			values[ch+"_enabled"] = true
@@ -121,6 +121,9 @@ func TestChannels(t *testing.T) {
 		key := map[string]string{"api.resend.com": "subject", "hooks.slack.com": "attachments", "discord.example.com": "embeds", "api.telegram.org": "text", "api.pushover.net": "title", "hook.example.com": "event"}[r.URL.Host]
 		if key == "" || body[key] == nil {
 			t.Error(r.URL.Host, body)
+		}
+		if key == "title" && (body["token"] != "app-token" || body["user"] != "test") {
+			t.Error("missing Pushover credentials")
 		}
 		if key == "event" && (body[key] != "server_unreachable" || body["server_name"] != "localhost") {
 			t.Error(body)
@@ -919,5 +922,34 @@ func TestProviderErrorRedaction(t *testing.T) {
 	}
 	if a.DB.Find(r.T.Name, r.ID()).Bool("telegram_enabled") || a.DB.Value("SELECT 1 FROM jobs WHERE args LIKE '%provider-secret%'") != nil || a.DB.Exists("audit_events", "metadata LIKE '%provider-secret%'") {
 		t.Fatal("provider failure disclosure")
+	}
+}
+
+func TestRestartLinks(t *testing.T) {
+	a := apptest.New(t)
+	a.URL = "https://example.com"
+	d := a.DB
+	project := d.Create("projects", data{"name": "shop", "team_id": 0})
+	e := d.One("environments", "project_id=?", project.ID())
+	r := d.Create("applications", data{"name": "web", "environment_id": e.ID(), "git_repository": "a/b", "git_branch": "main", "build_pack": "railpack"})
+	preview := d.Create("application_previews", data{"application_id": r.ID(), "pull_request_id": 4, "pull_request_html_url": "https://example.com/4"})
+	svc := d.Create("services", data{"name": "stack", "docker_compose_raw": "services: {}", "environment_id": e.ID(), "server_id": 0})
+	part := d.Create("service_applications", data{"name": "worker", "service_id": svc.ID(), "image": "busybox"})
+	db := d.Create("standalone_postgresqls", data{"name": "pg", "environment_id": e.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "postgres_password": "test"})
+	base := a.URL + "/project/" + project.UUID() + "/environment/" + e.UUID() + "/"
+	for _, tc := range []struct {
+		args data
+		path string
+	}{
+		{data{"application": r.ID()}, "application/" + r.UUID()},
+		{data{"preview": preview.ID()}, "application/" + r.UUID()},
+		{data{"service_application": part.ID()}, "service/" + svc.UUID()},
+		{data{"database_id": db.ID(), "database_table": db.T.Name}, "database/" + db.UUID()},
+	} {
+		tc.args["team"], tc.args["event"] = 0, "restart_limit_reached"
+		n, err := render(a, app.Job{Args: tc.args})
+		if err != nil || n.webhook["url"] != base+tc.path || !strings.Contains(n.slack, "*Project:* shop") {
+			t.Error(tc.path, n.webhook, err)
+		}
 	}
 }

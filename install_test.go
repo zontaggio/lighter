@@ -120,3 +120,23 @@ fake_keygen() { touch "$key"; echo 'ssh-ed25519 fresh jangada' > "$key.pub"; }`,
 		t.Fatal(string(got), err)
 	}
 }
+
+func TestInstalledImages(t *testing.T) {
+	compose, err := os.ReadFile("compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(compose), "${DATA:-/data/jangada}:/data/jangada") {
+		t.Fatal("image storage is not persistent")
+	}
+	script, err := os.ReadFile("install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(script), "\n") {
+		if strings.HasPrefix(line, "mkdir -p ") && strings.Contains(line, `"$data/images"`) {
+			return
+		}
+	}
+	t.Fatal("image directory not created on install and upgrade")
+}

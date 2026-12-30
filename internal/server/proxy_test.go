@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
@@ -83,6 +84,10 @@ networks:
 }
 
 func TestProxyConfiguration(t *testing.T) {
+	var warnings strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&warnings, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(previous)
 	a := apptest.New(t)
 	s := a.DB.Find("servers", 0)
 	const raw = `services:
@@ -107,10 +112,14 @@ func TestProxyConfiguration(t *testing.T) {
 		fake := &apptest.Remote{}
 		a.Remote = fake
 		SetProxy(a.DB, s, map[string]any{"type": tc.kind, "last_saved_proxy_configuration": tc.config})
-		if got := customProxyCommands(s); len(got) != tc.custom {
+		if got := customProxyCommands(s); len(got) != tc.custom || tc.custom > 0 && strings.Join(got, " ") != "--entrypoints.http.forwardedHeaders.trustedIPs=10.0.0.0/8 --metrics.prometheus=true" {
 			t.Error(tc.kind, got)
 		}
+		warnings.Reset()
 		result, err := GetProxyConfiguration(t.Context(), a, s, false)
+		if strings.Contains(warnings.String(), "regenerated to defaults") != tc.recover {
+			t.Error(tc.kind, warnings.String())
+		}
 		want := tc.config
 		if tc.kind == "NONE" {
 			want = "OK"

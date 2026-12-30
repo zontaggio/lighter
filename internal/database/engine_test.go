@@ -160,3 +160,30 @@ sudo() { while [[ $1 == *=* ]]; do shift; done; "$@"; }
 		}
 	}
 }
+
+func TestDatabaseDefaults(t *testing.T) {
+	for table, key := range map[string]string{"standalone_postgresqls": "postgres_password", "standalone_dragonflies": "dragonfly_password"} {
+		a, r, f := fixture(t, table, map[string]any{key: "example"})
+		a.DB.Update(a.DB.One("projects", "name='Example'"), map[string]any{"name": "Shop $live"})
+		for _, enabled := range []bool{true, false} {
+			a.DB.Update(r, map[string]any{"include_coolify_default_variables": enabled})
+			service, _ := generatedService(t, a, r, f)
+			entries := service.List("environment")
+			if !slices.Contains(entries, any("COOLIFY_RESOURCE_UUID="+r.UUID())) || !slices.Contains(entries, any("COOLIFY_CONTAINER_NAME="+r.UUID())) || slices.Contains(entries, any("COOLIFY_PROJECT_NAME=Shop $$live")) != enabled || slices.Contains(entries, any("COOLIFY_APP_NAME=test")) != enabled {
+				t.Error(table, enabled, entries)
+			}
+		}
+		a.DB.Update(r, map[string]any{"include_coolify_default_variables": true})
+		a.DB.Create("environment_variables", map[string]any{"key": "COOLIFY_APP_NAME", "value": "custom", "is_runtime": true, "resourceable_type": app.Class(table), "resourceable_id": r.ID()})
+		service, _ := generatedService(t, a, r, f)
+		var names []string
+		for _, entry := range service.List("environment") {
+			if v := store.String(entry); strings.HasPrefix(v, "COOLIFY_APP_NAME=") {
+				names = append(names, v)
+			}
+		}
+		if !slices.Equal(names, []string{"COOLIFY_APP_NAME=custom"}) {
+			t.Error(table, names)
+		}
+	}
+}

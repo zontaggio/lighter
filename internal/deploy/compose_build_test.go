@@ -142,6 +142,16 @@ func TestPreviewComposeCommand(t *testing.T) {
 
 func TestCustomComposeCommands(t *testing.T) {
 	d := deployment{work: "/work"}
+	for _, cmd := range []string{"docker compose -f\tfile --env-file   vars up", "--file=name --env-file=vars docker compose build", "-f../stack.yml docker compose --env-file\tvars up"} {
+		if got := composeFlags(cmd, "/compose", "/env", ""); got != cmd {
+			t.Error(got)
+		}
+	}
+	for _, suffix := range []string{` && echo "docker compose finished"`, " # docker compose build", " && docker compose pull"} {
+		if got := composeFlags("docker compose build"+suffix, "/compose", "/env", ""); got != "docker compose -f /compose --env-file /env build"+suffix {
+			t.Error(got)
+		}
+	}
 	for _, option := range []string{"-f file.yml", "--file=name", "--file name", "-f=compose.yml", "-f./compose.yml", "-f/dir/f", "-f~/file", "--env-file=value", "--env-file value", "-foo", "--from", "-feature", "-fast", "--project-directory /other", ""} {
 		cmd := d.custom("docker compose "+option+" up && docker compose pull", "/compose", "/env")
 		file := strings.HasPrefix(option, "-f ") || strings.HasPrefix(option, "--file") || strings.HasPrefix(option, "-f=") || strings.HasPrefix(option, "-f.") || strings.HasPrefix(option, "-f/") || strings.HasPrefix(option, "-f~")
@@ -518,6 +528,16 @@ func TestOversizedCompose(t *testing.T) {
 }
 
 func TestComposeMultilineArguments(t *testing.T) {
+	for _, key := range []string{"BAD;id", "BAD$(id)", "BAD|id", "BAD KEY", "BAD\nKEY", "BAD=KEY", "--BAD", "BＡD", "", "1BAD"} {
+		func() {
+			defer func() {
+				if _, ok := recover().(abort); !ok {
+					t.Error("accepted invalid environment flag", key)
+				}
+			}()
+			flags(doc.New(key, "value"))
+		}()
+	}
 	value := "first\nsecond 'quoted' $literal"
 	if got := flags(doc.New("CERT", value)); got != " --env "+remote.Quote("CERT="+value) {
 		t.Fatal("invalid assignment")
@@ -536,6 +556,7 @@ func TestComposeBuildInputs(t *testing.T) {
 	d := a.DB
 	d.Update(r, map[string]any{"build_pack": "dockercompose", "docker_compose_location": "/compose.yaml", "git_repository": "org/repo"})
 	d.Exec("UPDATE application_settings SET inject_build_args_to_dockerfile=1,use_build_secrets=0,include_source_commit_in_build=0")
+	d.Create("environment_variables", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "key": "SERVICE_NAME_API", "value": "stale", "is_buildtime": true})
 	d.Create("environment_variables", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "key": "APP_ENV", "value": "one\ntwo", "is_buildtime": true})
 	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
 		switch {
@@ -565,6 +586,11 @@ func TestComposeBuildInputs(t *testing.T) {
 		t.Fatal("configuration files must precede compose up")
 	}
 	prefix := base64.StdEncoding.EncodeToString([]byte("FROM alpine\nARG APP_ENV"))
+	for _, cmd := range calls {
+		if strings.Contains(cmd, "--build-arg") && strings.Contains(cmd, "SERVICE_NAME_API") {
+			t.Error("generated service name passed as a build argument")
+		}
+	}
 	if !strings.Contains(commands, "--build-arg") || strings.Count(commands, prefix) != 2 {
 		t.Error("both Dockerfiles need key-only ARG declarations")
 	}

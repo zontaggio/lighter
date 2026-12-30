@@ -248,7 +248,7 @@ func (d *deployment) buildEnv() (*doc.Map, *doc.Map) {
 	vars, control := doc.New(), doc.New()
 	for _, v := range d.vars {
 		k := v.Str("key")
-		if !v.Bool("is_buildtime") && !(d.pack == "railpack" && strings.HasPrefix(k, "RAILPACK_")) {
+		if !v.Bool("is_buildtime") && !(d.pack == "railpack" && strings.HasPrefix(k, "RAILPACK_")) || d.serviceNames.Has(k) {
 			continue
 		}
 		if !variableKey.MatchString(k) {
@@ -355,6 +355,9 @@ func pretty(m *doc.Map) string { b, _ := json.MarshalIndent(m, "", "    "); retu
 func flags(vars *doc.Map) string {
 	var args string
 	for _, k := range vars.Keys() {
+		if !variableKey.MatchString(k) {
+			fail("Invalid build argument name.")
+		}
 		if vars.Str(k) != "" {
 			args += " --env " + remote.Quote(k+"="+vars.Str(k))
 		}

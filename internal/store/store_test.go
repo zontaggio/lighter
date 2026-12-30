@@ -251,3 +251,18 @@ func TestReencryptRecovery(t *testing.T) {
 		t.Fatal("recovery or webhook value changed")
 	}
 }
+
+func TestStoredSecrets(t *testing.T) {
+	d := open(t)
+	marker := strings.Repeat("secret", 64)
+	for table, fields := range map[string]string{"github_apps": "client_secret webhook_secret", "gitlab_apps": "app_secret", "standalone_mariadbs": "mariadb_root_password", "standalone_mongodbs": "mongo_initdb_root_password", "server_settings": "logdrain_custom_config", "team_invitations": "link"} {
+		r := d.New(table)
+		for _, field := range strings.Fields(fields) {
+			r.Set(field, marker)
+			raw := r.stored(r.T.col(field)).(string)
+			if plain, err := d.Crypt().Decrypt(raw); err != nil || plain != marker || strings.Contains(raw, marker) {
+				t.Error(table, field, err)
+			}
+		}
+	}
+}

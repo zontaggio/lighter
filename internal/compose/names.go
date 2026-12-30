@@ -107,7 +107,7 @@ func Validate(m *doc.Map) error {
 			return unsafe("service name", name)
 		}
 		s := p.services.Map(name)
-		if s == nil {
+		if s == nil && p.services.Get(name) != nil {
 			return fmt.Errorf("Invalid Docker Compose service: %s", name)
 		}
 		for _, v := range s.List("volumes") {

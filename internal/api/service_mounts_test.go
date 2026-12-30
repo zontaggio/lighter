@@ -18,6 +18,14 @@ func TestServiceStorageInGeneratedCompose(t *testing.T) {
 		t.Fatal(err)
 	}
 	part := f.DB.One("service_applications", "service_id=?", f.row.ID())
+	for _, item := range []any{f.call("GET", "/applications", "", 200).([]any)[0], f.call("GET", "/applications/"+part.UUID(), "", 200)} {
+		data := item.(card)
+		_, service := data["service"]
+		_, server := data["server"]
+		if data["name"] != "web" || service || server {
+			t.Fatal("unexpected nested service data")
+		}
+	}
 	for _, fields := range []string{
 		`"type":"file","mount_path":"/usr/share/nginx/html/index.html","content":"original"`,
 		`"type":"file","mount_path":"/files","is_directory":true,"fs_path":"./files"`,

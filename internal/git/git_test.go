@@ -490,7 +490,7 @@ func TestRollbackCheckout(t *testing.T) {
 	settings := db.One("application_settings", "application_id=?", r.ID())
 	for _, shallow := range []bool{true, false} {
 		db.Update(settings, map[string]any{"is_git_shallow_clone_enabled": shallow, "is_git_lfs_enabled": true, "is_git_submodules_enabled": true})
-		for _, commit := range []string{"", strings.Repeat("a", 40), "HEAD"} {
+		for _, commit := range []string{"", strings.Repeat("a", 40), "HEAD", "test' value"} {
 			c, err := Import(t.Context(), a, r, Options{UUID: "demo", OnServer: true, Commit: commit})
 			if commit == "test' value" {
 				if err == nil {

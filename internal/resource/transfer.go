@@ -268,6 +268,24 @@ func applyDestination(a *app.App, j app.Job) error {
 
 var cloneDirectory = regexp.MustCompile(`^/var/tmp/jangada-clone\.[a-zA-Z0-9]{10}$`)
 
+func CloneDirectory(ctx context.Context, a *app.App, s *store.Row) (string, error) {
+	var err error
+	dir := path.Join(a.BasePath, "clone", store.NewID())
+	if user := s.Str("user"); user != "" && user != "root" {
+		// Run as the SSH account so it can open the archive over SFTP.
+		dir, err = remote.RunRaw(ctx, a.Remote, s, "mktemp -d /var/tmp/jangada-clone.XXXXXXXXXX")
+		if err != nil {
+			return "", err
+		}
+		if !cloneDirectory.MatchString(dir) {
+			return "", errors.New("Invalid clone staging directory.")
+		}
+	} else if _, err = remote.Run(ctx, a.Remote, s, "mkdir -p "+remote.Quote(path.Dir(dir)), "mkdir -m 700 "+remote.Quote(dir)); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
 func cloneHostPath(a *app.App, j app.Job) error {
 	source, target := a.DB.Find("servers", j.Int("source_server_id")), a.DB.Find("servers", j.Int("target_server_id"))
 	if source == nil || target == nil || source.Int("team_id") != target.Int("team_id") {
@@ -295,17 +313,8 @@ func cloneHostPath(a *app.App, j app.Job) error {
 	defer os.RemoveAll(tmp)
 	var dirs []string
 	for _, s := range []*store.Row{source, target} {
-		dir := path.Join(a.BasePath, "clone", store.NewID())
-		if user := s.Str("user"); user != "" && user != "root" {
-			// Run as the SSH account so it can open the archive over SFTP.
-			dir, err = remote.RunRaw(ctx, a.Remote, s, "mktemp -d /var/tmp/jangada-clone.XXXXXXXXXX")
-			if err != nil {
-				return err
-			}
-			if !cloneDirectory.MatchString(dir) {
-				return errors.New("Invalid clone staging directory.")
-			}
-		} else if _, err = remote.Run(ctx, a.Remote, s, "mkdir -p "+q(path.Dir(dir)), "mkdir -m 700 "+q(dir)); err != nil {
+		dir, err := CloneDirectory(ctx, a, s)
+		if err != nil {
 			return err
 		}
 		defer remote.Try(context.WithoutCancel(ctx), a.Remote, s, "rm -rf -- "+q(dir))

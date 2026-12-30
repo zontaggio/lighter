@@ -166,8 +166,12 @@ func TestTokenWarnings(t *testing.T) {
 	if d.Value("SELECT 1 FROM jobs") != nil {
 		t.Fatal("no channel")
 	}
+	d.Create("personal_access_tokens", args{"team_id": 0, "tokenable_type": app.Class("users"), "tokenable_id": 42, "name": "removed", "token": "removed", "expires_at": now.Add(time.Hour)})
 	d.Update(d.One("webhook_notification_settings", "team_id = 0"), args{"webhook_enabled": true})
 	warn(a)
+	if d.One("personal_access_tokens", "token='b'").Null("api_token_expiration_warning_sent_at") || d.Exists("personal_access_tokens", "token!='b' AND api_token_expiration_warning_sent_at IS NOT NULL") {
+		t.Fatal("incorrect warning markers")
+	}
 	warn(a)
 	if len(d.Rows("SELECT * FROM jobs")) != 1 {
 		t.Fatal("expected one warning")

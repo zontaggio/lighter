@@ -349,7 +349,7 @@ func (p *parser) environmentFor(name string, s *doc.Map, cn, domain string) *doc
 				continue
 			}
 			if value == "" {
-				if entries.Get(k) == nil && domainKey.MatchString(k) {
+				if (entries.Get(k) == nil || p.pr != 0) && domainKey.MatchString(k) {
 					continue
 				}
 				if v := p.vars[k]; v != nil && !v.Null("value") {
@@ -391,7 +391,7 @@ func (p *parser) environmentFor(name string, s *doc.Map, cn, domain string) *doc
 	if !p.legacy {
 		setDomainEntries(entries, domain, p.service)
 	}
-	if !p.r.Has("include_coolify_default_variables") || p.r.Bool("include_coolify_default_variables") {
+	if p.options.Bool("include_coolify_default_variables") {
 		for _, pair := range [][2]string{{"COOLIFY_APP_NAME", p.r.Str("name")}, {"COOLIFY_PROJECT_NAME", p.project}, {"COOLIFY_ENVIRONMENT_NAME", p.environment}, {"COOLIFY_SERVER_IP", p.server.Str("ip")}} {
 			if !entries.Has(pair[0]) {
 				entries.Set(pair[0], strings.ReplaceAll(pair[1], "$", "$$"))

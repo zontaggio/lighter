@@ -132,7 +132,12 @@ func Register(a *app.App) {
 			return restartProxy(j.Context, a, s)
 		},
 		"start_proxy": func(j app.Job, s *store.Row) error { return StartProxy(j.Context, a, s, j.Bool("force")) },
-		"stop_proxy":  func(j app.Job, s *store.Row) error { return StopProxy(j.Context, a, s, true, 30) },
+		"stop_proxy": func(j app.Job, s *store.Row) error {
+			if j.Str("team") != s.Str("team_id") || j.Str("server") != s.Str("id") {
+				return nil
+			}
+			return StopProxy(j.Context, a, s, true, 30)
+		},
 	} {
 		kind := app.Kind{Run: func(j app.Job) error {
 			if s := a.DB.Find("servers", j.Int("server")); s != nil && !Transferred(s) {

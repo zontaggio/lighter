@@ -571,6 +571,7 @@ func TestEmailChange(t *testing.T) {
 	b.refused(429, "Please wait", "POST", "/ui/profile/email", body{"new_email": "next@example.com"})
 	b.refused(400, "more minutes", "POST", "/ui/profile/email/resend", nil)
 	b.refused(400, "Invalid or expired", "POST", "/ui/profile/email/verify", body{"code": "x"})
+	b.sees("/profile", "Verify and update")
 	u := x.app.DB.Find("users", 0)
 	code := u.Str("email_change_code")
 	if !regexp.MustCompile("^[0-9]{6}$").MatchString(code) {
@@ -581,7 +582,10 @@ func TestEmailChange(t *testing.T) {
 	b.refused(400, "Invalid or expired", "POST", "/ui/profile/email/verify", body{"code": code})
 	x.app.DB.Update(u, body{"email_change_code_expires_at": expiry})
 	b.must("POST", "/ui/profile/email/verify", body{"code": code})
-	x.login("next@example.com", rootPassword)
+	updated := x.login("next@example.com", rootPassword)
+	if status, html := updated.open("/profile"); status != 200 || strings.Contains(html, "Verify and update") {
+		t.Error("verification form remained open")
+	}
 }
 
 func TestDeleteAccounts(t *testing.T) {

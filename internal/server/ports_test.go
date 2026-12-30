@@ -135,7 +135,7 @@ func (r *portRunner) Do(ctx context.Context, c remote.Call) (remote.Result, erro
 	if count == 1 {
 		return remote.Result{}, &remote.Lost{Err: context.DeadlineExceeded}
 	}
-	if strings.Contains(c.Script, "20017/tcp") {
+	if strings.Contains(c.Script, "20017") {
 		return remote.Result{Stdout: "port_conflict|listener"}, nil
 	}
 	return remote.Result{}, nil
@@ -197,9 +197,9 @@ func TestPortScript(t *testing.T) {
 		if err = os.Symlink(grep, dir+"/grep"); err != nil {
 			t.Fatal(err)
 		}
-		own := ""
+		own := `{"18080/tcp":[{"HostPort":"8080"}],"80/udp":[{"HostPort":"18080"}]}`
 		if tc.own {
-			own = `{"18080/tcp":[{"HostPort":"18080"}]}`
+			own = `{"80/tcp":[{"HostPort":"18080"}]}`
 		}
 		for tool, value := range map[string]string{"docker": own, tc.tool: tc.output} {
 			if err = os.WriteFile(dir+"/"+tool, []byte("#!/bin/sh\necho "+remote.Quote(value)), 0700); err != nil {

@@ -325,6 +325,10 @@ func TestComposeValidation(t *testing.T) {
 	for _, v := range []string{"'/tmp/a;b:/app'", "'./path:/data>file'", "'/tmp/$(id):/app'", "'/tmp/`id`:/app'", "'${DATA:-/a;b}:/data'", `"/tmp/a\nb:/data"`, "{type: bind, source: '/tmp/a|id', target: /data}", "{type: bind, source: /tmp, target: '${DEST}'}", "'./safe:/data:ro;bad'"} {
 		check("services: {updater: {image: nginx, volumes: ["+v+"]}}", false)
 	}
+	check("services: {web: {volumes: [{type: bind, source: ../outside/app.conf, target: /app.conf, content: hello}]}}", true)
+	check("services: {web: {volumes: ['../out;side:/data']}}", false)
+	check("services: {base: null}", true)
+	check("services: {base: false}", false)
 	for _, raw := range []string{"volumes: {}", "services: {'bad|name': {}}", "services: {'a;id': {}}", "services: {web: {networks: [bad/name]}}", "services: {web: {networks: {'bad/name': {}}}}", "services: {web: {}}\nnetworks: {shared: {name: 'bad$(id)'}}", "services: {web: {}}\nvolumes: {data: {external: true, name: 'bad;name'}}"} {
 		check(raw, false)
 	}

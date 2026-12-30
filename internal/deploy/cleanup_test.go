@@ -678,3 +678,36 @@ func TestHelperCredentials(t *testing.T) {
 		t.Error("build secrets override registry configuration")
 	}
 }
+
+func TestRollingCleanup(t *testing.T) {
+	a, r := setup(t)
+	a.DB.Update(r, map[string]any{"build_pack": "dockerimage", "docker_registry_image_name": "nginx", "health_check_enabled": false})
+	started := false
+	first, second, concurrent := r.UUID()+"-20250612T010203", r.UUID()+"-010203123456", r.UUID()+"-20250612T010205"
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, " up --build -d") {
+			started = true
+		}
+		if !strings.Contains(cmd, "label=coolify.applicationUuid="+r.UUID()) {
+			return remote.Result{}
+		}
+		names := []string{first, second}
+		if started {
+			names = append(names, concurrent)
+		}
+		var out strings.Builder
+		for _, name := range names {
+			fmt.Fprintf(&out, `{"Names":"%s","Labels":"coolify.applicationUuid=%s,coolify.pullRequestId=0"}`+"\n", name, r.UUID())
+		}
+		return remote.Result{Stdout: out.String()}
+	}}
+	a.Remote = fake
+	Queue(a, a.DB, r, Options{})
+	if err := Run(a, a.DB.One(queues, "")); err != "" {
+		t.Fatal(err)
+	}
+	calls := strings.Join(fake.Calls(), "\n")
+	if !started || !strings.Contains(calls, first) || !strings.Contains(calls, second) || strings.Contains(calls, concurrent) {
+		t.Fatal("rolling cleanup included the wrong generation", started, strings.Contains(calls, first), strings.Contains(calls, second), strings.Contains(calls, concurrent))
+	}
+}

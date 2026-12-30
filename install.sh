@@ -69,7 +69,7 @@ BUILD=$(git rev-parse --short HEAD 2>/dev/null || echo dev) docker compose build
 
 # The program manages this machine over SSH, like every other server.
 key="$data/ssh/keys/id.root@host.docker.internal"
-mkdir -p "$data/ssh/keys" /data/coolify /root/.ssh
+mkdir -p "$data/ssh/keys" "$data/images" /data/coolify /root/.ssh
 chmod 700 "$data" # it holds the database and private keys
 if [ ! -f "$key" ] && [ ! -f "$data/jangada.db" ]; then
   ssh-keygen -q -t ed25519 -N '' -C jangada -f "$key"

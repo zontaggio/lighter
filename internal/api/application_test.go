@@ -76,6 +76,12 @@ func TestApplicationPatch(t *testing.T) {
 		}
 	}
 	f.call("PATCH", "", `{"custom_internal_name":"test","is_consistent_container_name_enabled":false}`, 422)
+	for _, key := range []string{"is_http_basic_auth_enabled", "gpu_driver"} {
+		f.call("PATCH", "", `{"is_preview_deployments_enabled":true,"`+key+`":null}`, 422)
+		if settings().Bool("is_preview_deployments_enabled") {
+			t.Fatal("partial settings update", key)
+		}
+	}
 	for _, key := range []string{"stop_grace_period", "traefik_certificate_resolver"} {
 		for _, v := range []any{nil, ""} {
 			patch(key, v, 200)
@@ -153,12 +159,38 @@ func TestPublicRepositories(t *testing.T) {
 		}
 	}
 	in["git_repository"] = "https://git.example.org/org/demo.git"
-	in["git_https_username"] = "fixture"
+
 	post := func(code int) map[string]any {
 		t.Helper()
 		raw, _ := json.Marshal(in)
 		return f.call("POST", "", string(raw), code).(map[string]any)
 	}
+	in["domains"] = "https://*.example.org"
+	post(422)
+	delete(in, "domains")
+	in["is_preview_deployments_enabled"] = "yes"
+	post(422)
+	in["is_preview_deployments_enabled"] = true
+	delete(in, "autogenerate_domain")
+	in["custom_nginx_configuration"] = base64.StdEncoding.EncodeToString([]byte("server {}"))
+	in["custom_internal_name"] = "worker"
+	in["is_consistent_container_name_enabled"] = false
+	post(422)
+	delete(in, "is_consistent_container_name_enabled")
+	created := f.DB.ByUUID("applications", post(201)["uuid"].(string))
+	if created.Str("custom_nginx_configuration") != "server {}" {
+		t.Fatal("nginx configuration not decoded")
+	}
+	delete(in, "custom_nginx_configuration")
+	flags := f.DB.One("application_settings", "application_id=?", created.ID())
+	if created.Blank("fqdn") || !flags.Bool("is_preview_deployments_enabled") {
+		t.Fatal("missing generated domain or preview setting")
+	}
+	if flags.Str("custom_internal_name") != "worker" || !flags.Bool("is_consistent_container_name_enabled") {
+		t.Fatal("inconsistent name at creation")
+	}
+	delete(in, "custom_internal_name")
+	in["git_https_username"] = "fixture"
 	post(422)
 	in["git_https_password"] = "fixture-password"
 	id := post(201)["uuid"].(string)
@@ -226,6 +258,12 @@ func TestGitCredentialVisibility(t *testing.T) {
 
 func TestApplicationDomains(t *testing.T) {
 	f := commonFixture(t, "applications")
+	const legacy = "https://example.com,https://*.example.com"
+	f.DB.Exec("UPDATE applications SET fqdn=? WHERE id=?", legacy, f.row.ID())
+	f.call("PATCH", "", `{"start_command":"node scripts/serve-prod.mjs"}`, 200)
+	if f.DB.Find("applications", f.row.ID()).Str("fqdn") != legacy {
+		t.Fatal("unrelated update changed wildcard domain")
+	}
 	for _, input := range []string{`"https://one.example.org"`, `""`, `"https://two.example.org"`, "null"} {
 		f.call("PATCH", "", `{"domains":`+input+`}`, 200)
 		if got := f.DB.Find("applications", f.row.ID()); got.Blank("fqdn") != (input == "null" || input == `""`) {
@@ -291,6 +329,10 @@ func TestManagedLabels(t *testing.T) {
 	if labels() != manual {
 		t.Error("lost manual labels")
 	}
+	f.call("PATCH", "", `{"is_container_label_readonly_enabled":true}`, 200)
+	if strings.Contains(labels(), manual) || !strings.Contains(labels(), "example.org") {
+		t.Error("labels not regenerated")
+	}
 }
 
 func TestRollbackTag(t *testing.T) {
@@ -351,6 +393,7 @@ func TestPathIdentifiers(t *testing.T) {
 	s := db.Find("servers", 0)
 	f.path = "/api/v1/"
 	for path, r := range map[string]*store.Row{"projects/": p, "servers/": s} {
+		f.call("GET", path+"missing?uuid="+r.UUID(), "", 404)
 		if got := f.call("GET", path+r.UUID()+"?uuid=unrelated", "", 200).(map[string]any)["uuid"]; got != r.UUID() {
 			t.Error(path, got)
 		}
@@ -666,4 +709,18 @@ func TestServerUpdateValidation(t *testing.T) {
 	if h.Str("user") != "0" || st.Str("server_role") != "deployment" || st.Int("server_disk_usage_notification_interval_hours") != 12 || !h.Null("detected_traefik_version") || !h.Null("traefik_outdated_info") {
 		t.Error("role, user, interval or stale proxy version")
 	}
+}
+
+func TestInvalidServiceDomainMap(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.DB.Update(f.row, card{"build_pack": "dockercompose", "docker_compose_raw": "services: {web: {image: nginx}}"})
+	f.call("PATCH", "", `{"docker_compose_domains":[{"name":"web","domain":["not a string"]}]}`, 422)
+	if !f.DB.Find("applications", f.row.ID()).Blank("docker_compose_domains") {
+		t.Fatal("invalid domain stored")
+	}
+	f.DB.Update(f.row, card{"docker_compose_domains": `{"web":{"domain":["not a string"]}}`})
+	e := f.DB.Find("environments", f.row.Get("environment_id"))
+	f.path = "/api/v1/applications/public"
+	data, _ := json.Marshal(card{"project_uuid": f.DB.Find("projects", e.Get("project_id")).UUID(), "environment_uuid": e.UUID(), "server_uuid": f.DB.Find("servers", 0).UUID(), "build_pack": "railpack", "git_repository": "https://github.com/org/repo", "git_branch": "main", "ports_exposes": "3000", "domains": "https://other.example.com"})
+	f.call("POST", "", string(data), 201)
 }

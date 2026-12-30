@@ -206,6 +206,12 @@ func TestApplicationReaders(t *testing.T) {
 	reader := x.login(u.Str("email"), rootPassword)
 	reader.must("POST", "/ui/team/switch", body{"team": 0})
 	reader.sees(path, "Configuration changes", "Hidden")
+	root.sees(path+"/environment-variables", "include_coolify_default_variables")
+	root.must("PATCH", "/v1/applications/"+r.UUID(), body{"include_coolify_default_variables": false})
+	reader.refused(403, "", "PATCH", "/v1/applications/"+r.UUID(), body{"include_coolify_default_variables": true})
+	if db.One("application_settings", "application_id=?", r.ID()).Bool("include_coolify_default_variables") {
+		t.Fatal("member changed default variables")
+	}
 	ui := "/ui/applications/" + r.UUID()
 	for _, suffix := range []string{"", "/source", "/domains", "/healthcheck", "/advanced", "/maintenance", "/preview-deployments", "/deployment"} {
 		if status, page := reader.open(path + suffix); status != 200 || strings.Contains(page, "secret-value") || strings.Contains(page, "/start\"") {
@@ -667,7 +673,12 @@ func TestComposeEditor(t *testing.T) {
 	if !strings.Contains(db.Find("applications", r.ID()).Str("docker_compose_raw"), "TEAM_KEY") {
 		t.Fatal("manual load failed")
 	}
+	fake.Calls()
 	raw = good
+	b.must("POST", path, body{"automatic": true})
+	if len(fake.Calls()) != 0 || !strings.Contains(db.Find("applications", r.ID()).Str("docker_compose_raw"), "TEAM_KEY") {
+		t.Fatal("automatic reload replaced an existing file")
+	}
 	b.must("POST", path, body{"docker_compose_location": "deploy/stack.yaml", "automatic": true})
 	b.sees(page, "/deploy/stack.yaml", "image: nginx")
 	if _, html := b.open(page); strings.Contains(html, "data-load-form") {
@@ -1254,5 +1265,44 @@ func TestAdditionalServerActions(t *testing.T) {
 	}
 	if d.Find("additional_destinations", bad.ID()) == nil {
 		t.Fatal("promotion changed another server's link")
+	}
+}
+
+func TestSourceAndComposeAccess(t *testing.T) {
+	x := start(t)
+	root := x.root()
+	page := x.resources()["application"]
+	db := x.app.DB
+	r := db.One("applications", "1")
+	db.Update(r, body{"build_pack": "dockercompose", "docker_compose_raw": nil, "git_repository": "legacy value", "git_branch": "main"})
+	path := "/v1/applications/" + r.UUID()
+	root.must("PATCH", path, body{"git_repository": "legacy value"})
+	root.refused(422, "git_repository", "PATCH", path, body{"git_repository": "--upload-pack"})
+	if db.Find("applications", r.ID()).Str("git_repository") != "legacy value" {
+		t.Fatal("repository changed")
+	}
+	root.must("PATCH", path, body{"git_repository": "https://example.org/org/app"})
+	u := x.user("reader@example.org")
+	db.Exec("INSERT INTO team_user(team_id,user_id,role,access) VALUES(0,?,'member',?)", u.ID(), `[{"scope":"team","levels":["read"]}]`)
+	member := x.login(u.Str("email"), rootPassword)
+	member.must("POST", "/ui/team/switch", body{"team": 0})
+	member.refused(403, "", "POST", "/ui/applications/"+r.UUID()+"/compose", body{"automatic": true})
+	if status, html := member.open(page); status != 200 || strings.Contains(html, "data-load-form") {
+		t.Error("reader triggered load")
+	}
+}
+
+func TestPrivateWatchPaths(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	page := x.resources()["application"]
+	db := x.app.DB
+	r := db.One("applications", "1")
+	gh := db.Create("github_apps", body{"team_id": 0, "name": "private", "is_public": false, "api_url": "https://api.github.com", "html_url": "https://github.com"})
+	db.Update(r, body{"source_type": app.Class("github_apps"), "source_id": gh.ID(), "git_repository": "org/project", "build_pack": "nixpacks"})
+	b.sees(page, "Watch paths")
+	db.Update(r, body{"build_pack": "dockerfile", "dockerfile": "FROM nginx:alpine"})
+	if code, html := b.open(page); code != 200 || strings.Contains(html, "Watch paths") {
+		t.Error("watch paths shown for inline Dockerfile")
 	}
 }

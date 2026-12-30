@@ -6,9 +6,11 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/store"
 )
@@ -687,6 +689,9 @@ func (n notice) security(a *app.App, j app.Job, base string) (notice, error) {
 
 func (n notice) restart(a *app.App, j app.Job, base string) (notice, error) {
 	var r *store.Row
+	if table := j.Str("database_table"); slices.Contains(access.DatabaseTables, table) && j.Args["database_id"] != nil {
+		r = a.DB.Find(table, j.Int("database_id"))
+	}
 	for _, key := range []string{"application", "preview", "service_application", "service_database"} {
 		if j.Args[key] == nil {
 			continue
@@ -706,6 +711,8 @@ func (n notice) restart(a *app.App, j app.Job, base string) (notice, error) {
 	count, maxCount := j.Int("restart_count"), j.Int("max_restart_count")
 	if r.Has("restart_count") {
 		count = r.Int("restart_count")
+	}
+	if r.Has("max_restart_count") {
 		maxCount = r.Int("max_restart_count")
 	}
 	if r.T.Name == "application_previews" {

@@ -101,7 +101,10 @@ func (d *deployment) runtime() {
 	for _, k := range d.builtins.Keys() {
 		m.Set(k, d.builtins.Get(k))
 	}
-	m.Set("COOLIFY_CONTAINER_NAME", d.container).Set("COOLIFY_APP_NAME", d.r.Str("name")).Set("COOLIFY_PROJECT_NAME", d.project.Str("name")).Set("COOLIFY_ENVIRONMENT_NAME", d.environment.Str("name")).Set("COOLIFY_SERVER_IP", d.server.Str("ip"))
+	m.Set("COOLIFY_CONTAINER_NAME", d.container)
+	if d.s.Bool("include_coolify_default_variables") {
+		m.Set("COOLIFY_APP_NAME", d.r.Str("name")).Set("COOLIFY_PROJECT_NAME", d.project.Str("name")).Set("COOLIFY_ENVIRONMENT_NAME", d.environment.Str("name")).Set("COOLIFY_SERVER_IP", d.server.Str("ip"))
+	}
 	if d.pack == "dockercompose" {
 		m.Delete("COOLIFY_BRANCH")
 		m.Delete("COOLIFY_CONTAINER_NAME")
@@ -112,8 +115,15 @@ func (d *deployment) runtime() {
 	}
 	for _, v := range d.vars {
 		k := v.Str("key")
-		if !v.Bool("is_runtime") || strings.HasPrefix(k, "NIXPACKS_") || strings.HasPrefix(k, "RAILPACK_") {
+		if !v.Bool("is_runtime") {
 			continue
+		}
+		if strings.HasPrefix(k, "NIXPACKS_") || strings.HasPrefix(k, "RAILPACK_") {
+			switch k {
+			case "NIXPACKS_PHP_ROOT_DIR", "NIXPACKS_PHP_FALLBACK_PATH", "NIXPACKS_SPA_OUTPUT_DIR", "RAILPACK_SKIP_MIGRATIONS":
+			default:
+				continue
+			}
 		}
 		value, ok, err := d.values.ForDotenv(v)
 		if err != nil {
@@ -121,6 +131,8 @@ func (d *deployment) runtime() {
 		}
 		if ok {
 			lines.Set(k, value)
+		} else if d.pack == "dockercompose" && v.Bool("preserve_compose_null") {
+			lines.Set(k, env.Dotenv("", false))
 		}
 	}
 	for _, k := range d.serviceNames.Keys() {

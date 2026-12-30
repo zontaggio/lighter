@@ -202,13 +202,13 @@ func (s *start) compose() *doc.Map {
 	r, id, n := s.db, s.id, s.network
 	environment := s.DB.Find("environments", r.Get("environment_id"))
 	project := s.DB.Find("projects", environment.Get("project_id"))
+	s.variable("COOLIFY_RESOURCE_UUID", id)
+	s.variable("COOLIFY_CONTAINER_NAME", id)
 	if r.Bool("include_coolify_default_variables") {
-		s.variable("COOLIFY_RESOURCE_UUID", id)
-		s.variable("COOLIFY_CONTAINER_NAME", id)
-		s.variable("COOLIFY_APP_NAME", r.Str("name"))
-		s.variable("COOLIFY_PROJECT_NAME", project.Str("name"))
-		s.variable("COOLIFY_ENVIRONMENT_NAME", environment.Str("name"))
-		s.variable("COOLIFY_SERVER_IP", s.server.Str("ip"))
+		s.variable("COOLIFY_APP_NAME", strings.ReplaceAll(r.Str("name"), "$", "$$"))
+		s.variable("COOLIFY_PROJECT_NAME", strings.ReplaceAll(project.Str("name"), "$", "$$"))
+		s.variable("COOLIFY_ENVIRONMENT_NAME", strings.ReplaceAll(environment.Str("name"), "$", "$$"))
+		s.variable("COOLIFY_SERVER_IP", strings.ReplaceAll(s.server.Str("ip"), "$", "$$"))
 	}
 	v := s.service.Set("container_name", id).Set("environment", s.variables).Set("restart", "unless-stopped").Set("networks", []string{n})
 	if s.kind == "clickhouse" {

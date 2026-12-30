@@ -315,9 +315,10 @@ func (a *App) KeyPath(uuid string) string {
 
 func (a *App) keyHooks() {
 	on(a.DB, "private_keys", store.Saving, func(d *store.DB, r *store.Row) {
+		changed := !r.Stored || r.Dirty("private_key")
 		key := sshkey.Format(r.Str("private_key"))
 		r.Set("private_key", key)
-		if !r.Stored || r.Dirty("private_key") {
+		if changed {
 			_, legacy := r.Extra["legacy"]
 			delete(r.Extra, "legacy")
 			if why := sshkey.Check(key, legacy); why != "" {
@@ -705,7 +706,7 @@ func (a *App) variableHooks() {
 	})
 }
 
-var magicKey = regexp.MustCompile(`^SERVICE_(FQDN|URL|USER|PASSWORD|PASSWORDWITHSYMBOLS|BASE64|REALBASE64|HEX|SUPABASEANON|SUPABASESERVICE|NAME)(_|$)`)
+var magicKey = regexp.MustCompile(`^SERVICE_(USER|LOWERCASEUSER|PASSWORD(WITHSYMBOLS)?(_64)?|(REAL)?BASE64(_(32|64|128))?|HEX_(32|64|128)|SUPABASEANON|SUPABASESERVICE)_[^_]+$`)
 
 // IsMagic tells whether Coolify generates the value of the variable from its name.
 func IsMagic(key string) bool { return magicKey.MatchString(key) }

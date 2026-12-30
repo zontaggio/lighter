@@ -213,7 +213,7 @@ func portScript(p int, hosts []string) string {
 		address = `(0\.0\.0\.0|\*|\[::\]|::|\[?(` + strings.Join(hosts, "|") + `)\]?)(%[^:[:space:]]+)?`
 	}
 	listener := remote.Quote(fmt.Sprintf(`(^|[[:space:]])%s:%d([[:space:]]|$)`, address, p))
-	return fmt.Sprintf(`if docker inspect coolify-proxy --format '{{json .NetworkSettings.Ports}}' 2>/dev/null | grep -q '"%d/tcp"'; then exit 0; fi
+	return fmt.Sprintf(`if docker inspect coolify-proxy --format '{{json .NetworkSettings.Ports}}' 2>/dev/null | grep -Eq '"[0-9]+/tcp":\[[^]]*"HostPort":"%d"'; then exit 0; fi
 if command -v ss >/dev/null; then ss -Htln 2>/dev/null | grep -E %s
 elif command -v netstat >/dev/null; then netstat -tln | grep LISTEN | grep -E %s
 elif command -v lsof >/dev/null; then lsof -nP -iTCP -sTCP:LISTEN | grep -E %s

@@ -340,3 +340,32 @@ func TestLoginShell(t *testing.T) {
 		}
 	}
 }
+
+func TestSudoScripts(t *testing.T) {
+	for _, line := range []string{"sh -c " + Quote("docker exec 'db' pg_dump 'app' > /data/backup && echo it's done | cat"), "sh -c " + Quote(RailpackPrune), "sh -c " + Quote(RailpackLocked("echo build"))} {
+		if Sudo([]string{line}, "bob")[0] != "sudo "+line || SudoCommand(line, "bob") != "sudo "+line {
+			t.Error("changed inner script")
+		}
+	}
+	for line, want := range map[string]string{
+		"docker ps | sudo grep app":                        "sudo docker ps | sudo grep app",
+		"docker inspect --format '{{a | b}}' app | grep x": "sudo docker inspect --format '{{a | b}}' app | sudo grep x",
+		`sh -c "x | y"`:                                    `sudo sh -c "x | y"`,
+		`echo "a \" | b" | tee /tmp/file`:                  `sudo echo "a \" | b" | sudo tee /tmp/file`,
+		"echo 'data' | base64 -d | tee /tmp/file":          "sudo echo 'data' | sudo base64 -d | sudo tee /tmp/file",
+	} {
+		if got := SudoCommand(line, "bob"); got != want {
+			t.Error(got)
+		}
+	}
+	for _, line := range []string{"for x in a; do", "while true; do", "until true; do", "case x in", "esac", "select x in a; do", "done", "continue", "break", "elif true; then", "else", "fi", "# comment", "cd /data", "command -v docker", "echo ok", "true"} {
+		if got := Sudo([]string{line}, "bob")[0]; got != line {
+			t.Error(got)
+		}
+	}
+	for _, name := range strings.Fields("ifconfig ifup ifdown find file finger docker fortune formail") {
+		if got := Sudo([]string{name}, "bob")[0]; got != "sudo "+name {
+			t.Error(got)
+		}
+	}
+}
