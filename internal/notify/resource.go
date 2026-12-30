@@ -303,7 +303,7 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 			delete(w, "url")
 		}
 	}
-	subject, summary := n.title, n.title
+	subject, summary := n.title, ""
 	switch event {
 	case "backup_missing", "volume_backup_missing":
 		if b == nil {

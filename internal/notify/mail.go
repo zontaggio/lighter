@@ -80,9 +80,9 @@ func Mail(a *app.App, to, event string, data map[string]string) error {
 	return sendMail(context.Background(), a, a.Settings(), []string{to}, m, false)
 }
 
-var blockedSMTP = errors.New("SMTP host rejected")
-var smtpAuth = errors.New("SMTP authentication failed")
-var smtpTemporary = errors.New("SMTP temporarily unavailable")
+var errBlockedSMTP = errors.New("SMTP host rejected")
+var errSMTPAuth = errors.New("SMTP authentication failed")
+var errSMTPTemporary = errors.New("SMTP temporarily unavailable")
 
 func retryMail(ctx context.Context, send func() error) error {
 	for attempt := 1; ; attempt++ {
@@ -95,10 +95,10 @@ func retryMail(ctx context.Context, send func() error) error {
 		}
 		var reply *textproto.Error
 		if errors.As(err, &reply) && (reply.Code == 530 || reply.Code == 535) {
-			return smtpAuth
+			return errSMTPAuth
 		}
 		code, httpFailure := err.(status)
-		if !errors.Is(err, smtpTemporary) && !(httpFailure && (code == 429 || code >= 500)) {
+		if !errors.Is(err, errSMTPTemporary) && !(httpFailure && (code == 429 || code >= 500)) {
 			return err
 		}
 		select {
@@ -115,7 +115,7 @@ func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 		var reply *textproto.Error
 		var network net.Error
 		if errors.As(err, &reply) && reply.Code >= 400 && reply.Code < 500 || errors.As(err, &network) {
-			return smtpTemporary
+			return errSMTPTemporary
 		}
 		return err
 	}
@@ -176,9 +176,9 @@ func sendOnce(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 		ips, why := resolve(ctx, a, host, true)
 		if why != "" {
 			if why == "could not be resolved." {
-				return smtpTemporary
+				return errSMTPTemporary
 			}
-			return blockedSMTP
+			return errBlockedSMTP
 		}
 		target = ips[0].String()
 	}
@@ -193,7 +193,7 @@ func sendOnce(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 	address, cfg := smtpAddress(host, target, port)
 	conn, e := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", address)
 	if e != nil {
-		return smtpTemporary
+		return errSMTPTemporary
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(timeout))

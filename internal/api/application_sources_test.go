@@ -542,7 +542,7 @@ func TestManualPushScope(t *testing.T) {
 	f.Jobs.Register("application_deployment", app.Kind{})
 	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
 	d.Update(f.row, card{"build_pack": "nixpacks", "git_branch": "main", "git_repository": "https://github.com/org/demo.git", "manual_webhook_secret_github": "fixture-webhook-value"})
-	clone := resource.Clone(f.App, d, f.row, d.Find("standalone_dockers", 0), "copy", false)
+	clone := resource.Clone(f.App, d, f.row, d.Find("standalone_dockers", 0), f.row.Int("environment_id"), "copy", false)
 	d.Exec("UPDATE application_settings SET is_auto_deploy_enabled=1")
 	secret := clone.Str("manual_webhook_secret_github")
 	send := func(branch, key string) int {
@@ -641,8 +641,8 @@ func TestManualRepositoryMatch(t *testing.T) {
 	const secret = "manual-hook-test-fixture-32-chars"
 	d.Update(f.row, card{"build_pack": "nixpacks", "git_repository": "git@forge.example:acme/web_app.git", "git_branch": "main"})
 	dest := d.Find("standalone_dockers", 0)
-	second := resource.Clone(f.App, d, f.row, dest, "second", false)
-	third := resource.Clone(f.App, d, f.row, dest, "third", false)
+	second := resource.Clone(f.App, d, f.row, dest, f.row.Int("environment_id"), "second", false)
+	third := resource.Clone(f.App, d, f.row, dest, f.row.Int("environment_id"), "third", false)
 	d.Update(second, card{"git_repository": "https://forge.example/acme/web_app.git/"})
 	d.Update(third, card{"git_repository": "https://other.example/acme/web_app.git"})
 	for _, provider := range []string{"github", "gitlab", "gitea", "bitbucket"} {

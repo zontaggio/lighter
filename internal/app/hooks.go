@@ -401,7 +401,7 @@ func writeKey(path, key string) error {
 func Domains(r *store.Row) []string {
 	out := valid.DomainList(r.Str("fqdn"))
 	if r.Has("docker_compose_domains") {
-		var compose any = r.Get("docker_compose_domains")
+		compose := r.Get("docker_compose_domains")
 		if s, ok := compose.(string); ok {
 			json.Unmarshal([]byte(s), &compose)
 		}

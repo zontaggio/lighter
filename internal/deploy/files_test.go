@@ -60,7 +60,7 @@ func TestDeploymentFiles(t *testing.T) {
 		d.runtime()
 		raw, err := os.ReadFile(work + "/.env")
 		vars, _ := d.buildEnv()
-		if err != nil || strings.Index(string(raw), "AA_USER=") < 0 || strings.Index(string(raw), "ZZ_URI=") < strings.Index(string(raw), "AA_USER=") || !strings.HasPrefix(strings.Join(vars.Keys(), ","), "AA_USER,ZZ_URI") {
+		if err != nil || !strings.Contains(string(raw), "AA_USER=") || strings.Index(string(raw), "ZZ_URI=") < strings.Index(string(raw), "AA_USER=") || !strings.HasPrefix(strings.Join(vars.Keys(), ","), "AA_USER,ZZ_URI") {
 			t.Error("unexpected variable order", alphabetical)
 		}
 	}

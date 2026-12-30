@@ -412,14 +412,14 @@ func TestInvitationOfKnownUser(t *testing.T) {
 	x := start(t)
 	root := x.root()
 	u := x.user("ana@example.com")
-	ana, other := x.login("ana@example.com", rootPassword), x.login(x.user("eva@example.com").Str("email"), rootPassword)
+	other := x.login(x.user("eva@example.com").Str("email"), rootPassword)
 	link := func() string {
 		show := root.must("POST", "/ui/team/invitations", body{"email": "Ana@Example.com", "role": "member", "access": []any{body{"scope": "team", "uuid": nil, "levels": []any{"read", "write"}}}})["show"].(map[string]any)
 		to, _ := url.Parse(show["value"].(string))
 		return to.RequestURI()
 	}
 	first := link()
-	ana = x.login("ana@example.com", rootPassword)
+	ana := x.login("ana@example.com", rootPassword)
 	if account.Role(x.app.DB, 0, u.ID()) != "" || !x.app.DB.Exists("team_invitations", "email=?", u.Str("email")) {
 		t.Fatal("login consumed a pending invitation")
 	}

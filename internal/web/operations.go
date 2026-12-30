@@ -127,7 +127,7 @@ func (s *Server) cloneEnvironment(c *api.Ctx) (int, any) {
 			target = d.Create("environments", body{"name": name, "project_id": p.ID()})
 		}
 		for _, r := range sources {
-			resource.CloneInto(c.App, d, r, destination, target.ID(), "", volumes)
+			resource.Clone(c.App, d, r, destination, target.ID(), "", volumes)
 		}
 		return nil
 	})

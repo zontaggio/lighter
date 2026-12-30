@@ -60,11 +60,7 @@ func LoadCloneFiles(ctx context.Context, a *app.App, r *store.Row) error {
 	return nil
 }
 
-func Clone(a *app.App, db *store.DB, r, dest *store.Row, name string, volumes bool) *store.Row {
-	return CloneInto(a, db, r, dest, r.Int("environment_id"), name, volumes)
-}
-
-func CloneInto(a *app.App, db *store.DB, r, dest *store.Row, environment int64, name string, volumes bool) *store.Row {
+func Clone(a *app.App, db *store.DB, r, dest *store.Row, environment int64, name string, volumes bool) *store.Row {
 	team, ok := a.TeamOf(db, r)
 	if !ok || dest == nil || dest.T.Name != "standalone_dockers" && dest.T.Name != "swarm_dockers" {
 		panic(app.Fail(404, "Destination not found."))

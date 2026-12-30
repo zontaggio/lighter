@@ -164,20 +164,20 @@ func survivors(db *store.DB, scan, owner *store.Row) map[string]bool {
 
 // state is what one image needs, or all images of a resource together.
 type state struct {
-	scan, owner              *store.Row // of one image; an image without a result has no scan
-	ref                      string
-	unfixed                  []Fields // the problems without a fix that attackers use or probably use
-	actions                  []*Action
-	fixed                    map[string]bool // the problems that an action fixes
-	signalled, known         int             // problems that attackers use or probably use, and that they use, with a fix
-	open, openKnown          int             // the same without a fix
-	builder                  int             // of these, fixed by a newer builder
-	relevant                 int
-	critical, high, medium   int
-	eol                      Fields
-	reasons                  []string
-	checked                  time.Time
-	images, scanned, unknown int
+	scan, owner            *store.Row // of one image; an image without a result has no scan
+	ref                    string
+	unfixed                []Fields // the problems without a fix that attackers use or probably use
+	actions                []*Action
+	fixed                  map[string]bool // the problems that an action fixes
+	signalled, known       int             // problems that attackers use or probably use, and that they use, with a fix
+	open, openKnown        int             // the same without a fix
+	builder                int             // of these, fixed by a newer builder
+	relevant               int
+	critical, high, medium int
+	eol                    Fields
+	reasons                []string
+	checked                time.Time
+	images, scanned        int
 }
 
 func inspect(db *store.DB, scan, owner *store.Row, p Policy) *state {

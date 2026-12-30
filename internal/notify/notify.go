@@ -197,7 +197,7 @@ func track(a *app.App, r *store.Row, ch string, err error) {
 	if config, yes := err.(badSettings); yes {
 		code, ok = status(config), true
 	}
-	if errors.Is(err, blockedSMTP) || errors.Is(err, smtpAuth) {
+	if errors.Is(err, errBlockedSMTP) || errors.Is(err, errSMTPAuth) {
 		ok = true
 		code = 403
 	}

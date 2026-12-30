@@ -105,7 +105,7 @@ func cloneResource(c *Ctx, find func(*Ctx, string) *store.Row) (int, any) {
 	if err := resource.LoadCloneFiles(c.R.Context(), c.App, r); err != nil {
 		c.Fail(422, "Could not read the source service configuration.")
 	}
-	clone := resource.CloneInto(c.App, c.DB, r, dest, target.ID(), strings.TrimSpace(c.Str("name")), volumes)
+	clone := resource.Clone(c.App, c.DB, r, dest, target.ID(), strings.TrimSpace(c.Str("name")), volumes)
 	c.Audit("api."+kind+".cloned", map[string]any{"team_id": c.Team, "source_uuid": r.UUID(), kind + "_uuid": clone.UUID(), kind + "_name": clone.Str("name"), "destination_uuid": dest.UUID(), "clone_volumes": volumes})
 	out := map[string]any{"uuid": clone.UUID(), "message": app.Headline(kind) + " cloned."}
 	if c.Session != nil {

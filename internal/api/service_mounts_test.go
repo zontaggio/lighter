@@ -51,7 +51,7 @@ func TestServiceStorageInGeneratedCompose(t *testing.T) {
 		}
 	}
 
-	clone := resource.Clone(f.App, f.DB, f.row, f.DB.Find("standalone_dockers", 0), "copy", true)
+	clone := resource.Clone(f.App, f.DB, f.row, f.DB.Find("standalone_dockers", 0), f.row.Int("environment_id"), "copy", true)
 	parsed, err := compose.Parse(f.DB, clone, 0)
 	if err != nil {
 		t.Fatal(err)

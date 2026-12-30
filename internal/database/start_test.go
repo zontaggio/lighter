@@ -564,7 +564,7 @@ func TestProxyConfig(t *testing.T) {
 		raw, _, _ = strings.Cut(raw, "'")
 		conf, err := base64.StdEncoding.DecodeString(raw)
 		writes := strings.Split(cmd, "echo '")
-		if len(writes) < 3 || strings.Index(cmd, "yaml pull") < 0 || strings.Index(cmd, "yaml pull") > strings.Index(cmd, "docker rm -f") {
+		if len(writes) < 3 || !strings.Contains(cmd, "yaml pull") || strings.Index(cmd, "yaml pull") > strings.Index(cmd, "docker rm -f") {
 			t.Fatal("proxy must pull before replacing the container")
 		}
 		encoded, _, _ := strings.Cut(writes[2], "'")

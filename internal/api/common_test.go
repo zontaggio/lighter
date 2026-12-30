@@ -719,7 +719,7 @@ func TestCloneDependencies(t *testing.T) {
 				d.Create("shared_environment_variables", card{"team_id": 0, "type": "environment", "key": "API_TOKEN", "value": e.Str("name"), "environment_id": e.ID()})
 			}
 			d.Create("environment_variables", card{"resourceable_type": class, "resourceable_id": r.ID(), "key": "TOKEN", "value": "{{environment.API_TOKEN}}"})
-			another := resource.CloneInto(f.App, d, r, dest, target.ID(), "another", false)
+			another := resource.Clone(f.App, d, r, dest, target.ID(), "another", false)
 			for _, row := range []*store.Row{r, another} {
 				v := d.One("environment_variables", variableScope+" AND key='TOKEN'", class, row.ID())
 				if value, ok := env.New(d, row).Local(v); !ok || value != d.Find("environments", row.Int("environment_id")).Str("name") {
@@ -780,7 +780,7 @@ func TestCloneNames(t *testing.T) {
 	dest := f.DB.Find("standalone_dockers", 0)
 	for name, want := range map[string]string{"Gitea Runner": "Gitea Runner", "Gitea Runner-clone-sy2cojnseswr8szrpj1omsgw-clone-ab12cd3": "Gitea Runner", "my-clone-db": "my-clone-db", strings.Repeat("a", 255): strings.Repeat("a", 224)} {
 		f.DB.Update(f.row, map[string]any{"name": name})
-		c := resource.Clone(f.App, f.DB, f.row, dest, "", false)
+		c := resource.Clone(f.App, f.DB, f.row, dest, f.row.Int("environment_id"), "", false)
 		if c.Str("name") != want+"-clone-"+c.UUID() {
 			t.Error(c.Str("name"))
 		}
@@ -1448,13 +1448,13 @@ func TestRelocationTeams(t *testing.T) {
 						t.Fatal("accepted unowned target", table)
 					}
 				}()
-				resource.CloneInto(f.App, d, f.row, pair[0], pair[1].ID(), "denied", false)
+				resource.Clone(f.App, d, f.row, pair[0], pair[1].ID(), "denied", false)
 			}()
 		}
 		if d.Count(table, "1") != 1 {
 			t.Fatal("partial copy")
 		}
-		copy := resource.CloneInto(f.App, d, f.row, own, inside.ID(), "allowed", false)
+		copy := resource.Clone(f.App, d, f.row, own, inside.ID(), "allowed", false)
 		if copy.Int("environment_id") != inside.ID() {
 			t.Fatal("wrong copy environment")
 		}

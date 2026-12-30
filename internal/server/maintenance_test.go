@@ -146,7 +146,7 @@ func TestServerTransitions(t *testing.T) {
 	a.Jobs.Push("restart_proxy", payload{"server": 0})
 	a.Jobs.Drain()
 	calls := strings.Join(fake.Calls(), "\n")
-	if strings.Index(calls, " pull") < 0 || strings.Index(calls, "docker stop") < strings.Index(calls, " pull") {
+	if !strings.Contains(calls, " pull") || strings.Index(calls, "docker stop") < strings.Index(calls, " pull") {
 		t.Error("must pull before stopping")
 	}
 	items := list(FinishState(db.Find("servers", 0))["items"])

@@ -19,10 +19,10 @@ import (
 )
 
 var (
-	invalidProxyPort = errors.New("Proxy ports must use Docker Compose port syntax with ports from 1 through 65535.")
-	variablePort     = regexp.MustCompile(`\$(?:\{[A-Za-z_][A-Za-z0-9_]*(?::?[-?+][^${}]*)?\}|[A-Za-z_][A-Za-z0-9_]*)`)
-	defaultPort      = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^${}]*)\}`)
-	safePort         = regexp.MustCompile(`^[0-9A-Za-z.:\[\]/-]*$`)
+	errProxyPort = errors.New("Proxy ports must use Docker Compose port syntax with ports from 1 through 65535.")
+	variablePort = regexp.MustCompile(`\$(?:\{[A-Za-z_][A-Za-z0-9_]*(?::?[-?+][^${}]*)?\}|[A-Za-z_][A-Za-z0-9_]*)`)
+	defaultPort  = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^${}]*)\}`)
+	safePort     = regexp.MustCompile(`^[0-9A-Za-z.:\[\]/-]*$`)
 )
 
 // ProxyPorts returns each published port and its bind addresses. A nil list
@@ -42,13 +42,13 @@ func proxyPorts(config string) (map[int][]string, bool, error) {
 	for _, name := range []string{"traefik", "caddy"} {
 		svc := m.Map("services").Map(name)
 		if svc.Get("ports") != nil && svc.List("ports") == nil {
-			return nil, false, invalidProxyPort
+			return nil, false, errProxyPort
 		}
 		for _, entry := range svc.List("ports") {
 			configured = true
 			n, host, ok := published(entry)
 			if !ok {
-				return nil, false, invalidProxyPort
+				return nil, false, errProxyPort
 			}
 			if n == 0 {
 				continue

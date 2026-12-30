@@ -589,7 +589,7 @@ func TestBlockedSMTP(t *testing.T) {
 	r := a.DB.One("email_notification_settings", "team_id=0")
 	a.DB.Update(r, data{"smtp_enabled": true, "smtp_from_address": "sender@example.test", "smtp_host": "169.254.169.254"})
 	err := sendMail(t.Context(), a, r, []string{"recipient@example.test"}, email("Example", "text"), true)
-	if err != blockedSMTP {
+	if err != errBlockedSMTP {
 		t.Fatal(err)
 	}
 	track(a, r, "email", err)
@@ -617,7 +617,7 @@ func TestBlockedSMTP(t *testing.T) {
 	r = a.DB.Find(r.T.Name, r.ID())
 	a.DB.Update(r, data{"smtp_host": "missing.invalid", "failure_count": 0})
 	err = sendMail(ctx, a, r, []string{"recipient@example.test"}, email("Example", "text"), true)
-	if err == nil || err == blockedSMTP {
+	if err == nil || err == errBlockedSMTP {
 		t.Fatal("unresolved host treated as a permanent failure")
 	}
 	track(a, r, "email", err)
@@ -715,7 +715,7 @@ func TestMailRetries(t *testing.T) {
 		attempts int
 		want     error
 	}{
-		{smtpTemporary, 5, smtpTemporary}, {status(429), 5, status(429)}, {status(422), 1, status(422)}, {blockedSMTP, 1, blockedSMTP}, {&textproto.Error{Code: 535}, 1, smtpAuth}, {&textproto.Error{Code: 530}, 1, smtpAuth},
+		{errSMTPTemporary, 5, errSMTPTemporary}, {status(429), 5, status(429)}, {status(422), 1, status(422)}, {errBlockedSMTP, 1, errBlockedSMTP}, {&textproto.Error{Code: 535}, 1, errSMTPAuth}, {&textproto.Error{Code: 530}, 1, errSMTPAuth},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			start := time.Now()
