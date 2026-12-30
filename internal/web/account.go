@@ -26,6 +26,8 @@ import (
 type body = map[string]any
 
 func (s *Server) accountPages() {
+	s.oauthPages()
+	s.passkeyPages()
 	s.guest("/login", s.loginPage)
 	s.guest("/register", s.registerPage)
 	s.guest("/two-factor-challenge", s.challengePage)
@@ -40,6 +42,8 @@ func (s *Server) accountPages() {
 	s.page("/two-factor-required", s.twoFactorPage)
 	s.page("/onboarding", s.onboardingPage)
 	s.page("/profile", s.profilePage)
+	s.page("/profile/appearance", s.appearancePage)
+	s.api.UI("PATCH /profile/appearance", api.InSetup, s.saveAppearance)
 
 	ui := s.api.UI
 	ui("POST /login", api.Always, s.login)
@@ -50,7 +54,7 @@ func (s *Server) accountPages() {
 	ui("POST /auth/link", api.Always, s.acceptLink)
 	ui("POST /logout", api.Always, func(c *api.Ctx) (int, any) { c.API.Sessions.End(c.W, c.R); return 200, body{} })
 	ui("GET /confirmed", api.InSetup, func(c *api.Ctx) (int, any) {
-		return 200, body{"confirmed": c.SkipsPassword(), "security": c.Session.PasswordConfirmed() || c.Actor.User.Blank("password") || account.SSO(c.DB, c.Actor.User)}
+		return 200, body{"passkey": canConfirm(c), "confirmed": c.SkipsPassword(), "security": c.SecurityConfirmed()}
 	})
 	ui("POST /confirm-password", api.InSetup, func(c *api.Ctx) (int, any) {
 		c.ConfirmPassword(c.Str("password"))
@@ -149,6 +153,16 @@ func (s *Server) loginPage(c *api.Ctx) *Page {
 		p.Body = append(p.Body, Alert{"bad", "Invitation has expired or been revoked."})
 	case "reset":
 		p.Body = append(p.Body, Alert{"ok", "Your password has been reset. Log in with the new one."})
+	case "callback":
+		p.Body = append(p.Body, Alert{"bad", "Failed to process callback from login provider."})
+	case "linked":
+		p.Body = append(p.Body, Alert{"bad", "This account already uses another sign-in method. Sign in with that method."})
+	case "used":
+		p.Body = append(p.Body, Alert{"bad", "An invitation created this account, and it is already in use. Sign in with its password, or reset the password with the email link, then sign in with this provider. If email is not set up, ask your administrator."})
+	case "unverified":
+		p.Body = append(p.Body, Alert{"bad", "Your sign-in provider did not verify your email address. Verify it with the provider and try again."})
+	case "registration":
+		p.Body = append(p.Body, Alert{"bad", "Registration is disabled. Please contact the administrator."})
 	case "oauth":
 		p.Body = append(p.Body, Alert{"bad", "Sign-in with this provider failed. Contact your administrator if the problem continues."})
 	}
@@ -156,6 +170,9 @@ func (s *Server) loginPage(c *api.Ctx) *Page {
 		Field{Name: "email", Label: "Email", Type: "email", Required: true, Complete: "username webauthn"},
 		Field{Name: "password", Label: "Password", Type: "password", Required: true, Complete: "current-password"},
 	}})
+	if rp, _ := relyingParty(c); rp != "" {
+		p.Body = append(p.Body, Button{Label: "Sign in with a passkey", Action: "POST /ui/passkeys/login"})
+	}
 	for _, o := range s.DB.All("oauth_settings", "enabled = 1") {
 		label := o.Str("custom_label")
 		if label == "" {
@@ -610,7 +627,7 @@ func (s *Server) twoFactorSection(c *api.Ctx) Section {
 				HTML(`<ul class="codes" aria-label="Recovery codes">`+list.String()+`</ul>`))
 		}
 		out.Body = append(out.Body,
-			Button{Label: "New recovery codes", Action: "POST /ui/profile/recovery-codes", Confirm: confirm("Regenerate recovery codes?", "The old recovery codes stop working.")},
+			Button{Label: "Regenerate recovery codes", Action: "POST /ui/profile/recovery-codes", Confirm: confirm("Regenerate recovery codes?", "The old recovery codes stop working.")},
 			Button{Label: "Disable 2FA", Kind: "danger", Action: "DELETE /ui/profile/two-factor", Confirm: confirm("Disable two-factor authentication?", "Your password alone opens your account then.")})
 	}
 	return out
@@ -618,15 +635,18 @@ func (s *Server) twoFactorSection(c *api.Ctx) Section {
 
 func (s *Server) profilePage(c *api.Ctx) *Page {
 	u := c.Actor.User
-	p := &Page{Title: "Profile", Plain: c.Team < 0, Body: []any{
-		Section{Title: "General", Body: []any{Form{Action: "PATCH /ui/profile", Submit: "Save changes", Done: "Profile updated.", Fields: []any{Field{Name: "name", Label: "Name", Value: u.Str("name"), Required: true, Complete: "name"}}}}},
+	p := &Page{Title: "Profile", Tabs: profileTabs(c), Plain: c.Team < 0, Body: []any{
+		pictureEditor(c, u, "/profile/avatar"), Section{Title: "Profile details", Body: []any{Form{Action: "PATCH /ui/profile", Submit: "Save changes", Done: "Profile updated.", Fields: []any{Field{Name: "name", Label: "Name", Value: u.Str("name"), Required: true, Complete: "name"}}}}},
 		s.emailSection(c),
 	}}
 	if !u.Blank("password") {
-		p.Body = append(p.Body, Section{Title: "Password", Body: []any{Form{Action: "POST /ui/profile/password", Submit: "Change password", Then: "/profile", Done: "Password updated.", Fields: append([]any{
+		p.Body = append(p.Body, Section{Title: "Password", Note: HTML(`Changing your password signs out every active session. Your API tokens keep working, so check them on the <a href="/security/api-tokens">API tokens</a> page and revoke the ones that you do not know.`), Body: []any{Form{Action: "POST /ui/profile/password", Submit: "Change password", Then: "/profile", Done: "Password updated.", Fields: append([]any{
 			Field{Name: "current_password", Label: "Current password", Type: "password", Required: true, Complete: "current-password"}}, newPasswordFields("new_password", "New password")...)}}})
 	}
 	p.Body = append(p.Body, s.twoFactorSection(c))
+	if s.Settings().Bool("is_passkey_enabled") {
+		p.Body = append(p.Body, s.passkeySection(c))
+	}
 	danger := Section{Title: "Danger zone", Kind: "danger"}
 	if why := account.AccountBlockers(s.DB, u); len(why) > 0 {
 		danger.Note = Text("You cannot delete your account yet. " + strings.Join(why, " "))
@@ -643,7 +663,12 @@ func (s *Server) emailSection(c *api.Ctx) Section {
 	out := Section{Title: "Email"}
 	switch {
 	case account.SSO(s.DB, u):
-		out.Body = []any{Facts{{"Address", u.Str("email")}}, Text("Your sign-in provider manages this address.")}
+		provider := store.String(s.DB.Value("SELECT provider FROM oauth_identities WHERE user_id = ?", u.ID()))
+		label := app.Headline(provider)
+		if provider == "oidc" {
+			label = "OIDC"
+		}
+		out.Body = []any{Facts{{"Address", u.Str("email")}}, Text("Signed in with SSO (" + label + "). Email is managed by your SSO provider.")}
 	case !u.Blank("pending_email") && u.Time("email_change_code_expires_at").After(store.Now()):
 		out.Body = []any{Facts{{"Address", u.Str("email")}, {"New address", u.Str("pending_email")}},
 			Form{Action: "POST /ui/profile/email/verify", Submit: "Verify and update", Done: "Email address updated successfully.", Fields: []any{Field{Name: "code", Label: "Verification code", Required: true, Max: 6, Mode: "numeric", Complete: "one-time-code"}}},
@@ -723,6 +748,7 @@ func (s *Server) sendCode(c *api.Ctx, email string) {
 
 func (s *Server) askEmailAgain(c *api.Ctx) (int, any) {
 	s.needOwnEmail(c)
+	s.needOwnEmail(c)
 	u := c.Actor.User
 	left := u.Time("email_change_code_expires_at").Sub(store.Now())
 	if u.Blank("pending_email") || left <= 0 {
@@ -741,6 +767,7 @@ func clearEmailChange(c *api.Ctx) {
 }
 
 func (s *Server) changeEmail(c *api.Ctx) (int, any) {
+	s.needOwnEmail(c)
 	s.needOwnEmail(c)
 	u := c.Actor.User
 	key := "email-verify:user:" + u.Str("id")

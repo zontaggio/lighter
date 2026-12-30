@@ -16,6 +16,8 @@ import (
 func (s *Server) teamPages() {
 	s.page("/team", s.teamPage)
 	s.page("/team/members", s.membersPage)
+	s.page("/team/members/{id}/access", s.accessPage)
+	s.api.UI("PATCH /team/members/{id}/access", api.Ready, s.saveAccess)
 	s.page("/team/admin", s.usersPage)
 	s.page("/team/audit", s.auditPage)
 	s.page("/team/danger", s.teamDangerPage)
@@ -84,7 +86,11 @@ func (s *Server) teamPage(c *api.Ctx) *Page {
 	if off {
 		form.Submit = ""
 	}
-	return s.teamTabs(c, &Page{Body: []any{form}})
+	p := &Page{Body: []any{form}}
+	if !off {
+		p.Body = append(p.Body, pictureEditor(c, t, "/team/avatar"))
+	}
+	return s.teamTabs(c, p)
 }
 
 var teamRules = valid.Rules{"name": valid.Name, "description": valid.Description, "is_two_factor_required": {"boolean"}, "is_mcp_server_enabled": {"boolean"}, "is_build_server_fallback_enabled": {"boolean"}}
@@ -125,7 +131,7 @@ var roles = []Option{{Value: "member", Label: "Member"}, {Value: "admin", Label:
 func (s *Server) membersPage(c *api.Ctx) *Page {
 	manage, mine := c.Actor.Admin(c.Team), c.Actor.Role(c.Team)
 	members := Table{Head: []string{"Name", "Email", "Role", "Two-factor", ""}, Search: "Search members", Empty: "No members found"}
-	for _, r := range s.DB.Rows("SELECT u.id, u.name, u.email, m.role, u.two_factor_confirmed_at FROM users u JOIN team_user m ON m.user_id = u.id WHERE m.team_id = ? ORDER BY u.name", c.Team) {
+	for _, r := range s.DB.Rows("SELECT u.id, u.name, u.email, m.role, u.two_factor_confirmed_at,u.avatar_path FROM users u JOIN team_user m ON m.user_id = u.id WHERE m.team_id = ? ORDER BY u.name", c.Team) {
 		id, name, role := store.String(r[0]), store.String(r[1]), store.String(r[3])
 		second := any("")
 		if manage {
@@ -147,6 +153,9 @@ func (s *Server) membersPage(c *api.Ctx) *Page {
 			actions.Items = append(actions.Items, Button{Label: "Remove from team", Kind: "danger", Action: "DELETE /ui/team/members/" + id, Confirm: &Confirm{Title: "Remove member?", Text: name + " loses access to this team, and the API tokens of the member in this team stop working."}})
 		}
 		cells := []any{name, r[2], app.Headline(role), second, ""}
+		if r[5] != nil {
+			cells[0] = []any{Picture(pictureURL(c, s.DB.Find("users", id))), name}
+		}
 		if len(actions.Items) > 0 {
 			cells[4] = actions
 		}
@@ -183,9 +192,6 @@ func (s *Server) membersPage(c *api.Ctx) *Page {
 	return s.teamTabs(c, p)
 }
 
-// accessFields choose what a member can use.
-func (s *Server) accessFields(c *api.Ctx, _ []any) []any { return nil }
-
 func (s *Server) invite(c *api.Ctx) (int, any) {
 	t := s.DB.Find("teams", c.Team)
 	c.Authorize("manageInvitations", t)
@@ -201,7 +207,11 @@ func (s *Server) invite(c *api.Ctx) (int, any) {
 		}
 		via = "email"
 	}
-	i := account.Invite(s.App, c.DB, t, c.Str("email"), role, via, c.In["access"])
+	var grants any
+	if role == "member" {
+		grants = s.memberGrants(c)
+	}
+	i := account.Invite(s.App, c.DB, t, c.Str("email"), role, via, grants)
 	if via == "email" {
 		data := map[string]string{"url": i.Str("link"), "team": t.Str("name")}
 		app.Go("invitation mail", func() { s.mail(i.Str("email"), "invitation_link", data) })

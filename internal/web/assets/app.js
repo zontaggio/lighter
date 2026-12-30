@@ -28,6 +28,19 @@ if (later) { sessionStorage.removeItem('toast'); addEventListener('DOMContentLoa
 async function send(method, url, body) {
   let res
   try {
+    if (method === 'POST' && ['/api/ui/user/passkeys', '/api/ui/passkeys/login', '/api/ui/passkeys/confirm'].includes(url)) {
+      const reply = await send('GET', url + '/options')
+      if (!reply.ok) return reply
+      const options = reply.data.options
+      const credential = options.rp
+        ? await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) })
+        : await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) })
+      body = { ...body, credential: credential.toJSON() }
+    }
+  } catch {
+    return { ok: false, data: { message: 'Passkey request cancelled or unavailable.' } }
+  }
+  try {
     res = await fetch(url, {
       method,
       headers: { 'X-Requested-With': 'Jangada', Accept: 'application/json', ...(body instanceof FormData || body === undefined ? {} : { 'Content-Type': 'application/json' }) },
@@ -149,7 +162,23 @@ async function submit(form) {
   if (files.length) {
     const data = new FormData()
     for (const [k, v] of Object.entries(body)) data.set(k, v ?? '')
-    for (const f of files) for (const file of f.files) data.append(f.name, file)
+    for (const f of files) for (const file of f.files) {
+      if (!['avatar', 'icon'].includes(f.name)) { data.append(f.name, file); continue }
+      if (file.size > 5120 * 1024 || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return toast('Choose a JPEG, PNG or WebP up to 5 MB.', true)
+      try {
+        const img = await createImageBitmap(file)
+        const size = Math.min(img.width, img.height)
+        if (Math.max(img.width, img.height) > 6000) { img.close(); return toast('Maximum dimensions are 6000 × 6000.', true) }
+        const canvas = el('canvas', { width: 256, height: 256 })
+        const ctx = canvas.getContext('2d')
+        ctx.fillStyle = '#fff'
+        ctx.fillRect(0, 0, 256, 256)
+        ctx.drawImage(img, (img.width-size)/2, (img.height-size)/2, size, size, 0, 0, 256, 256)
+        img.close()
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.8))
+        data.append(f.name, blob, f.name + '.jpg')
+      } catch { return toast('Unable to read the uploaded picture.', true) }
+    }
     body = data
   } else {
     if (form.dataset.method === 'PATCH' && !('all' in form.dataset)) {
@@ -316,6 +345,7 @@ document.addEventListener('click', e => {
   if ('themeSwitch' in d) {
     const dark = getComputedStyle(document.documentElement).colorScheme === 'dark' || matchMedia('(prefers-color-scheme: dark)').matches && !document.documentElement.dataset.theme
     const theme = document.documentElement.dataset.theme === 'dark' || dark ? 'light' : 'dark'
+    if (document.documentElement.dataset.theme === 'custom') document.documentElement.removeAttribute('style')
     document.documentElement.dataset.theme = theme
     document.cookie = `theme=${theme};path=/;max-age=31536000;samesite=lax`
   }
@@ -353,7 +383,8 @@ async function confirm(button, c) {
     const node = el('div', { className: 'field' }, el('label', { htmlFor: id, textContent: label }), input)
     return [node, input]
   }
-  const needsPassword = c.Password && !(await send('GET', '/api/ui/confirmed')).data[c.Security ? 'security' : 'confirmed']
+  const status = c.Password && (await send('GET', '/api/ui/confirmed')).data
+  const needsPassword = c.Password && !status[c.Security ? 'security' : 'confirmed']
   const dialog = el('dialog')
   dialog.setAttribute('aria-labelledby', 'confirm-title')
   const close = el('button', { type: 'button', className: 'plain', textContent: '×', onclick: () => dialog.close() })
@@ -392,6 +423,11 @@ async function confirm(button, c) {
       if (res.ok) run()
       else toast(explain(res.data), true)
     }
+    if (status.passkey) last.append(el('button', { type: 'button', textContent: 'Confirm with passkey', onclick: async () => {
+      const res = await send('POST', '/api/ui/passkeys/confirm', {})
+      if (res.ok) run()
+      else toast(explain(res.data), true)
+    } }))
     step.replaceWith(last)
     input.focus()
   }

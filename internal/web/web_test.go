@@ -148,7 +148,7 @@ func (x *site) user(email string) *store.Row {
 func TestPages(t *testing.T) {
 	x := start(t)
 	root, guest := x.root(), x.browser()
-	paths := []string{"/", "/projects", "/profile", "/team", "/team/members", "/team/admin", "/team/audit", "/security/api-tokens", "/settings", "/settings/advanced"}
+	paths := []string{"/", "/projects", "/profile", "/profile/appearance", "/user/confirm-password", "/team", "/team/members", "/team/admin", "/team/audit", "/security/api-tokens", "/settings", "/settings/advanced", "/settings/oauth", "/settings/oauth/oidc"}
 	for _, p := range paths {
 		root.sees(p, "<h1>")
 		guest.redirects(p, "/login")
@@ -428,4 +428,14 @@ func TestSettings(t *testing.T) {
 	b.must("PATCH", "/ui/settings", body{"instance_name": "Mine", "instance_timezone": "America/Sao_Paulo"})
 	b.sees("/", "| Mine</title>")
 	b.sees("/team/audit?search=settings", "nstance")
+}
+
+func TestAppearance(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	b.sees("/profile/appearance", "Color theme", "UI scale", "Navigation style", "Share code", "Chart times")
+	b.refused(422, "hex", "PATCH", "/ui/profile/appearance", body{"share": "red,blue,green,white"})
+	b.must("PATCH", "/ui/profile/appearance", body{"scale": "90", "width": "full", "times": "utc", "share": "#123456,#234567,#345678,#456789"})
+	b.sees("/profile", `data-scale="90"`, `data-theme="custom"`, `data-width="full"`, `data-chart-times="utc"`, "--bg:#456789")
+	x.root().sees("/profile", `data-scale="100"`)
 }

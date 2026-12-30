@@ -96,7 +96,7 @@ func (s *Server) projectCards(c *api.Ctx) Cards {
 		if n := counts[p.ID()]; n > 0 && c.Actor.WholeTeam(c.Team) {
 			note = strings.TrimPrefix(note+" · "+plural(n, "resource"), " · ")
 		}
-		cards.Items = append(cards.Items, Card{Title: p.Str("name"), Name: "Open " + p.Str("name"), URL: url, Note: note})
+		cards.Items = append(cards.Items, Card{Image: pictureURL(c, p), Title: p.Str("name"), Name: "Open " + p.Str("name"), URL: url, Note: note})
 	}
 	return cards
 }
@@ -171,7 +171,7 @@ func (s *Server) projectEditPage(c *api.Ctx) *Page {
 	if c.Actor.Allow("delete", p) {
 		danger.Body = []any{remove}
 	}
-	return &Page{Title: p.Str("name"), Crumbs: projectCrumbs(p, nil), Body: []any{Form{Action: "PATCH /projects/" + p.UUID(), Submit: "Save changes", Done: "Project updated.", Fields: []any{
+	return &Page{Title: p.Str("name"), Crumbs: projectCrumbs(p, nil), Body: []any{pictureEditor(c, p, "/project/"+p.UUID()+"/icon"), Form{Action: "PATCH /projects/" + p.UUID(), Submit: "Save changes", Done: "Project updated.", Fields: []any{
 		Field{Name: "name", Label: "Name", Value: p.Str("name"), Required: true}, Field{Name: "description", Label: "Description", Value: p.Str("description")}}}, danger}}
 }
 

@@ -18,7 +18,7 @@ func (s *Server) SignIn(c *Ctx) {
 	if x.User < 0 {
 		return
 	}
-	user := s.App.DB.Find("users", x.User)
+	user := s.Sessions.User(x)
 	if user == nil {
 		c.Session = nil
 		return
@@ -105,9 +105,14 @@ func (c *Ctx) NeedPassword() {
 	}
 }
 
+// SecurityConfirmed ignores the instance preference for destructive actions.
+func (c *Ctx) SecurityConfirmed() bool {
+	return c.Session == nil || c.Session.PasswordConfirmed() || c.noPassword()
+}
+
 // NeedPasswordAlways is NeedPassword for the security of the account: the setting of the instance does not matter.
 func (c *Ctx) NeedPasswordAlways() {
-	if c.Session != nil && !c.Session.PasswordConfirmed() && !c.noPassword() {
+	if !c.SecurityConfirmed() {
 		c.Fail(423, "Confirm your password first.")
 	}
 }

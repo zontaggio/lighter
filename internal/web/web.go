@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"io"
 	"log/slog"
 	"mime"
@@ -37,6 +38,8 @@ type Server struct {
 	Mail func(to, event string, data map[string]string) error
 	// RootWindowEnds is when the first visitor can no longer become the root user.
 	RootWindowEnds time.Time
+	// PictureS3 handles GET, PUT and DELETE once the storage client is registered.
+	PictureS3 func(storage *store.Row, method, path string, data []byte) ([]byte, error)
 }
 
 // View makes a page. It can end early like an API handler, with c.Fail and c.Authorize.
@@ -48,6 +51,7 @@ func New(a *app.App, s *api.Server) *Server {
 	w.mux.HandleFunc("GET /events", w.events)
 	w.mux.HandleFunc("GET /logs", w.containerLog)
 	w.accountPages()
+	w.picturePages()
 	w.teamPages()
 	w.tokenPages()
 	w.settingsPages()
@@ -132,6 +136,7 @@ func (s *Server) enter(c *api.Ctx) {
 		need("/force-password-reset")
 	case c.Team < 0:
 		need("/select-team")
+	case at == "/user/confirm-password" || at == "/profile/passkeys/confirm":
 	case at == "/profile" || at == "/two-factor-required":
 	case c.NeedsTwoFactor():
 		need("/two-factor-required")
@@ -145,7 +150,9 @@ func signedIn(c *api.Ctx) bool { return c.Session != nil && c.Session.User >= 0 
 type frame struct {
 	Page                                *Page
 	Instance, Theme, TeamName, UserName string
-	Initial                             string
+	Appearance                          map[string]string
+	Style                               template.CSS
+	Initial, Avatar, TeamAvatar         string
 	Teams                               []Button
 	Nav                                 []Link
 	Notice, NewTeam                     any
@@ -156,8 +163,10 @@ func (s *Server) write(c *api.Ctx, status int, p *Page) {
 	if n := s.Settings().Str("instance_name"); n != "" {
 		f.Instance = n
 	}
-	if t, err := c.R.Cookie("theme"); err == nil && (t.Value == "dark" || t.Value == "light") {
-		f.Theme = t.Value
+	f.Appearance = appearance(c)
+	f.Style = customStyle(f.Appearance)
+	if f.Appearance["theme"] != "system" {
+		f.Theme = f.Appearance["theme"]
 	}
 	name := "page"
 	if p.Plain || !signedIn(c) || c.Team < 0 {
@@ -240,14 +249,16 @@ func (s *Server) navigation(c *api.Ctx, f *frame) {
 		}
 		f.Nav = append(f.Nav, Link{n.label, n.url, active})
 	}
+	f.Avatar = pictureURL(c, c.Actor.User)
 	f.UserName = c.Actor.User.Str("name")
 	f.Initial = strings.ToUpper(string([]rune(f.UserName + "?")[:1]))
-	for _, r := range s.DB.Rows("SELECT t.id, t.name FROM teams t JOIN team_user u ON u.team_id = t.id WHERE u.user_id = ? ORDER BY t.name", c.Actor.User.ID()) {
-		id := store.ToInt(r[0])
+	for _, t := range s.DB.All("teams", "id IN (SELECT team_id FROM team_user WHERE user_id=?) ORDER BY name", c.Actor.User.ID()) {
+		id := t.ID()
+		avatar := pictureURL(c, t)
 		if id == c.Team {
-			f.TeamName = store.String(r[1])
+			f.TeamName, f.TeamAvatar = t.Str("name"), avatar
 		}
-		f.Teams = append(f.Teams, Button{Label: store.String(r[1]), Body: map[string]any{"team": id}})
+		f.Teams = append(f.Teams, Button{Label: t.Str("name"), Image: avatar, Body: map[string]any{"team": id}})
 	}
 	f.NewTeam = Dialog{ID: "new-team", Title: "New team", Body: []any{Form{Action: "POST /ui/team", Submit: "Create team", Then: "/team",
 		Fields: []any{Field{Name: "name", Label: "Name", Required: true}, Field{Name: "description", Label: "Description"}}}}}

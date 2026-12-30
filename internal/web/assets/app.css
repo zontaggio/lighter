@@ -172,3 +172,14 @@ main > * + *, section > * + * { margin-top: .9rem }
 .logtools { display: flex; gap: .5rem; margin-bottom: .5rem }
 .logtools input { max-width: 22rem }
 @media (max-width: 800px) { .sided { grid-template-columns: 1fr } .side { flex-flow: row wrap; position: static } }
+.picture { border-radius: 50%; vertical-align: middle; margin-inline-end: .4rem } .avatar .picture { margin: 0 }
+[data-scale="80"] { zoom: .8 }
+[data-scale="90"] { zoom: .9 }
+[data-width=full] .body main { max-width: none }
+[data-width=centered] .body main { margin-inline: auto }
+[data-nav-style=floating] body > nav { margin: .5rem; height: calc(100vh - 1rem); border-radius: .8rem }
+[data-nav-style=floating] .body > header { margin: .5rem; border: 1px solid var(--line); border-radius: .8rem; background: var(--panel) }
+[data-items="3d"] :is(button,.button,body > nav > a) { box-shadow: 0 2px 0 #0003 }
+[data-theme=custom] body > nav { color: var(--side-text) }
+[data-theme=custom] body > nav > a[aria-current] { background: var(--selected); color: var(--selected-text) }
+[data-theme=custom] :is(button,.button).primary { color: var(--main-text) }

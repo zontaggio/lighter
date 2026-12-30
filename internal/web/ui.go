@@ -95,6 +95,7 @@ type Fold struct {
 }
 
 type Button struct {
+	Image   string
 	Label   string
 	Name    string // for screen readers, when the label is not enough
 	Title   string
@@ -153,6 +154,7 @@ type Cards struct {
 }
 
 type Card struct {
+	Image            string
 	Title, URL, Name string
 	Note             any
 	Badges           []any

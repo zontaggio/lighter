@@ -1,0 +1,245 @@
+package web
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"jangada/internal/account"
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/store"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func (b *browser) beginOAuth(provider string) url.Values {
+	b.Helper()
+	status, to := b.open("/auth/" + provider + "/redirect")
+	target, err := url.Parse(to)
+	if err != nil || status != 302 || target.Query().Get("state") == "" {
+		b.Fatalf("redirect %d %.100s", status, to)
+	}
+	return target.Query()
+}
+
+func TestOAuthSettings(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	const path = "/ui/settings/oauth/oidc"
+	b.must("PATCH", "/ui/settings/oauth", body{"disable_registration_when_oauth_enabled": true})
+	if !x.app.DB.Exists("audit_events", "event='ui.instance.authentication.updated' AND team_id IS NULL") {
+		t.Error("missing instance audit")
+	}
+	b.refused(422, "not complete", "PATCH", path, body{"enabled": true})
+	b.refused(422, "must end", "PATCH", path, body{"redirect_uri": "https://site.example/auth/github/callback"})
+	b.refused(422, "openid", "PATCH", path, body{"enabled": true, "client_id": "id", "client_secret": "very-private", "base_url": "https://id.example", "scopes": "email"})
+	b.must("PATCH", path, body{"scopes": "openid, email", "enabled": true, "client_secret": ""})
+	_, page := b.open("/settings/oauth/oidc")
+	if strings.Contains(page, "very-private") || strings.Contains(store.String(x.app.DB.Value("SELECT client_secret FROM oauth_settings WHERE provider='oidc'")), "very-private") {
+		t.Fatal("secret exposed")
+	}
+	b.sees("/settings/oauth", "OpenID Connect", "Enabled")
+	x.login(x.user("test@site.com").Str("email"), rootPassword).refused(403, "", "PATCH", path, body{"enabled": false})
+}
+
+func TestOAuthGitlab(t *testing.T) {
+	x := start(t)
+	b := x.browser()
+	root := x.root()
+	const path = "/ui/settings/oauth/gitlab"
+	if status, _ := b.open("/auth/gitlab/redirect"); status != 403 {
+		t.Fatal(status)
+	}
+	b.redirects("/auth/gitlab/callback", "/login?notice=oauth")
+	root.must("PATCH", path, body{"enabled": true, "client_id": "id", "client_secret": "secret", "base_url": "https://GIT.example:443/path/"})
+	raw := body{"id": 13, "email": "New@site.com"}
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		switch r.URL.String() {
+		case "https://git.example/path/oauth/token":
+			if r.FormValue("client_secret") == "secret" {
+				return 200, `{"access_token":"test"}`
+			}
+		case "https://git.example/path/api/v4/user":
+			if r.Header.Get("Authorization") == "Bearer test" {
+				v, _ := json.Marshal(raw)
+				return 200, string(v)
+			}
+		}
+		t.Errorf("unexpected %v", r.URL)
+		return 400, ""
+	})
+	login := func(want string) {
+		q := b.beginOAuth("gitlab")
+		if q.Get("redirect_uri") != account.BaseURL(x.app)+"/auth/gitlab/callback" {
+			t.Fatal(q)
+		}
+		b.redirects("/auth/gitlab/callback?state=old", "/login?notice=callback")
+		b.redirects("/auth/gitlab/callback?code=ok&state="+q.Get("state"), want)
+	}
+	login("/login?notice=unverified")
+	raw["confirmed_at"] = "2026"
+	login("/login?notice=registration")
+	root.must("PATCH", path, body{"allow_registration": true, "auto_join_root_team": true})
+	login("/")
+	b.sees("/profile", "Signed in with SSO", "Email is managed by your SSO provider.")
+	b.redirects("/profile/passkeys/confirm", "/profile")
+	b.refused(400, "managed by SSO", "POST", "/ui/profile/email", body{"new_email": "other@test.com"})
+	db := x.app.DB
+	u := db.One("users", "email='new@site.com'")
+	if u == nil || account.Role(db, 0, u.ID()) != "member" || db.Count("team_user", "user_id=?", u.ID()) != 1 {
+		t.Fatal("root team provisioning")
+	}
+	raw["id"] = 14
+	login("/login?notice=linked")
+	db.Update(u, body{"two_factor_confirmed_at": "2026-01-01 00:00:00"})
+	raw["id"] = 13
+	raw["email"] = "root@example.com"
+	delete(raw, "confirmed_at")
+	login("/two-factor-challenge")
+	b.redirects("/profile", "/login")
+}
+
+func TestOIDC(t *testing.T) {
+	x := start(t)
+	root, b := x.root(), x.browser()
+	root.must("PATCH", "/ui/settings/oauth/oidc", body{"enabled": true, "client_id": "id", "client_secret": "secret", "base_url": "https://id.example", "require_email_verified": false})
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	enc := base64.RawURLEncoding.EncodeToString
+	part := func(m body) string { raw, _ := json.Marshal(m); return enc(raw) }
+	claims := body{"iss": "https://id.example", "sub": "one", "aud": "id", "exp": store.Now().Unix() + 120, "email": "root@example.com"}
+	var q url.Values
+	info := `{"sub":"one","email":"other@example.com","email_verified":true}`
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			return 200, `{"issuer":"https://id.example","authorization_endpoint":"https://id.example/auth","token_endpoint":"https://id.example/token","userinfo_endpoint":"https://id.example/me","jwks_uri":"https://id.example/keys"}`
+		case "/keys":
+			return 200, `{"keys":[{"kid":"a","kty":"EC","crv":"P-256","x":"` + enc(key.X.Bytes()) + `","y":"` + enc(key.Y.Bytes()) + `"}]}`
+		case "/token":
+			hash := sha256.Sum256([]byte(r.FormValue("code_verifier")))
+			if enc(hash[:]) != q.Get("code_challenge") {
+				t.Error("PKCE")
+			}
+			signed := part(body{"alg": "ES256", "kid": "a"}) + "." + part(claims)
+			digest := sha256.Sum256([]byte(signed))
+			a, b, _ := ecdsa.Sign(rand.Reader, key, digest[:])
+			sig := make([]byte, 64)
+			a.FillBytes(sig[:32])
+			b.FillBytes(sig[32:])
+			return 200, `{"access_token":"test","id_token":"` + signed + "." + enc(sig) + `"}`
+		case "/me":
+			return 200, info
+		}
+		return 400, ""
+	})
+	login := func(want string) {
+		q = b.beginOAuth("oidc")
+		claims["nonce"] = q.Get("nonce")
+		b.redirects("/auth/oidc/callback?code=a&state="+q.Get("state"), want)
+	}
+	login("/login?notice=unverified")
+	claims["xms_edov"] = true
+	claims["aud"] = "other"
+	login("/login?notice=callback")
+	claims["aud"] = "id"
+	info = `{"sub":"two"}`
+	login("/login?notice=callback")
+	info = `{"sub":"one"}`
+	login("/")
+	b.sees("/profile", "OIDC")
+}
+
+func TestOAuthInvitation(t *testing.T) {
+	x := start(t)
+	root := x.root()
+	db := x.app.DB
+	root.must("POST", "/ui/team/invitations", body{"role": "member", "email": "new@site.com"})
+	root.must("PATCH", "/ui/settings/oauth/discord", body{"enabled": true, "client_id": "id", "client_secret": "secret"})
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.Method == "POST" {
+			return 200, `{"access_token":"test"}`
+		}
+		return 200, `{"id":"a","verified":true,"email":"new@site.com"}`
+	})
+	b := x.browser()
+	login := func(want string) {
+		q := b.beginOAuth("discord")
+		b.redirects("/auth/discord/callback?code=a&state="+q.Get("state"), want)
+	}
+	u := db.One("users", "email='new@site.com'")
+	db.Update(u, body{"force_password_reset": false})
+	login("/login?notice=used")
+	db.Update(u, body{"force_password_reset": true, "two_factor_secret": app.Secret(10)})
+	login("/")
+	u = db.Find("users", u.ID())
+	if !u.Blank("password") || u.Bool("force_password_reset") || u.Bool("created_by_invitation") || !u.Blank("two_factor_secret") {
+		t.Fatal("handover incomplete")
+	}
+}
+
+func TestOAuthTeamSelection(t *testing.T) {
+	x := start(t)
+	db := x.app.DB
+	root, b := x.root(), x.browser()
+	root.must("PATCH", "/ui/settings/oauth/discord", body{"enabled": true, "client_id": "id", "client_secret": "secret"})
+	u := x.user("member@example.com")
+	team := db.Ints("SELECT team_id FROM team_user WHERE user_id=?", u.ID())[0]
+	db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	old := x.login(u.Str("email"), rootPassword)
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.Method == "POST" {
+			return 200, `{"access_token":"test"}`
+		}
+		return 200, `{"id":"1","verified":true,"email":"MEMBER@example.com"}`
+	})
+	login := func() {
+		q := b.beginOAuth("discord")
+		addr, _ := url.Parse(x.url)
+		before := b.http.Jar.Cookies(addr)[0].Value
+		b.redirects("/auth/discord/callback?code=ok&state="+q.Get("state"), "/")
+		if b.http.Jar.Cookies(addr)[0].Value == before {
+			t.Error("session not regenerated")
+		}
+	}
+	login()
+	b.redirects("/", "/select-team")
+	old.redirects("/profile", "/login")
+	if !db.Find("users", u.ID()).Null("password") {
+		t.Fatal("unverified local password survived")
+	}
+	b.must("POST", "/ui/team/switch", body{"team": team})
+	login()
+	b.sees("/team", "member Team")
+	if db.Find("users", u.ID()).Int("current_team_id") != team {
+		t.Error("lost last team")
+	}
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	login()
+	b.sees("/team", "Root Team")
+}
+
+func TestOAuthFirstUser(t *testing.T) {
+	x := start(t)
+	db := x.app.DB
+	x.root().must("PATCH", "/ui/settings/oauth/gitlab", body{"enabled": true, "client_id": "id", "client_secret": "secret", "allow_registration": true, "auto_join_root_team": true})
+	db.Exec("DELETE FROM team_user")
+	db.Exec("DELETE FROM users")
+	x.app.UpdateSettings(body{"is_registration_enabled": true})
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		if r.Method == "POST" {
+			return 200, `{"access_token":"test"}`
+		}
+		return 200, `{"id":42,"confirmed_at":"now","email":"owner@example.com"}`
+	})
+	b := x.browser()
+	q := b.beginOAuth("gitlab")
+	b.redirects("/auth/gitlab/callback?code=ok&state="+q.Get("state"), "/")
+	if account.Role(db, 0, 0) != "owner" || x.app.Settings().Bool("is_registration_enabled") {
+		t.Fatal("root provisioning")
+	}
+}

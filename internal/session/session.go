@@ -31,7 +31,7 @@ type Session struct {
 }
 
 func (s *Session) PasswordConfirmed() bool {
-	return time.Since(time.Unix(s.ConfirmedAt, 0)) < Confirmed
+	return s.ConfirmedAt > 0 && store.Now().Sub(time.Unix(s.ConfirmedAt, 0)) < Confirmed
 }
 
 type Store struct {
@@ -111,6 +111,11 @@ func (s *Store) Get(r *http.Request) *Session {
 	}
 	out := *x
 	return &out
+}
+
+// User checks the session row too, since the operator can revoke it from the command line.
+func (s *Store) User(x *Session) *store.Row {
+	return s.app.DB.One("users", "id=? AND EXISTS(SELECT 1 FROM sessions WHERE id=? AND user_id=users.id)", x.User, x.id)
 }
 
 // Start gives the browser a new session and ends the one that it had, so nobody can prepare a session for a user.

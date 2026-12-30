@@ -1,0 +1,148 @@
+package web
+
+import (
+	"bytes"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"jangada/internal/store"
+)
+
+func (b *browser) upload(path, field string, data []byte, want int) {
+	b.Helper()
+	var buf bytes.Buffer
+	m := multipart.NewWriter(&buf)
+	f, _ := m.CreateFormFile(field, "test.png")
+	f.Write(data)
+	m.Close()
+	req, _ := http.NewRequest("POST", b.url+"/api/ui"+path, &buf)
+	req.Header.Set("Content-Type", m.FormDataContentType())
+	req.Header.Set("X-Requested-With", "Jangada")
+	res, err := b.http.Do(req)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != want {
+		raw, _ := io.ReadAll(res.Body)
+		b.Fatalf("upload %s = %d %s", path, res.StatusCode, raw)
+	}
+}
+func TestPictures(t *testing.T) {
+	x := start(t)
+	root := x.root()
+	other := x.login(x.user("other@example.com").Str("email"), rootPassword)
+	var input bytes.Buffer
+	png.Encode(&input, image.NewNRGBA(image.Rect(0, 0, 6001, 1)))
+	root.upload("/profile/avatar", "avatar", input.Bytes(), 422)
+	root.upload("/profile/avatar", "avatar", []byte("invalid"), 422)
+	root.upload("/profile/avatar", "avatar", make([]byte, 5120<<10+1), 422)
+	input.Reset()
+	png.Encode(&input, image.NewNRGBA(image.Rect(0, 0, 512, 300)))
+	uuid := root.must("POST", "/v1/projects", body{"name": "pics"})["uuid"].(string)
+	for _, tc := range []struct{ action, get, field, page, file string }{
+		{"/profile/avatar", "/profile/avatar", "avatar", "/profile", "avatars/0/avatar.jpg"},
+		{"/team/avatar", "/team/0/avatar", "avatar", "/team", "team-avatars/0/avatar.jpg"},
+		{"/project/" + uuid + "/icon", "/project/" + uuid + "/icon", "icon", "/projects", "project-icons/" + uuid + "/icon.jpg"},
+	} {
+		root.upload(tc.action, tc.field, input.Bytes(), 200)
+		root.sees(tc.page, tc.get+"?v=")
+		res, err := root.http.Get(x.url + tc.get)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := jpeg.Decode(res.Body)
+		res.Body.Close()
+		if err != nil || img.Bounds().Dx() != 256 || img.Bounds().Dy() != 256 || !strings.Contains(res.Header.Get("Cache-Control"), "immutable") {
+			t.Fatal("bad thumbnail", err)
+		}
+		if r, _, _, _ := img.At(0, 0).RGBA(); r < 65000 {
+			t.Error("transparent area is not white")
+		}
+		get := tc.get
+		if tc.action == "/profile/avatar" {
+			get = "/team/members/0/avatar"
+		}
+		if status, _ := other.open(get); status != 404 {
+			t.Fatalf("another team saw %s: %d", get, status)
+		}
+		var small bytes.Buffer
+		jpeg.Encode(&small, image.NewRGBA(image.Rect(0, 0, 32, 10)), nil)
+		root.upload(tc.action, tc.field, small.Bytes(), 200)
+		file := filepath.Join(x.app.DataDir, "images", tc.file)
+		saved, err := os.ReadFile(file)
+		if err != nil || !bytes.Equal(saved, small.Bytes()) {
+			t.Fatal("changed a browser JPEG", err)
+		}
+		root.must("DELETE", "/ui"+tc.action, nil)
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Error("file remains")
+		}
+	}
+	db := x.app.DB
+	u := db.One("users", "email='other@example.com'")
+	db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	root.upload("/profile/avatar", "avatar", input.Bytes(), 200)
+	if status, _ := other.open("/team/members/0/avatar"); status != 200 {
+		t.Error(status)
+	}
+	other.must("POST", "/ui/team/switch", body{"team": 0})
+	other.upload("/team/avatar", "avatar", input.Bytes(), 403)
+	root.must("POST", "/ui/team", body{"name": "temporary"})
+	root.upload("/team/avatar", "avatar", input.Bytes(), 200)
+	team := db.One("teams", "name='temporary'")
+	db.Delete(team)
+	if _, err := os.Stat(filepath.Join(x.app.DataDir, "images", team.Str("avatar_path"))); !os.IsNotExist(err) {
+		t.Error("deleted team still has a picture")
+	}
+}
+
+func TestPictureStorage(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	db := x.app.DB
+	storage := db.Create("s3_storages", body{"team_id": 0, "name": "images", "key": "key", "secret": "secret", "is_usable": true})
+	x.app.UpdateSettings(body{"avatar_storage_type": "s3", "avatar_s3_storage_id": storage.ID()})
+	var img bytes.Buffer
+	jpeg.Encode(&img, image.NewRGBA(image.Rect(0, 0, 10, 10)), nil)
+	b.upload("/profile/avatar", "avatar", img.Bytes(), 400)
+	files := map[string][]byte{}
+	x.web.PictureS3 = func(r *store.Row, method, path string, data []byte) ([]byte, error) {
+		if r.ID() != storage.ID() {
+			t.Error("wrong storage")
+		}
+		switch method {
+		case "PUT":
+			files[path] = data
+		case "DELETE":
+			delete(files, path)
+		}
+		return files[path], nil
+	}
+	b.upload("/profile/avatar", "avatar", img.Bytes(), 200)
+	b.sees("/profile", "/profile/avatar?v=")
+	if status, raw := b.open("/profile/avatar"); status != 200 || raw != img.String() {
+		t.Fatal("bad proxy response")
+	}
+	x.app.UpdateSettings(body{"image_cdn_url": "https://cdn.example/"})
+	b.sees("/profile", "https://cdn.example/avatars/0/avatar.jpg?v=")
+	db.Update(storage, body{"is_usable": false})
+	b.sees("/profile", "/profile/avatar?v=")
+	if status, _ := b.open("/profile/avatar"); status != 404 {
+		t.Error(status)
+	}
+	db.Update(storage, body{"is_usable": true})
+	x.app.UpdateSettings(body{"avatar_storage_type": "local"})
+	b.upload("/profile/avatar", "avatar", img.Bytes(), 200)
+	if len(files) > 0 {
+		t.Error("old object remains")
+	}
+}
