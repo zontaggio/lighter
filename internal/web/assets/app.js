@@ -641,7 +641,7 @@ function search(field) {
 function positionList(button, height = innerHeight, width = innerWidth) {
   const list = button.nextElementSibling
   const r = button.getBoundingClientRect()
-  const above = height - r.bottom < Math.min(320, list.scrollHeight) && r.top > height - r.bottom
+  const above = height - r.bottom < Math.min(120, list.scrollHeight) && r.top > height - r.bottom
   const size = Math.min(width - 16, Math.max(208, r.width))
   Object.assign(list.style, {
     position: 'fixed', minWidth: '0', width: size + 'px', margin: '0',
