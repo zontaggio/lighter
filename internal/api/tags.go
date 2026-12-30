@@ -5,9 +5,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"jangada/internal/app"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 var tagColumns = []string{"uuid", "name", "created_at", "updated_at"}

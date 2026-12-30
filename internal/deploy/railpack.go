@@ -4,8 +4,8 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/doc"
-	"jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/remote"
 )
 
 func (d *deployment) railpack(vars, control *doc.Map) string {

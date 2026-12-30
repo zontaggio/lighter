@@ -13,9 +13,9 @@ import (
 	"strings"
 	"sync"
 
-	"jangada/internal/app"
-	"jangada/internal/remote"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 const teamAccess = "You need write access on the whole team to change a DNS record that Jangada did not create or that other resources use."

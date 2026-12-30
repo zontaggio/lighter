@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/apptest"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func TestProviders(t *testing.T) {

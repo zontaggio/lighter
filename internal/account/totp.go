@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 const step = 30 // seconds that one code lasts

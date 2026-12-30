@@ -2,9 +2,9 @@ package api
 
 import (
 	"encoding/base64"
-	"jangada/internal/app"
-	"jangada/internal/server"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/valid"
 	"regexp"
 	"slices"
 	"strings"

@@ -3,10 +3,10 @@ package server
 import (
 	"context"
 	"errors"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/store"
 	"go.yaml.in/yaml/v3"
-	"jangada/internal/app"
-	"jangada/internal/doc"
-	"jangada/internal/store"
 	"slices"
 	"strings"
 )

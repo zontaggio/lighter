@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
 )
 
 var preferences = []Field{

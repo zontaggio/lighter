@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/apptest"
-	"jangada/internal/remote"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // Values that a user can choose end up in commands on servers. Here each of them in turn tries to run something, and

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/doc"
 )
 
 func TestComposeBuildPaths(t *testing.T) {

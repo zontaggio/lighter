@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 const (

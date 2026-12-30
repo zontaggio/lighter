@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/notify"
-	"jangada/internal/remote"
-	sched "jangada/internal/schedule"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/notify"
+	"github.com/zontaggio/jangada/internal/remote"
+	sched "github.com/zontaggio/jangada/internal/schedule"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func schedule(a *app.App, r *store.Row) *store.Row {

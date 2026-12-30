@@ -1,8 +1,8 @@
 package web
 
 import (
-	"jangada/internal/api"
-	"jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
 )
 
 func (s *Server) onboardingPage(c *api.Ctx) *Page {

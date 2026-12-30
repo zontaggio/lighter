@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/env"
-	"jangada/internal/remote"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func QueueStart(a *app.App, d *store.DB, r *store.Row, action string) error {

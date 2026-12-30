@@ -5,12 +5,12 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/server"
-	"jangada/internal/sshkey"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/sshkey"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func (s *Server) securityPages() {

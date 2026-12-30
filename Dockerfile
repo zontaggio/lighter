@@ -4,7 +4,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 ARG BUILD=dev
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X jangada/internal/app.Build=$BUILD" -o /jangada .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/zontaggio/jangada/internal/app.Build=$BUILD" -o /jangada .
 
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/

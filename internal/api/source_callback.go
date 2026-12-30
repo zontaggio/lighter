@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/account"
-	"jangada/internal/app"
-	"jangada/internal/git"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/account"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/git"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func (s *Server) startSourceSetup(c *Ctx) (int, any) {

@@ -18,9 +18,9 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/sshkey"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/sshkey"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 type provider struct{ base, validate, machines, key, field string }

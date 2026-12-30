@@ -11,15 +11,15 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/app"
-	"jangada/internal/doc"
-	"jangada/internal/dockeropts"
-	"jangada/internal/env"
-	"jangada/internal/imagescan"
-	"jangada/internal/remote"
-	host "jangada/internal/server"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/dockeropts"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/imagescan"
+	"github.com/zontaggio/jangada/internal/remote"
+	host "github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func Type(r *store.Row) string { return strings.TrimPrefix(app.Snake(r.T.Name), "standalone_") }

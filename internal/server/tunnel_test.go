@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/dns"
-	"jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/dns"
+	"github.com/zontaggio/jangada/internal/remote"
 )
 
 func TestTunnel(t *testing.T) {

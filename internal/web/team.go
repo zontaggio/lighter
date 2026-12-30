@@ -6,11 +6,11 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/account"
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/account"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func (s *Server) teamPages() {

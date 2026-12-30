@@ -3,11 +3,11 @@ package service
 import (
 	"context"
 
-	"jangada/internal/app"
-	"jangada/internal/compose"
-	"jangada/internal/doc"
-	"jangada/internal/remote"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/compose"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // A recreated container inherits mounts at image VOLUME paths. Remove the old

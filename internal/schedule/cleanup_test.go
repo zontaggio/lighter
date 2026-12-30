@@ -1,8 +1,8 @@
 package schedule
 
 import (
-	"jangada/internal/apptest"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/store"
 	"strings"
 	"testing"
 )

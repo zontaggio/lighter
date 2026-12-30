@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/apptest"
-	"jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/remote"
 )
 
 func TestSysboxNetwork(t *testing.T) {

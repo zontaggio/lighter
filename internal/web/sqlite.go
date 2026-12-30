@@ -3,11 +3,11 @@ package web
 import (
 	"strings"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/database"
-	"jangada/internal/resource"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/database"
+	"github.com/zontaggio/jangada/internal/resource"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func (s *Server) sqliteConnections(x *place) []any {

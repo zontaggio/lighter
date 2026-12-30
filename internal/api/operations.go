@@ -1,11 +1,11 @@
 package api
 
 import (
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 	"go.yaml.in/yaml/v3"
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/store"
-	"jangada/internal/valid"
 	"strconv"
 	"strings"
 )

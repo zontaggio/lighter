@@ -8,8 +8,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"jangada/internal/sshkey"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/sshkey"
+	"github.com/zontaggio/jangada/internal/store"
 	"net/http"
 	"os"
 	"os/exec"
@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/remote"
 )
 
 func TestURLs(t *testing.T) {

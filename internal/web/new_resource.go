@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/git"
-	"jangada/internal/service"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/git"
+	"github.com/zontaggio/jangada/internal/service"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 var databaseNames = []string{"PostgreSQL", "MySQL", "MariaDB", "MongoDB", "Redis", "KeyDB", "Dragonfly", "ClickHouse", "SQLite"}

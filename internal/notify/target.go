@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/dns"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/dns"
 )
 
 var hostname = regexp.MustCompile("^[a-zA-Z0-9-]+$")

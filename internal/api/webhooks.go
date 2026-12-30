@@ -18,12 +18,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"jangada/internal/app"
-	"jangada/internal/deploy"
-	"jangada/internal/git"
-	"jangada/internal/githubrunner"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/deploy"
+	"github.com/zontaggio/jangada/internal/git"
+	"github.com/zontaggio/jangada/internal/githubrunner"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 // Webhooks is mounted outside the token-authenticated API. Only the raw body is signed.

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/app"
-	"jangada/internal/compose"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/compose"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func (k *kit) offered(r *store.Row) *Action {

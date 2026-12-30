@@ -14,10 +14,10 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/access"
-	"jangada/internal/sshkey"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/sshkey"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/apptest"
 )
 
 // The variables of a service with a port follow its domains: a new one, one for each port, and none.

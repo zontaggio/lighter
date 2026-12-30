@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"jangada/internal/compose"
+	"github.com/zontaggio/jangada/internal/compose"
 	"log/slog"
 	"maps"
 	"slices"
@@ -13,14 +13,14 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/database"
-	"jangada/internal/deploy"
-	"jangada/internal/remote"
-	"jangada/internal/resource"
-	"jangada/internal/service"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/database"
+	"github.com/zontaggio/jangada/internal/deploy"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/resource"
+	"github.com/zontaggio/jangada/internal/service"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func (s *Server) resourceJobs() {

@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 const scanFields = "gate_mode on_scan_error count_medium"

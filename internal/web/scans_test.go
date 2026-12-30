@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/app"
-	"jangada/internal/imagescan"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/imagescan"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func TestImageScanPages(t *testing.T) {

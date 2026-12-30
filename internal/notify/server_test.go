@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // ours puts the name of the fork in a recording of the official messages. The fork has no support address.

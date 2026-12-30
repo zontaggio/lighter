@@ -28,10 +28,10 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"jangada/internal/api"
-	"jangada/internal/apptest"
-	"jangada/internal/remote"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 type step struct {

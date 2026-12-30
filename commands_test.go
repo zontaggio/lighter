@@ -2,19 +2,19 @@ package main
 
 import (
 	"fmt"
+	"github.com/zontaggio/jangada/internal/store"
 	"io"
-	"jangada/internal/store"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"jangada/internal/account"
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/session"
+	"github.com/zontaggio/jangada/internal/account"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/session"
 )
 
 func TestAllowSSOLink(t *testing.T) {

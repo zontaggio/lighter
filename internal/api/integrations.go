@@ -1,11 +1,11 @@
 package api
 
 import (
-	"jangada/internal/app"
-	"jangada/internal/dns"
-	"jangada/internal/integration"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/dns"
+	"github.com/zontaggio/jangada/internal/integration"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 	"maps"
 	"net/url"
 	"reflect"

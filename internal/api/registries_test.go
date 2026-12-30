@@ -2,10 +2,10 @@ package api
 
 import (
 	"encoding/json"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/imagescan"
-	"jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/imagescan"
+	"github.com/zontaggio/jangada/internal/remote"
 	"strings"
 	"testing"
 )

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/apptest"
 )
 
 func TestCloudProviders(t *testing.T) {

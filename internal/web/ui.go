@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // A page is data: a title, and parts such as forms and tables. The templates in ui.html give each part its look, so all
@@ -425,7 +425,7 @@ func render(part any) (template.HTML, error) {
 	if name.Kind() == reflect.Pointer {
 		name = name.Elem()
 	}
-	if t := templates.Lookup(name.Name()); t != nil && name.PkgPath() == "jangada/internal/web" {
+	if t := templates.Lookup(name.Name()); t != nil && name.PkgPath() == "github.com/zontaggio/jangada/internal/web" {
 		var b bytes.Buffer
 		err := t.Execute(&b, part)
 		return template.HTML(b.String()), err

@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/remote"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 var written = regexp.MustCompile(`echo '?\\?'?'?([A-Za-z0-9+/=]*)'?\\?'?'? \| base64 -d \| tee (\S+)`)

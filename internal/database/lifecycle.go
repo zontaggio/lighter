@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"strings"
 
-	"jangada/internal/app"
-	"jangada/internal/notify"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/notify"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // ConfigureDownloads rejects public listings and retains every unrelated lifecycle rule.

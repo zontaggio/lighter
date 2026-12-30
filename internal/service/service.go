@@ -5,11 +5,11 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/app"
-	"jangada/internal/doc"
-	"jangada/internal/env"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func Parts(db *store.DB, r *store.Row) []*store.Row {

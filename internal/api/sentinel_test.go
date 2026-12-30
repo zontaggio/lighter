@@ -1,9 +1,9 @@
 package api
 
 import (
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/server"
 	"net/http/httptest"
 	"strings"
 	"testing"

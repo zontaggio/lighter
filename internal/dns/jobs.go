@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func Register(a *app.App) {

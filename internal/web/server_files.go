@@ -9,12 +9,12 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/dns"
-	"jangada/internal/remote"
-	"jangada/internal/server"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/dns"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func (s *Server) serverFiles() {

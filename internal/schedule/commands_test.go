@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
 )
 
 func TestScheduleCommands(t *testing.T) {

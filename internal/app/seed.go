@@ -10,8 +10,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 var oauthProviders = []string{"azure", "bitbucket", "clerk", "discord", "github", "gitlab", "google", "oidc", "authentik", "infomaniak", "zitadel"}

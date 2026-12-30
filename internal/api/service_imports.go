@@ -1,6 +1,6 @@
 package api
 
-import "jangada/internal/store"
+import "github.com/zontaggio/jangada/internal/store"
 
 func serviceImport(c *Ctx) (int, any) {
 	return DatabaseImport(c, c.serviceDatabase())

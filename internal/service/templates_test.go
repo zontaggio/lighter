@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/compose"
-	"jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/compose"
+	"github.com/zontaggio/jangada/internal/doc"
 )
 
 func TestTemplates(t *testing.T) {

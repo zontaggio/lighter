@@ -2,7 +2,7 @@ package imagescan
 
 import (
 	"encoding/base64"
-	"jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/doc"
 	"strings"
 )
 

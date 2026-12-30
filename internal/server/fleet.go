@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"slices"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 type Fleet struct {

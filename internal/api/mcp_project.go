@@ -3,7 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 	"strings"
 )
 

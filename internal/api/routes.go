@@ -1,19 +1,19 @@
 package api
 
 import (
-	"jangada/internal/account"
-	"jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/account"
+	"github.com/zontaggio/jangada/internal/app"
 
-	"jangada/internal/database"
-	"jangada/internal/deploy"
-	"jangada/internal/env"
-	"jangada/internal/githubrunner"
+	"github.com/zontaggio/jangada/internal/database"
+	"github.com/zontaggio/jangada/internal/deploy"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/githubrunner"
 
-	"jangada/internal/notify"
-	"jangada/internal/resource"
-	"jangada/internal/schedule"
-	"jangada/internal/server"
-	"jangada/internal/service"
+	"github.com/zontaggio/jangada/internal/notify"
+	"github.com/zontaggio/jangada/internal/resource"
+	"github.com/zontaggio/jangada/internal/schedule"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/service"
 )
 
 // register adds the jobs and hooks of the features, and then the routes. The first route that fits a request wins, so

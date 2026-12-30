@@ -7,8 +7,8 @@ import (
 	"os"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func (s *Server) otherRoutes() {

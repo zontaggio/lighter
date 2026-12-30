@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/dns"
-	"jangada/internal/git"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/dns"
+	"github.com/zontaggio/jangada/internal/git"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func FinishState(h *store.Row) payload {

@@ -1,8 +1,8 @@
 package integration
 
 import (
-	"jangada/internal/app"
-	"jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
 
 	"net/http"
 	"strings"

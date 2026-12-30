@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 var groups = map[string]string{"backups": "database_backup", "volume-backups": "volume_backup", "tasks": "scheduled_task", "docker-cleanups": "docker_cleanup"}

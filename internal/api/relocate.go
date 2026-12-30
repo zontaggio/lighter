@@ -6,11 +6,11 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"jangada/internal/app"
-	"jangada/internal/env"
-	"jangada/internal/resource"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/resource"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func moveResource(c *Ctx, r *store.Row) (int, any) {

@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/remote"
-	"jangada/internal/service"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/service"
 )
 
 func TestServicePages(t *testing.T) {

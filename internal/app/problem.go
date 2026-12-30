@@ -3,7 +3,7 @@ package app
 import (
 	"fmt"
 
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 // Problem ends a request with a status and a message for the user. Code below the HTTP layer panics with it, or

@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"jangada/internal/account"
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/account"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 type site struct {

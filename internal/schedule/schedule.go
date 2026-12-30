@@ -6,11 +6,11 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
 
-	"jangada/internal/notify"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/notify"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 type args = map[string]any

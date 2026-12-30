@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/apptest"
-	"jangada/internal/remote"
-	"jangada/internal/resource"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/resource"
 )
 
 func TestStorages(t *testing.T) {

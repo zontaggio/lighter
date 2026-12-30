@@ -16,13 +16,13 @@ import (
 	"syscall"
 	"unicode/utf8"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/database"
-	"jangada/internal/env"
-	"jangada/internal/remote"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/database"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func DatabaseImport(c *Ctx, r *store.Row) (int, any) {

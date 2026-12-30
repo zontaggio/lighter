@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/access"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // By is who made a change. It travels with the database handle of a request (store.DB.As).

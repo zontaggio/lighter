@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/access"
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/database"
-	"jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/database"
+	"github.com/zontaggio/jangada/internal/remote"
 )
 
 func TestDatabaseSecretScopes(t *testing.T) {

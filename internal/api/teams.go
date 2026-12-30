@@ -3,8 +3,8 @@ package api
 import (
 	"strconv"
 
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func (s *Server) teamRoutes() {

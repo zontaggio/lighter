@@ -13,11 +13,11 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/remote"
-	"jangada/internal/session"
-	"jangada/internal/sshkey"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/session"
+	"github.com/zontaggio/jangada/internal/sshkey"
 )
 
 func TestWatchPaths(t *testing.T) {

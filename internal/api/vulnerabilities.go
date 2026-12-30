@@ -2,11 +2,11 @@ package api
 
 import (
 	"cmp"
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/imagescan"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/imagescan"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 	"slices"
 	"strings"
 )

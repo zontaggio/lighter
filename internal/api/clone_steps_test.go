@@ -5,11 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/compose"
-	"jangada/internal/remote"
-	"jangada/internal/resource"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/compose"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/resource"
 )
 
 func TestCloneSourceFailures(t *testing.T) {

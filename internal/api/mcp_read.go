@@ -7,12 +7,12 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/env"
-	"jangada/internal/server"
-	"jangada/internal/service"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/service"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func mcpRange(name string, args card) (int64, int64) {

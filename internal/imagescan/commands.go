@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/app"
-	"jangada/internal/remote"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 const (

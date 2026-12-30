@@ -3,8 +3,8 @@ package access_test
 import (
 	"testing"
 
-	"jangada/internal/access"
-	"jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/apptest"
 )
 
 func TestServerPolicies(t *testing.T) {

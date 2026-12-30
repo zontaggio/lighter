@@ -22,10 +22,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 	"golang.org/x/crypto/ssh"
-	"jangada/internal/app"
-	"jangada/internal/store"
-	"jangada/internal/valid"
 )
 
 func JWT(key, id string) (string, error) {

@@ -10,12 +10,12 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/app"
-	"jangada/internal/env"
-	"jangada/internal/remote"
-	"jangada/internal/service"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/service"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 // The shell fragments are adapted from Coolify 4.7.13 DatabaseImportCommandBuilder.

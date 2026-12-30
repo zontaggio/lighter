@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/doc"
-	"jangada/internal/dockeropts"
-	"jangada/internal/imagescan"
-	"jangada/internal/remote"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/dockeropts"
+	"github.com/zontaggio/jangada/internal/imagescan"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func fixture(t *testing.T, table string, fields map[string]any) (*app.App, *store.Row, *apptest.Remote) {

@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // No release endpoints are configured on a new installation. The updater receives

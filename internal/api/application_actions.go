@@ -8,13 +8,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/deploy"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 	"go.yaml.in/yaml/v3"
-	"jangada/internal/app"
-	"jangada/internal/deploy"
-	"jangada/internal/env"
-	"jangada/internal/remote"
-	"jangada/internal/store"
-	"jangada/internal/valid"
 )
 
 func (s *Server) applicationActionRoutes() {

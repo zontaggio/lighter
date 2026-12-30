@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/apptest"
-	"jangada/internal/sshkey"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/sshkey"
 )
 
 func TestCredentialPages(t *testing.T) {

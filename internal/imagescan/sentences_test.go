@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // The status of one image as the rules leave it.

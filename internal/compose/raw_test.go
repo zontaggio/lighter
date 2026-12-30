@@ -1,7 +1,7 @@
 package compose
 
 import (
-	"jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/doc"
 	"reflect"
 	"testing"
 )

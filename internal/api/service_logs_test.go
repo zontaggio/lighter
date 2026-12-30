@@ -1,7 +1,7 @@
 package api
 
 import (
-	"jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/app"
 	"testing"
 )
 

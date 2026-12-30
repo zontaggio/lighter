@@ -2,8 +2,8 @@ package app
 
 import (
 	"errors"
-	"jangada/internal/access"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/store"
 	"strings"
 	"testing"
 	"time"

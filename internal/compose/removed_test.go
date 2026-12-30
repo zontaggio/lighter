@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/doc"
 )
 
 func TestRemovedMounts(t *testing.T) {

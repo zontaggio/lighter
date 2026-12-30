@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"io"
 
-	"jangada/internal/app"
-	"jangada/internal/session"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/session"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func registerCleanup(a *app.App) {

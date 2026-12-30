@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func (w *backup) activeNames() map[string]bool {

@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/api"
-	"jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/server"
 )
 
 // Sort and filter before taking the requested page. Links keep the query,

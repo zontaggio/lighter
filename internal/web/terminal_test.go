@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"jangada/internal/apptest"
-	"jangada/internal/remote"
-	"jangada/internal/store"
-	"jangada/internal/terminal"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/terminal"
 )
 
 // echo is a shell that answers with its input. "exit" ends it.

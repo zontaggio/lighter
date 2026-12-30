@@ -2,9 +2,9 @@ package schedule
 
 import (
 	"errors"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
 	"io"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
 	"net/http"
 	"os"
 	"path/filepath"

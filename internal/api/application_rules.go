@@ -1,10 +1,10 @@
 package api
 
 import (
-	"jangada/internal/app"
-	"jangada/internal/dockeropts"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/dockeropts"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 	"net/url"
 	"regexp"
 	"strings"

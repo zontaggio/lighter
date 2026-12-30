@@ -8,15 +8,15 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/compose"
-	"jangada/internal/doc"
-	"jangada/internal/imagescan"
-	"jangada/internal/remote"
-	"jangada/internal/resource"
-	host "jangada/internal/server"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/compose"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/imagescan"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/resource"
+	host "github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 // TakeImagePins uses up the exact builds that the image scanner chose for the next start of this service.

@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/notify"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/notify"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 type object = map[string]any

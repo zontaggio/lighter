@@ -1,7 +1,7 @@
 package api
 
 import (
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 	"net/http/httptest"
 	"strings"
 	"testing"

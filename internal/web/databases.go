@@ -7,12 +7,12 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/database"
-	"jangada/internal/env"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/database"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 var initFilename = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)

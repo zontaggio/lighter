@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/api"
-	"jangada/internal/apptest"
-	"jangada/internal/remote"
-	"jangada/internal/session"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/session"
 )
 
 type pagePatterns struct {

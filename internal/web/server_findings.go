@@ -4,10 +4,10 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/app"
-	"jangada/internal/imagescan"
-	"jangada/internal/server"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/imagescan"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func hostFindings(x *place) []any {

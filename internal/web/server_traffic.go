@@ -3,10 +3,10 @@ package web
 import (
 	"strings"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/server"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func trafficSettings(x *place) Form {

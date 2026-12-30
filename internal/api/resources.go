@@ -1,8 +1,8 @@
 package api
 
 import (
-	"jangada/internal/access"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // find returns the resource of the team that the actor can see, from the first table that has it, or nil.

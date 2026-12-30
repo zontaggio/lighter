@@ -5,8 +5,8 @@ import (
 	"regexp"
 	"strings"
 
-	"jangada/internal/doc"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 var (

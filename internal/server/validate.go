@@ -4,10 +4,10 @@ import (
 	"context"
 
 	"errors"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 	"html"
-	"jangada/internal/app"
-	"jangada/internal/remote"
-	"jangada/internal/store"
 	"slices"
 	"strconv"
 	"strings"

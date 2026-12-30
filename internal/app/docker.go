@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // CleanupAfterStop frees disk space one minute after a resource stops, so many stops in a row share one cleanup. It

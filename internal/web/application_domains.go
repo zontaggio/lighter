@@ -8,13 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/compose"
-	"jangada/internal/dns"
-	"jangada/internal/doc"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/compose"
+	"github.com/zontaggio/jangada/internal/dns"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func domainWarning(value string) string {

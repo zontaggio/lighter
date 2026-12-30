@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/app"
 )
 
 func TestEnvironmentAccess(t *testing.T) {

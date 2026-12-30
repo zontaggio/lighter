@@ -16,17 +16,17 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/access"
-	"jangada/internal/account"
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/database"
-	"jangada/internal/deploy"
-	"jangada/internal/oauth"
-	"jangada/internal/schedule"
-	"jangada/internal/server"
-	"jangada/internal/session"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/account"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/database"
+	"github.com/zontaggio/jangada/internal/deploy"
+	"github.com/zontaggio/jangada/internal/oauth"
+	"github.com/zontaggio/jangada/internal/schedule"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/session"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 const usage = `usage: jangada [command]

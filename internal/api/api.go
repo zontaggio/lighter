@@ -17,12 +17,12 @@ import (
 	"sync"
 	"time"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/env"
-	"jangada/internal/session"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/session"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 // Handler returns the status and the body of the answer. A body is JSON, except for a Text. A handler can also end

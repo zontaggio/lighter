@@ -1,4 +1,4 @@
-module jangada
+module github.com/zontaggio/jangada
 
 go 1.27
 

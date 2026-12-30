@@ -5,7 +5,7 @@ import (
 	"path"
 	"strings"
 
-	"jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/doc"
 )
 
 // PrepareRaw keeps the original form of labels, and collects literal bind

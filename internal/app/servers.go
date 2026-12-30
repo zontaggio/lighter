@@ -1,6 +1,6 @@
 package app
 
-import "jangada/internal/store"
+import "github.com/zontaggio/jangada/internal/store"
 
 // SettingsOf returns the settings row of a server.
 func SettingsOf(db *store.DB, server *store.Row) *store.Row {

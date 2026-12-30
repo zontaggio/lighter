@@ -2,10 +2,10 @@ package api
 
 import (
 	"encoding/json"
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/store"
 	"net/http"
 	"slices"
 	"strings"

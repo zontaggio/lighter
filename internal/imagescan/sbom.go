@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 var licenseID = regexp.MustCompile(`^[a-zA-Z0-9.+-]{1,64}$`)

@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/dns"
-	"jangada/internal/sshkey"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/dns"
+	"github.com/zontaggio/jangada/internal/sshkey"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 type importer struct {

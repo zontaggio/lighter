@@ -21,12 +21,12 @@ import (
 	"sync"
 	"time"
 
-	"jangada/internal/account"
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/oauth"
-	"jangada/internal/store"
-	"jangada/internal/terminal"
+	"github.com/zontaggio/jangada/internal/account"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/oauth"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/terminal"
 )
 
 type pageMux interface {

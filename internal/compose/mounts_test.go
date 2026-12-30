@@ -8,9 +8,9 @@ import (
 
 	"testing"
 
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/doc"
 )
 
 func TestComposeMounts(t *testing.T) {

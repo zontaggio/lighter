@@ -1,8 +1,8 @@
 package web
 
 import (
-	"jangada/internal/api"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func (s *Server) scriptPage(c *api.Ctx) *Page {

@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/apptest"
 )
 
 func TestConcurrentSessions(t *testing.T) {

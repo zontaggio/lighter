@@ -5,11 +5,11 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/app"
-	"jangada/internal/compose"
-	"jangada/internal/env"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/compose"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 const variableScope = "resourceable_type = ? AND resourceable_id = ?"

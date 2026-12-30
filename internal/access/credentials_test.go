@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/access"
-	"jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/apptest"
 )
 
 func TestCredentialPolicies(t *testing.T) {

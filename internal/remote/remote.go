@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // Call is one command on a server. The zero values give a script that runs with the default time limit.

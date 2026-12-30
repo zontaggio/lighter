@@ -12,13 +12,13 @@ import (
 	"syscall"
 	"time"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/deploy"
-	"jangada/internal/notify"
-	"jangada/internal/schedule"
-	"jangada/internal/server"
-	"jangada/internal/web"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/deploy"
+	"github.com/zontaggio/jangada/internal/notify"
+	"github.com/zontaggio/jangada/internal/schedule"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/web"
 )
 
 func main() {

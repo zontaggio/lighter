@@ -7,13 +7,13 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/env"
-	"jangada/internal/imagescan"
-	"jangada/internal/server"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/imagescan"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 type card = map[string]any

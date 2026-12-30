@@ -5,8 +5,8 @@ import (
 	"net/url"
 	"strings"
 
-	"jangada/internal/app"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 var Messages = map[string]string{

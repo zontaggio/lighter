@@ -3,9 +3,9 @@ package api
 import (
 	"encoding/base64"
 	"encoding/json"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/remote"
 	"net/http/httptest"
 	"strings"
 	"testing"

@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/apptest"
 )
 
 func TestFeedback(t *testing.T) {

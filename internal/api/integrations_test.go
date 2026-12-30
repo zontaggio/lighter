@@ -2,7 +2,7 @@ package api
 
 import (
 	"encoding/json"
-	"jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/apptest"
 	"net/http"
 	"net/http/httptest"
 	"strings"

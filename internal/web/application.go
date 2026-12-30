@@ -6,15 +6,15 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/compose"
-	"jangada/internal/deploy"
-	"jangada/internal/doc"
-	"jangada/internal/env"
-	"jangada/internal/git"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/compose"
+	"github.com/zontaggio/jangada/internal/deploy"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/git"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func swarmApp(x *place) bool { return x.Row.Str("destination_type") == app.Class("swarm_dockers") }

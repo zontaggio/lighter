@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func decode(s string) []byte {

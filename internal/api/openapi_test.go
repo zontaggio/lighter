@@ -8,7 +8,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/apptest"
 )
 
 // docs/openapi.yaml is for people who write clients. It is the document of Coolify, because the API is the same: the

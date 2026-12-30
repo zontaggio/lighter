@@ -1,6 +1,6 @@
 package app
 
-import "jangada/internal/store"
+import "github.com/zontaggio/jangada/internal/store"
 
 // PurgeResource only removes local records. Team deletion must leave remote containers and files alone.
 func PurgeResource(d *store.DB, r *store.Row) {

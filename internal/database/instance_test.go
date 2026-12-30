@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"jangada/internal/apptest"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func TestInstanceBackup(t *testing.T) {

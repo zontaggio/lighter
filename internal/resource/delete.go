@@ -5,9 +5,9 @@ import (
 	"slices"
 	"time"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func Purge(d *store.DB, r *store.Row) { app.PurgeResource(d, r) }

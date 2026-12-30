@@ -3,11 +3,11 @@ package api
 import (
 	"testing"
 
-	"jangada/internal/apptest"
-	"jangada/internal/compose"
-	"jangada/internal/doc"
-	"jangada/internal/remote"
-	"jangada/internal/resource"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/compose"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/resource"
 )
 
 func TestServiceStorageInGeneratedCompose(t *testing.T) {

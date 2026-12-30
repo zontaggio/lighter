@@ -1,12 +1,12 @@
 package api
 
 import (
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/remote"
-	"jangada/internal/server"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 	"slices"
 	"strings"
 )

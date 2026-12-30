@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // Cache holds the one configured OIDC issuer and its signing keys. It belongs

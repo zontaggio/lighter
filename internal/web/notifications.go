@@ -5,10 +5,10 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/account"
-	"jangada/internal/api"
-	"jangada/internal/notify"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/account"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/notify"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func (s *Server) notificationPages() {

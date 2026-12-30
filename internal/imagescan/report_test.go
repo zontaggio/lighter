@@ -1,9 +1,9 @@
 package imagescan
 
 import (
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/store"
 	"strings"
 	"testing"
 	"time"

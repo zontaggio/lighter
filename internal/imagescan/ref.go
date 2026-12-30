@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 // Ref is an image reference by the rules of Docker: the first part of the name is a registry only when it looks like a

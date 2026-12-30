@@ -16,10 +16,10 @@ import (
 	"golang.org/x/text/language"
 	"golang.org/x/text/language/display"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/server"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func (s *Server) analyticsPages() {

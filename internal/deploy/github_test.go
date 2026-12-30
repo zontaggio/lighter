@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/git"
-	"jangada/internal/sshkey"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/git"
+	"github.com/zontaggio/jangada/internal/sshkey"
 )
 
 func TestPreviewRef(t *testing.T) {

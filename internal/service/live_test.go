@@ -9,15 +9,15 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/database"
-	"jangada/internal/doc"
-	"jangada/internal/remote"
-	"jangada/internal/server"
-	"jangada/internal/service"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/database"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/jangada/internal/service"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // The baseline host has its own Docker daemon. Never run these commands on the outer host.

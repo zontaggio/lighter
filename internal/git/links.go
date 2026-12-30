@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 var commitID = regexp.MustCompile("^[0-9a-fA-F]{4,64}$")

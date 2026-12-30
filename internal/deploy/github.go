@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/doc"
-	"jangada/internal/git"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/git"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func githubSource(a *app.App, db *store.DB, r *store.Row) *store.Row {

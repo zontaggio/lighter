@@ -13,12 +13,12 @@ import (
 	"sync"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/env"
-	"jangada/internal/notify"
-	"jangada/internal/remote"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/notify"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 const mongoTLS = "--ssl --sslCAFile=/etc/mongo/certs/ca.pem --sslPEMKeyFile=/etc/mongo/certs/server.pem"

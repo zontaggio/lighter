@@ -17,8 +17,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"jangada/internal/sshkey"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/sshkey"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // serve is an SSH server that runs the commands on this machine.

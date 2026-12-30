@@ -4,10 +4,10 @@ import (
 	"maps"
 	"slices"
 
-	"jangada/internal/app"
-	"jangada/internal/dns"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/dns"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 const variableExists = "Environment variable already exists. Use PATCH request to update it."

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // Export is a list of a page as text to copy or as a file.

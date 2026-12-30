@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"jangada/internal/doc"
-	"jangada/internal/remote"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 var (

@@ -4,8 +4,8 @@ package imagescan
 import (
 	"cmp"
 	"encoding/json"
-	"jangada/internal/app"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
 	"math"
 	"regexp"
 	"slices"

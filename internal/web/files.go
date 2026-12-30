@@ -16,11 +16,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/database"
-	"jangada/internal/remote"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/database"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // A ticket binds one transfer or edit to the container the user selected.

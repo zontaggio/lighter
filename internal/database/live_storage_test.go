@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/remote"
 )
 
 // A backup goes to a real SFTP, FTPS, and WebDAV server, comes back unchanged, and is deleted.

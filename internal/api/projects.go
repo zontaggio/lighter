@@ -1,11 +1,11 @@
 package api
 
 import (
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/database"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/database"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func (s *Server) projectRoutes() {

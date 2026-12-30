@@ -9,13 +9,13 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/app"
-	"jangada/internal/compose"
-	"jangada/internal/deploy"
-	"jangada/internal/doc"
-	"jangada/internal/remote"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/compose"
+	"github.com/zontaggio/jangada/internal/deploy"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func findPreview(c *Ctx, r *store.Row) *store.Row {

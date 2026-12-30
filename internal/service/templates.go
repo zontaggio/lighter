@@ -18,8 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"jangada/internal/app"
-	"jangada/internal/compose"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/compose"
 )
 
 //go:generate python3 templates.py

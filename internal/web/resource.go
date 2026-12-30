@@ -4,16 +4,16 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/database"
-	"jangada/internal/deploy"
-	"jangada/internal/env"
-	"jangada/internal/remote"
-	"jangada/internal/service"
-	"jangada/internal/store"
-	"jangada/internal/terminal"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/database"
+	"github.com/zontaggio/jangada/internal/deploy"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/service"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/terminal"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 // place is what a page of an application, a database, a service, or a server shows.

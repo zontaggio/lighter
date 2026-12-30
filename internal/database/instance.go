@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"jangada/internal/app"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // Instance archives include the key needed to read encrypted columns. Only root
@@ -112,7 +112,7 @@ func instanceObject(ctx context.Context, a *app.App, s *store.Row, method, file 
 	if s.Int("team_id") != 0 || !s.Bool("is_usable") || s.Str("type") != "s3" || !strings.HasPrefix(s.Str("endpoint"), "https://") {
 		return errors.New("Choose a usable S3 storage with HTTPS.")
 	}
-	return s3Object(ctx, a, s, method, "jangada/"+filepath.Base(file), file)
+	return s3Object(ctx, a, s, method, "github.com/zontaggio/jangada/"+filepath.Base(file), file)
 }
 
 func packInstance(a *app.App, work string) error {

@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
-	"jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/remote"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"jangada/internal/app"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func TestRestoreScripts(t *testing.T) {

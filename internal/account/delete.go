@@ -4,10 +4,10 @@ package account
 import (
 	"strings"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/resource"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/resource"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // DeleteTeamData removes even soft-deleted resources without issuing remote commands.

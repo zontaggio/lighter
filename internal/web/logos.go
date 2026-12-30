@@ -6,9 +6,9 @@ import (
 	"html"
 	"strings"
 
-	"jangada/internal/app"
-	"jangada/internal/service"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/service"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // logos.txt lists the 40px tiles of logos.webp in row order.

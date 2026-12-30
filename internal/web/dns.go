@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/access"
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/dns"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/dns"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 func domainKeys(r *store.Row, host string) []string {

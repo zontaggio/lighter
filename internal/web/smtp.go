@@ -4,9 +4,9 @@ import (
 	"net/url"
 	"slices"
 
-	"jangada/internal/api"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 // smtpServers shows the server in use with the others, and starts a new one: "?new=name" empties the form or fills it from a

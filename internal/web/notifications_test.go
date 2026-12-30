@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"jangada/internal/api"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/notify"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/notify"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func TestNotificationPages(t *testing.T) {

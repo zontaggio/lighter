@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // PHP escapes slashes and non-ASCII UTF-16 code units in json_encode.

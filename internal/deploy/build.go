@@ -13,13 +13,13 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/access"
-	"jangada/internal/doc"
-	"jangada/internal/env"
-	"jangada/internal/git"
-	"jangada/internal/imagescan"
-	"jangada/internal/remote"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/git"
+	"github.com/zontaggio/jangada/internal/imagescan"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 var sha = regexp.MustCompile(`(?m)^([a-fA-F0-9]{40,64})\s`)

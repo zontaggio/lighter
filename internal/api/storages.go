@@ -6,10 +6,10 @@ import (
 	"regexp"
 	"slices"
 
-	"jangada/internal/app"
-	"jangada/internal/resource"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/resource"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 const writeFileReason = "Jangada writes the file content on the server immediately, so it needs a token with the deploy permission."

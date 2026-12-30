@@ -17,11 +17,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"jangada/internal/app"
-	"jangada/internal/env"
-	"jangada/internal/remote"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 const MaxImportBytes = 10 << 30

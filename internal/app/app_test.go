@@ -20,9 +20,9 @@ import (
 	"testing"
 	"time"
 
-	"jangada/internal/access"
-	"jangada/internal/sshkey"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/sshkey"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func start(t *testing.T) *App {

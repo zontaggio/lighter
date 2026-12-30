@@ -1,9 +1,9 @@
 package app_test
 
 import (
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
 	"io/fs"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
 	"os"
 	"path/filepath"
 	"regexp"

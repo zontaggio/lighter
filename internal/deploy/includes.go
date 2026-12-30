@@ -7,8 +7,8 @@ import (
 	"regexp"
 	"strings"
 
-	"jangada/internal/doc"
-	"jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/remote"
 )
 
 const maxComposeSize = 5 << 20

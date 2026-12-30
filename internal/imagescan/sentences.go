@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // Card is what the security page says about one image of a resource.

@@ -6,11 +6,11 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/deploy"
-	"jangada/internal/store"
-	"jangada/internal/valid"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/deploy"
+	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/valid"
 )
 
 const deploymentTable = "application_deployment_queues"

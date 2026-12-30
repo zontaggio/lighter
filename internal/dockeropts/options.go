@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zontaggio/jangada/internal/doc"
 	"go.yaml.in/yaml/v3"
-	"jangada/internal/doc"
 )
 
 var words = regexp.MustCompile(`(?:[^\s"'\\]+|\\.|"(?:\\.|[^"\\])*"|'[^']*')+`)

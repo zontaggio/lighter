@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 	"golang.org/x/crypto/ssh"
-	"jangada/internal/app"
-	"jangada/internal/remote"
-	"jangada/internal/store"
 )
 
 const githubHosts = "github.com,ssh.github.com,[ssh.github.com]:443"

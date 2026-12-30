@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 const denied = "You are not authorized to perform this action."

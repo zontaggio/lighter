@@ -1,10 +1,10 @@
 package server
 
 import (
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/jangada/internal/remote"
 	"io"
-	"jangada/internal/app"
-	"jangada/internal/apptest"
-	"jangada/internal/remote"
 	"net/http"
 	"strconv"
 	"strings"

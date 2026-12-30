@@ -2,9 +2,9 @@ package golden
 
 import (
 	"context"
-	"jangada/internal/app"
-	"jangada/internal/database"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/database"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 func init() {

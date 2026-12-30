@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"jangada/internal/doc"
+	"github.com/zontaggio/jangada/internal/doc"
 )
 
 var (

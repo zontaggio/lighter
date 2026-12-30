@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/zontaggio/jangada/internal/doc"
 	"go.yaml.in/yaml/v3"
-	"jangada/internal/doc"
 )
 
 // LegacyDashboard removes only the old generated Traefik router. Edit the

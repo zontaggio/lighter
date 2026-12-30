@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"jangada/internal/remote"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 // Version is the Coolify version whose behavior and API this build follows. Build is the version of the fork.

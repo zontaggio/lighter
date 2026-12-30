@@ -7,10 +7,10 @@ import (
 	"regexp"
 	"strings"
 
-	"jangada/internal/access"
-	"jangada/internal/app"
-	"jangada/internal/env"
-	"jangada/internal/store"
+	"github.com/zontaggio/jangada/internal/access"
+	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/env"
+	"github.com/zontaggio/jangada/internal/store"
 )
 
 var redisLegacy = regexp.MustCompile(`^[0-5](?:\.|-|$)`)

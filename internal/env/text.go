@@ -1,7 +1,7 @@
 package env
 
 import (
-	"jangada/internal/app"
+	"github.com/zontaggio/jangada/internal/app"
 	"regexp"
 	"strings"
 )
