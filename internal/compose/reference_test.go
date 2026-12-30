@@ -383,6 +383,23 @@ func TestLegacyPort(t *testing.T) {
 	}
 }
 
+func TestComposeHTTPPorts(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"expose: [53/udp, 8080/tcp]", "8080"}, {"ports: ['53:53/udp','18080:8080/tcp']", "8080"},
+		{"ports: [{target: 53, protocol: udp},{target: 8080, published: 18080, protocol: tcp}]", "8080"},
+		{"expose: [80]\nports: [{target: 8080},'18081:8081']", "80,8080,8081"},
+		{"expose: [53/udp]\nports: [{target: 67, protocol: udp}]", ""},
+		{"ports: ['9000:9000/sctp', '8080']", "8080"},
+		{"expose: [8080/udp,8080/tcp]\nports: ['18080:8080']", "8080"},
+	} {
+		m, err := doc.ParseMap(tc.raw)
+		first, _, _ := strings.Cut(tc.want, ",")
+		if err != nil || strings.Join(HTTPPorts(m), ",") != tc.want || RequiredPort(m) != first {
+			t.Error(tc, err)
+		}
+	}
+}
+
 func TestComposeImageTags(t *testing.T) {
 	db := apptest.New(t).DB
 	project := db.Create("projects", map[string]any{"name": "test", "team_id": 0})

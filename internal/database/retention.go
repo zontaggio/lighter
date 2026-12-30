@@ -90,8 +90,12 @@ func expired(rows []*store.Row, b *store.Row, where string, active map[string]bo
 func (w *backup) retention() error {
 	b := w.schedule
 	active := w.activeNames()
+	instance := b.T.Name == schedules && b.Str("database_type") == "instance"
 	table, reps := executionTable(b), replicaTable(b)
 	query := scheduleKey(b) + "=? AND status='success'"
+	if b.T.Name == volumes {
+		query += " AND stop_recovery_pending=0 AND s3_cleanup_pending=0"
+	}
 	order := " ORDER BY created_at DESC,id DESC"
 	live := "s3_uploaded=1 AND s3_storage_deleted=0"
 	copies := "SELECT execution_id FROM " + reps + " WHERE " + live
@@ -102,7 +106,13 @@ func (w *backup) retention() error {
 	var failures []error
 	for _, x := range expired(w.DB.All(table, local+order, b.ID()), b, "locally", active) {
 		if !x.Blank("filename") {
-			if err := removeArchive(w.ctx, w.App, w.server, x, false, b); err != nil {
+			var err error
+			if instance {
+				err = removeInstance(w.App, x)
+			} else {
+				err = removeArchive(w.ctx, w.App, w.server, x, false, b)
+			}
+			if err != nil {
 				failures = append(failures, err)
 			}
 		}
@@ -124,7 +134,12 @@ func (w *backup) retention() error {
 			}
 			for _, x := range rows {
 				file := x.Str("filename")
-				if s != nil {
+				if s != nil && instance {
+					if err := instanceObject(w.ctx, w.App, s, "DELETE", file); err != nil {
+						failures = append(failures, err)
+						continue
+					}
+				} else if s != nil {
 					if !strings.HasPrefix(filepath.Clean(file), filepath.Clean(w.BasePath)+"/backups/") {
 						continue
 					}
@@ -142,7 +157,7 @@ func (w *backup) retention() error {
 			}
 		}
 	}
-	gone := scheduleKey(b) + "=? AND local_storage_deleted=1 AND id NOT IN (" + copies + ") AND (s3_uploaded=0 OR s3_storage_deleted=1)"
+	gone := scheduleKey(b) + "=? AND local_storage_deleted=1 AND id NOT IN (" + copies + ") AND (COALESCE(s3_uploaded,0)=0 OR s3_storage_deleted=1)"
 	if b.T.Name == volumes {
 		gone += " AND stop_recovery_pending=0 AND s3_cleanup_pending=0"
 	}

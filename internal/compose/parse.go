@@ -276,6 +276,9 @@ func unsafe(field, s string) error {
 	if strings.Contains(s, ";") {
 		reason = "contains forbidden character ';' (command separator). Shell metacharacters are not allowed for security reasons."
 	}
+	if strings.Contains(s, "\x60") {
+		reason = "contains a backtick (command substitution)."
+	}
 	if field == "service name" {
 		return fmt.Errorf("Invalid Docker Compose service name: Invalid service name: %s Service names must not contain shell metacharacters.", reason)
 	}

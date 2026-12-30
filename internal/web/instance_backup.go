@@ -25,11 +25,11 @@ func instanceSchedule(c *api.Ctx) *store.Row {
 func (s *Server) instanceBackupPage(c *api.Ctx) *Page {
 	b := instanceSchedule(c)
 	opts := []Option{{Label: "Local only"}}
-	downloads := ""
 	var selected []string
-	if b.ID() != 0 && b.Bool("save_s3") {
-		for _, dest := range database.Destinations(c.DB, b) {
-			selected = append(selected, dest.UUID())
+	downloads := ""
+	if b.ID() > 0 {
+		for _, d := range database.Destinations(c.DB, b) {
+			selected = append(selected, d.UUID())
 		}
 	}
 	downloadID := c.Settings().Int("file_download_s3_storage_id")
@@ -39,18 +39,19 @@ func (s *Server) instanceBackupPage(c *api.Ctx) *Page {
 			downloads = d.UUID()
 		}
 	}
-	fields := append(dbFields(b, "enabled:check frequency"), Field{Name: "s3_storage_uuids", Label: "Additional S3 copies", Type: "many", Value: selected, Options: opts[1:]})
+	fields := append(dbFields(b, "enabled:check frequency disable_local_backup:check"), Field{Name: "s3_storage_uuids", Label: "Additional S3 copies", Type: "many", Value: selected, Options: opts[1:]})
+	fields = retentionFields(fields, b, "database_backup_")
 	p := &Page{Live: true, Body: []any{Alert{"warn", "The archive includes APP_KEY and private SSH keys. Keep backups private and grant access only to instance administrators."}, Form{Title: "Instance Backup", Action: "PATCH /ui/settings/backup", All: true, Fields: fields, Submit: "Save"}, Button{Label: "Backup Now", Action: "POST /ui/settings/backup", Confirm: &Confirm{Title: "Back up the instance?", Password: true}}}}
 	p.Body = append(p.Body, Form{Title: "Updates", Action: "PATCH /ui/settings/backup", Auto: true, Fields: []any{Field{Name: "is_backup_before_update_enabled", Label: "Backup before update", Type: "check", Value: c.Settings().Bool("is_backup_before_update_enabled"), Help: "An enabled instance backup must finish successfully before the update starts."}}})
 	p.Body = append(p.Body, Form{Title: "File browser downloads", Action: "PATCH /ui/settings/downloads", Note: "Use a private S3 bucket to stage downloads. Saving adds a one-day expiration rule for temporary objects.", Submit: "Save", All: true, Fields: []any{Field{Name: "destination", Label: "Storage", Type: "select", Options: opts, Value: downloads}}})
-	logs := Table{Head: []string{"Created", "Status", "Archive", "Size", "S3"}, Empty: "No backups yet."}
+	logs := Table{Head: []string{"Created", "Status", "Archive", "Size", "S3", "Message"}, Empty: "No backups yet."}
 	if b.ID() != 0 {
 		for _, e := range c.DB.All("scheduled_database_backup_executions", "scheduled_database_backup_id=? ORDER BY id DESC LIMIT 50", b.ID()) {
 			var archive any = filepath.Base(e.Str("filename"))
-			if e.Int("size") > 0 {
+			if e.Int("size") > 0 && !e.Bool("local_storage_deleted") {
 				archive = Link{Label: "Download " + filepath.Base(e.Str("filename")), URL: "/settings/backup/" + e.UUID()}
 			}
-			logs.Rows = append(logs.Rows, Row{Cells: []any{e.Str("created_at"), e.Str("status"), archive, backupSize(e.Int("size")), e.Bool("s3_uploaded")}})
+			logs.Rows = append(logs.Rows, Row{Cells: []any{e.Str("created_at"), e.Str("status"), archive, formatBytes(e.Int("size"), 2), e.Bool("s3_uploaded"), e.Str("message")}})
 		}
 	}
 	p.Body = append(p.Body, logs, Section{Title: "Restore the instance", Body: []any{Text("Stop Jangada. Preserve the existing data directory and unpack the archive into a new private directory. Set DATA_DIR to that directory and APP_KEY to the contents of the archived APP_KEY file. Remove that file after securely storing the key. Start the same Jangada version and verify sign-in and SSH connectivity. Never reuse WAL or SHM files from the old database.")}})
@@ -69,37 +70,7 @@ func saveInstanceBackup(c *api.Ctx) (int, any) {
 		if _, err := schedule.Parse(c.Str("frequency")); err != nil {
 			panic(app.Invalid("frequency", "Invalid schedule."))
 		}
-		_, provided := c.In["s3_storage_uuids"]
-		ids, ok := c.In["s3_storage_uuids"].([]any)
-		if provided && !ok {
-			panic(app.Invalid("s3_storage_uuids", "Choose a list of storage destinations."))
-		}
-		if c.Filled("destination") {
-			ids = append(ids, c.Str("destination"))
-		}
-		var targets []*store.Row
-		seen := map[string]bool{}
-		for _, id := range ids {
-			uuid, ok := id.(string)
-			if !ok || seen[uuid] {
-				continue
-			}
-			seen[uuid] = true
-			dest := c.DB.One("s3_storages", "team_id=0 AND uuid=? AND type='s3' AND is_usable=1 AND endpoint LIKE 'https://%'", uuid)
-			if dest != nil {
-				targets = append(targets, dest)
-			}
-		}
-		if len(ids) > 0 && len(targets) == 0 {
-			c.Fail(422, "Choose an HTTPS S3 storage.")
-		}
-		v := body{"frequency": c.Str("frequency"), "enabled": c.Bool("enabled", false), "save_s3": len(targets) > 0}
-		if !provided && !c.Filled("destination") && b.ID() != 0 {
-			delete(v, "save_s3")
-			c.DB.Update(b, v)
-		} else {
-			c.SyncBackup(b, v, targets, true)
-		}
+		c.SaveInstanceSchedule(b)
 	} else {
 		if b.ID() == 0 {
 			c.DB.Save(b)

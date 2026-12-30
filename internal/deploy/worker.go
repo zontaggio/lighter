@@ -175,7 +175,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 					d.log(saveErr.Error(), "stderr", "")
 				}
 			}
-			remote.Try(context.WithoutCancel(ctx), a.Remote, d.builder, "docker stop --time=30 "+remote.Quote(d.id))
+			remote.Try(context.WithoutCancel(ctx), a.Remote, d.builder, app.DockerStop(a.DB, d.builder, 30, remote.Quote(d.id)))
 			if err != nil && d.removeFailedContainer() {
 				remote.Try(context.WithoutCancel(ctx), a.Remote, d.builder, remove(d.container))
 			}
@@ -376,8 +376,11 @@ func (d *deployment) execute(server *store.Row, cmd string, optional bool, attem
 	}
 	return strings.TrimSpace(out.Stdout)
 }
+func helperCommand(id, cmd string) string {
+	return "docker exec " + id + " bash -c " + remote.Quote(cmd)
+}
 func (d *deployment) helper(cmd string) string {
-	return d.call(d.builder, "docker exec "+d.id+" bash -c "+remote.Quote(cmd), false)
+	return d.call(d.builder, helperCommand(d.id, cmd), false)
 }
 func (d *deployment) host(cmd string) string { return d.call(d.server, cmd, false) }
 func write(file, data string) string {
@@ -404,7 +407,7 @@ func (d *deployment) prepare() {
 	}
 	if d.pack == "dockercompose" && d.fork() {
 		for _, key := range []string{"docker_compose_custom_start_command", "docker_compose_custom_build_command"} {
-			if cmd := d.r.Str(key); cmd != "" && (!customCompose.MatchString(cmd) || forkFileFlag.MatchString(cmd)) {
+			if cmd := d.r.Str(key); cmd != "" && !previewComposeCommand(cmd) {
 				fail("Unsafe custom command for a fork.")
 			}
 		}

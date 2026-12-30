@@ -156,7 +156,11 @@ var hostLabel = regexp.MustCompile("^[A-Za-z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?
 
 func validHost(v any) []string {
 	host := store.String(v)
-	if ip, e := netip.ParseAddr(app.NormalizeHost(host)); e == nil && ip.Zone() == "" && (host[0] != '[' || ip.Is6()) {
+	addr := host
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		addr = host[1 : len(host)-1]
+	}
+	if ip, e := netip.ParseAddr(addr); e == nil && ip.Zone() == "" && (addr == host || ip.Is6()) {
 		return nil
 	}
 	if len(host) <= 253 && !slices.ContainsFunc(strings.Split(host, "."), func(label string) bool { return !hostLabel.MatchString(label) }) {

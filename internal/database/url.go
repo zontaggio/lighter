@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/env"
 	"jangada/internal/store"
@@ -39,11 +40,11 @@ func LoadURLVariables(d *store.DB, rows []*store.Row) URLVariables {
 	return vars
 }
 
-func URLs(d *store.DB, r, server *store.Row) (any, any) {
-	return LoadURLVariables(d, []*store.Row{r}).URLs(d, r, server)
+func URLs(d *store.DB, r, server *store.Row, actor *access.Actor) (any, any) {
+	return LoadURLVariables(d, []*store.Row{r}).URLs(d, r, server, actor)
 }
 
-func (vars URLVariables) URLs(d *store.DB, r, server *store.Row) (any, any) {
+func (vars URLVariables) URLs(d *store.DB, r, server *store.Row, actor *access.Actor) (any, any) {
 	k := Type(r)
 	port := ports[k]
 	if port == 0 {
@@ -51,7 +52,7 @@ func (vars URLVariables) URLs(d *store.DB, r, server *store.Row) (any, any) {
 	}
 	ssl := r.Has("enable_ssl") && r.Bool("enable_ssl")
 	mode := ""
-	if ssl {
+	if ssl && r.Has("ssl_mode") {
 		mode = r.Str("ssl_mode")
 	}
 	user, pass, name, scheme := "", "", "", k
@@ -104,16 +105,14 @@ func (vars URLVariables) URLs(d *store.DB, r, server *store.Row) (any, any) {
 				}
 				continue
 			}
-			if e.Locked(v) {
+			allowed := !v.Bool("is_shown_once")
+			value := e.Resolve(v.Str("value"), func(shared *store.Row) bool {
+				allowed = allowed && !shared.Bool("is_shown_once") && actor != nil && actor.Allow("viewSensitive", shared)
+				return allowed
+			})
+			if !allowed {
 				return nil, nil
 			}
-			by, _ := d.By.(*app.By)
-			for _, ref := range env.Refs(v.Str("value")) {
-				if shared := e.Shared(ref); shared != nil && by != nil && by.Actor != nil && !by.Actor.Allow("viewSensitive", shared) {
-					return nil, nil
-				}
-			}
-			value, _ := e.Local(v)
 			if e.Remote(v) {
 				value = v.Str("value")
 			}

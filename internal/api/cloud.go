@@ -123,6 +123,9 @@ func createCloudServer(c *Ctx, p string) (int, any) {
 		messages[k+".required"] = "This field is required."
 	}
 	c.Check(fields, rules, messages)
+	if p == "vultr" && c.Bool("disable_public_ipv4", false) && !c.Bool("enable_ipv6", true) {
+		panic(app.Invalid("enable_ipv6", "Enable IPv6 when public IPv4 is disabled."))
+	}
 	if p == "hetzner" && !c.Bool("enable_ipv4", true) && !c.Bool("enable_ipv6", true) {
 		panic(app.InvalidAll(valid.Errors{"enable_ipv4": {"Enable at least one public IP protocol."}, "enable_ipv6": {"Enable at least one public IP protocol."}}))
 	}

@@ -267,8 +267,7 @@ func stopApplication(a *app.App, j app.Job) error {
 		}
 		for _, x := range items {
 			name := remote.Quote(x.Names)
-			stop := fmt.Sprintf("docker stop --time %d ", grace)
-			commands := []string{stop + name}
+			commands := []string{app.DockerStop(a.DB, server, grace, name)}
 			if remove {
 				commands = append(commands, "docker rm -f "+name)
 			}

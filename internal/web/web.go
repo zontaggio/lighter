@@ -132,6 +132,9 @@ func (s *Server) show(w http.ResponseWriter, r *http.Request, guest bool, v View
 			case *app.Problem:
 				status, p = e.Status, &Page{Title: fmt.Sprintf("Error %d", e.Status), Heading: http.StatusText(e.Status), Body: []any{Text(store.String(e.Body["message"])), Button{Label: "Back to the dashboard", URL: "/"}}}
 			default:
+				if e == http.ErrAbortHandler {
+					panic(e)
+				}
 				slog.Error("page failed", "path", r.URL.Path, "error", e, "stack", string(debug.Stack()))
 				status, p = 500, &Page{Title: "Error 500", Heading: "Something went wrong", Body: []any{Text("The reason is in the log of the program."), Button{Label: "Back to the dashboard", URL: "/"}}}
 			}
@@ -374,7 +377,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Log in again.", http.StatusUnauthorized)
 		return
 	}
-	messages, stop := s.Events.Subscribe(c.Team)
+	messages, stop := s.Events.SubscribeUser(c.Team, c.Actor.User.ID())
 	defer stop()
 	stream(w, r, func(send func(event string, v any)) {
 		beat := time.NewTicker(25 * time.Second)

@@ -152,7 +152,11 @@ func prepareDownload(a *app.App, j app.Job) (string, error) {
 		if j.Bool("use_helper") {
 			exec = "docker run --rm --network none --volumes-from " + q(id+":ro") + " alpine:3.22 "
 		}
-		cmd = "bash -o pipefail -c " + q(exec+read+" | curl -fsS -T - "+q(put))
+		check := "test -f " + q(path) + " && test ! -L " + q(path) + " && stat -c %s -- " + q(path)
+		if j.Bool("is_dir") {
+			check = "test -d " + q(path) + " && test ! -L " + q(path) + " && du -sk -- " + q(path) + " | awk '{printf \"%.0f\", $1*1024}'"
+		}
+		cmd = "bash -o pipefail -c " + q("bytes=$("+exec+"sh -ec "+q(check)+") && test \"$bytes\" -le 5368709120 && "+exec+read+" | curl -fsS -T - "+q(put))
 	} else {
 		cmd = "test -f " + q(path) + " && test \"$(stat -c %s -- " + q(path) + ")\" -le 5368709120 && " + cmd
 	}
@@ -160,4 +164,37 @@ func prepareDownload(a *app.App, j app.Job) (string, error) {
 		return "", errors.New("Download upload failed.")
 	}
 	return temporaryURL(s, "GET", key, j.Str("download_name"), 900)
+}
+
+// ArchiveURL prefers the primary copy, then surviving replicas. Once replica
+// records exist they are authoritative, even if the schedule has changed.
+func ArchiveURL(a *app.App, b, x *store.Row) string {
+	if x.T.Name != executionTable(b) || x.Int(scheduleKey(b)) != b.ID() || x.Str("status") != "success" {
+		return ""
+	}
+	file := x.Str("filename")
+	if filepath.Clean(file) != file || !strings.HasPrefix(file, filepath.Clean(a.BasePath)+"/backups/") {
+		return ""
+	}
+	var stores []*store.Row
+	reps := a.DB.All(replicaTable(b), "execution_id=? ORDER BY s3_storage_id=? DESC,id", x.ID(), b.Get("s3_storage_id"))
+	if len(reps) == 0 && x.Bool("s3_uploaded") && !x.Bool("s3_storage_deleted") {
+		stores = Destinations(a.DB, b)
+	} else {
+		for _, rep := range reps {
+			if rep.Bool("s3_uploaded") && !rep.Bool("s3_storage_deleted") {
+				if s := a.DB.One("s3_storages", "team_id=? AND id=?", b.Int("team_id"), rep.Get("s3_storage_id")); s != nil {
+					stores = append(stores, s)
+				}
+			}
+		}
+	}
+	for _, s := range stores {
+		if s.Bool("is_usable") && s.Str("type") == "s3" && strings.HasPrefix(s.Str("endpoint"), "https://") {
+			if link, err := temporaryURL(s, "GET", strings.TrimPrefix(file, "/"), filepath.Base(file), 900); err == nil {
+				return link
+			}
+		}
+	}
+	return ""
 }

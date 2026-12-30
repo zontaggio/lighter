@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ type Call struct {
 	// Command runs instead of a script, with Input as its stdin.
 	Command string
 	Input   string
+	Reader  io.Reader // Streaming command input. Call Do directly, since retries cannot rewind a stream.
 	Timeout time.Duration
 	// Output gets the output while the command runs. It can be nil.
 	Output func(stderr bool, text string)

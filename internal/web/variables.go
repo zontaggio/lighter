@@ -96,17 +96,9 @@ func (s *Server) variablePages() {
 		c.In = body{"integration_token_uuid": token, "settings": settings}
 		return api.SecretSource(c, v.owner)
 	})
+	s.api.UI("POST /variables/{kind}/{uuid}/copy", api.Ready, copyVariable)
+	s.api.UI("POST /variables/{kind}/{uuid}/compose-default", api.Ready, applyComposeDefault)
 	s.api.UI("POST /variables/{kind}/{uuid}/compose-value", api.Ready, copyAssignment)
-	s.api.UI("POST /variables/{kind}/{uuid}/copy/{variable}", api.Ready, func(c *api.Ctx) (int, any) {
-		r := commonResource(c, c.Param("kind"))
-		c.Authorize("viewSensitive", r)
-		v := c.DB.One("environment_variables", "resourceable_type=? AND resourceable_id=? AND uuid=? AND is_shown_once=0", app.Class(r.T.Name), r.ID(), c.Param("variable"))
-		if v == nil {
-			c.Fail(404, "Variable not found.")
-		}
-		value := env.New(c.DB, r).Real(v, false, c.Actor)
-		return 200, body{"show": body{"title": "Environment variable", "label": v.Str("key"), "value": value}}
-	})
 	s.api.UI("POST /variables/{kind}/{uuid}", api.Ready, saveDeveloperView)
 }
 
@@ -242,6 +234,10 @@ func (v variableSet) panel(preview bool) Section {
 		}
 	}
 	var lines []string
+	var defaults map[string]string
+	if !shared && v.read {
+		defaults = composeDefaults(v.owner)
+	}
 	form := func(r *store.Row) Form {
 		f := Form{Action: "POST " + v.endpoint, Submit: "Add", Extra: body{}}
 		if v.kind == "application" {
@@ -274,9 +270,16 @@ func (v variableSet) panel(preview bool) Section {
 		}
 		return f
 	}
+	idOwner := "current"
+	if v.kind != "team" {
+		idOwner = v.owner.UUID()
+	}
 	rows := v.rows(v.DB, preview)
 	for _, r := range rows {
 		if v.read && v.write && (shared || !protectedKey(r.Str("key"))) {
+			if fallback := defaults[r.Str("key")]; fallback != "" && !r.Bool("is_shown_once") && r.Str("value") == "" {
+				lines = append(lines, "# Compose default: "+fallback)
+			}
 			lines = append(lines, developerLine(r))
 		}
 	}
@@ -344,6 +347,13 @@ func (v variableSet) panel(preview bool) Section {
 				}
 			}
 		}
+		fallback := defaults[key]
+		if r.Bool("is_shown_once") || managed {
+			fallback = ""
+		}
+		if fallback != "" {
+			cells = append(cells, Text("Compose default: "+fallback))
+		}
 		var buttons []any
 		if v.write && !managed {
 			id := slug(title, r.ID())
@@ -353,8 +363,11 @@ func (v variableSet) panel(preview bool) Section {
 			}
 			buttons = []any{Button{Label: "Edit", Opens: id}, Dialog{ID: id, Title: key, Body: []any{form(r)}}, removeButton("Delete", "DELETE "+v.endpoint+"/"+suffix)}
 		}
-		if v.read && !shared && !r.Bool("is_shown_once") {
-			buttons = append(buttons, Button{Label: "Copy value", Action: "POST /ui/variables/" + v.kind + "/" + v.owner.UUID() + "/copy/" + r.UUID(), Then: "-"})
+		if v.read && !r.Bool("is_shown_once") {
+			buttons = append(buttons, Button{Label: "Copy value", Action: "POST /ui/variables/" + v.kind + "/" + idOwner + "/copy", Body: body{"id": r.ID(), "preview": preview}})
+		}
+		if fallback != "" && v.write {
+			buttons = append(buttons, Button{Label: "Use Compose default", Action: "POST /ui/variables/" + v.kind + "/" + v.owner.UUID() + "/compose-default", Body: body{"variable": r.UUID()}})
 		}
 		t.Rows = append(t.Rows, Row{Cells: []any{cells, val, r.Str("comment"), buttons}, Find: key})
 	}
@@ -376,10 +389,6 @@ func (v variableSet) panel(preview bool) Section {
 		id := slug(title, "-add")
 		section.Body = append(section.Body, Button{Label: "Add", Opens: id}, Dialog{ID: id, Title: "New Variable", Body: []any{form(nil)}})
 		if v.read {
-			idOwner := "current"
-			if v.kind != "team" {
-				idOwner = v.owner.UUID()
-			}
 			section.Body = append(section.Body, Form{Title: "Developer View", Action: "POST /ui/variables/" + v.kind + "/" + idOwner, Extra: body{"preview": preview}, Fields: []any{Field{Name: "variables", Label: title, Type: "code", Value: strings.Join(lines, "\n")}, Field{Name: "delete_missing", Type: "check", Label: "Delete missing variables"}}})
 		}
 	}
@@ -391,6 +400,7 @@ func protectedKey(key string) bool {
 }
 
 const locked = "(Locked Secret, delete and add again to change)"
+const cannotShow = "(Value cannot be shown in this view, edit in normal view)"
 const multi = "(Multiline environment variable, edit in normal view)"
 
 func developerLine(r *store.Row) string {
@@ -399,8 +409,20 @@ func developerLine(r *store.Row) string {
 		return key + locked
 	}
 	value := r.Str("value")
-	if r.Bool("is_multiline") || strings.ContainsAny(value, "\r\n") {
+	if r.Bool("is_multiline") {
 		return key + multi
+	}
+	if strings.ContainsAny(value, "\r\n") {
+		return key + cannotShow
+	}
+	if strings.HasPrefix(value, "\"") || strings.HasPrefix(value, "'") || strings.Contains(value, " #") || strings.Contains(value, "\t#") || strings.TrimSpace(value) != value {
+		if !strings.Contains(value, "'") {
+			value = "'" + value + "'"
+		} else if !strings.Contains(value, "\"") {
+			value = strconv.Quote(value)
+		} else {
+			return key + cannotShow
+		}
 	}
 	var flags []string
 	if r.Bool("is_literal") {
@@ -414,32 +436,40 @@ func developerLine(r *store.Row) string {
 	if len(flags) > 0 {
 		key = "# coolify: " + strings.Join(flags, " ") + "\n" + key
 	}
-	if strings.ContainsAny(value, " #\t\"'\\") {
-		value = strconv.Quote(value)
-	}
 	return key + value
 }
 
-func parseDeveloper(raw string, shared bool) []body {
+func parseDeveloper(raw string, shared, preview bool) []body {
+	prefix := ""
+	if preview {
+		prefix = "Preview deployments: "
+	}
+	allowed := "literal, buildtime, runtime"
+	if shared {
+		allowed = "literal"
+	}
 	var out []body
 	flags := body{}
 	seen := map[string]bool{}
 	for i, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n")+"\n", "\n") {
 		line = strings.TrimSpace(line)
-		bad := func(message string) { panic(app.Invalid("variables", fmt.Sprintf("Line %d: %s", i+1, message))) }
+		bad := func(message string) { panic(app.Invalid("variables", prefix+fmt.Sprintf("Line %d: %s", i+1, message))) }
 		if len(flags) > 0 && (strings.HasPrefix(line, "#") || !strings.Contains(line, "=")) {
-			panic(app.Invalid("variables", fmt.Sprintf("Line %d: a \"# coolify:\" line must be directly above a KEY=value line.", i)))
+			panic(app.Invalid("variables", prefix+fmt.Sprintf("Line %d: a \"# coolify:\" line must be directly above a KEY=value line.", i)))
 		}
 		if rest, ok := strings.CutPrefix(line, "# coolify:"); ok {
 			for _, word := range strings.Fields(rest) {
 				k, value, has := strings.Cut(word, "=")
-				if k != "literal" && (shared || k != "runtime" && k != "buildtime") || has && value != "true" && value != "false" {
-					bad("Invalid flag " + word)
+				if k != "literal" && (shared || k != "runtime" && k != "buildtime") {
+					bad(fmt.Sprintf("unknown flag %q. Allowed flags: %s.", k, allowed))
+				}
+				if has && value != "true" && value != "false" {
+					bad(fmt.Sprintf("the value of %q must be true or false.", k))
 				}
 				flags["is_"+k] = value != "false"
 			}
 			if len(flags) == 0 {
-				bad("Missing flags.")
+				bad(`the "# coolify:" line has no flags.`)
 			}
 			continue
 		}
@@ -469,6 +499,9 @@ func parseDeveloper(raw string, shared bool) []body {
 				}
 			} else if value[j] == '#' && (value[j-1] == ' ' || value[j-1] == '\t') {
 				if comment := strings.TrimSpace(value[j+1:]); comment != "" {
+					if len([]rune(comment)) > 256 {
+						bad("The comment must not exceed 256 characters.")
+					}
 					flags["comment"] = comment
 				}
 				value = strings.TrimSpace(value[:j])
@@ -506,7 +539,7 @@ func saveDeveloperView(c *api.Ctx) (int, any) {
 	if !c.Has("variables") {
 		c.Fail(422, "Variables are required.")
 	}
-	entries := parseDeveloper(c.Str("variables"), shared)
+	entries := parseDeveloper(c.Str("variables"), shared, preview)
 	err := c.DB.Tx(func(d *store.DB) error {
 		existing := map[string][]*store.Row{}
 		for _, r := range v.rows(d, preview) {
@@ -517,7 +550,7 @@ func saveDeveloperView(c *api.Ctx) (int, any) {
 			key := text(data["key"])
 			copies := existing[key]
 			delete(existing, key)
-			if !shared && protectedKey(key) || data["value"] == locked || data["value"] == multi {
+			if !shared && protectedKey(key) || data["value"] == locked || data["value"] == multi || data["value"] == cannotShow {
 				continue
 			}
 			if !shared {
@@ -591,12 +624,78 @@ func eachAssignment(r *store.Row, visit func(string, string, string)) {
 	}
 }
 
+var composeDefault = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*):?-([^{}\r\n]+)\}$`)
+
+func composeDefaults(r *store.Row) map[string]string {
+	out := map[string]string{}
+	eachAssignment(r, func(_, key, value string) {
+		if match := composeDefault.FindStringSubmatch(value); match != nil && match[1] == key {
+			out[key] = match[2]
+		}
+	})
+	return out
+}
+
+func applyComposeDefault(c *api.Ctx) (int, any) {
+	v := variableScope(c, c.Param("kind"))
+	if !v.read || !v.write || v.table != "environment_variables" {
+		c.Fail(403, "Forbidden.")
+	}
+	r := c.DB.One(v.table, "resourceable_type=? AND resourceable_id=? AND uuid=?", app.Class(v.owner.T.Name), v.owner.ID(), c.Str("variable"))
+	if r == nil || r.Bool("is_shown_once") || protectedKey(r.Str("key")) {
+		c.Fail(404, "Variable not found.")
+	}
+	value := composeDefaults(v.owner)[r.Str("key")]
+	if value == "" {
+		c.Fail(422, "No Compose default.")
+	}
+	c.DB.Update(r, body{"value": value})
+	return 200, body{}
+}
+
 func assignmentLocked(c *api.Ctx, r *store.Row, key string) bool {
 	return c.DB.Exists("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND key = ? AND is_shown_once = 1", app.Class(r.T.Name), r.ID(), key)
 }
 
+var directReference = regexp.MustCompile(`^\$(?:\{([a-zA-Z_][a-zA-Z0-9_]*)\}|([a-zA-Z_][a-zA-Z0-9_]*))$`)
+
+// Only dereference an entire value. Embedded references belong to the string being copied.
+func copyValue(c *api.Ctx, r *store.Row, value string, preview, literal bool) string {
+	if !literal {
+		if m := directReference.FindStringSubmatch(value); m != nil {
+			target := c.DB.One("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=? AND key=?", app.Class(r.T.Name), r.ID(), preview, m[1]+m[2])
+			if target != nil && !target.Bool("is_shown_once") {
+				value = target.Str("value")
+			}
+		}
+	}
+	return env.New(c.DB, r).Resolve(value, func(item *store.Row) bool { return !item.Bool("is_shown_once") && c.Actor.Allow("viewSensitive", item) })
+}
+
+func copyVariable(c *api.Ctx) (int, any) {
+	v := variableScope(c, c.Param("kind"))
+	if !v.read {
+		c.Fail(403, "Forbidden.")
+	}
+	c.Check([]string{"id", "preview"}, valid.Rules{"id": {"required", "integer"}, "preview": {"boolean"}})
+	preview := c.Bool("preview", false)
+	for _, r := range v.rows(c.DB, preview) {
+		if r.ID() != store.ToInt(c.In["id"]) || r.Bool("is_shown_once") {
+			continue
+		}
+		value := r.Str("value")
+		if v.table == "environment_variables" {
+			value = copyValue(c, v.owner, value, preview, r.Bool("is_literal"))
+		}
+		return 200, body{"show": body{"title": "Environment variable", "label": r.Str("key"), "value": value}}
+	}
+	c.Fail(404, "Variable not found.")
+	return 0, nil
+}
+
 func copyAssignment(c *api.Ctx) (int, any) {
 	r := commonResource(c, c.Param("kind"))
+	c.Check([]string{"service", "key"}, valid.Rules{"service": {"required", "string"}, "key": {"required", "string"}})
 	c.Authorize("update", r)
 	c.Authorize("viewSensitive", r)
 	var value string
@@ -608,7 +707,7 @@ func copyAssignment(c *api.Ctx) (int, any) {
 	if value == "" {
 		c.Fail(404, "Variable not found.")
 	}
-	value = env.New(c.DB, r).Resolve(value, func(item *store.Row) bool { return !item.Bool("is_shown_once") && c.Actor.Allow("viewSensitive", item) })
+	value = copyValue(c, r, value, false, false)
 	return 200, body{"show": body{"title": "Docker Compose", "label": c.Str("key"), "value": value}}
 }
 

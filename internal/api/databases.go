@@ -93,7 +93,7 @@ func (c *Ctx) databaseResource(r, server *store.Row, vars database.URLVariables)
 	show := c.Show(r, "legacy_password_quoting")
 	show.Secrets = c.CanReadSecrets(r)
 	if show.Secrets && database.Type(r) != "sqlite" {
-		internal, external := vars.URLs(c.DB, r, server)
+		internal, external := vars.URLs(c.DB, r, server, c.Actor)
 		r.With("internal_db_url", internal).With("external_db_url", external)
 	}
 	return show
@@ -139,8 +139,12 @@ func databaseInput(c *Ctx, k string, create bool) map[string]any {
 		allowed = append(allowed, strings.Fields(dbPlacement)...)
 		rules["tags"] = []any{"nullable", "array"}
 		rules["tags.*"] = []any{"string", "min:2"}
-		for _, key := range []string{"limits_memory", "limits_memory_swap", "limits_memory_reservation", "limits_cpus"} {
+		for _, key := range []string{"limits_memory", "limits_memory_swap", "limits_memory_reservation", "limits_cpus", "limits_cpuset"} {
 			if c.Filled(key) {
+				switch c.In[key].(type) {
+				case bool, []any, map[string]any:
+					panic(app.Invalid(key, "The "+key+" field must be a string or number."))
+				}
 				c.In[key] = c.Str(key)
 			}
 		}
@@ -166,13 +170,13 @@ func databaseInput(c *Ctx, k string, create bool) map[string]any {
 	for _, key := range strings.Fields(DatabaseFields[k]) {
 		switch {
 		case strings.HasSuffix(key, "password"):
-			rules[key] = []any{"nullable", "string", "min:1", "max:128", valid.DBPasswordPattern}
+			rules[key] = valid.DBPassword
 		case key == "sqlite_databases":
 			rules[key] = []any{"string", "max:255", sqliteNames}
 		case strings.HasSuffix(key, "_conf") || key == "postgres_initdb_args" || key == "postgres_host_auth_method":
 			rules[key] = []any{"string"}
 		default:
-			rules[key] = []any{"nullable", "string", "min:1", "max:63", valid.DBIdentifierPattern}
+			rules[key] = valid.DBIdentifier
 		}
 	}
 	c.Check(allowed, rules, valid.NameMessages)
@@ -317,7 +321,7 @@ func createDatabase(c *Ctx, k, table string) (int, any) {
 	}
 	payload := map[string]any{"uuid": id}
 	if c.CanReadSecrets(r) && k != "sqlite" && k != "dragonfly" {
-		internal, external := database.URLs(c.DB, r, server)
+		internal, external := database.URLs(c.DB, r, server, c.Actor)
 		payload["internal_db_url"] = internal
 		if external != nil {
 			payload["external_db_url"] = external

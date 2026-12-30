@@ -473,6 +473,29 @@ function shut(except) {
   }
 }
 
+document.addEventListener('click', async event => {
+  const button = event.target.closest('[data-copy-report]')
+  if (!button) return
+  button.disabled = true
+  try {
+    const reply = await fetch(button.dataset.copyReport, { redirect: 'error' })
+    if (!reply.ok || !reply.headers.get('content-disposition')?.startsWith('attachment')) throw new Error()
+    const value = await reply.text()
+    if (navigator.clipboard) await navigator.clipboard.writeText(value)
+    else {
+      const area = el('textarea', { value, readOnly: true })
+      button.after(area)
+      area.select()
+      const ok = document.execCommand('copy')
+      area.remove()
+      if (!ok) throw new Error()
+    }
+    button.closest('dialog')?.close()
+    toast(button.dataset.copyReport.includes('/export/md') ? 'Copied ' + button.dataset.count + ' as Markdown.' : 'Copied IDs.')
+  } catch { toast('Could not copy this report.', true) }
+  finally { button.disabled = false }
+})
+
 document.addEventListener('click', e => {
   const t = e.target.closest('button, a, [role=option]')
   const opener = t?.matches('.menu > button, .listbox > button') ? t : null

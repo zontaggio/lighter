@@ -68,9 +68,30 @@ func (t *trafficTotals) add(m body) {
 	p95, _ := strconv.ParseFloat(store.String(latency["p95"]), 64)
 	t.latency = max(t.latency, p95)
 }
+func formatBytes(n int64, precision int) string {
+	units := []string{"B", "KB", "MB", "GB", "TB", "PB"}
+	v := float64(max(n, 0))
+	for v >= 1024 && len(units) > 1 {
+		v /= 1024
+		units = units[1:]
+	}
+	scale := math.Pow10(precision)
+	return strconv.FormatFloat(math.Round(v*scale)/scale, 'f', -1, 64) + " " + units[0]
+}
+
+func formatLatency(ms float64) string {
+	unit, scale := "ms", 1.0
+	if ms >= 60000 {
+		unit, scale = "min", 60000
+	} else if ms >= 1000 {
+		unit, scale = "s", 1000
+	}
+	return fmt.Sprintf("%.1f %s", math.Round(ms*10/scale)/10, unit)
+}
+
 func (t trafficTotals) facts() Facts {
 	rate := float64(t.errors) * 100 / float64(max(t.requests, 1))
-	return Facts{{"Requests", fmt.Sprint(t.requests)}, {"Visitors", fmt.Sprint(t.visitors)}, {"Bandwidth", fmt.Sprint(t.in+t.out) + " bytes"}, {"Error rate", fmt.Sprintf("%.2f%%", rate)}, {"P95 latency", fmt.Sprintf("%.2f ms", t.latency)}}
+	return Facts{{"Requests", fmt.Sprint(t.requests)}, {"Visitors", fmt.Sprint(t.visitors)}, {"Bandwidth", formatBytes(t.in+t.out, 2)}, {"Error rate", fmt.Sprintf("%.2f%%", rate)}, {"P95 latency", formatLatency(t.latency)}}
 }
 
 func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
@@ -184,6 +205,9 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 		}
 	}
 	if loaded == 0 {
+		if compact {
+			return nil
+		}
 		return parts
 	}
 	parts = append(parts, total.facts())

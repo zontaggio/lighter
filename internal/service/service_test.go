@@ -140,6 +140,12 @@ func TestJobs(t *testing.T) {
 	if r.Blank("config_hash") || ConfigurationChanged(a, r, false) {
 		t.Fatal("saved configuration did not match")
 	}
+	key := a.AppKey
+	a.AppKey = "other"
+	if !ConfigurationChanged(a, r, false) {
+		t.Fatal("unkeyed configuration")
+	}
+	a.AppKey = key
 	db.Update(part, map[string]any{"fqdn": "https://new.example.com"})
 	if !ConfigurationChanged(a, r, false) {
 		t.Fatal("domain change went unnoticed")

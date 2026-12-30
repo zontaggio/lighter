@@ -31,6 +31,14 @@ func (a *Actor) Deny(ability string, r *store.Row) string {
 		team = r.Int("team_id")
 	}
 	view := ability == "view"
+	if table == "environment_variables" || table == "environments" || slices.Contains(DatabaseTables, table) {
+		switch ability {
+		case "viewAny":
+			return yes(a.User != nil)
+		case "restore", "forceDelete":
+			return denied
+		}
+	}
 	switch table {
 	case "projects", "environments":
 		if view {
@@ -164,7 +172,7 @@ func (a *Actor) Deny(ability string, r *store.Row) string {
 			if view {
 				return yes(a.Member(0))
 			}
-			return yes(a.Admin(0))
+			return yes(a.Admin(0) && a.CanTeam(levelOf[ability], 0))
 		}
 		return a.resource(ability, r, "database")
 	}

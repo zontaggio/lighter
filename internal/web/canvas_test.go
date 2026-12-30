@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -35,18 +36,22 @@ func TestDeploymentIndicator(t *testing.T) {
 	d := x.app.DB
 	r := d.One("applications", "name='web'")
 	q := d.Create("application_deployment_queues", body{"application_id": r.ID(), "application_name": "web", "deployment_uuid": "build-example"})
-	b.sees("/", "Deployments in progress", path+"/deployment/build-example")
+	b.sees("/", "Deployments (1)", "Running or queued right now", path+"/deployment/build-example")
 	b.sees("/projects", "Deployments (1)", path+"/deployment/build-example")
 	_, page := b.open(path)
 	if strings.Contains(page, "Deployments (1)") {
 		t.Fatal("duplicate deployment indicator")
 	}
+	second := d.Create("applications", body{"name": "worker", "git_repository": "org/worker", "git_branch": "main", "environment_id": r.Int("environment_id"), "destination_type": r.Str("destination_type"), "destination_id": r.Int("destination_id"), "build_pack": "dockerimage", "ports_exposes": "80"})
+	q2 := d.Create("application_deployment_queues", body{"application_id": second.ID(), "application_name": "worker", "deployment_uuid": "worker-example"})
+	b.sees(path, "Deployments (2)", "worker-example")
+	d.Update(q2, body{"status": "finished"})
 	other := x.login(x.user("other@example.com").Str("email"), rootPassword)
 	_, page = other.open("/projects")
 	if strings.Contains(page, "build-example") {
 		t.Fatal("wrong team")
 	}
-	b.sees("/", "Deployments in progress", "build-example", " / production")
+	b.sees("/", "build-example", " / production")
 	if _, page = other.open("/"); strings.Contains(page, "build-example") {
 		t.Fatal("the dashboard shows a deployment of another team")
 	}
@@ -58,14 +63,70 @@ func TestDeploymentIndicator(t *testing.T) {
 	b.refused(409, "no longer queued", "POST", force, nil)
 	x.app.Jobs.Drain()
 	d.Update(q, body{"status": "finished"})
+	b.sees("/", "Recent deployments", "Success", "build-example")
+	if _, page = b.open(path + "/deployment/build-example"); strings.Contains(page, "Force start") {
+		t.Fatal("a finished deployment can start")
+	}
+	for i := 1; i <= 6; i++ {
+		for _, status := range []string{"in_progress", "failed"} {
+			name := fmt.Sprintf("%s-app-%d", status, i)
+			d.Create("application_deployment_queues", body{"application_id": r.ID(), "application_name": name, "deployment_uuid": name, "status": status})
+		}
+	}
+	b.sees("/", "Running or queued right now", "Recent deployments", "Failed", "In progress")
+	_, page = b.open("/")
+	_, recent, _ := strings.Cut(page, "Recent deployments")
+	if strings.Contains(recent, "failed-app-1") || !strings.Contains(recent, "failed-app-6") || strings.Contains(recent, "in_progress-app-2") {
+		t.Error("recent deployment scope")
+	}
+	d.Exec("UPDATE applications SET deleted_at=CURRENT_TIMESTAMP WHERE id=?", r.ID())
+	b.sees("/", "failed-app-6")
+	d.Exec("UPDATE application_deployment_queues SET application_id=99999 WHERE deployment_uuid='failed-app-6'")
+	if _, page = b.open("/"); strings.Contains(page, "failed-app-6") {
+		t.Error("orphaned deployment")
+	}
+	_, page = other.open("/")
+	if strings.Contains(page, "failed-app-6") || strings.Contains(page, "in_progress-app-1") {
+		t.Error("foreign deployment")
+	}
 	_, page = b.open("/projects")
 	if strings.Contains(page, "build-example") {
 		t.Fatal("finished deployment")
 	}
-	b.sees("/", "Recent deployments", "build-example")
-	if _, page = b.open(path + "/deployment/build-example"); strings.Contains(page, "Force start") {
-		t.Fatal("a finished deployment can start")
+}
+
+func TestDashboardAccess(t *testing.T) {
+	x := start(t)
+	db := x.app.DB
+	owner := x.user("owner@example.test")
+	user := x.user("member@example.test")
+	admin, member := x.login(owner.Str("email"), rootPassword), x.login(user.Str("email"), rootPassword)
+	team := db.One("team_user", "user_id=?", owner.ID()).Int("team_id")
+	db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(?,?,'member')", team, user.ID())
+	member.must("POST", "/ui/team/switch", body{"team": team})
+	db.Create("projects", body{"name": "Test Project", "team_id": team})
+	admin.sees("/", "Add resource to Test Project", "Add private key")
+	member.sees("/", "Test Project", "A private key is required")
+	check := func(b *browser, hidden ...string) {
+		t.Helper()
+		code, page := b.open("/")
+		if code != 200 {
+			t.Fatal(code)
+		}
+		for _, label := range hidden {
+			if strings.Contains(page, label) {
+				t.Error("unexpected", label)
+			}
+		}
 	}
+	check(member, "Add resource to Test Project", "New Project", "Add private key")
+	key := db.Create("private_keys", body{"name": "key", "team_id": team, "private_key": db.Find("private_keys", 0).Str("private_key")})
+	admin.sees("/", "No servers yet", "Add server")
+	member.sees("/", "No servers yet")
+	check(member, "Add server")
+	db.Create("servers", body{"team_id": team, "name": "Production Host", "private_key_id": key.ID(), "ip": "192.0.2.23", "port": 22, "user": "root"})
+	member.sees("/", "Production Host")
+	check(member, "Add server", "No servers yet", "A private key is required")
 }
 
 func TestCanvasPreference(t *testing.T) {

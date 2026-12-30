@@ -2,11 +2,15 @@ package database
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/doc"
@@ -81,6 +85,10 @@ func TestQueuedStart(t *testing.T) {
 	if err := QueueStart(a, a.DB, r, "start"); err != nil {
 		t.Fatal(err)
 	}
+	raw := a.DB.Value("SELECT args FROM jobs WHERE kind='database_start'").(string)
+	if len(f.Calls()) != 0 || !strings.Contains(raw, "activity_id") || !strings.Contains(raw, "standalone_postgresqls") || strings.Contains(raw, "private-password") || strings.Contains(raw, "docker compose") || strings.Contains(raw, "base64") {
+		t.Fatal("unexpected queued start")
+	}
 	if QueueStart(a, a.DB, r, "restart") == nil {
 		t.Fatal("concurrent start")
 	}
@@ -136,6 +144,180 @@ func TestExpiredReservation(t *testing.T) {
 	}
 }
 
+func TestRegenerateCertificate(t *testing.T) {
+	for _, kind := range []string{"postgresql", "mysql", "mariadb", "mongodb", "redis", "keydb", "dragonfly"} {
+		table := "standalone_" + kind + "s"
+		if kind == "redis" {
+			table = "standalone_redis"
+		}
+		if kind == "dragonfly" {
+			table = "standalone_dragonflies"
+		}
+		fields := map[string]any{"enable_ssl": true}
+		for _, key := range strings.Fields(map[string]string{"postgresql": "postgres_password", "mysql": "mysql_root_password mysql_password", "mariadb": "mariadb_root_password mariadb_password", "mongodb": "mongo_initdb_root_password", "keydb": "keydb_password", "dragonfly": "dragonfly_password"}[kind]) {
+			fields[key] = app.Secret(24)
+		}
+		a, r, f := fixture(t, table, fields)
+		f.Reply = func(script string) remote.Result {
+			if strings.Contains(script, "state=missing") {
+				return remote.Result{Stdout: "1:file"}
+			}
+			return remote.Result{Stdout: "OK"}
+		}
+		configs := map[string]string{"postgresql": "postgres_conf", "mysql": "mysql_conf", "mariadb": "mariadb_conf", "mongodb": "mongo_conf"}
+		if key := configs[kind]; key != "" {
+			a.DB.Update(r, map[string]any{key: "example"})
+		}
+		if kind == "postgresql" {
+			a.DB.Update(r, map[string]any{"init_scripts": []any{map[string]any{"filename": "init.sql", "content": "SELECT 1;"}}})
+		}
+		if kind == "mongodb" {
+			a.DB.Update(r, map[string]any{"mongo_initdb_database": "example"})
+		}
+		_, script := generatedService(t, a, r, f)
+		ca := app.CA(a.DB, 0)
+		cert := a.DB.One("ssl_certificates", "resource_id=?", r.ID())
+		parse := func(row *store.Row) *x509.Certificate {
+			block, _ := pem.Decode([]byte(row.Str("ssl_certificate")))
+			crt, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return crt
+		}
+		if parse(cert).CheckSignatureFrom(parse(ca)) != nil || !strings.Contains(script, write(a.BasePath+"/ssl/coolify-ca.crt", ca.Str("ssl_certificate"))) {
+			t.Fatal(kind, "wrong signing CA")
+		}
+		before := func(first, last string) {
+			t.Helper()
+			i, j := strings.Index(script, first), strings.Index(script, last)
+			if i < 0 || j <= i {
+				t.Error(kind, first, last, i, j)
+			}
+		}
+		script = strings.ReplaceAll(script, "'", "")
+		for _, file := range a.DB.All("local_file_volumes", "resource_id=?", r.ID()) {
+			before("tee "+file.Str("fs_path"), "docker-compose.yml up -d")
+			if kind == "mongodb" {
+				before("tee "+file.Str("fs_path"), "--entrypoint chown")
+			}
+		}
+		for _, name := range strings.Fields(map[string]string{"postgresql": "custom-postgres.conf docker-entrypoint-initdb.d/init.sql", "mysql": "custom-config.cnf", "mariadb": "custom-config.cnf", "mongodb": "mongod.conf docker-entrypoint-initdb.d/01-default-database.js"}[kind]) {
+			path := a.BasePath + "/databases/" + r.UUID() + "/" + name
+			before("tee "+path, "chmod 644 "+path)
+			before("chmod 644 "+path, "docker-compose.yml up -d")
+		}
+		if kind == "postgresql" {
+			for _, tc := range []struct {
+				image, conf string
+				ssl         bool
+				extra       []any
+			}{
+				{"supabase/postgres:17", "", true, []any{"-D", "/etc/postgresql"}}, {"supabase/postgres:17", "", false, nil}, {"supabase/postgres:17", "custom", true, []any{"-c", "config_file=/etc/postgresql/postgresql.conf"}}, {"postgres:18", "", true, nil},
+			} {
+				a.DB.Update(r, map[string]any{"postgres_user": "supabase_admin", "postgres_db": "postgres", "image": tc.image, "enable_ssl": tc.ssl, "postgres_conf": tc.conf})
+				svc, _ := generatedService(t, a, r, f)
+				var want []any
+				if tc.ssl {
+					want = append([]any{"postgres"}, tc.extra...)
+					want = append(want, "-c", "ssl=on", "-c", "ssl_cert_file=/var/lib/postgresql/certs/server.crt", "-c", "ssl_key_file=/var/lib/postgresql/certs/server.key")
+				}
+				if !slices.Equal(svc.List("command"), want) {
+					t.Error(tc, svc.List("command"))
+				}
+				if strings.HasPrefix(tc.image, "supabase/") && !slices.Equal(svc.Map("healthcheck").List("test"), []any{"CMD", "psql", "-h", "127.0.0.1", "-U", "supabase_admin", "-d", "postgres", "-c", "SELECT 1"}) {
+					t.Error("supabase healthcheck")
+				}
+			}
+		}
+
+		old := ""
+		for range 2 {
+			if err := RegenerateCertificate(a, r); err != nil {
+				t.Fatal(kind, err)
+			}
+			cert := a.DB.One("ssl_certificates", "resource_id=?", r.ID())
+			if cert.Str("ssl_certificate") == old {
+				t.Fatal(kind, "unchanged")
+			}
+			old = cert.Str("ssl_certificate")
+			files := a.DB.All("local_file_volumes", "resource_id=?", r.ID())
+			if kind == "mongodb" {
+				if len(files) != 1 || files[0].Str("mount_path") != "/etc/mongo/certs/server.pem" {
+					t.Fatal(kind)
+				}
+			} else if len(files) != 2 {
+				t.Fatal(kind, len(files))
+			}
+		}
+	}
+}
+
+func TestStopCleanup(t *testing.T) {
+	a, r, _ := fixture(t, "standalone_redis", map[string]any{})
+	runs := 0
+	a.Jobs.Register("docker_cleanup", app.Kind{Run: func(app.Job) error { runs++; return nil }})
+	for _, cleanup := range []bool{false, true} {
+		a.DB.Update(r, map[string]any{"status": "running:healthy", "restart_count": 3})
+		a.Jobs.Push("database_stop", map[string]any{"table": r.T.Name, "id": r.ID(), "docker_cleanup": cleanup})
+		a.Jobs.Drain()
+		if a.DB.Find(r.T.Name, r.ID()).Int("restart_count") != 0 || (runs == 1) != cleanup {
+			t.Error(cleanup, runs)
+		}
+	}
+}
+
+func TestConfigurationHash(t *testing.T) {
+	for _, table := range []string{"standalone_postgresqls", "standalone_redis"} {
+		fields := map[string]any{}
+		if table == "standalone_postgresqls" {
+			fields["postgres_password"] = "test"
+		}
+		a, r, _ := fixture(t, table, fields)
+		db := a.DB
+		variable := db.Create("environment_variables", map[string]any{"key": "PIN", "value": "123456", "resourceable_type": app.Class(table), "resourceable_id": r.ID()})
+		if err := Start(t.Context(), a, r); err != nil || r.Blank("config_hash") || ConfigurationChanged(a, r, false) {
+			t.Fatal(table, err)
+		}
+		if table == "standalone_postgresqls" {
+			for _, field := range []string{"image", "postgres_initdb_args", "postgres_host_auth_method", "ports_mappings", "health_check_interval"} {
+				prev := r.Get(field)
+				a.DB.Update(r, map[string]any{field: "27"})
+				if !ConfigurationChanged(a, r, false) {
+					t.Fatal(field)
+				}
+				a.DB.Update(r, map[string]any{field: prev})
+			}
+		}
+		key := a.AppKey
+		a.AppKey = "other"
+		if !ConfigurationChanged(a, r, false) {
+			t.Fatal("unkeyed configuration")
+		}
+		a.AppKey = key
+		db.Update(variable, map[string]any{"value": "changed"})
+		if !ConfigurationChanged(a, r, false) {
+			t.Fatal("environment value ignored")
+		}
+		for _, name := range []string{"enabled", "interval", "timeout", "retries", "start_period"} {
+			r.Set("health_check_"+name, nil)
+		}
+		if got := healthCheck(r); got != (healthSettings{true, 15, 5, 5, 5}) {
+			t.Error(got)
+		}
+		r.Set("health_check_enabled", true).Set("health_check_interval", 5)
+		first := configuration(r)
+		r.Set("health_check_enabled", false).Set("health_check_interval", 15)
+		if second := configuration(r); first == second || healthCheck(r).enabled {
+			t.Error("ambiguous healthcheck values")
+		}
+		r.Set("health_check_enabled", true).Set("health_check_interval", 30).Set("health_check_timeout", 7).Set("health_check_retries", 4).Set("health_check_start_period", 12)
+		if got := healthCheck(r); got != (healthSettings{true, 30, 7, 4, 12}) {
+			t.Error(got)
+		}
+	}
+}
+
 func TestLegacyInitScript(t *testing.T) {
 	a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"image": "postgres:16", "postgres_password": "example", "init_scripts": []any{map[string]any{"filename": "../../legacy.sql", "content": "SELECT 1;"}}})
 	if err := Start(t.Context(), a, r); err != nil {
@@ -174,6 +356,33 @@ func TestMongoHealth(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestMissingStartActivity(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	mine, stop := a.Events.SubscribeUser(2, 42)
+	defer stop()
+	other, stopOther := a.Events.SubscribeUser(2, 43)
+	defer stopOther()
+	err := a.Jobs.Kind("database_start").Run(app.Job{Context: t.Context(), Args: map[string]any{"table": "missing", "id": 123, "user_id": 42, "activity_id": 789}})
+	if err == nil {
+		t.Fatal("unknown database")
+	}
+	select {
+	case m := <-mine:
+		if m.Type != "database_status_changed" {
+			t.Fatal(m)
+		}
+	default:
+		t.Fatal("missing start notification")
+	}
+	select {
+	case <-other:
+		t.Fatal("notification leaked to another user")
+	default:
+	}
+
 }
 
 func TestRedisPasswordArguments(t *testing.T) {
@@ -218,12 +427,12 @@ func TestRedisPasswordArguments(t *testing.T) {
 		d.Create("shared_environment_variables", map[string]any{"team_id": 0, "type": "environment", "environment_id": r.Int("environment_id"), "key": "RPW", "value": "s3cret"})
 		d.Update(v, map[string]any{"value": "{{environment.RPW}}"})
 		check("redis-server --requirepass 's3cret' --appendonly yes")
-		if url, _ := URLs(d, r, nil); !strings.Contains(store.String(url), ":s3cret@") {
+		if url, _ := URLs(d, r, nil, &access.Actor{DB: d, User: d.Find("users", 0)}); !strings.Contains(store.String(url), ":s3cret@") {
 			t.Error("unresolved URL")
 		}
 		d.Update(r, map[string]any{"legacy_password_quoting": true})
 		check("redis-server --requirepass '{{environment.RPW}}' --appendonly yes")
-		if url, _ := URLs(d, r, nil); !strings.Contains(store.String(url), "%7B%7Benvironment.RPW%7D%7D@") {
+		if url, _ := URLs(d, r, nil, &access.Actor{DB: d, User: d.Find("users", 0)}); !strings.Contains(store.String(url), "%7B%7Benvironment.RPW%7D%7D@") {
 			t.Error("changed legacy password")
 		}
 		for _, old := range []string{`ab\c`, "a'b", "a b", "ab;cd"} {
@@ -270,28 +479,6 @@ func TestRedisUsername(t *testing.T) {
 	}
 }
 
-func TestDatabaseConfiguration(t *testing.T) {
-	a, r, _ := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "private-password"})
-	if err := Start(t.Context(), a, r); err != nil {
-		t.Fatal(err)
-	}
-	if ConfigurationChanged(a, r, false) {
-		t.Fatal("changed immediately after start")
-	}
-	for _, field := range []string{"image", "postgres_initdb_args", "postgres_host_auth_method", "ports_mappings", "health_check_interval"} {
-		prev := r.Get(field)
-		a.DB.Update(r, map[string]any{field: "27"})
-		if !ConfigurationChanged(a, r, false) {
-			t.Fatal(field)
-		}
-		a.DB.Update(r, map[string]any{field: prev})
-	}
-	a.DB.Create("environment_variables", map[string]any{"resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID(), "key": "FLAG", "value": "first"})
-	if !ConfigurationChanged(a, r, false) {
-		t.Fatal("missed environment change")
-	}
-}
-
 func TestRedisListURLs(t *testing.T) {
 	for _, tc := range []struct{ table, engine string }{{"standalone_redis", "redis"}, {"standalone_keydbs", "keydb"}, {"standalone_dragonflies", "dragonfly"}} {
 		values := map[string]any{"image": tc.engine + ":7"}
@@ -310,7 +497,7 @@ func TestRedisListURLs(t *testing.T) {
 		vars := LoadURLVariables(d, rows)
 		d.Exec("DELETE FROM environment_variables WHERE is_preview=0")
 		for i, r := range rows {
-			in, _ := vars.URLs(d, r, nil)
+			in, _ := vars.URLs(d, r, nil, &access.Actor{DB: d, User: d.Find("users", 0)})
 			if !strings.Contains(store.String(in), ":"+store.String(i+1)+"@") || tc.engine == "redis" && !strings.HasPrefix(store.String(in), "redis://default:") {
 				t.Fatal(tc.engine, in)
 			}

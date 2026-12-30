@@ -634,6 +634,9 @@ func (a *App) variableHooks() {
 			r.Set("value", EdgeBreaks(r.Str("value")))
 		}
 		r.Set("key", strings.TrimSpace(r.Str("key")))
+		if r.Dirty("key") && !valid.EnvKeyPattern.MatchString(r.Str("key")) {
+			panic(Invalid("key", "The key must start with a letter or underscore and contain only letters, digits, underscores and dots."))
+		}
 	}
 	on(db, "shared_environment_variables", store.Saving, func(_ *store.DB, r *store.Row) { keep(r) })
 	on(db, "environment_variables", store.Saving, func(_ *store.DB, r *store.Row) {

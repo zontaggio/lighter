@@ -326,6 +326,9 @@ func build(ctx context.Context, a *app.App, r *store.Row, o Options, ls bool) (C
 		}
 		if o.GitType == "bitbucket" {
 			target = commit
+			if target == "" {
+				target = "HEAD"
+			}
 			cmd += cd
 		} else {
 			result.Branch = ref + n + "/head:" + target

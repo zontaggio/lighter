@@ -15,6 +15,20 @@ import (
 )
 
 func TestHostPaths(t *testing.T) {
+	for _, bad := range []string{"/../../etc/passwd", "/foo/../bar", "/..", "/foo//../bar", "/foo/./bar", "\\..\\etc", "/app/config\x00/../../etc/passwd", "/tmp$(id)", "/data;id", "/a|b", "/a&b", "/a>b", "/a<b", "/a`id`", "/a/${IFS}cat"} {
+		if _, err := Mount(bad, "file", false); err == nil {
+			t.Error(bad)
+		}
+	}
+	for raw, want := range map[string]string{"/etc/nginx/nginx.conf": "/etc/nginx/nginx.conf", "/app/.env": "/app/.env", "config/app.yaml": "/config/app.yaml", "/opt//app///config.json": "/opt/app/config.json", "/my_dir/data-2024": "/my_dir/data-2024"} {
+		if got, err := Mount(raw, "file", false); err != nil || got != want {
+			t.Error(raw, err)
+		}
+	}
+	if got, err := Mount("/etc/nginx/nginx.conf", "host", true); err != nil || got != "/etc/nginx/nginx.conf" {
+		t.Error(got, err)
+	}
+
 	for raw, want := range map[string]string{"./a/../b": "/base/b", "/base/./a": "/base/a", "/base2/file": "/base2/file", "../base2": "", "/": "", "~/.ssh": "", "/tmp/../x": "", "x;y": "", "a\x00b": ""} {
 		got, err := Resolve("/base", raw, "source")
 		if got != want || (err == nil) != (want != "") {

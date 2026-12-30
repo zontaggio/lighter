@@ -16,6 +16,7 @@ import (
 	"jangada/internal/doc"
 	"jangada/internal/remote"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 const (
@@ -84,12 +85,7 @@ func safePath(p, label string) error {
 	if strings.Contains(p, "\\") {
 		return fmt.Errorf("Invalid %s: backslash directory separators are not allowed.", label)
 	}
-	for _, bad := range [][2]string{{"\x60", "backtick (command substitution)"}, {"$(", "command substitution"}, {"${", "variable substitution with potential command injection"}, {"|", "pipe operator"}, {"&", "background/AND operator"}, {";", "command separator"}, {"\n", "newline (command separator)"}, {"\r", "carriage return"}, {"\t", "tab (token separator)"}, {">", "output redirection"}, {"<", "input redirection"}} {
-		if strings.Contains(p, bad[0]) {
-			return fmt.Errorf("Invalid %s: contains forbidden character '%s' (%s). Shell metacharacters are not allowed for security reasons.", label, bad[0], bad[1])
-		}
-	}
-	return nil
+	return valid.ShellPath(p, label)
 }
 
 func Mount(p, label string, host bool) (string, error) {

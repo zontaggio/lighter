@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,8 @@ var providers = map[string]provider{
 	"hostinger":    {"https://developers.hostinger.com", "/api/vps/v1/virtual-machines", "/api/vps/v1/virtual-machines", "virtual_machine", "hostinger_virtual_machine"},
 }
 
+var providerName = map[string]string{"digitalocean": "DigitalOcean", "vultr": "Vultr", "hetzner": "Hetzner", "hostinger": "Hostinger"}
+
 type RateLimitError struct{ RetryAfter int }
 
 func (*RateLimitError) Error() string { return "Rate limit exceeded. Please try again later." }
@@ -56,26 +59,45 @@ func cloudRequest(ctx context.Context, a *app.App, p, token, method, path string
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
-	resp, e := app.Do(a.HTTP, req)
-	if e != nil {
-		return nil, 0, errors.New("Failed to contact provider API.")
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		resp, e = app.Do(a.HTTP, req)
+		if e != nil {
+			return nil, 0, errors.New("Failed to contact provider API.")
+		}
+		// Never repeat an order with an unknown outcome. Only an explicit
+		// rate-limit rejection is safe to retry on a create.
+		retry := resp.StatusCode == 429 || method == "GET" && resp.StatusCode >= 500
+		if attempt >= 2 || !retry || p != "vultr" && p != "digitalocean" {
+			break
+		}
+		resp.Body.Close()
+		select {
+		case <-ctx.Done():
+			return nil, 0, ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 250 * time.Millisecond):
+		}
+		if req.GetBody != nil {
+			req.Body, e = req.GetBody()
+			if e != nil {
+				return nil, 0, e
+			}
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if p == "digitalocean" || p == "vultr" {
-			if resp.StatusCode == 429 {
-				seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-				return nil, 429, &RateLimitError{max(0, seconds)}
-			}
-			var failure struct{ Message, Error string }
-			if json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&failure) == nil {
-				name, text := "DigitalOcean", failure.Message
-				if p == "vultr" {
-					name, text = "Vultr", failure.Error
+		if resp.StatusCode == 429 {
+			seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+			return nil, 429, &RateLimitError{RetryAfter: max(0, seconds)}
+		}
+		if p == "vultr" || p == "digitalocean" {
+			var detail map[string]string
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&detail)
+			if msg := detail[map[string]string{"digitalocean": "message", "vultr": "error"}[p]]; msg != "" {
+				if token != "" {
+					msg = strings.ReplaceAll(msg, token, "[redacted]")
 				}
-				if text != "" && !strings.Contains(text, token) {
-					return nil, resp.StatusCode, fmt.Errorf("%s API error: %s", name, text)
-				}
+				return nil, resp.StatusCode, fmt.Errorf("%s API error: %s", providerName[p], msg)
 			}
 		}
 		return nil, resp.StatusCode, fmt.Errorf("provider returned HTTP %d", resp.StatusCode)
@@ -343,6 +365,9 @@ func Provision(ctx context.Context, a *app.App, db *store.DB, t, k *store.Row, i
 		}
 		if in["cloud_init_script"] != nil {
 			params["user_data"] = in["cloud_init_script"]
+			if p == "vultr" {
+				params["user_data"] = base64.StdEncoding.EncodeToString([]byte(store.String(in["cloud_init_script"])))
+			}
 		}
 	}
 	raw, _, e := cloudRequest(ctx, a, p, t.Str("token"), "POST", api.machines, params)
@@ -359,7 +384,23 @@ func Provision(ctx context.Context, a *app.App, db *store.DB, t, k *store.Row, i
 	if p == "hostinger" {
 		status = machine["state"]
 	}
-	s := db.Create("servers", map[string]any{"name": name, "ip": ip, "user": "root", "port": 22, "team_id": t.Int("team_id"), "private_key_id": k.ID(), "cloud_provider_token_id": t.ID(), api.field + "_id": id, api.field + "_status": status, "proxy": map[string]any{"type": "TRAEFIK", "status": "exited"}})
+	// If the local insert rolls back, release only the machine created by this request.
+	var s *store.Row
+	var failed any
+	func() {
+		defer func() { failed = recover() }()
+		s = db.Create("servers", map[string]any{"name": name, "ip": ip, "user": "root", "port": 22, "team_id": t.Int("team_id"), "private_key_id": k.ID(), "cloud_provider_token_id": t.ID(), api.field + "_id": id, api.field + "_status": status, "proxy": map[string]any{"type": "TRAEFIK", "status": "exited"}})
+
+	}()
+	if failed != nil {
+		key := store.String(id)
+		if (p == "vultr" || p == "digitalocean") && key != "" && !strings.ContainsAny(key, "./") && !db.Exists("servers", api.field+"_id=?", id) {
+			if _, code, err := cloudRequest(context.WithoutCancel(ctx), a, p, t.Str("token"), "DELETE", api.machines+"/"+url.PathEscape(key), nil); err != nil && code != 404 {
+				return nil, nil, fmt.Errorf("Could not save or remove the new %s server %s: %w", providerName[p], key, err)
+			}
+		}
+		panic(failed)
+	}
 	if p == "hetzner" && store.ToBool(in["enable_backups"]) {
 		cloudRequest(ctx, a, p, t.Str("token"), "POST", "/servers/"+url.PathEscape(store.String(id))+"/actions/enable_backup", nil)
 	}
@@ -386,11 +427,7 @@ func cloudStatus(ctx context.Context, a *app.App, s *store.Row) error {
 		return nil
 	}
 	v, status, e := cloudRequest(ctx, a, p, token.Str("token"), "GET", api.machines+"/"+url.PathEscape(s.Str(api.field+"_id")), nil)
-	if status == 404 {
-		a.DB.Update(s, map[string]any{api.field + "_status": "deleted"})
-		return nil
-	}
-	if e != nil {
+	if e != nil && status != 404 {
 		return e
 	}
 	machine := object(object(v)[api.key])
@@ -399,12 +436,22 @@ func cloudStatus(ctx context.Context, a *app.App, s *store.Row) error {
 		machine = object(v)
 		state = machine["state"]
 	}
-	changes := map[string]any{api.field + "_status": state}
-	if s.Str("ip") == "1.2.3.4" {
-		changes["ip"] = cloudIP(p, machine, true, true)
+	if status == 404 {
+		state = "deleted"
 	}
-	a.DB.Update(s, changes)
-	return nil
+	return a.DB.Tx(func(d *store.DB) error {
+		current := d.Find("servers", s.ID())
+		if current == nil || Transferred(current) || current.Int("team_id") != token.Int("team_id") || current.Int("cloud_provider_token_id") != token.ID() || current.Str(api.field+"_id") != s.Str(api.field+"_id") {
+			return errors.New("The cloud server changed during the status check.")
+		}
+		changes := map[string]any{api.field + "_status": state}
+		if status != 404 && pendingAddress(current.Str("ip")) {
+			changes["ip"] = cloudIP(p, machine, true, true)
+		}
+		d.Update(current, changes)
+		*s = *current
+		return nil
+	})
 }
 
 // CloudProvider identifies the provider from the machine, even after the token was removed.

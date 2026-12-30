@@ -21,6 +21,7 @@ func TestValidate(t *testing.T) {
 	s := a.DB.Find("servers", 0)
 	fake := &apptest.Remote{}
 	a.Remote = fake
+	version := "29.1.1"
 	missing := true
 	missingDocker := false
 	fake.Reply = func(cmd string) remote.Result {
@@ -37,7 +38,7 @@ func TestValidate(t *testing.T) {
 				out = ""
 			}
 		case "docker version --format json":
-			out = `{"Server":{"Version":"29.1.1"}}`
+			out = `{"Server":{"Version":"` + version + `"}}`
 		case "docker compose version --short":
 			out = "v5.8.1"
 		}
@@ -71,6 +72,17 @@ libcrypto3-3.3.4-r0 aarch64 {openssl} (Apache-2.0) [upgradable from: libcrypto3-
 	if e := Validate(ctx, a, s, false, 0); e != nil || !app.Functional(a.DB, s) || s.Bool("is_validating") || app.SettingsOf(a.DB, s).Str("compose_version") != "5.8.1" {
 		t.Fatal(e)
 	}
+	if app.SettingsOf(a.DB, s).Str("docker_version") != version || app.DockerStop(a.DB, s, 5, "db") != "docker stop --timeout=5 db" {
+		t.Fatal("new engine")
+	}
+	version = "27.5.1"
+	if err := probe(ctx, a, s); err != nil || app.DockerStop(a.DB, s, 5, "db") != "docker stop --time=5 db" {
+		t.Fatal("old engine", err)
+	}
+	st := app.SettingsOf(a.DB, s)
+	if st.Str("docker_version") != version || st.Blank("docker_version_checked_at") || st.Blank("compose_version_checked_at") {
+		t.Fatal("missing engine details")
+	}
 	if RestoreIP(a.DB, s) {
 		t.Fatal("non-placeholder restored")
 	}
@@ -102,6 +114,25 @@ func TestMetadata(t *testing.T) {
 	}
 }
 
+func TestReenable(t *testing.T) {
+	a := apptest.New(t)
+	s := a.DB.Find("servers", 0)
+	uptime := ""
+	a.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: uptime} }}
+	for _, tc := range []struct{ up, transferred, want bool }{{false, false, false}, {true, false, true}, {true, true, false}} {
+		if tc.up {
+			uptime = "up"
+		}
+		if tc.transferred {
+			a.DB.Update(s, payload{"server_metadata": payload{"transfer": payload{"status": "transferred"}}})
+		}
+		a.DB.Update(app.SettingsOf(a.DB, s), payload{"force_disabled": true})
+		if err := checkConnection(t.Context(), a, s); (err == nil) != tc.want || app.SettingsOf(a.DB, s).Bool("force_disabled") == tc.want {
+			t.Error(tc, err)
+		}
+	}
+}
+
 func TestDockerInstallFamilies(t *testing.T) {
 	for release, fragment := range map[string]string{
 		"ID=rocky\nID_LIKE=\"rhel centos fedora\"": "dnf config-manager",
@@ -120,6 +151,20 @@ func TestDockerInstallFamilies(t *testing.T) {
 		if result, err := exec.Command("sh", "-n", "-c", script).CombinedOutput(); err != nil {
 			t.Fatal(release, string(result))
 		}
+	}
+}
+
+func TestEmptyServiceNetwork(t *testing.T) {
+	a := apptest.New(t)
+	db := a.DB
+	h := db.Find("servers", 0)
+	p := db.Create("projects", payload{"team_id": 0, "name": "test"})
+	e := db.One("environments", "project_id=?", p.ID())
+	dest := db.One("standalone_dockers", "server_id=?", h.ID())
+	db.Create("services", payload{"server_id": h.ID(), "destination_id": dest.ID(), "environment_id": e.ID(), "docker_compose_raw": "", "docker_compose": "services:\n  app:\n    image: nginx:alpine\n"})
+	nets := networks(db, h, false)
+	if !nets.Has("coolify") || nets.Has("") || !strings.Contains(DefaultProxy(a, h), "coolify") {
+		t.Error(nets.Keys())
 	}
 }
 

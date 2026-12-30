@@ -2,10 +2,14 @@ package api
 
 import (
 	"bytes"
+	"jangada/internal/database"
 	"mime/multipart"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
@@ -46,6 +50,17 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	b := a.DB.Create("scheduled_database_backups", map[string]any{"team_id": 0, "database_type": app.Class(r.T.Name), "database_id": r.ID(), "frequency": "daily"})
 	x := a.DB.Create("scheduled_database_backup_executions", map[string]any{"scheduled_database_backup_id": b.ID(), "message": "result " + r.Str("postgres_password"), "status": "success"})
 	executions := "/backups/" + b.UUID() + "/executions"
+	original := base
+	base = "/api/v1/databases"
+	for _, token := range []string{read, root} {
+		for _, path := range []string{"", "/" + r.UUID() + "/backups"} {
+			got := call("GET", path, token, "", "", 200).Body.String()
+			if strings.Contains(got, r.Str("postgres_password")) && token == read || strings.Contains(got, "result "+r.Str("postgres_password")) || strings.Contains(got, "result") != (token == root) {
+				t.Fatal("backup message visibility", path)
+			}
+		}
+	}
+	base = original
 	for _, token := range []string{read, root} {
 		got := call("GET", executions, token, "", "", 200).Body.String()
 		if strings.Contains(got, r.Str("postgres_password")) || strings.Contains(got, "result") != (token == root) {
@@ -56,13 +71,14 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	if a.DB.Find(x.T.Name, x.ID()) != nil {
 		t.Fatal("execution not deleted")
 	}
+	checkImportAbilities(t, a, call)
 	const upload = "11111111-2222-4333-8444-555555555555"
 	const uploads = "/imports/uploads"
 	call("POST", uploads, read, "application/json", "{}", 403)
 	call("POST", uploads, root, "application/json", `{"file":"fake"}`, 422)
-	other := a.DB.Create("teams", map[string]any{"name": "other"})
-	a.DB.Create("team_user", map[string]any{"team_id": other.ID(), "user_id": 0, "role": "owner"})
-	outside, _ := CreateToken(a.DB, 0, other.ID(), "other", []string{"root"}, nil)
+	outsideTeam := a.DB.Create("teams", map[string]any{"name": "outsideTeam"})
+	a.DB.Create("team_user", map[string]any{"team_id": outsideTeam.ID(), "user_id": 0, "role": "owner"})
+	outside, _ := CreateToken(a.DB, 0, outsideTeam.ID(), "outsideTeam", []string{"root"}, nil)
 	call("POST", uploads, outside, "application/json", "{}", 404)
 	var bad bytes.Buffer
 	writer := multipart.NewWriter(&bad)
@@ -70,27 +86,113 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	writer.WriteField("upload_id", upload)
 	writer.Close()
 	call("POST", uploads, root, writer.FormDataContentType(), bad.String(), 422)
-	for _, tc := range []struct {
-		name, index, data string
-		want              int
-	}{{"test.php.sql", "0", "test", 422}, {"test.sql", "0", "SELECT too long", 422}, {"test.sql", "0", "SELECT ", 200}, {"test.sql", "0", "SELECT ", 200}, {"test.sql", "1", "1234567", 422}, {"test.sql", "1", "1;\n", 201}} {
+	const second = "11111111-2222-4333-8444-555555555556"
+	deploy, _ := CreateToken(a.DB, 0, 0, "writer", []string{"read", "write", "deploy"}, nil)
+	chunk := func(id, name, index, total, count, data string, want int) {
+		t.Helper()
 		var buf bytes.Buffer
 		w := multipart.NewWriter(&buf)
-		for k, v := range map[string]string{"upload_id": upload, "dztotalfilesize": "10", "dztotalchunkcount": "2", "dzchunkindex": tc.index} {
+		for k, v := range map[string]string{"upload_id": id, "dzuuid": upload, "dztotalfilesize": total, "dztotalchunkcount": count, "dzchunkindex": index, "resumableTotalChunks": "1000"} {
+			if v == "" {
+				continue
+			}
 			if err := w.WriteField(k, v); err != nil {
 				t.Fatal(err)
 			}
 		}
-		part, err := w.CreateFormFile("file", tc.name)
+		part, err := w.CreateFormFile("file", name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		part.Write([]byte(tc.data))
+		part.Write([]byte(data))
 		w.Close()
-		call("POST", "/imports/uploads", root, w.FormDataContentType(), buf.String(), tc.want)
+		call("POST", "/imports/uploads", root, w.FormDataContentType(), buf.String(), want)
+	}
+	file := database.UploadPath(a, 0, r, upload)
+	dir := filepath.Dir(filepath.Dir(file))
+	stage := func(path string, minutes int) {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "restore"), []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Now().Add(time.Duration(minutes) * time.Minute)
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		free, disk, upload int64
+		ok                 bool
+	}{{15, 100, 6, false}, {15, 100, 4, true}, {4, 10, 3, false}, {4, 10, 2, true}} {
+		if uploadFits(tc.free<<30, tc.disk<<30, tc.upload<<30) != tc.ok {
+			t.Error(tc)
+		}
+	}
+	for _, team := range []string{"0", "1"} {
+		full := filepath.Join(filepath.Dir(filepath.Dir(dir)), team, "another", "full.chunks")
+		if err := os.MkdirAll(full, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(full, ".size"), []byte("21474836480"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if team == "0" {
+			chunk(upload, "test.sql", "0", "10", "2", "SELECT ", 507)
+		} else {
+			chunk(second, "test.sql", "", "", "", "SELECT 1;", 201)
+		}
+		if err := os.RemoveAll(full); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(filepath.Dir(database.UploadPath(a, 0, r, second))); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(dir), "another", "old")
+	stage(other, 1)
+	for i, n := range []string{"old", "new", "future"} {
+		stage(filepath.Join(dir, n), i+1)
+	}
+	for _, tc := range []struct {
+		id, name, index, size, count, data string
+		want                               int
+	}{
+		{upload, "test.php.sql", "0", "10", "2", "test", 422},
+		{upload, "test.sql", "0", "10737418241", "2", "test", 422},
+		{upload, "test.sql", "0", "", "2", "test", 422},
+		{upload, "test.sql", "0", "10", "2", "SELECT ", 200},
+		{upload, "test.sql", "0", "10", "2", "SELECT ", 200},
+		{second, "test.sql", "1", "10", "2", "1;\n", 200},
+		{upload, "test.sql", "1", "10", "2", "1234", 422},
+		{upload, "test.sql", "1", "10", "2", "1;\n", 201},
+	} {
+		chunk(tc.id, tc.name, tc.index, tc.size, tc.count, tc.data, tc.want)
+	}
+	for _, path := range []string{file, filepath.Join(other, "restore"), filepath.Join(dir, "new", "restore"), filepath.Join(dir, "future", "restore")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "old")); !os.IsNotExist(err) {
+		t.Error("old upload retained")
+	}
+	if _, err := os.Stat(database.UploadPath(a, 0, r, second)); !os.IsNotExist(err) {
+		t.Error("mixed upload identifiers")
+	}
+	for _, bad := range []string{`{"source":"invalid"}`, `{"source":"server","path":"/tmp/a.sql","replace_existing":"yes"}`, `{"source":"server","path":"/tmp/a.sql","extra":true}`} {
+		call("POST", "/imports", root, "application/json", bad, 422)
 	}
 	body := `{"source":"upload","upload_id":"` + upload + `"}`
-	w := call("POST", "/imports", root, "application/json", body, 202)
+	w := call("POST", "/imports", deploy, "application/json", body, 202)
+	if !a.DB.Exists("audit_events", "event='api.database.import_started'") {
+		t.Error("missing audit")
+	}
+	chunk(upload, "test.sql", "", "", "", "SELECT 2;", 409)
+	if raw, err := os.ReadFile(file); err != nil || string(raw) != "SELECT 1;\n" {
+		t.Fatal("queued upload replaced")
+	}
 	call("POST", "/imports", root, "application/json", body, 409)
 	a.Jobs.Drain()
 	path := strings.TrimPrefix(w.Header().Get("Location"), base)
@@ -122,6 +224,13 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	if calls := strings.Join(a.Remote.(*apptest.Remote).Calls(), "\n"); !strings.Contains(calls, "copyto") || !strings.Contains(calls, "storage:example/backup.sql") {
 		t.Fatal("did not download")
 	}
+	for _, token := range []string{deploy, root} {
+		chunk(upload, "test.sql", "", "", "", "SELECT 1;", 201)
+		for _, payload := range []string{body, `{"source":"upload","upload_id":"` + upload + `"}`, `{"source":"server","path":"/tmp/backup.sql","replace_existing":true}`} {
+			call("POST", "/imports", token, "application/json", payload, 202)
+			a.Jobs.Drain()
+		}
+	}
 	a.Remote = &apptest.Remote{Reply: func(script string) remote.Result {
 		if strings.Contains(script, "df -Pk") {
 			return remote.Result{Stdout: "/dev/disk 10000000 9999999 1 99% /"}
@@ -137,4 +246,40 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	call("GET", path+"/executions", root, "", "", 200)
 	call("DELETE", path, root, "", "", 200)
 	call("GET", path+"/executions", root, "", "", 404)
+}
+
+func TestServerIPBrackets(t *testing.T) {
+	for _, host := range []string{"192.168.1.10", "127.0.0.1", "169.254.1.10", "::1", "fd00::1", "[2a01:4f8::1]", "[2A01:04F8:0000:0000:0000:0000:0000:0001]"} {
+		if len(validHost(host)) > 0 {
+			t.Error(host)
+		}
+	}
+	for _, host := range []string{"[192.168.1.10]", "[server.example.com]", "[2a01:4f8::1", "::1]", "[[::1]]"} {
+		if len(validHost(host)) == 0 {
+			t.Error(host)
+		}
+	}
+}
+
+func checkImportAbilities(t *testing.T, a *app.App, call func(string, string, string, string, string, int) *httptest.ResponseRecorder) {
+	t.Helper()
+	for _, abilities := range []string{"read deploy", "read write", "root"} {
+		token, _ := CreateToken(a.DB, 0, 0, "access", strings.Fields(abilities), nil)
+		status := 422
+		if abilities == "read deploy" {
+			status = 403
+		}
+		for _, suffix := range []string{"", "/uploads"} {
+			call("POST", "/imports"+suffix, token, "application/json", "{}", status)
+		}
+		call("GET", "/imports/not-a-number", token, "", "", 404)
+		if abilities == "read write" {
+			for _, payload := range []string{`{"source":"server","path":"/tmp/a.sql"}`, `{"source":"s3","path":"a.sql","s3_storage_uuid":"test"}`, `{"source":"upload","upload_id":"11111111-2222-4333-8444-555555555555"}`} {
+				w := call("POST", "/imports", token, "application/json", payload, 403)
+				if !strings.Contains(w.Body.String(), "deploy") {
+					t.Fatal("missing deploy check")
+				}
+			}
+		}
+	}
 }

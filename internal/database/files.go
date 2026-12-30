@@ -78,19 +78,8 @@ func (s *start) files() error {
 			}
 		}
 		s.add("echo 'Setting up SSL for this database.'", "mkdir -p "+s.dir+"/ssl", "mkdir -p "+dir, "chown 9999:root "+dir, "chmod 700 "+dir, "find "+dir+" -mindepth 1 -maxdepth 1 -name coolify-ca.crt -type d -exec rm -rf {} +", write(dir+"/coolify-ca.crt", ca.Str("ssl_certificate")), "chmod 644 "+dir+"/coolify-ca.crt")
-		s.cert = "/etc/" + s.kind + "/certs"
-		owner := ""
-		switch s.kind {
-		case "postgresql":
-			s.cert = "/var/lib/postgresql/certs"
-			owner = "postgres"
-		case "mysql", "mariadb":
-			s.cert = "/etc/mysql/certs"
-			owner = "mysql"
-		case "mongodb":
-			s.cert = "/etc/mongo/certs"
-			owner = "mongodb"
-		}
+		mount, owner := certificateMount(s.kind)
+		s.cert = mount
 		if !s.DB.Exists("ssl_certificates", "resource_type = ? AND resource_id = ? AND server_id = ? AND valid_until > ?", class, id, s.server.ID(), store.Now()) {
 			s.add("echo 'No SSL certificate found, generating new SSL certificate for this database.'")
 			if _, err := app.CreateCertificate(s.DB, s.db, s.server, s.id, []string{"DNS:localhost", "IP:127.0.0.1"}, s.dir, s.cert, s.kind == "mongodb"); err != nil {
@@ -151,4 +140,32 @@ func (s *start) files() error {
 		}
 	}
 	return nil
+}
+
+func certificateMount(kind string) (string, string) {
+	switch kind {
+	case "postgresql":
+		return "/var/lib/postgresql/certs", "postgres"
+	case "mysql", "mariadb":
+		return "/etc/mysql/certs", "mysql"
+	case "mongodb":
+		return "/etc/mongo/certs", "mongodb"
+	}
+	return "/etc/" + kind + "/certs", ""
+}
+func RegenerateCertificate(a *app.App, r *store.Row) error {
+	server := app.ServerOf(a.DB, r)
+	if server == nil {
+		return errors.New("Server not found.")
+	}
+	mount, _ := certificateMount(Type(r))
+	return a.DB.Tx(func(d *store.DB) error {
+		if app.CA(d, server.ID()) == nil {
+			if _, err := app.CreateCA(d, server.ID()); err != nil {
+				return err
+			}
+		}
+		_, err := app.CreateCertificate(d, r, server, r.UUID(), []string{"DNS:localhost", "IP:127.0.0.1"}, a.BasePath+"/databases/"+r.UUID(), mount, Type(r) == "mongodb")
+		return err
+	})
 }

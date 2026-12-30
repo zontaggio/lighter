@@ -146,6 +146,16 @@ func TestImport(t *testing.T) {
 	if strings.Contains(cmd.Commands, "host/.extraHeader") {
 		t.Fatal("credential sent to entire host")
 	}
+	for _, tc := range []struct{ configured, explicit, want string }{{"abc1234", "", "abc1234"}, {"", "", "HEAD"}, {"abc1234", "def5678", "def5678"}} {
+		r.Set("git_commit_sha", tc.configured)
+		options := o
+		options.GitType = "bitbucket"
+		options.Commit = tc.explicit
+		result, err := Import(t.Context(), a, r, options)
+		if err != nil || !strings.Contains(result.Commands, " checkout '"+tc.want+"'") {
+			t.Error(tc, err)
+		}
+	}
 	r.Set("source_id", 9876)
 	r.Set("source_type", "App\\Models\\GithubApp")
 	if _, err := Import(t.Context(), a, r, o); err == nil || !strings.Contains(err.Error(), "does not exist") {

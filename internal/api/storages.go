@@ -127,6 +127,13 @@ func storages(c *Ctx, r *store.Row) (int, any) {
 				}
 			}
 			checkStorageFields(c)
+			if !persistent && c.Has("mount_path") {
+				mount, err := resource.Mount(c.Str("mount_path"), "file storage path", false)
+				if err != nil {
+					panic(app.Invalid("mount_path", err.Error()))
+				}
+				c.In["mount_path"] = mount
+			}
 			changed := !persistent && c.Has("content") && v.Get("content") != c.In["content"]
 			if changed && !v.Bool("is_host_file") {
 				c.requireDeploy(writeFileReason)
@@ -141,11 +148,22 @@ func storages(c *Ctx, r *store.Row) (int, any) {
 					keys = append(keys, k)
 				}
 			}
+			// Browser edits report a failed write immediately. Stage the candidate
+			// value in memory so the stored content stays opaque and unchanged on error.
+			if changed && c.Session != nil {
+				if v.Bool("is_host_file") || v.Bool("is_directory") {
+					c.Fail(422, "This mount cannot store file content.")
+				}
+				v.Set("content", c.In["content"])
+				if err := resource.FileOperation(c.R.Context(), c.App, v, nil, "save"); err != nil {
+					c.Fail(422, "Could not save file on server.")
+				}
+			}
 			c.DB.Update(v, fields)
 			if len(keys) > 0 {
 				c.StorageAudit(r, v, "updated", keys)
 			}
-			if changed {
+			if changed && c.Session == nil {
 				c.Jobs.Push("server_storage_save", map[string]any{"id": v.ID()})
 			}
 			return 200, show(v)

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/doc"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 	"jangada/internal/valid"
+	"slices"
 	"strings"
 	"time"
 )
@@ -101,7 +103,7 @@ func stop(ctx context.Context, a *app.App, r *store.Row, j app.Job) error {
 	defer a.Events.Send(app.Message{Team: server.Int("team_id"), Type: "service_status_changed", UUID: r.UUID()})
 	enabled := func(key string) bool { return j.Args[key] == nil || j.Bool(key) }
 	remove := enabled("remove_container") && enabled("remove_containers") && (Type(r) != "clickhouse" || !enabled("keep_anonymous_data_volume") || !anonymous(ctx, a, r, server))
-	if _, err := remote.Run(ctx, a.Remote, server, ignoreMissing("docker stop --time=30 "+remote.Quote(r.UUID()))); err != nil {
+	if _, err := remote.Run(ctx, a.Remote, server, ignoreMissing(app.DockerStop(a.DB, server, 30, remote.Quote(r.UUID())))); err != nil {
 		return err
 	}
 	update := map[string]any{"status": "exited"}
@@ -151,6 +153,9 @@ func Flush(ctx context.Context, a *app.App, r *store.Row) error {
 	if err != nil {
 		return err
 	}
+	if strings.HasPrefix(out, "NOAUTH ") || strings.HasPrefix(out, "NOPERM ") {
+		return errors.New(out)
+	}
 	if out != "OK" {
 		return errors.New("Failed to flush the database.")
 	}
@@ -170,6 +175,15 @@ func Register(a *app.App) {
 	registerDownloads(a)
 	for kind, run := range map[string]func(context.Context, *app.App, *store.Row) error{"database_start": Start, "database_restart": Start, "database_stop": Stop, "database_flush": Flush, "start_database_proxy": Proxy, "stop_database_proxy": StopProxy} {
 		a.Jobs.Register(kind, app.Kind{Run: func(j app.Job) error {
+			if kind == "database_start" || kind == "database_restart" {
+				if j.Args["user_id"] != nil {
+					user := j.Int("user_id")
+					defer a.Events.Send(app.Message{User: &user, Type: "database_status_changed"})
+				}
+				if !slices.Contains(access.DatabaseTables, j.Str("table")) {
+					return errors.New("Unknown database type.")
+				}
+			}
 			r := a.DB.Find(j.Str("table"), j.Int("id"))
 			if r == nil {
 				return nil

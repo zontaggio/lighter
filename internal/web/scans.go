@@ -15,6 +15,7 @@ import (
 )
 
 func (s *Server) scanPages() {
+	s.scanExports()
 	s.page("/vulnerabilities", func(c *api.Ctx) *Page { return &Page{Title: "Vulnerabilities", Live: true, Body: fleet(c, "")} })
 	s.page("/settings/image-scanning", func(c *api.Ctx) *Page {
 		needInstanceAdmin(c)
@@ -79,15 +80,25 @@ func fleet(c *api.Ctx, server string) []any {
 		f.Options = append(f.Options, Option{Label: settingLabel(v), Value: v})
 	}
 	table := Table{Head: []string{"Resource", "Security", "Critical", "High", "Medium", "Last checked"}, Search: "Search resources", Empty: "No matching resources."}
-	for _, v := range api.Fleet(c, func(s any) bool { return status == "" || s == status }) {
-		if server != "" && v["server_uuid"] != server {
-			continue
-		}
+	rows := fleetRows(c, server)
+	for _, v := range rows {
 		url := fmt.Sprintf("/project/%s/environment/%s/%s/%s/vulnerabilities", v["project_uuid"], v["environment_uuid"], v["type"], v["uuid"])
 		info := v["security"].(body)
 		table.Rows = append(table.Rows, Row{Cells: []any{Link{Label: store.String(v["name"]), URL: url}, store.String(info["label"]), store.String(info["critical_count"]), store.String(info["high_count"]), store.String(info["medium_count"]), store.String(info["checked_at"])}})
 	}
-	return []any{Query{Fields: []any{f}}, table}
+	out := append([]any{Query{Fields: []any{f}}}, scanMenu(c, len(rows), "resource")...)
+	return append(out, table)
+}
+
+func fleetRows(c *api.Ctx, server string) []body {
+	status := c.R.URL.Query().Get("status")
+	var rows []body
+	for _, v := range api.Fleet(c, func(s any) bool { return status == "" || s == status }) {
+		if server == "" || v["server_uuid"] == server {
+			rows = append(rows, v)
+		}
+	}
+	return rows
 }
 
 func scanReport(x *place) []any {
@@ -122,7 +133,7 @@ func scanReport(x *place) []any {
 	for _, f := range result.Findings {
 		issues.Rows = append(issues.Rows, Row{Cells: []any{store.String(f["display_id"]), store.String(f["severity"]), store.String(f["package"]), store.String(f["version"]), store.String(f["fixed_in"]), store.String(f["image_ref"]), store.String(f["state"])}, Find: store.String(f["id"])})
 	}
-	parts = append(parts, Section{Title: "Reports", Body: []any{reports}}, Section{Title: "Findings", Body: []any{issues}}, Section{Title: "Packages", Body: []any{packages}})
+	parts = append(parts, Section{Title: "Reports", Body: []any{reports}}, Section{Title: "Findings", Body: append(scanMenu(x.Ctx, len(result.Findings), "finding"), issues)}, Section{Title: "Packages", Body: []any{packages}})
 	return append(parts, scanSettings(x.Ctx, x.Row, x.can("update"))...)
 }
 

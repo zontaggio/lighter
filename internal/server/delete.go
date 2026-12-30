@@ -39,7 +39,7 @@ func CloudDeletionToken(db *store.DB, h *store.Row) (*store.Row, error) {
 		}
 		token := db.One("cloud_provider_tokens", "team_id=? AND provider=? ORDER BY (id=?) DESC", h.Int("team_id"), p, h.Get("cloud_provider_token_id"))
 		if token == nil {
-			return nil, fmt.Errorf("No %s token found for this team. Add one before deleting the server from the cloud provider.", p)
+			return nil, fmt.Errorf("No %s token found for this team. Add one before deleting the server from the cloud provider.", providerName[p])
 		}
 		return token, nil
 	}

@@ -414,6 +414,10 @@ func (s *Server) forgot(c *api.Ctx) (int, any) {
 	email := strings.ToLower(c.Str("email"))
 	s.tooMany("forgot:ip:"+app.ClientIP(c.R), 3, 10*time.Minute, "Too many attempts. Please try again later.")
 	s.tooMany("forgot:email:"+account.Identity(email), 3, time.Hour, "Too many attempts. Please try again later.")
+	// Repeated requests must not invalidate a link while its email is in transit.
+	if n, _ := s.Limits.Hit("forgot:sent:"+email, time.Minute); n > 1 {
+		return 200, body{}
+	}
 	app.Go("password reset mail", func() { // later, so the time of the answer does not tell whether the account exists
 		if s.DB.Exists("users", "email = ?", email) {
 			link := account.BaseURL(s.App) + "/reset-password/" + account.ResetToken(s.DB, email) + "?email=" + url.QueryEscape(email)

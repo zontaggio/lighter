@@ -1,9 +1,11 @@
 package database
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -186,7 +188,7 @@ func TestRetentionPerDatabase(t *testing.T) {
 }
 
 func TestRetentionPerReplica(t *testing.T) {
-	a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "test"})
+	a, r, _ := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "test"})
 	b := schedule(a, r)
 	a.DB.Update(b, map[string]any{"save_s3": true, "database_backup_retention_amount_s3": 1})
 	var targets []*store.Row
@@ -199,11 +201,16 @@ func TestRetentionPerReplica(t *testing.T) {
 			a.DB.Create(replicaTable(b), map[string]any{"execution_id": x.ID(), "s3_storage_id": s.ID(), "s3_uploaded": i == 1 || k == 0})
 		}
 	}
+	var calls []string
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+		calls = append(calls, req.URL.Host+req.URL.Path)
+		return 204, ""
+	})
 	w := backup{App: a, ctx: t.Context(), schedule: b, resource: r, server: app.ServerOf(a.DB, r)}
 	if err := w.retention(); err != nil {
 		t.Fatal(err)
 	}
-	if calls := f.Calls(); len(calls) != 1 || !strings.Contains(calls[0], "storage:first/") || a.DB.Count(replicaTable(b), "s3_storage_deleted=1") != 1 || a.DB.Count(executionTable(b), "s3_storage_deleted=1") != 0 {
+	if len(calls) != 1 || !strings.Contains(calls[0], "first") || a.DB.Count(replicaTable(b), "s3_storage_deleted=1") != 1 || a.DB.Count(executionTable(b), "s3_storage_deleted=1") != 0 {
 		t.Fatal("wrong replica removed")
 	}
 }
@@ -322,8 +329,10 @@ func TestPartialVolumeUpload(t *testing.T) {
 	b := volumeSchedule(a, r)
 	s := a.DB.Create("s3_storages", map[string]any{"name": "Archive", "key": "example", "secret": "sample", "endpoint": "https://s3.amazonaws.com", "bucket": "archives", "team_id": 0})
 	a.DB.Update(b, map[string]any{"save_s3": true, "s3_storage_id": s.ID(), "disable_local_backup": true})
+	status := 500
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) { return status, "sample" })
 	f.Reply = func(cmd string) remote.Result {
-		if strings.Contains(cmd, "rcat ") || strings.Contains(cmd, "deletefile ") {
+		if strings.Contains(cmd, "rcat ") {
 			return remote.Result{Code: 1, Stderr: "sample"}
 		}
 		return remote.Result{}
@@ -335,6 +344,7 @@ func TestPartialVolumeUpload(t *testing.T) {
 	if !x.Bool("s3_cleanup_pending") || strings.Contains(x.Str("message"), "sample") {
 		t.Fatal("missing cleanup or credential in error")
 	}
+	status = 204
 	f.Reply = nil
 	if err := recoverVolumes(t.Context(), a, x.ID()); err != nil {
 		t.Fatal(err)
@@ -402,13 +412,364 @@ func TestStorageFailureMail(t *testing.T) {
 func TestBackupCompression(t *testing.T) {
 	a := apptest.New(t)
 	s := a.DB.Find("servers", 0)
-	for _, v := range []int{0, 25, 50, 75, 100, 150} {
+	for _, v := range []int{0, 25, 30, 50, 75, 100, 150} {
 		a.DB.Update(app.SettingsOf(a.DB, s), map[string]any{"backup_compression_cpu_percentage": v})
-		if v == 0 || v > 100 {
+		if v == 0 || v == 30 || v > 100 {
 			v = 25
 		}
-		if cmd := compressor(a.DB, s); !strings.Contains(cmd, "* "+store.String(v)+" + 99") || !strings.Contains(cmd, "gzip -3") {
+		if cmd := compressor(a.DB, s); !strings.Contains(cmd, "* "+store.String(v)+" + 99") || !strings.Contains(cmd, "command -v pigz") || !strings.Contains(cmd, "pigz -3 -p") || !strings.Contains(cmd, "gzip -3") {
 			t.Fatal(cmd)
+		}
+	}
+}
+
+func TestVolumeRecoveryExclusion(t *testing.T) {
+	a, r, f := fixture(t, "standalone_redis", map[string]any{})
+	b := volumeSchedule(a, r)
+	x := a.DB.Create(executionTable(b), map[string]any{scheduleKey(b): b.ID(), "stop_container_ids": []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"}, "stop_recovery_pending": true})
+	release := claimBackup(a, b)
+	if err := recoverVolumes(t.Context(), a, x.ID()); err != nil || len(f.Calls()) != 0 {
+		t.Fatal("recovered during live backup")
+	}
+	release()
+	if err := recoverVolumes(t.Context(), a, 0); err != nil || len(f.Calls()) != 0 {
+		t.Fatal("ignored heartbeat")
+	}
+	f.Reply = func(script string) remote.Result {
+		cmd := exec.Command("bash", "-ec", `docker(){
+ if [ "$1" = inspect ];then
+ case "$4" in aaaaaaaaaaaa) echo "Error: no such object: $4" >&2;return 1;; *) echo false;; esac
+ else test "$2" != bbbbbbbbbbbb;fi
+ }
+ `+script)
+		if err := cmd.Run(); err != nil {
+			return remote.Result{Code: 1}
+		}
+		return remote.Result{}
+	}
+	if recoverVolumes(t.Context(), a, x.ID()) == nil {
+		t.Fatal("missed failed restart")
+	}
+	x = a.DB.Find(x.T.Name, x.ID())
+	if ids := x.List("stop_container_ids"); len(ids) != 1 || ids[0] != "bbbbbbbbbbbb" || !x.Bool("recovery_needs_attention") {
+		t.Fatal(ids)
+	}
+	f.Calls()
+	if err := recoverVolumes(t.Context(), a, 0); err != nil || len(f.Calls()) != 0 {
+		t.Fatal("automatic retry")
+	}
+	f.Reply = nil
+	if err := recoverVolumes(t.Context(), a, x.ID()); err != nil || a.DB.Find(x.T.Name, x.ID()).Bool("stop_recovery_pending") {
+		t.Fatal("manual recovery", err)
+	}
+}
+
+func TestUserDatabaseNamedCoolify(t *testing.T) {
+	a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "example", "postgres_db": "appdb"})
+	a.DB.Update(r, map[string]any{"name": "coolify-db", "status": "running:healthy"})
+	b := schedule(a, r)
+	f.Reply = func(string) remote.Result { return remote.Result{Stdout: "128"} }
+	if err := Backup(t.Context(), a, b, ""); err != nil {
+		t.Fatal(err)
+	}
+	x := a.DB.One(executionTable(b), "1=1")
+	if x.Str("database_name") != "appdb" || !strings.Contains(x.Str("filename"), "/backups/databases/") || !strings.Contains(strings.Join(f.Calls(), " "), r.UUID()) {
+		t.Fatal(x.Str("filename"))
+	}
+}
+
+func TestArchiveReplicas(t *testing.T) {
+	a, r, _ := fixture(t, "standalone_redis", map[string]any{})
+	for _, b := range []*store.Row{schedule(a, r), volumeSchedule(a, r)} {
+		x := a.DB.Create(executionTable(b), map[string]any{scheduleKey(b): b.ID(), "status": "success", "filename": a.BasePath + "/backups/sample.dmp", "local_storage_deleted": true})
+		var primary *store.Row
+		for _, bucket := range []string{"secondary", "primary"} {
+			s := a.DB.Create("s3_storages", map[string]any{"name": bucket, "team_id": 0, "endpoint": "https://s3.amazonaws.com", "bucket": bucket, "key": "test", "secret": "example", "use_path_style_endpoint": true, "is_usable": true})
+			a.DB.Create(replicaTable(b), map[string]any{"execution_id": x.ID(), "s3_storage_id": s.ID(), "s3_uploaded": true})
+			if bucket == "primary" {
+				primary = s
+				a.DB.Update(b, map[string]any{"s3_storage_id": s.ID()})
+			}
+		}
+		if link := ArchiveURL(a, b, x); !strings.Contains(link, "/primary/") || !strings.Contains(link, "response-content-disposition") {
+			t.Fatal("missing primary")
+		}
+		a.DB.Update(primary, map[string]any{"is_usable": false})
+		if !strings.Contains(ArchiveURL(a, b, x), "/secondary/") {
+			t.Fatal("no fallback")
+		}
+		a.DB.Exec("UPDATE "+replicaTable(b)+" SET s3_storage_deleted=1 WHERE execution_id=?", x.ID())
+		if ArchiveURL(a, b, x) != "" {
+			t.Fatal("returned deleted replica")
+		}
+	}
+}
+
+func TestDumpFailures(t *testing.T) {
+	a, r, f := fixture(t, "standalone_mysqls", map[string]any{"mysql_root_password": "private-root", "mysql_password": "private-user"})
+	a.DB.Update(r, map[string]any{"status": "running:healthy"})
+	b := schedule(a, r)
+	a.DB.Update(b, map[string]any{"timeout": 600, "databases_to_backup": "primary,secondary"})
+	a.Jobs.Register("notify", app.Kind{Run: func(app.Job) error { return nil }})
+	server := app.ServerOf(a.DB, r)
+	for _, tc := range []struct {
+		code   int
+		reason string
+	}{{1, "failed login"}, {124, "timeout of 600 seconds"}, {137, "SIGKILL"}, {143, "SIGTERM"}, {255, "SSH connection"}} {
+		user := "root"
+		if tc.code == 137 {
+			user = "deploy"
+		}
+		a.DB.Update(server, map[string]any{"user": user})
+		f.Reply = func(cmd string) remote.Result {
+			if strings.Contains(cmd, "mysqldump") && strings.Contains(cmd, "secondary") {
+				message := "last progress line"
+				if tc.code == 1 {
+					message = tc.reason
+				}
+				if tc.code == 124 {
+					message = "private-root command"
+				}
+				return remote.Result{Code: tc.code, Stderr: message}
+			}
+			return remote.Result{Stdout: "123"}
+		}
+		if err := Backup(t.Context(), a, b, ""); err == nil {
+			t.Fatal("missing failure")
+		}
+		out := strings.Join(f.Calls(), "\n")
+		if strings.Count(out, "mysqldump") != 2 || !strings.Contains(out, "rm -f --") || !strings.Contains(out, "chmod 700") || strings.Contains(out, "chown") != (user == "deploy") || user == "deploy" && !strings.Contains(out, "deploy:deploy") {
+			t.Fatal(tc, out)
+		}
+		rows := a.DB.All(executionTable(b), "1 ORDER BY id DESC LIMIT 2")
+		if rows[0].Str("status") != "failed" || rows[1].Str("status") != "success" || rows[0].Null("finished_at") || rows[1].Null("finished_at") {
+			t.Error("incorrect execution states")
+		}
+		message := rows[0].Str("message")
+		notice := store.String(a.DB.Value("SELECT json_extract(args,'$.output') FROM jobs WHERE kind='notify' ORDER BY id DESC LIMIT 1"))
+		if !strings.Contains(message, tc.reason) || notice != message || strings.Contains(message, "private-root") || tc.code > 124 && !strings.Contains(message, "last progress line") || tc.code == 1 && message != tc.reason {
+			t.Error(tc, message, notice)
+		}
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Minute))
+	defer cancel()
+	if err := Backup(ctx, a, b, ""); err == nil || !strings.Contains(err.Error(), "exit code 124") || len(f.Calls()) > 0 {
+		t.Error("ignored deadline", err)
+	}
+}
+
+func TestBackupProgressAndRotation(t *testing.T) {
+	type fields = map[string]any
+	a, r, f := fixture(t, "standalone_postgresqls", fields{"postgres_password": "example"})
+	a.DB.Update(r, fields{"status": "running:healthy"})
+	b := schedule(a, r)
+	table := executionTable(b)
+	a.DB.Update(b, fields{"databases_to_backup": "first,second,third", "database_backup_retention_amount_locally": 1})
+	f.Reply = func(cmd string) remote.Result {
+		if strings.Contains(cmd, "pg_dump") && strings.Contains(cmd, "second") {
+			return remote.Result{Code: 1, Stderr: "database missing"}
+		}
+		return remote.Result{Stdout: "128"}
+	}
+	a.DB.On(table, func(_ *store.DB, event store.Event, x *store.Row) {
+		if event == store.Saving && !x.Stored && x.Str("database_name") == "second" && b.Bool("enabled") {
+			panic("failed insert")
+		}
+	})
+	a.DB.Update(b, fields{"enabled": true})
+	func() {
+		defer func() {
+			if recover() != "failed insert" {
+				t.Error("missing insert failure")
+			}
+		}()
+		_ = Backup(t.Context(), a, b, "")
+	}()
+	first := a.DB.One(table, "1")
+	if first.Str("status") != "success" || first.Blank("filename") || first.Null("finished_at") || strings.Contains(strings.Join(f.Calls(), " "), "rm -f") {
+		t.Fatal("earlier dump lost")
+	}
+	a.DB.Update(b, fields{"enabled": false})
+	if Backup(t.Context(), a, b, "") == nil {
+		t.Fatal("missing error")
+	}
+	rows := a.DB.All(table, "1 ORDER BY id")
+	if len(rows) != 3 || a.DB.Find(table, first.ID()) != nil {
+		t.Fatal("retention failed", len(rows))
+	}
+	for i, status := range []string{"success", "failed", "success"} {
+		if rows[i].Str("status") != status || rows[i].Null("finished_at") {
+			t.Fatal("wrong status", i)
+		}
+	}
+	a.DB.Update(b, fields{"dump_all": true})
+	w := backup{App: a, ctx: t.Context(), resource: r, schedule: b, server: app.ServerOf(a.DB, r), kind: "postgresql"}
+	for range 2 {
+		a.DB.Create(table, fields{scheduleKey(b): b.ID(), "database_name": "all", "filename": a.BasePath + "/backups/" + store.NewID() + ".dmp", "status": "success"})
+	}
+	f.Reply = func(string) remote.Result { return remote.Result{Code: 1, Stderr: "denied"} }
+	if w.retention() == nil || a.DB.Count(table, "local_storage_deleted=0") != 5 {
+		t.Fatal("lost file after failed deletion")
+	}
+	f.Reply = nil
+	if err := w.retention(); err != nil || a.DB.Count(table, "status='success'") != 1 || a.DB.One(table, "status='success'").Str("database_name") != "all" {
+		t.Fatal("dump-all retention", err)
+	}
+}
+
+func TestArchiveDeletion(t *testing.T) {
+	a, r, f := fixture(t, "standalone_redis", map[string]any{})
+	server := app.ServerOf(a.DB, r)
+	s := a.DB.Create("s3_storages", map[string]any{"name": "storage", "team_id": 0, "endpoint": "https://s3.example.test", "use_path_style_endpoint": true, "bucket": "backups", "key": "example", "secret": "sample"})
+	for _, code := range []int{301, 302, 303, 307, 308, 204} {
+		calls := 0
+		a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+			calls++
+			if req.Method != "DELETE" || req.URL.Path != "/backups/data/coolify/backups/db/old.dmp" || req.URL.Query().Get("X-Amz-Signature") == "" {
+				t.Fatal("unexpected S3 delete")
+			}
+			return code, ""
+		})
+		err := transfer(t.Context(), a, server, s, "delete", "", "/data/coolify/backups/db/old.dmp")
+		if calls != 1 || (err == nil) != (code == 204) {
+			t.Error(code, calls, err)
+		}
+	}
+	s.Set("type", "webdav").Set("endpoint", "https://s3.amazonaws.com/root")
+	if err := transfer(t.Context(), a, server, s, "delete", "", "/data/coolify/backups/db/old.dmp"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := f.Calls()[0]
+	if strings.Count(cmd, "rmdir ") != 4 || strings.Contains(cmd, "rmdirs") || !strings.Contains(cmd, "storage:data/coolify/backups/db") || !strings.Contains(cmd, "|| exit 0") {
+		t.Fatal("unbounded cleanup")
+	}
+}
+
+func TestSQLiteDump(t *testing.T) {
+	for _, pipeline := range []string{"false | gzip", "echo sample | false", "echo sample | gzip"} {
+		script := dumpScript(pipeline)
+		if err := exec.Command("sh", "-c", script).Run(); (err == nil) != (!strings.Contains(pipeline, "false")) {
+			t.Error(pipeline, err)
+		}
+	}
+	a, r, f := fixture(t, "standalone_sqlites", map[string]any{"image": "sqlite", "sqlite_databases": "main.db"})
+	a.DB.Update(r, map[string]any{"status": "running:healthy"})
+	b := schedule(a, r)
+	f.Reply = func(cmd string) remote.Result {
+		if strings.Contains(cmd, "VACUUM INTO") {
+			return remote.Result{Code: 1, Stderr: "failed dump"}
+		}
+		return remote.Result{}
+	}
+	if err := Backup(t.Context(), a, b, ""); err == nil {
+		t.Fatal("ignored dump failure")
+	}
+	calls := strings.Join(f.Calls(), "\n")
+	if !strings.Contains(calls, "bash -o pipefail") || !strings.Contains(calls, "rm -f --") || !a.DB.Exists(executionTable(b), "status='failed'") {
+		t.Fatal(calls)
+	}
+	for _, data := range []string{"CREATE TABLE t (x TEXT);", "SQLite format 3\x00" + strings.Repeat("\x00", 84)} {
+		dir := t.TempDir()
+		cmd := exec.Command("sh", "-c", `backup=archive
+stream(){ cat; }
+fail(){ exit 1; }
+sqlite3(){ touch restored; }
+`+fragment("sqlite"))
+		cmd.Dir = dir
+		cmd.Stdin = strings.NewReader(data)
+		err := cmd.Run()
+		_, marker := os.Stat(filepath.Join(dir, "restored"))
+		_, temp := os.Stat(filepath.Join(dir, "archive.db"))
+		if (err == nil) != strings.HasPrefix(data, "SQLite") || (err == nil) != (marker == nil) || !os.IsNotExist(temp) {
+			t.Fatal(err, marker, temp)
+		}
+	}
+}
+
+func TestCloneDestinations(t *testing.T) {
+	a, r, f := fixture(t, "standalone_redis", map[string]any{})
+	d := a.DB
+	to := d.Create("servers", map[string]any{"name": "target", "team_id": 0, "user": "deploy", "port": 22, "ip": "192.0.2.10", "private_key_id": 0})
+	v := d.One("local_persistent_volumes", "resource_type=? AND resource_id=?", app.Class(r.T.Name), r.ID())
+	service := d.Create("services", map[string]any{"name": "cache", "docker_compose_raw": "services: {}", "server_id": 0, "environment_id": r.Int("environment_id"), "destination_id": 0, "destination_type": app.Class("standalone_dockers")})
+	part := d.Create("service_databases", map[string]any{"service_id": service.ID(), "name": "cache", "image": "redis"})
+	application := d.Create("applications", map[string]any{"name": "web", "environment_id": r.Int("environment_id"), "git_repository": "", "git_branch": "", "build_pack": "dockerimage", "destination_id": 0, "destination_type": app.Class("standalone_dockers")})
+	for _, tc := range []struct {
+		info, want                   string
+		remote, copy, plain, invalid bool
+	}{
+		{"[]", "", false, false, false, false},
+		{`[{"Driver":"local"}]`, "docker volume create --label", false, true, true, false},
+		{`[{"Driver":"rclone","Options":{"remote":"minio:bucket"}}]`, "--driver 'rclone' --opt 'remote=minio:bucket'", false, true, false, false},
+		{`[{"Driver":"local","Options":{"o":"rw,bind","device":"/srv/app"}}]`, "sudo sh -c", true, false, true, false},
+		{`[{"Driver":"local","Options":{"type":"nfs","device":":/storage"}}]`, "device=:/storage", true, true, false, false},
+		{`[{"Driver":"local","Options":{"type":"nfs","o":"a'b;echo"}}]`, remote.Quote("o=a'b;echo"), false, true, false, false},
+		{`[{"Driver":"local","Options":{"--help":"bad"}}]`, "", false, false, false, true},
+	} {
+		owner, project := application, application
+		if tc.remote {
+			owner, project = part, service
+		}
+		v = d.Find(v.T.Name, v.ID())
+		d.Update(v, map[string]any{"resource_type": app.Class(owner.T.Name), "resource_id": owner.ID(), "ignores_compose_driver_options": false})
+		j := app.Job{Context: t.Context(), Args: map[string]any{"source_volume": "source", "target_volume": v.Str("name"), "volume_id": v.ID(), "source_server_id": 0}}
+		if tc.remote {
+			j.Args["target_server_id"] = to.ID()
+		}
+		f.Reply = func(cmd string) remote.Result {
+			if strings.Contains(cmd, "volume inspect") {
+				return remote.Result{Stdout: tc.info}
+			}
+			return remote.Result{}
+		}
+		err := cloneVolume(a, j)
+		out := strings.Join(f.Calls(), "\n")
+		if (err != nil) != tc.invalid || !strings.Contains(out, tc.want) || strings.Contains(out, "volume create") != (tc.want != "") || strings.Contains(out, "com.docker.compose.project="+project.UUID()) != (tc.want != "") || strings.Contains(out, "/srv/app") || (strings.Contains(out, "cp -a") || strings.Contains(out, "upload ")) != tc.copy || d.Find(v.T.Name, v.ID()).Bool("ignores_compose_driver_options") != tc.plain {
+			t.Errorf("%v %v %s", tc, err, out)
+		}
+	}
+}
+
+func TestReplicaDiagnostics(t *testing.T) {
+	a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "db-password"})
+	a.DB.Update(r, map[string]any{"status": "running"})
+	a.Jobs.Register("notify", app.Kind{})
+	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 204, "" })
+	for _, b := range []*store.Row{schedule(a, r), volumeSchedule(a, r)} {
+		a.DB.Update(b, map[string]any{"save_s3": true})
+		if b.T.Name == volumes {
+			a.DB.Update(b, map[string]any{"stop_during_backup": false})
+		}
+		var secrets []string
+		for _, name := range []string{"main", "second"} {
+			s := a.DB.Create("s3_storages", map[string]any{"name": name, "team_id": 0, "key": name + "-access", "secret": name + "-secret", "bucket": name, "endpoint": "https://s3.amazonaws.com", "is_usable": true})
+			secrets = append(secrets, s.Str("key"), s.Str("secret"))
+			a.DB.Create(strings.TrimSuffix(b.T.Name, "s")+"_s3_storage", map[string]any{scheduleKey(b): b.ID(), "s3_storage_id": s.ID()})
+		}
+		f.Reply = func(cmd string) remote.Result {
+			if strings.Contains(cmd, "copyto ") {
+				return remote.Result{Code: 1, Stderr: "rclone: upload rejected for " + strings.Join(secrets, " / ")}
+			}
+			return remote.Result{Stdout: "128"}
+		}
+		if err := Backup(t.Context(), a, b, ""); err != nil {
+			t.Fatal(err)
+		}
+		x := a.DB.One(executionTable(b), "1=1")
+		rows := a.DB.All(replicaTable(b), "execution_id=?", x.ID())
+		if x.Str("status") != "success" || x.Bool("local_storage_deleted") || len(rows) != 2 {
+			t.Fatal("missing local archive or destination")
+		}
+		notice := store.String(a.DB.Value("SELECT json_extract(args,'$.output') FROM jobs WHERE kind='notify' ORDER BY id DESC LIMIT 1"))
+		for _, msg := range []string{x.Str("message"), notice, rows[0].Str("message"), rows[1].Str("message")} {
+			if !strings.Contains(msg, "rclone: upload rejected") {
+				t.Error("missing reason")
+			}
+			for _, secret := range secrets {
+				if strings.Contains(msg, secret) {
+					t.Fatal("storage credential disclosed")
+				}
+			}
 		}
 	}
 }

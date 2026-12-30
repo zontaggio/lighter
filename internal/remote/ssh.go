@@ -256,6 +256,9 @@ func (w *writer) Write(b []byte) (int, error) {
 
 func (s *SSH) Do(ctx context.Context, c Call) (Result, error) {
 	command, input := c.Command, io.Reader(strings.NewReader(c.Input))
+	if c.Reader != nil {
+		input = c.Reader
+	}
 	if command == "" {
 		command, input = shell, strings.NewReader(c.Script+"\n")
 	}

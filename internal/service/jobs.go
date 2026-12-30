@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
+
 	"path"
 	"strings"
 	"time"
@@ -128,12 +128,7 @@ func stopCommands(db *store.DB, server, r *store.Row, parts []*store.Row) []stri
 	if len(names) > 5 {
 		timeout = 10
 	}
-	flag := "--time"
-	major, _, _ := strings.Cut(app.SettingsOf(db, server).Str("docker_version"), ".")
-	if store.ToInt(major) >= 28 {
-		flag = "--timeout"
-	}
-	return []string{fmt.Sprintf("docker stop %s=%d %s", flag, timeout, containers), "docker rm -f " + containers}
+	return []string{app.DockerStop(db, server, int64(timeout), containers), "docker rm -f " + containers}
 }
 func stopped(db *store.DB, part *store.Row) {
 	fields := map[string]any{"status": "exited"}

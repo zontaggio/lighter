@@ -82,7 +82,7 @@ done`)
 					result = errors.Join(result, err)
 				}
 			}()
-			if _, err := remote.Run(w.ctx, w.Remote, w.server, "docker stop --time=30 "+strings.Join(ids, " ")); err != nil {
+			if _, err := remote.Run(w.ctx, w.Remote, w.server, app.DockerStop(w.DB, w.server, 30, strings.Join(ids, " "))); err != nil {
 				return err
 			}
 		}
@@ -116,12 +116,15 @@ done`)
 
 func restartContainers(ctx context.Context, a *app.App, server, x *store.Row) error {
 	var failures []error
+	var remaining []string
 	for _, v := range x.List("stop_container_ids") {
 		id := store.String(v)
 		if !containerID.MatchString(id) {
 			return errors.New("Invalid recovery container identifier.")
 		}
-		if _, err := remote.Run(ctx, a.Remote, server, ignoreMissing("docker start "+remote.Quote(id))); err != nil {
+		cmd := "if state=$(docker inspect --format '{{.State.Running}}' " + remote.Quote(id) + " 2>&1); then [ \"$state\" = true ] || docker start " + remote.Quote(id) + "; else case \"$state\" in *'No such object:'*|*'no such object:'*|*'No such container:'*) exit 0;; *) exit 1;; esac; fi"
+		if _, err := remote.Run(ctx, a.Remote, server, cmd); err != nil {
+			remaining = append(remaining, id)
 			failures = append(failures, err)
 		}
 	}
@@ -130,6 +133,7 @@ func restartContainers(ctx context.Context, a *app.App, server, x *store.Row) er
 		update["stop_container_ids"] = nil
 	}
 	if len(failures) > 0 {
+		update["stop_container_ids"] = remaining
 		update["recovery_error"] = "Could not restart all containers."
 		update["recovery_needs_attention"] = true
 	}
@@ -144,7 +148,7 @@ func recoverVolumes(ctx context.Context, a *app.App, id int64) error {
 		if b == nil {
 			continue
 		}
-		if id == 0 && x.Str("status") == "running" && x.Time("created_at").Add(time.Duration(b.Int("timeout"))*time.Second).After(store.Now()) {
+		if id == 0 && (x.Bool("recovery_needs_attention") || x.Str("status") == "running" && x.Time("updated_at").Add(5*time.Minute).After(store.Now())) {
 			continue
 		}
 		r := app.Morph(a.DB, app.Morph(a.DB, b, "backupable"), "resource")
@@ -155,20 +159,42 @@ func recoverVolumes(ctx context.Context, a *app.App, id int64) error {
 		if server == nil || server.Int("team_id") != b.Int("team_id") {
 			continue
 		}
-		var err error
-		if x.Bool("stop_recovery_pending") {
-			err = restartContainers(ctx, a, server, x)
+		if !app.Functional(a.DB, server) {
+			continue
 		}
-		if x.Bool("s3_cleanup_pending") {
-			err = errors.Join(err, cleanupPartial(ctx, a, server, b, x))
+		release := claimBackup(a, b)
+		if release == nil {
+			continue
 		}
+		err := func() error {
+			defer release()
+			x = a.DB.Find(x.T.Name, x.ID())
+			if x == nil {
+				return nil
+			}
+			attention := x.Bool("recovery_needs_attention")
+			var err error
+			if x.Bool("stop_recovery_pending") {
+				err = restartContainers(ctx, a, server, x)
+			}
+			if x.Bool("s3_cleanup_pending") {
+				err = errors.Join(err, cleanupPartial(ctx, a, server, b, x))
+			}
+			if err != nil {
+				a.DB.Update(x, map[string]any{"recovery_needs_attention": true, "recovery_last_attempt_at": store.Now(), "recovery_error": "Backup recovery failed. Check server and storage access."})
+				if !attention && a.Jobs.Has("notify") {
+					a.Jobs.Push("notify", map[string]any{"event": "recovery_failed", "team": b.Int("team_id"), "execution_id": x.ID()})
+				}
+			} else {
+				a.DB.Update(x, map[string]any{"recovery_needs_attention": false, "recovery_error": nil})
+			}
+			if x.Str("status") == "running" {
+				a.DB.Update(x, map[string]any{"status": "failed", "finished_at": store.Now(), "message": "The backup was interrupted."})
+			}
+			return err
+		}()
 		if err != nil {
 			failures = append(failures, err)
-			if a.Jobs.Has("notify") {
-				a.Jobs.Push("notify", map[string]any{"event": "recovery_failed", "team": b.Int("team_id"), "execution_id": x.ID()})
-			}
-		} else if x.Str("status") == "running" {
-			a.DB.Update(x, map[string]any{"status": "failed", "finished_at": store.Now(), "message": "The backup was interrupted."})
 		}
 	}
 	return errors.Join(failures...)
@@ -222,7 +248,10 @@ func cloneVolume(a *app.App, j app.Job) (failure error) {
 	if host {
 		driver, options = "local", nil
 	}
-	create := "docker volume create --driver " + q(driver)
+	create := "docker volume create"
+	if driver != "" && driver != "local" {
+		create += " --driver " + q(driver)
+	}
 	for _, k := range slices.Sorted(maps.Keys(options)) {
 		v := options[k]
 		if !valid.VolumeNamePattern.MatchString(k) {
@@ -246,7 +275,12 @@ func cloneVolume(a *app.App, j app.Job) (failure error) {
 			}()
 		}
 	}
-	if _, err := remote.Run(j.Context, a.Remote, to, create+" "+q(dst)); err != nil {
+	create += " " + q(dst)
+	// Keep driver options together, including quoted shell metacharacters.
+	if user := to.Str("user"); user != "" && user != "root" {
+		create = "sudo sh -c " + q(create)
+	}
+	if _, err := remote.RunRaw(j.Context, a.Remote, to, create); err != nil {
 		return err
 	}
 	if host {

@@ -156,8 +156,7 @@ func Parse(text string) (any, error) {
 	if len(n.Content) == 0 {
 		return nil, nil
 	}
-	size := 0
-	return convert(n.Content[0], 0, &size)
+	return convert(n.Content[0], 0, &yamlBudget{})
 }
 
 // ParseMap is Parse for a document that must be an object.
@@ -172,12 +171,20 @@ func ParseMap(text string) (*Map, error) {
 	return nil, errors.New("the YAML document is not a mapping")
 }
 
-func convert(n *yaml.Node, depth int, size *int) (any, error) {
-	if *size++; depth > 100 || *size > 1_000_000 {
+type yamlBudget struct{ nodes, aliases int }
+
+func convert(n *yaml.Node, depth int, size *yamlBudget) (any, error) {
+	if size.nodes++; depth > 100 || size.nodes > 1_000_000 {
 		return nil, errors.New("the YAML document is too large")
 	}
 	switch n.Kind {
 	case yaml.AliasNode:
+		if n.Alias.Kind == yaml.MappingNode || n.Alias.Kind == yaml.SequenceNode {
+			size.aliases++
+			if size.aliases > 256 {
+				return nil, errors.New("Maximum number of collection aliases (256) exceeded")
+			}
+		}
 		return convert(n.Alias, depth+1, size)
 	case yaml.SequenceNode:
 		out := make([]any, 0, len(n.Content))

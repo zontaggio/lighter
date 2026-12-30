@@ -79,7 +79,17 @@ func createDestination(c *Ctx) (int, any) {
 	if name == "" {
 		name = s.Str("name") + "-" + n
 	}
-	d := c.DB.Create(table, map[string]any{"server_id": s.ID(), "network": n, "name": name})
+	var d *store.Row
+	// Another request can create this network during the remote check.
+	if err := c.DB.Tx(func(db *store.DB) error {
+		if db.Exists(table, "server_id=? AND network=?", s.ID(), n) {
+			return app.Fail(409, "A destination with this network already exists on the server.")
+		}
+		d = db.Create(table, map[string]any{"server_id": s.ID(), "network": n, "name": name})
+		return nil
+	}); err != nil {
+		panic(err)
+	}
 	if kind == "standalone" {
 		server.ConnectNetwork(c.R.Context(), c.App, s, n)
 	}
@@ -108,6 +118,18 @@ func destination(c *Ctx) (int, any) {
 			}
 			if table == "standalone_dockers" && c.DB.Exists("additional_destinations", "standalone_docker_id=?", d.ID()) {
 				c.Fail(409, "Destination has attached resources, detach first.")
+			}
+			if table == "standalone_dockers" {
+				host := c.DB.Find("servers", d.Int("server_id"))
+				if server.Transferred(host) {
+					c.Fail(422, "This server was transferred to another Coolify instance.")
+				}
+				network := remote.Quote(d.Str("network"))
+				remote.Try(c.R.Context(), c.Remote, host, "docker network disconnect "+network+" coolify-proxy")
+				remove := "if errors=$(docker network rm " + network + " 2>&1); then exit 0; fi; test -n \"$errors\" && ! printf '%s\\n' \"$errors\" | grep -Ev 'network .* not found' | grep -q ."
+				if _, err := remote.Run(c.R.Context(), c.Remote, host, remove); err != nil {
+					c.Fail(400, "Could not remove the Docker network.")
+				}
 			}
 			c.DB.Delete(d)
 			return 200, msg("Deleted.")

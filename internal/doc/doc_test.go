@@ -1,7 +1,9 @@
 package doc
 
 import (
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -40,5 +42,57 @@ func TestParseKeepsOrderAndMerges(t *testing.T) {
 	}
 	if got := Dump(m, 10, 2); got != "z:\n  a: 1\n  b: 'yes'\na:\n  a: 1\n  b: '0755'\n  c: 1.5\n" {
 		t.Error(got)
+	}
+}
+
+func TestComposeAliases(t *testing.T) {
+	var raw strings.Builder
+	raw.WriteString("\ufeffx-defaults: &defaults\n  image: alpine\nservices:\n")
+	for i := 1; i <= 257; i++ {
+		fmt.Fprintf(&raw, "  web-%d:\n    <<: *defaults\n", i)
+		if i != 129 && i != 256 && i != 257 {
+			continue
+		}
+		m, err := ParseMap(raw.String())
+		if i == 257 {
+			if err == nil || !strings.Contains(err.Error(), "256") {
+				t.Error("missing alias bound")
+			}
+			continue
+		}
+		if err != nil || m.Map("services").Len() != i || m.Map("services").Map("web-129").Str("image") != "alpine" {
+			t.Fatal(i, err)
+		}
+	}
+	m, err := ParseMap(`x-ports:
+  &ports
+  - '80:80'
+x-defaults:
+  &defaults
+  # settings shared between services
+  image: web
+  environment:
+    &env
+    KEY: abc
+services:
+  web:
+    <<: *defaults
+    environment:
+      <<: *env
+      OTHER: def
+    ports: *ports
+    command: |
+      key:
+        &not-an-anchor
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := m.Map("services").Map("web")
+	if web.Str("image") != "web" || web.Map("environment").Len() != 2 || web.List("ports")[0] != "80:80" || web.Str("command") != "key:\n  &not-an-anchor\n" {
+		t.Fatal(web)
+	}
+	if _, err := ParseMap("services:\n  web:\n    &anchor\n    image: nginx\n    command: [unclosed\n"); err == nil {
+		t.Fatal("invalid YAML accepted")
 	}
 }

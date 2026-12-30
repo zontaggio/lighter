@@ -3,11 +3,13 @@ package web
 import (
 	"context"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -174,8 +176,9 @@ func (s *Server) fileChange(x *place) (int, any) {
 	}
 	op := x.Param("op")
 	var data, name string
+	var input io.Reader
 	if op == "upload" {
-		x.R.Body = http.MaxBytesReader(x.W, x.R.Body, (50<<20)+65536)
+		x.R.Body = http.MaxBytesReader(x.W, x.R.Body, (250<<20)+65536)
 		if err := x.R.ParseMultipartForm(2 << 20); err != nil {
 			x.Fail(413, "Upload too large.")
 		}
@@ -188,11 +191,10 @@ func (s *Server) fileChange(x *place) (int, any) {
 			x.Fail(422, "Choose a file.")
 		}
 		defer f.Close()
-		raw, err := io.ReadAll(f)
-		if err != nil {
-			x.Fail(422, "Cannot read file.")
+		if h.Size > 250<<20 {
+			x.Fail(413, "Upload too large.")
 		}
-		data, name = string(raw), h.Filename
+		input, name = f, h.Filename
 	} else {
 		name = x.Str("name")
 		data = x.Str("content")
@@ -255,11 +257,18 @@ func (s *Server) fileChange(x *place) (int, any) {
 	default:
 		x.Fail(404, "Unknown file operation.")
 	}
-	if err := remote.Input(x.R.Context(), s.Remote, t.Server, fileExec(t)+"sh -c "+remote.Quote(cmd), data); err != nil {
+	result, err := s.Remote.Do(x.R.Context(), remote.Call{Server: t.Server, Command: fileExec(t) + "sh -c " + remote.Quote(cmd), Input: data, Reader: input})
+	if err != nil || result.Code != 0 {
 		x.Fail(422, "The container could not complete the file operation.")
 	}
 	x.Audit("ui.files."+op, body{"resource_uuid": x.Row.UUID(), "container": t.Name})
 	return 200, body{}
+}
+
+func requireArchiveKey(c *api.Ctx, server *store.Row) {
+	if server == nil || server.Int("team_id") != c.Team || !c.DB.Exists("private_keys", "id=? AND team_id=?", server.Get("private_key_id"), server.Int("team_id")) {
+		c.Fail(403, "Private key not found for this server.")
+	}
 }
 
 func sendArchive(c *api.Ctx, server *store.Row, id, p string, dir bool) *Page {
@@ -269,6 +278,25 @@ func sendArchive(c *api.Ctx, server *store.Row, id, p string, dir bool) *Page {
 	}
 	ctx, cancel := context.WithCancel(c.R.Context())
 	defer cancel()
+	requireArchiveKey(c, server)
+	limit := int64(1 << 30)
+	expected := int64(-1)
+	contentType := "application/octet-stream"
+	if id == "" {
+		prefix := ""
+		if server.Str("user") != "" && server.Str("user") != "root" {
+			prefix = "sudo "
+		}
+		size, err := remote.RunRaw(ctx, c.Remote, server, prefix+"stat -c %s -- "+remote.Quote(p))
+		n, parseErr := strconv.ParseInt(strings.TrimSpace(size), 10, 64)
+		if err != nil || parseErr != nil || n < 0 {
+			c.Fail(404, "Cannot download file.")
+		}
+		expected, limit = n, n
+		if strings.HasSuffix(p, ".gz") {
+			contentType = "application/gzip"
+		}
+	}
 	name := path.Base(p)
 	cmd := "cat -- " + remote.Quote(p)
 	if dir {
@@ -282,28 +310,35 @@ func sendArchive(c *api.Ctx, server *store.Row, id, p string, dir bool) *Page {
 		cmd = "sudo " + cmd
 	}
 	h := c.W.Header()
-	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Content-Type", contentType)
+	if expected >= 0 {
+		h.Set("Content-Length", strconv.FormatInt(expected, 10))
+	}
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-	sent := 0
+	sent := int64(0)
 	res, err := c.Remote.Do(ctx, remote.Call{Server: server, Command: cmd, Stream: true, Output: func(stderr bool, b string) {
-		if stderr {
+		if stderr || ctx.Err() != nil {
 			return
 		}
-		sent += len(b)
-		if sent > 1<<30 && id != "" {
+		if int64(len(b)) > limit-sent {
 			cancel()
 			return
 		}
-		if _, e := io.WriteString(c.W, b); e != nil {
+		n, e := io.WriteString(c.W, b)
+		sent += int64(n)
+		if e != nil {
 			cancel()
 		}
 	}})
-	if err != nil || res.Code != 0 {
+	if err != nil || res.Code != 0 || ctx.Err() != nil || expected >= 0 && sent != expected {
 		if sent == 0 {
 			h.Del("Content-Disposition")
+			h.Del("Content-Length")
+			h.Del("Content-Type")
 			c.Fail(404, "Cannot download file.")
 		}
+		slog.Error("download interrupted", "server", server.ID(), "sent", sent, "expected", expected, "exit", res.Code)
 		panic(http.ErrAbortHandler)
 	}
 	return nil

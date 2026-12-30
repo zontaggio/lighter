@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"jangada/internal/app"
@@ -53,7 +54,7 @@ func registerBackups(a *app.App) {
 	for kind, table := range map[string]string{"database_backup": schedules, "volume_backup": volumes} {
 		a.Jobs.Register(kind, app.Kind{Timeout: 11 * time.Hour, Run: func(j app.Job) error {
 			b := a.DB.Find(table, j.Int("id"))
-			if b == nil {
+			if b == nil || j.Bool("scheduled") && !b.Bool("enabled") {
 				return nil
 			}
 			return Backup(j.Context, a, b, j.Str("execution_uuid"))
@@ -158,7 +159,49 @@ type backup struct {
 	kind, container, dir               string
 }
 
+// One worker pool owns an instance. Running and recovering a schedule are
+// mutually exclusive, including manual jobs submitted under a different key.
+var backupLocks sync.Map
+
+func claimBackup(a *app.App, b *store.Row) func() {
+	key := struct {
+		a     *app.App
+		table string
+		id    int64
+	}{a, b.T.Name, b.ID()}
+	if _, busy := backupLocks.LoadOrStore(key, true); busy {
+		return nil
+	}
+	return func() { backupLocks.Delete(key) }
+}
+func heartbeat(d *store.DB, x *store.Row) func() {
+	stop, done := make(chan struct{}), make(chan struct{})
+	table, id := x.T.Name, x.ID()
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(time.Minute)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				d.Exec("UPDATE "+table+" SET updated_at=? WHERE id=? AND status='running'", store.Now(), id)
+			}
+		}
+	}()
+	return func() { close(stop); <-done }
+}
 func Backup(ctx context.Context, a *app.App, b *store.Row, execution string) error {
+	release := claimBackup(a, b)
+	if release == nil {
+		return nil
+	}
+	defer release()
+	if b.T.Name == volumes && a.DB.Exists(executionTable(b), scheduleKey(b)+"=? AND stop_recovery_pending=1", b.ID()) {
+		return errors.New("Stopped containers still await recovery.")
+	}
+
 	if b.T.Name == schedules && b.Str("database_type") == "instance" && b.Int("team_id") == 0 {
 		return instanceBackup(ctx, a, b)
 	}
@@ -263,6 +306,7 @@ func (w *backup) run(name, id string) (failure error) {
 		fields["s3_storage_id"] = b.Get("s3_storage_id")
 	}
 	x := w.DB.Create(executionTable(b), fields)
+	defer heartbeat(w.DB, x)()
 	var warning string
 	defer func() {
 		if w.target != nil && x.Bool("s3_cleanup_pending") {
@@ -295,6 +339,9 @@ func (w *backup) run(name, id string) (failure error) {
 			failure = w.retention()
 		}
 	}()
+	if err := w.ctx.Err(); err != nil {
+		return w.dumpFailure(err)
+	}
 	if !safeID.MatchString(id) {
 		return errors.New("Invalid execution identifier.")
 	}
@@ -314,7 +361,7 @@ func (w *backup) run(name, id string) (failure error) {
 		if name == "" {
 			return errors.New("Could not determine databases to back up.")
 		}
-		if w.DB.Value("SELECT 1 FROM jobs WHERE key = ?", "database-operation:"+r.UUID()) != nil {
+		if OperationBusy(w.DB, "database-operation:"+r.UUID()) {
 			return errors.New("A database operation is in progress.")
 		}
 		part := invalidPart.ReplaceAllString(x.Str("database_name"), "-")
@@ -336,7 +383,16 @@ func (w *backup) run(name, id string) (failure error) {
 	}
 	file := w.dir + "/" + filename
 	w.DB.Update(x, map[string]any{"filename": file})
-	if _, err := remote.Run(w.ctx, w.Remote, w.server, "mkdir -p "+remote.Quote(w.dir), "chmod 700 "+remote.Quote(w.dir)); err != nil {
+	dir := remote.Quote(w.dir)
+	prepare := []string{"mkdir -p " + dir}
+	if user := w.server.Str("user"); user != "" && user != "root" {
+		if !valid.ServerUserPattern.MatchString(user) {
+			return errors.New("Invalid SSH user.")
+		}
+		prepare = append(prepare, "find "+dir+" -user root -exec chown -h "+remote.Quote(user+":"+user)+" {} +")
+	}
+	prepare = append(prepare, "chmod 700 "+dir)
+	if _, err := remote.Run(w.ctx, w.Remote, w.server, prepare...); err != nil {
 		return err
 	}
 	if w.target != nil {
@@ -355,9 +411,24 @@ func (w *backup) run(name, id string) (failure error) {
 		if w.kind == "clickhouse" {
 			defer remote.Try(context.WithoutCancel(w.ctx), w.Remote, w.server, "docker exec "+remote.Quote(w.container)+" rm -f "+remote.Quote("/var/lib/clickhouse/backups/"+filename))
 		}
-		if _, err = remote.Run(w.ctx, w.Remote, w.server, "bash -o pipefail -ec "+remote.Quote("umask 077; "+cmd)); err != nil {
-			remote.Try(w.ctx, w.Remote, w.server, "rm -f -- "+remote.Quote(file))
-			return err
+		script := dumpScript(cmd)
+		if user := w.server.Str("user"); user != "" && user != "root" {
+			script = "sudo " + script
+		}
+		// A lost connection can mean the dump is still running. Never retry it.
+		deadline, _ := w.ctx.Deadline()
+		if err = w.ctx.Err(); err != nil {
+			return w.dumpFailure(err)
+		}
+		res, err := w.Remote.Do(w.ctx, remote.Call{Server: w.server, Script: script, Timeout: time.Until(deadline)})
+		if err == nil && res.Code != 0 {
+			err = remote.Failure(res)
+		}
+		if err != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), time.Minute)
+			defer cancel()
+			remote.Try(cleanup, w.Remote, w.server, "rm -f -- "+remote.Quote(file))
+			return w.dumpFailure(err)
 		}
 	}
 	size, err := remote.Run(w.ctx, w.Remote, w.server, "stat -c %s -- "+remote.Quote(file))
@@ -383,7 +454,7 @@ func (w *backup) run(name, id string) (failure error) {
 			update := map[string]any{"s3_uploaded": err == nil}
 			if err != nil {
 				update["message"] = err.Error()
-				warning += "Upload failed for " + s.Str("name") + ". "
+				warning += "Upload failed for " + s.Str("name") + ". " + err.Error() + " "
 			}
 			w.DB.Update(rep, update)
 		}
@@ -399,6 +470,35 @@ func (w *backup) run(name, id string) (failure error) {
 	}
 	return nil
 }
+func (w *backup) dumpFailure(err error) error {
+	var exit *remote.Error
+	var lost *remote.Lost
+	code := 0
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		code = 124
+	case errors.As(err, &lost):
+		code = 255
+	case errors.As(err, &exit):
+		code = exit.Code
+	}
+	var reason string
+	switch code {
+	case 124:
+		seconds := w.schedule.Int("timeout")
+		return fmt.Errorf("The backup stopped with exit code 124: it did not finish within the backup timeout of %d seconds. The timeout covers all dumps and uploads. Increase it in the backup settings. The backup timeout of %d seconds has passed.", seconds, seconds)
+	case 137:
+		reason = "the dump process or the database container was killed (SIGKILL). Check the database memory limit and the server kernel log."
+	case 143:
+		reason = "the dump process or the database container was terminated (SIGTERM), possibly by a stop or restart."
+	case 255:
+		reason = "the SSH connection to the server closed. Check network connectivity and the SSH server log."
+	default:
+		return err
+	}
+	return fmt.Errorf("The backup stopped with exit code %d: %s\n%w", code, reason, err)
+}
+
 func (w *backup) dump(name, file string) (string, error) {
 	q := remote.Quote
 	exec := "docker exec " + q(w.container) + " "
@@ -492,6 +592,10 @@ exec mongodump "$@" --gzip --archive`
 		cmd += " | " + compressor(w.DB, w.server)
 	}
 	return cmd + " > " + q(file), nil
+}
+
+func dumpScript(cmd string) string {
+	return "bash -o pipefail -ec " + remote.Quote("umask 077; "+cmd)
 }
 
 func compressor(d *store.DB, server *store.Row) string {

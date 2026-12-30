@@ -81,4 +81,4 @@ Livewire/Project/Shared/Metrics.php = TestResourceMetrics
 Livewire/Project/Shared/GetLogs.php = TestLogs TestLogTargets TestLogRendering TestLogSecretSources
 Livewire/Project/Shared/Logs.php = TestLogTargets TestLogs TestLogRendering
 Livewire/ActivityMonitor.php = TestActivityMonitor TestQueuedStart TestDatabaseImportAndVolumeSchedule
-Livewire/Project/Shared/ConfigurationChecker.php = TestResourceDetails TestDatabaseConfiguration TestJobs TestSnapshotChanges TestApplicationReaders
+Livewire/Project/Shared/ConfigurationChecker.php = TestResourceDetails TestConfigurationHash TestJobs TestSnapshotChanges TestApplicationReaders

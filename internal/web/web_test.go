@@ -1,7 +1,9 @@
 package web
 
 import (
+	"crypto/sha1"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -327,9 +329,13 @@ func TestPasswordReset(t *testing.T) {
 	b.refused(400, "Transactional emails are not active", "POST", "/ui/forgot-password", body{"email": "root@example.com"})
 	x.app.UpdateSettings(body{"smtp_enabled": true})
 	b.sees("/login", `href="/forgot-password"`)
-	b.must("POST", "/ui/forgot-password", body{"email": "nobody@example.com"})
 	x.app.UpdateSettings(body{"fqdn": "https://control.example.test"})
-	b.must("POST", "/ui/forgot-password", body{"email": "Root@example.com"})
+	for _, email := range []string{"nobody@example.com", "Root@example.com", "root@example.com"} {
+		if got := b.must("POST", "/ui/forgot-password", body{"email": email}); len(got) != 0 {
+			t.Fatal("distinct reset response")
+		}
+	}
+	b.refused(429, "Too many", "POST", "/ui/forgot-password", body{"email": "another@example.com"})
 	var message map[string]string
 	select {
 	case message = <-mail:
@@ -414,6 +420,19 @@ func TestInvitationOfKnownUser(t *testing.T) {
 		t.Fatal("login consumed a pending invitation")
 	}
 	path, _, _ := strings.Cut(first, "?")
+	x.app.DB.Update(u, body{"email_verified_at": store.Now()})
+	ana.sees("/", "Root Team invited you as Member.", "Review invitation", path)
+	x.app.DB.Update(u, body{"email_verified_at": nil})
+	hidden := func(b *browser) {
+		t.Helper()
+		if _, page := b.open("/"); strings.Contains(page, "Review invitation") {
+			t.Error("unexpected pending invitation")
+		}
+	}
+	hidden(other)
+	x.app.DB.Update(u, body{"created_by_invitation": true})
+	hidden(ana)
+	x.app.DB.Update(u, body{"created_by_invitation": false})
 	if status, _ := other.open(first); status != 400 {
 		t.Errorf("another user sees the invitation: %d", status)
 	}
@@ -421,6 +440,10 @@ func TestInvitationOfKnownUser(t *testing.T) {
 		t.Errorf("the invitation without its token = %d", status)
 	}
 	x.app.DB.Exec("UPDATE team_invitations SET created_at = ?", store.Now().AddDate(0, 0, -4))
+	hidden(ana)
+	if !x.app.DB.Exists("team_invitations", "email=?", u.Str("email")) {
+		t.Fatal("dashboard deleted invitation")
+	}
 	if status, page := ana.open(first); status != 400 || !strings.Contains(page, "Invitation expired.") {
 		t.Errorf("the expired invitation = %d", status)
 	}
@@ -453,6 +476,7 @@ func TestInvitationOfKnownUser(t *testing.T) {
 	}
 	ana.must("POST", "/ui"+path, body{"token": strings.TrimPrefix(query, "token=")})
 	ana.sees("/team", "Root Team")
+	hidden(ana)
 	if got := x.app.DB.Value("SELECT access FROM team_user WHERE team_id = 0 AND user_id = ?", u.ID()); !strings.Contains(store.String(got), "write") {
 		t.Errorf("access = %v", got)
 	}
@@ -498,7 +522,16 @@ func TestEmailChange(t *testing.T) {
 	b.refused(429, "Please wait", "POST", "/ui/profile/email", body{"new_email": "next@example.com"})
 	b.refused(400, "more minutes", "POST", "/ui/profile/email/resend", nil)
 	b.refused(400, "Invalid or expired", "POST", "/ui/profile/email/verify", body{"code": "x"})
-	b.must("POST", "/ui/profile/email/verify", body{"code": x.app.DB.Find("users", 0).Str("email_change_code")})
+	u := x.app.DB.Find("users", 0)
+	code := u.Str("email_change_code")
+	if !regexp.MustCompile("^[0-9]{6}$").MatchString(code) {
+		t.Fatal("expected a six-digit verification code")
+	}
+	expiry := u.Time("email_change_code_expires_at")
+	x.app.DB.Update(u, body{"email_change_code_expires_at": store.Now().Add(-time.Minute)})
+	b.refused(400, "Invalid or expired", "POST", "/ui/profile/email/verify", body{"code": code})
+	x.app.DB.Update(u, body{"email_change_code_expires_at": expiry})
+	b.must("POST", "/ui/profile/email/verify", body{"code": code})
 	x.login("next@example.com", rootPassword)
 }
 
@@ -741,10 +774,21 @@ func TestHelpAndVerification(t *testing.T) {
 	b.sees("/verify", "Send verification email")
 	mail := make(chan string, 1)
 	x.web.Mail = func(to, event string, data map[string]string) error { mail <- data["url"]; return nil }
+	x.app.URL = "https://instance.example.com"
 	b.must("POST", "/ui/verify", nil)
 	select {
 	case link := <-mail:
 		u, _ := url.Parse(link)
+		if u.Host != "instance.example.com" || u.Scheme != "https" {
+			t.Fatal("untrusted verification host")
+		}
+		legacy := fmt.Sprintf("/email/verify/0/%x?expires=%s", sha1.Sum([]byte("root@example.com")), u.Query().Get("expires"))
+		if status, _ := b.open(legacy + "&signature=" + x.web.sign(legacy)); status != 403 || !x.app.DB.Find("users", 0).Null("email_verified_at") {
+			t.Fatal("accepted legacy link")
+		}
+		if status, _ := b.open(u.RequestURI() + "bad"); status != 403 {
+			t.Fatal(status)
+		}
 		b.redirects(u.RequestURI(), "/")
 		b.redirects("/verify", "/")
 	case <-time.After(time.Second):

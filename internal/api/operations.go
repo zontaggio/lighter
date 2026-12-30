@@ -57,22 +57,7 @@ func cloudInit(c *Ctx) (int, any) {
 		c.DB.Delete(r)
 	} else {
 		c.NeedJSON()
-		rules := valid.Rules{"name": {"string", "max:255"}, "script": {"string", valid.Func(func(v any) []string {
-			s, ok := v.(string)
-			if !ok || strings.HasPrefix(s, "#!") {
-				return nil
-			}
-			prefix := "The script must be either a valid bash script (starting with #!) or valid cloud-config YAML. YAML parse error: "
-			if strings.HasPrefix(s, "#cloud-config") {
-				prefix = "The script must be valid YAML format. Error: "
-				s = strings.TrimSpace(strings.TrimPrefix(s, "#cloud-config"))
-			}
-			var doc any
-			if err := yaml.Unmarshal([]byte(s), &doc); err != nil {
-				return []string{prefix + err.Error()}
-			}
-			return nil
-		})}}
+		rules := valid.Rules{"name": {"string", "max:255"}, "script": {"string", valid.Func(validCloudInit)}}
 		if method == "POST" {
 			for k, v := range rules {
 				rules[k] = valid.Require(v)
@@ -185,4 +170,21 @@ func auditEvents(c *Ctx) (int, any) {
 		to = offset + int64(len(items))
 	}
 	return 200, map[string]any{"current_page": page, "data": items, "first_page_url": link(1), "from": from, "last_page": last, "last_page_url": link(last), "links": links, "next_page_url": link(page + 1), "path": path, "per_page": size, "prev_page_url": link(page - 1), "to": to, "total": total}
+}
+
+func validCloudInit(v any) []string {
+	s, ok := v.(string)
+	if !ok || strings.HasPrefix(s, "#!") {
+		return nil
+	}
+	prefix := "The script must be either a valid bash script (starting with #!) or valid cloud-config YAML. YAML parse error: "
+	if strings.HasPrefix(s, "#cloud-config") {
+		prefix = "The script must be valid YAML format. Error: "
+		s = strings.TrimSpace(strings.TrimPrefix(s, "#cloud-config"))
+	}
+	var doc any
+	if err := yaml.Unmarshal([]byte(s), &doc); err != nil {
+		return []string{prefix + err.Error()}
+	}
+	return nil
 }

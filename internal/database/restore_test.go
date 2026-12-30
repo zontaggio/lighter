@@ -3,6 +3,7 @@ package database
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,12 +17,28 @@ import (
 
 func TestRestoreScripts(t *testing.T) {
 	_, r, _ := fixture(t, "standalone_sqlites", map[string]any{"image": "sqlite", "sqlite_databases": "main.db,main.db.old"})
+	for _, target := range []string{"main.db", "../main.db", "missing.db"} {
+		script, err := restoreScript(r, "sqlite", "/tmp/test", app.Job{Args: map[string]any{"sqlite_database": target, "path": "main.db.old.gz"}})
+		if target == "main.db" {
+			if err != nil || !strings.Contains(script, "'/var/lib/sqlite/main.db'") {
+				t.Fatal("ignored selected database")
+			}
+		} else if err == nil {
+			t.Error(target)
+		}
+	}
 	for _, engine := range strings.Fields("mysql mariadb postgresql mongodb sqlite") {
 		for flags := range 8 {
 			j := app.Job{Args: map[string]any{"path": "sqlite-backup-main.db.old-1.db", "dump_all": flags&1 != 0, "replace_existing": flags&2 != 0, "restore_mysql_users": flags&4 != 0, "keep_owners": flags&4 != 0}}
 			script, err := restoreScript(r, engine, "/tmp/test", j)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if engine == "postgresql" && flags&1 == 0 && strings.Contains(script, "--no-owner --no-acl") != (flags&4 == 0) {
+				t.Error(engine, flags)
+			}
+			if (engine == "mysql" || engine == "mariadb") && flags&1 != 0 && strings.Contains(script, "function is_system") != (flags&4 == 0) {
+				t.Error(engine, flags)
 			}
 			if engine == "sqlite" && !strings.Contains(script, "/var/lib/sqlite/main.db.old") {
 				t.Fatal(script)
@@ -59,11 +76,25 @@ func TestPostgresPreflight(t *testing.T) {
 }
 
 func TestBackupFileValidation(t *testing.T) {
+	compressed := func(text string) string {
+		var b bytes.Buffer
+		z := gzip.NewWriter(&b)
+		if _, err := z.Write([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
 	file := t.TempDir() + "/upload"
 	for _, tc := range []struct {
 		name, content string
 		ok            bool
 	}{
+		{"data.db.gz", compressed("SQLite format 3\x00"), true},
+		{"data.sqlite3.gz", compressed("not a SQLite database"), false},
+		{"data.sqlite.gz", "\x1f\x8b", false},
 		{"export.sql", "SELECT 1;", true}, {"export.SQL.GZ", "\x1f\x8b", true}, {"export.sql.gz", "not gzip", false}, {"export.php.sql", "SELECT 1;", false}, {"export.SH.dmp", "PGDMP", false}, {".sql", "SELECT 1;", false}, {"demo..bak", "SELECT 1;", false}, {"test.dump", "PGDMP\x00", true}, {"test.db", "SQLite format 3\x00", true}, {"test.sql", "ab\x00c", false}, {"test.bson", "\x05\x00\x00\x00\x00", true}, {"test.bson", "\x06\x00\x00\x00\x00", false}, {"test.xz", "\xfd7zXZ\x00", true}, {"test.bz2", "BZh", true}, {"test.zip", "PK\x03\x04", true}, {"test.tar", strings.Repeat("a", 257) + "ustar", true},
 	} {
 		if err := os.WriteFile(file, []byte(tc.content), 0600); err != nil {
@@ -162,7 +193,7 @@ func TestClickhouse(t *testing.T) {
 		if db == "default" {
 			r.Set("clickhouse_db", nil)
 		}
-		internal, external := URLs(a.DB, r, server)
+		internal, external := URLs(a.DB, r, server, nil)
 		for _, value := range []any{internal, external} {
 			if !strings.HasSuffix(store.String(value), "/"+db) || !strings.Contains(store.String(value), "testuser:") {
 				t.Error(db)

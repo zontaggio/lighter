@@ -2,6 +2,7 @@ package compose
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -208,6 +209,40 @@ func TestBareDefaults(t *testing.T) {
 	}
 }
 
+func TestCompressionLabels(t *testing.T) {
+	d := apptest.New(t).DB
+	r := d.New("applications", map[string]any{"uuid": "app", "name": "example"})
+	server := d.Find("servers", 0)
+	p := parser{db: d, r: r, server: server, settings: app.SettingsOf(d, server), options: d.New("application_settings", nil), domains: doc.New()}
+	for _, enabled := range []bool{true, false} {
+		p.options.Set("is_gzip_enabled", enabled)
+		for _, url := range []string{"https://example.com", "https://example.com/api", "http://example.com", "http://example.com/api"} {
+			labels := strings.Join(p.labels("web", doc.New(), "app", url, p.options), "\n")
+			if !enabled {
+				if strings.Contains(labels, "gzip") {
+					t.Error(url)
+				}
+				continue
+			}
+			for _, s := range []string{"gzip-no-media.compress.excludedcontenttypes=", "text/event-stream", "video/mp4", "video/webm", "video/quicktime", "audio/mpeg", "application/octet-stream", ".middlewares="} {
+				if !strings.Contains(labels, s) {
+					t.Error(url, s)
+				}
+			}
+			if !slices.ContainsFunc(strings.Split(labels, "\n"), func(l string) bool {
+				return strings.Contains(l, ".middlewares=") && strings.Contains(l, "gzip-no-media")
+			}) {
+				t.Error("missing compression middleware")
+			}
+			for _, s := range []string{"text/html", "application/json", "video/*", "middlewares.gzip.", "middlewares.gzip-sse."} {
+				if strings.Contains(labels, s) {
+					t.Error(url, s)
+				}
+			}
+		}
+	}
+}
+
 func TestServiceResolver(t *testing.T) {
 	db := apptest.New(t).DB
 	h := db.Find("servers", 0)
@@ -255,6 +290,23 @@ func TestComposeValidation(t *testing.T) {
 		}
 		if err = Validate(m); (err == nil) != ok {
 			t.Errorf("%s: %v", raw, err)
+		}
+	}
+	for _, ok := range []bool{false, true} {
+		sources := []string{"${DATA:+/srv/app}", "${DATA:-${HOME}/config.yml}", "${DATA:-/srv/app}/file", "${DATA:?missing}", "${DATA?missing}", "${DATA-/srv/app}", "${DATA+/srv/app}", "${DATA:-/tmp/evil$(id)}", "${DATA:-/tmp/evil;id}", "${DATA:-/tmp/evil|id}", "/tmp/evil\x60id\x60"}
+		if ok {
+			sources = []string{"${DATA}", "${DATA}/config", "${DATA}//config", "${DATA:-/srv/app/data}", "/srv/$HOME/config.yml", "$HOME/$FILE", "${DATA:-/srv/$HOME/config.yml}"}
+		}
+		for _, src := range sources {
+			check("services: {web: {volumes: ['safe:/safe', {type: bind, source: '"+src+"', target: /app}]}}", ok)
+		}
+	}
+	for _, bad := range []string{";id", "&id", "|id", "$(id)", "\x60id\x60", ">file", "<file", "\t", "\n"} {
+		for _, v := range []string{"/tmp/" + bad + ":/data", "volume:/data" + bad} {
+			src, dst, _ := splitVolume(v + "x")
+			if err := validateMount(src, dst); err == nil || !strings.Contains(err.Error(), "Invalid Docker volume definition") || bad == "\x60id\x60" && !strings.Contains(err.Error(), "backtick") {
+				t.Error(v, err)
+			}
 		}
 	}
 	for _, v := range []string{"'/tmp/a;b:/app'", "'./path:/data>file'", "'/tmp/$(id):/app'", "'/tmp/`id`:/app'", "'${DATA:-/a;b}:/data'", `"/tmp/a\nb:/data"`, "{type: bind, source: '/tmp/a|id', target: /data}", "{type: bind, source: /tmp, target: '${DEST}'}", "'./safe:/data:ro;bad'"} {

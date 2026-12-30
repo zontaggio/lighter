@@ -1,10 +1,12 @@
 package notify
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,6 +19,17 @@ import (
 )
 
 func TestTargets(t *testing.T) {
+	label := strings.Repeat("a", 63)
+	for _, host := range []string{"", "  My-Server.EXAMPLE.com ", "123", "1abc", strings.Repeat(label+".", 3) + label[:61]} {
+		if err := Validate(nil, "smtp_ehlo_domain", host); err != "" {
+			t.Error(host, err)
+		}
+	}
+	for _, host := range []string{".test", "test.", "a..b", "-test", "test-", "a_b", "a;b", "a b", "a@b", "a\nb", "a\r.b", "a\t.b", "evil.com {\n} http://x", label + "b", strings.Repeat("b", 254)} {
+		if Validate(nil, "smtp_ehlo_domain", host) == "" {
+			t.Error(host)
+		}
+	}
 	a := apptest.New(t)
 	for raw, want := range map[string]string{"SMTP.Example.COM.": "smtp.example.com", "[2001:db8::1]": "2001:db8::1", "mail_server": "mail_server"} {
 		if smtpHost(raw) != want {
@@ -580,6 +593,34 @@ func TestBlockedSMTP(t *testing.T) {
 	track(a, r, "email", err)
 	if a.DB.Find(r.T.Name, r.ID()).Int("failure_count") != 1 {
 		t.Fatal("missing failure")
+	}
+	a.UpdateSettings(data{"webhook_allow_localhost": true, "webhook_allowed_internal_hosts": []string{"127.0.0.1"}})
+	for _, host := range []string{"mail_server", "smtp.example.com.", "SMTP.Example.COM", "missing.example.com"} {
+		ips, why := resolveHost(t.Context(), a, strings.TrimSuffix(host, "."), true, func(_ context.Context, _, name string) ([]netip.Addr, error) {
+			if name == "mail_server" || name == "smtp.example.com" {
+				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			}
+			return nil, nil
+		})
+		if host == "missing.example.com" {
+			if why != "could not be resolved." {
+				t.Fatal(why)
+			}
+		} else if why != "" || len(ips) != 1 || !ips[0].IsLoopback() {
+			t.Error(host, ips, why)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r = a.DB.Find(r.T.Name, r.ID())
+	a.DB.Update(r, data{"smtp_host": "missing.invalid", "failure_count": 0})
+	err = sendMail(ctx, a, r, []string{"recipient@example.test"}, email("Example", "text"), true)
+	if err == nil || err == blockedSMTP {
+		t.Fatal("unresolved host treated as a permanent failure")
+	}
+	track(a, r, "email", err)
+	if a.DB.Find(r.T.Name, r.ID()).Int("failure_count") != 0 {
+		t.Fatal("DNS failure counted")
 	}
 }
 func TestInvitationMarkdown(t *testing.T) {

@@ -66,7 +66,11 @@ func LoadCompose(ctx context.Context, a *app.App, r *store.Row) (string, error) 
 }
 
 var forkFileFlag = regexp.MustCompile(`(?:^|\s)(?:-[^-\s]*f|--(?:file|env-file|project-directory)(?:=|\s|$))`)
-var customCompose = regexp.MustCompile(`^docker compose (?:up|build|pull)(?: [a-zA-Z0-9_.=-]+)*$`)
+var customCompose = regexp.MustCompile(`^docker compose (?:--profile(?:=| )[a-zA-Z0-9][a-zA-Z0-9_.-]* )*(?:up|build|pull)(?: [a-zA-Z0-9_.=-]+)*$`)
+
+func previewComposeCommand(cmd string) bool {
+	return customCompose.MatchString(cmd) && !forkFileFlag.MatchString(cmd)
+}
 
 func (d *deployment) fork() bool {
 	return d.pr != 0 && (d.preview == nil || !d.preview.Bool("is_same_repository"))

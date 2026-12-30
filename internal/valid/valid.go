@@ -291,6 +291,8 @@ func text(v any) string {
 
 func number(v any) (float64, bool) {
 	switch x := v.(type) {
+	case int:
+		return float64(x), true
 	case int64:
 		return float64(x), true
 	case float64:

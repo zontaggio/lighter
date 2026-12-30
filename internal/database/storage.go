@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -235,6 +236,9 @@ func rcloneConfig(d *store.DB, s *store.Row) (string, string, error) {
 }
 
 func transfer(ctx context.Context, a *app.App, server, s *store.Row, op, local, file string) error {
+	if op == "delete" && s.Str("type") == "s3" {
+		return s3Object(ctx, a, s, "DELETE", strings.TrimLeft(file, "/"), "")
+	}
 	_, err := rclone(ctx, a, server, s, op, local, file)
 	return err
 }
@@ -252,6 +256,9 @@ func ObjectSize(ctx context.Context, a *app.App, server, s *store.Row, file stri
 }
 
 const rcloneImage = "/rclone/rclone:1.75.2@sha256:2687085f718d3c628f7fdfb77c52a1d344332aed543110bb88088f2c70d43eb5"
+
+// Provider errors can echo credentials or signed URLs. Keep only known diagnostics.
+var storageReason = regexp.MustCompile(`(?i)\b(?:(?:rclone|mc): )?(?:upload rejected|access denied|accessdenied|invalidaccesskeyid|signaturedoesnotmatch|nosuchbucket|permission denied|no space left on device|connection refused|connection timed out|certificate signed by unknown authority)\b`)
 
 func rclone(ctx context.Context, a *app.App, server, s *store.Row, op, local, file string) (string, error) {
 	return runRclone(ctx, a, server, s, op, local, file, nil)
@@ -286,7 +293,8 @@ func runRclone(ctx context.Context, a *app.App, server, s *store.Row, op, local,
 		cmd += " --mount " + remote.Quote(mount)
 	}
 	target := remote.Quote("/backup/" + filepath.Base(local))
-	script := "umask 077; cat > /cfg/rclone.conf && rclone --config /cfg/rclone.conf --retries 3 "
+	const configure = "umask 077; cat > /cfg/rclone.conf && "
+	script := configure + "rclone --config /cfg/rclone.conf --retries 3 "
 	if s.Bool("skip_tls_verification") {
 		script += "--no-check-certificate "
 	}
@@ -306,12 +314,26 @@ func runRclone(ctx context.Context, a *app.App, server, s *store.Row, op, local,
 	case "download":
 		script += "copyto " + remote.Quote(object) + " " + target
 	case "delete":
-		script += "deletefile " + remote.Quote(object)
+		// Remove only empty parents of the deleted file. Never recurse into
+		// siblings, or attempt to remove the remote storage root itself.
+		if file == "" || filepath.Clean(file) != file || strings.HasPrefix(file, "..") || strings.HasSuffix(file, "/") {
+			return "", errors.New("Invalid storage path.")
+		}
+		command := strings.TrimPrefix(script, configure)
+		script += "deletefile " + remote.Quote(object) + " || exit 1"
+		for dir := filepath.Dir(strings.TrimLeft(file, "/")); dir != "." && dir != "/"; dir = filepath.Dir(dir) {
+			parent := "storage:" + strings.Trim(prefix+"/"+dir, "/")
+			script += "; " + command + "rmdir " + remote.Quote(parent) + " >/dev/null 2>&1 || exit 0"
+		}
+
 	default:
 		return "", errors.New("Invalid storage operation.")
 	}
 	res, err := a.Remote.Do(ctx, remote.Call{Server: server, Command: cmd + " " + remote.Quote(image) + " -c " + remote.Quote(script), Input: config, Stream: output != nil, Output: output})
 	if err != nil || res.Code != 0 {
+		if reason := storageReason.FindString(res.Stderr); reason != "" {
+			return "", fmt.Errorf("Storage %s failed: %s", op, reason)
+		}
 		return "", fmt.Errorf("Storage %s failed.", op)
 	}
 	return res.Stdout, nil
@@ -460,6 +482,39 @@ func signBucket(s *store.Row, req *http.Request, payload string) {
 	req.Header.Set("X-Amz-Date", date)
 	req.Header.Set("X-Amz-Content-Sha256", awsHash(payload))
 	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%x", s.Str("key"), scope, headers, signature))
+}
+
+func s3Object(ctx context.Context, a *app.App, s *store.Row, method, key, file string) error {
+	link, e := temporaryURL(s, method, key, "", 3600)
+	if e != nil {
+		return e
+	}
+	req, e := http.NewRequestWithContext(ctx, method, link, nil)
+	if e != nil {
+		return errors.New("Invalid S3 endpoint.")
+	}
+	if method == "PUT" {
+		f, e := os.Open(file)
+		if e != nil {
+			return e
+		}
+		defer f.Close()
+		info, e := f.Stat()
+		if e != nil {
+			return e
+		}
+		req.Body = f
+		req.ContentLength = info.Size()
+	}
+	res, e := notify.Do(a, req)
+	if e != nil {
+		return errors.New("Cannot reach backup storage.")
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return errors.New("S3 backup " + method + " failed.")
+	}
+	return nil
 }
 
 const liveReplica = "execution_id=? AND s3_uploaded=1 AND s3_storage_deleted=0"

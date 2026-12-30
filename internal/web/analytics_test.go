@@ -24,9 +24,9 @@ func TestTrafficAnalytics(t *testing.T) {
 		return remote.Result{Stdout: `{"overview":{"requests":100,"status":{"s4xx":2,"s5xx":1},"bytes_in":8,"bytes_out":22,"latency":{"p95":0.23}},"paths":[{"path":"/docs","requests":40}],"breakdowns":{"country":[{"value":"BR","requests":20}],"city":[{"value":"DE|BE|Berlin","requests":5,"lat":52.52,"lon":13.405},{"value":"bad","requests":3}],"useragent":[{"value":"docker/22","requests":4},{"value":"podman/6","requests":2},{"value":"Firefox","requests":1}],"ip":[{"value":"hidden-address"}]},"series":[{"bucket":10000,"requests":50}]}`}
 	}}
 	x.app.Remote = fake
-	b.sees("/?range=7d", `data-refresh="60"`, "30 bytes", "3.00%", "View analytics")
+	b.sees("/?range=7d", `data-refresh="60"`, "30 B", "3.00%", "View analytics")
 	for _, path := range []string{"", pages["server"], pages["application"], pages["service"]} {
-		b.sees(path+"/analytics?range=30d", `data-refresh="60"`, "0.23 ms", "/docs", "Traffic over time", "BR", "Cities", "Berlin", "52.52, 13.405", "Other", "Show 2 container tooling agents", "Firefox")
+		b.sees(path+"/analytics?range=30d", `data-refresh="60"`, "0.2 ms", "/docs", "Traffic over time", "🇧🇷", "BR", "Cities", "Berlin", "52.52, 13.405", "Other", "Show 2 container tooling agents", "Firefox")
 	}
 	_, page := b.open("/analytics")
 	if strings.Contains(page, "hidden-address") {
@@ -37,6 +37,36 @@ func TestTrafficAnalytics(t *testing.T) {
 		if !strings.Contains(calls, part) {
 			t.Error(part)
 		}
+	}
+}
+
+func TestDashboardLabels(t *testing.T) {
+	for bytes, want := range map[int64]string{-100: "0 B", 0: "0 B", 512: "512 B", 1023: "1023 B", 1024: "1 KB", 1536: "1.5 KB", 2048: "2 KB", 1 << 20: "1 MB", 5 << 20: "5 MB", 1 << 30: "1 GB", 2 << 30: "2 GB", 1 << 40: "1 TB", 1572864: "1.5 MB", 10 << 30: "10 GB"} {
+		if got := formatBytes(bytes, 2); got != want {
+			t.Error(bytes, got, want)
+		}
+	}
+	for precision, want := range []string{"2 KB", "1.5 KB", "1.5 KB", "1.5 KB"} {
+		if got := formatBytes(1536, precision); got != want {
+			t.Error(precision, got)
+		}
+	}
+	for ms, want := range map[float64]string{0: "0.0 ms", 85.44: "85.4 ms", 999.9: "999.9 ms", 2450: "2.5 s", 312000: "5.2 min"} {
+		if got := formatLatency(ms); got != want {
+			t.Error(ms, got)
+		}
+	}
+	for status, want := range map[string]string{
+		"": "", "running": "Running", "stopped": "Stopped", "exited": "Exited", "restarting": "Restarting", "degraded": "Degraded",
+		"running:unhealthy": "Running (unhealthy)", "exited:0": "Exited (0)", "restarting:starting": "Restarting (starting)", "degraded:unhealthy": "Degraded (unhealthy)",
+		"running:healthy:excluded": "Running (healthy, excluded)", "running:unhealthy:excluded": "Running (unhealthy, excluded)", "exited:excluded": "Exited (excluded)", "stopped:excluded": "Stopped (excluded)",
+		"Proxy:running": "Proxy:running", "Proxy:exited": "Proxy:exited", "Proxy:healthy": "Proxy:healthy", "proxy:running": "Proxy (running)",
+		"RUNNING": "R U N N I N G", "RuNnInG": "Ru Nn In G", "RUNNING:healthy": "R U N N I N G (healthy)", "running:healthy:extra:data": "Running (healthy)", "running:health check failed": "Running (health check failed)", "running:": "Running ()",
+	} {
+		if got := statusBadge(status).Label; got != want {
+			t.Error(status, got, want)
+		}
+
 	}
 }
 

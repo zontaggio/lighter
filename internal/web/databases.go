@@ -9,12 +9,15 @@ import (
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/database"
+	"jangada/internal/env"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 var initFilename = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
 
 func (s *Server) databasePages() {
+	s.api.UI("POST /backups/volume/{schedule}/{execution}/recover", api.Ready, retryVolumeRecovery)
 	s.page("/settings/backup", s.instanceBackupPage)
 	s.page("/settings/backup/{execution}", downloadInstanceBackup)
 	s.api.UI("PATCH /settings/downloads", api.Ready, saveDownloads)
@@ -35,6 +38,7 @@ func (s *Server) databasePages() {
 	}, backupTab)
 	s.tab("service", config, "Database Backups", "database-backups", nil, serviceBackupTab)
 	s.tab("database application service", config, "Volume Backups", "volume-backups", nil, volumeTab)
+	s.api.UI("POST /databases/{uuid}/scripts", api.Ready, dbScript)
 	s.api.UI("PATCH /databases/{uuid}/settings", api.Ready, dbSettings)
 	s.api.UI("POST /databases/{uuid}/operation/{operation}", api.Ready, dbOperation)
 	s.page("/storages", storageList)
@@ -72,9 +76,6 @@ func databaseGeneral(x *place) []any {
 	sensitive := x.can("viewSensitive")
 	var advanced []any
 	if sensitive {
-		if r.Has("custom_docker_run_options") {
-			main += " custom_docker_run_options"
-		}
 		for _, name := range strings.Fields(api.DatabaseFields[k]) {
 			if strings.HasSuffix(name, "_conf") {
 				advanced = append(advanced, dbFields(r, name)...)
@@ -82,15 +83,19 @@ func databaseGeneral(x *place) []any {
 				main += " " + name
 			}
 		}
+		advanced = append(advanced, dbFields(r, "custom_docker_run_options")...)
 		if r.Has("enable_ssl") {
 			advanced = append(advanced, dbFields(r, "enable_ssl:check ssl_mode")...)
 		}
-		if r.Has("init_scripts") {
-			raw, _ := json.MarshalIndent(r.List("init_scripts"), "", "  ")
-			advanced = append(advanced, Field{Name: "init_scripts", Label: "Initialization scripts", Type: "code", Value: string(raw), Help: "JSON array of filename and content pairs."})
-		}
+
 	}
 	fields := dbFields(r, main)
+	if sensitive && k == "redis" {
+		v := x.DB.One("environment_variables", "resourceable_type=? AND resourceable_id=? AND key='REDIS_PASSWORD' AND is_runtime=1", app.Class(r.T.Name), r.ID())
+		if v != nil && !env.New(x.DB, r).Locked(v) {
+			fields = append(fields, Field{Name: "redis_password", Type: "password", Label: "Redis password", Value: v.Str("value")})
+		}
+	}
 	form := Form{Title: headline(k), Fields: fields, Action: "PATCH " + x.API, Locked: !x.can("update")}
 	parts := []any{form}
 	if sensitive && x.can("update") {
@@ -121,12 +126,29 @@ func databaseGeneral(x *place) []any {
 	if !sensitive {
 		return parts
 	}
-	in, out := database.URLs(x.DB, r, app.ServerOf(x.DB, r))
+	in, out := database.URLs(x.DB, r, app.ServerOf(x.DB, r), x.Actor)
 	if in != nil {
 		parts = append(parts, Section{Title: "Connection URLs", Body: []any{Field{Label: "Internal URL", Type: "password", Value: in, ReadOnly: true}, Field{Label: "External URL", Type: "password", Value: out, ReadOnly: true}}})
 	}
 	if !x.can("update") {
 		return parts
+	}
+	if r.Has("init_scripts") {
+		action := "POST /ui" + x.API + "/scripts"
+		section := Section{Title: "Initialization scripts"}
+		for _, item := range append(slices.Clone(r.List("init_scripts")), body{}) {
+			script, _ := item.(map[string]any)
+			name := store.String(script["filename"])
+			form := Form{Action: action, All: true, Extra: body{"original": name}, Submit: "Save", Fields: []any{Field{Name: "filename", Label: "Filename", Value: name}, Field{Name: "content", Label: "Content", Type: "code", Value: script["content"]}}}
+			if name == "" {
+				form.Submit = "Add script"
+			}
+			section.Body = append(section.Body, form)
+			if name != "" {
+				section.Body = append(section.Body, Button{Label: "Remove " + name, Action: action, Body: body{"original": name, "remove": true}, Confirm: &Confirm{Title: "Remove script?"}})
+			}
+		}
+		parts = append(parts, section)
 	}
 	if len(advanced) > 0 {
 		parts = append(parts, Form{Title: "Database configuration", Fields: advanced, Action: "PATCH /ui" + x.API + "/settings", Submit: "Save"})
@@ -146,6 +168,50 @@ func databaseGeneral(x *place) []any {
 	}
 	return parts
 }
+
+func dbScript(c *api.Ctx) (int, any) {
+	r := c.Database(c.Param("uuid"))
+	c.Authorize("update", r)
+	c.Authorize("viewSensitive", r)
+	if !r.Has("init_scripts") {
+		c.Fail(422, "Initialization scripts unavailable.")
+	}
+	name, original := c.Str("filename"), c.Str("original")
+	remove := c.Bool("remove", false)
+	if !remove && (!initFilename.MatchString(name) || name == "." || valid.Filename(name, "init script filename") != nil || len(name) > 255 || !c.Filled("content")) {
+		c.Fail(422, "Provide a valid script filename and content.")
+	}
+	err := c.DB.Tx(func(d *store.DB) error {
+		row := d.Find(r.T.Name, r.ID())
+		scripts := slices.Clone(row.List("init_scripts"))
+		index := len(scripts)
+		for i, item := range scripts {
+			script, _ := item.(map[string]any)
+			if script["filename"] == original {
+				index = i
+			} else if !remove && script["filename"] == name {
+				return app.Fail(422, "Duplicate filename.")
+			}
+		}
+		if (original != "" || remove) && index == len(scripts) {
+			return app.Fail(404, "Script not found.")
+		}
+		if remove {
+			scripts = slices.Delete(scripts, index, index+1)
+		} else {
+			if index == len(scripts) {
+				scripts = append(scripts, nil)
+			}
+			scripts[index] = body{"filename": name, "content": c.Str("content")}
+		}
+		d.Update(row, body{"init_scripts": scripts})
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	return 200, body{}
+}
 func dbSettings(c *api.Ctx) (int, any) {
 	r := c.Database(c.Param("uuid"))
 	c.Authorize("update", r)
@@ -153,6 +219,11 @@ func dbSettings(c *api.Ctx) (int, any) {
 	v := body{}
 	for key := range c.In {
 		switch {
+		case key == "custom_docker_run_options" && r.Has(key):
+			if opts := c.Str(key); opts != "" && (len(opts) > 2000 || !valid.ShellSafePattern.MatchString(opts)) {
+				c.Fail(422, "Invalid Docker run options.")
+			}
+			v[key] = c.Str(key)
 		case key == "enable_ssl" && r.Has(key):
 			v[key] = c.Bool(key, false)
 		case key == "ssl_mode" && r.Has(key):
@@ -196,13 +267,18 @@ func dbOperation(c *api.Ctx) (int, any) {
 	switch c.Param("operation") {
 	case "certificate":
 		if r.Has("enable_ssl") && r.Bool("enable_ssl") {
-			c.DB.Exec("DELETE FROM ssl_certificates WHERE resource_type=? AND resource_id=?", app.Class(r.T.Name), r.ID())
-			c.DB.Update(r, body{"enable_ssl": true})
-			return 200, body{"toast": "A new certificate will be generated on restart."}
+			if err := database.RegenerateCertificate(c.App, r); err != nil {
+				c.Fail(422, err.Error())
+			}
+			return 200, body{"toast": "Certificate regenerated. Restart to load the new files."}
 		}
 	case "flush":
 		if slices.Contains([]string{"redis", "keydb", "dragonfly"}, database.Type(r)) {
-			kind = "database_flush"
+			if err := database.Flush(c.R.Context(), c.App, r); err != nil {
+				c.Fail(422, err.Error())
+			}
+			c.Audit("ui.database.flushed", body{"team_id": c.Team, "database_uuid": r.UUID(), "database_name": r.Str("name")})
+			return 200, body{"toast": "Database flushed."}
 		}
 	case "proxy":
 		if r.Bool("is_public") {
@@ -231,11 +307,25 @@ func importTab(x *place) []any {
 		case "server":
 			f.Fields = append(f.Fields, Field{Name: "path", Label: "Path", Required: true})
 		}
-		for _, key := range strings.Fields(map[string]string{"postgresql": "dump_all keep_owners", "mysql": "restore_mysql_users", "mariadb": "restore_mysql_users", "mongodb": "replace_existing", "sqlite": "replace_existing"}[kind]) {
-			f.Fields = append(f.Fields, Field{Name: key, Type: "check"})
+		if kind != "sqlite" {
+			f.Fields = append(f.Fields, Field{Name: "dump_all", Type: "check", Label: "Backup contains all databases"})
+		}
+		switch kind {
+		case "postgresql":
+			f.Fields = append(f.Fields, Field{Name: "replace_existing", Type: "check", Label: "Replace objects that already exist", When: "dump_all=false", Help: "Drop matching objects before restoring the archive."},
+				Field{Name: "keep_owners", Type: "check", Label: "Keep owners and privileges", When: "dump_all=false"})
+		case "mysql", "mariadb":
+			f.Fields = append(f.Fields, Field{Name: "restore_mysql_users", Type: "check", Label: "Restore users and privileges", When: "dump_all=true", Help: "This replaces passwords, including the root password. Update the database configuration after restoring."})
+		case "mongodb":
+			f.Fields = append(f.Fields, Field{Name: "replace_existing", Type: "check", Label: "Replace collections that already exist"})
 		}
 		if kind == "sqlite" && x.Row.Has("sqlite_databases") {
-			f.Fields = append(f.Fields, Field{Name: "sqlite_database", Label: "SQLite database", Value: strings.Split(x.Row.Str("sqlite_databases"), ",")[0]})
+			var options []Option
+			for _, name := range strings.Split(x.Row.Str("sqlite_databases"), ",") {
+				name = strings.TrimSpace(name)
+				options = append(options, Option{Value: name, Label: name})
+			}
+			f.Fields = append(f.Fields, Field{Name: "sqlite_database", Label: "SQLite database", Type: "select", Options: options, Value: options[0].Value})
 		}
 		parts = append(parts, f)
 	}

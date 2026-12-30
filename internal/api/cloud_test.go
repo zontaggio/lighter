@@ -80,6 +80,13 @@ func TestCloudProviders(t *testing.T) {
 		body["private_key_uuid"] = a.DB.Find("private_keys", 0).UUID()
 		body["cloud_provider_token_uuid"] = key
 		body["instant_validate"] = false
+		if test.provider == "vultr" {
+			body["enable_ipv6"] = false
+			body["disable_public_ipv4"] = true
+			call("POST", "servers/vultr", root, body, 422)
+			delete(body, "enable_ipv6")
+			delete(body, "disable_public_ipv4")
+		}
 		resp := call("POST", "servers/"+test.provider, root, body, 201)
 		if resp["ip"] != fmt.Sprint("192.0.2.", i+1) {
 			t.Error(resp)
@@ -87,5 +94,18 @@ func TestCloudProviders(t *testing.T) {
 		call("DELETE", path, root, nil, 400)
 		a.DB.Purge(a.DB.ByUUID("servers", resp["uuid"]))
 		call("DELETE", path, root, nil, 200)
+	}
+}
+
+func TestCloudInitValidation(t *testing.T) {
+	for _, input := range []any{nil, "", "#!/bin/bash\necho [", "#cloud-config\npackages: [git]\nruncmd:\n - echo hi", "users:\n  - name: dev"} {
+		if errors := validCloudInit(input); len(errors) > 0 {
+			t.Error(input, errors)
+		}
+	}
+	for _, prefix := range []string{"", "#cloud-config\n"} {
+		if len(validCloudInit(prefix+"users: [broken")) == 0 {
+			t.Error(prefix)
+		}
 	}
 }

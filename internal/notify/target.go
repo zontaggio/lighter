@@ -61,13 +61,18 @@ func smtpHost(raw string) string {
 }
 
 func resolve(ctx context.Context, a *app.App, host string, private bool) ([]netip.Addr, string) {
+	return resolveHost(ctx, a, host, private, net.DefaultResolver.LookupNetIP)
+}
+
+func resolveHost(ctx context.Context, a *app.App, host string, private bool, lookup func(context.Context, string, string) ([]netip.Addr, error)) ([]netip.Addr, string) {
 	host = strings.ToLower(host)
-	literal, err := netip.ParseAddr(host)
-	check := host
+	checked := host
 	if private {
-		check = strings.ReplaceAll(check, "_", "a")
+		// Docker service names used by existing SMTP configurations can contain underscores.
+		checked = strings.ReplaceAll(host, "_", "a")
 	}
-	if err != nil && HostError(check) != "" || literal.Zone() != "" {
+	literal, err := netip.ParseAddr(host)
+	if err != nil && HostError(checked) != "" || literal.Zone() != "" {
 		return nil, "must be a valid hostname or IP address."
 	}
 	settings := a.Settings()
@@ -89,7 +94,7 @@ func resolve(ctx context.Context, a *app.App, host string, private bool) ([]neti
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	ips, err := lookup(ctx, "ip", host)
 	if err != nil || len(ips) == 0 {
 		return nil, "could not be resolved."
 	}
@@ -122,6 +127,10 @@ func resolve(ctx context.Context, a *app.App, host string, private bool) ([]neti
 }
 func Validate(a *app.App, field, value string) string {
 	if field == "smtp_ehlo_domain" {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return ""
+		}
 		if why := HostError(value); why != "" {
 			return "The smtp ehlo domain " + why
 		}

@@ -49,6 +49,8 @@ var NameMessages = Messages{
 }
 
 var (
+	DBIdentifier  = []any{"nullable", "string", "min:1", "max:63", DBIdentifierPattern}
+	DBPassword    = []any{"nullable", "string", "min:1", "max:128", DBPasswordPattern}
 	Name          = []any{"required", "string", "min:3", "max:255", NamePattern}
 	OptionalName  = []any{"nullable", "string", "min:3", "max:255", NamePattern}
 	Description   = []any{"nullable", "string", "max:255", DescriptionPattern}
@@ -151,4 +153,36 @@ func HealthCheckHost(v any) []string {
 		return nil
 	}
 	return []string{"The health check host must be a hostname or an IP address."}
+}
+
+func Bucket(b string) bool {
+	return BucketPattern.MatchString(b) && !strings.Contains(b, "..") && !strings.Contains(b, ".-") && !strings.Contains(b, "-.") && net.ParseIP(b) == nil
+}
+
+// ShellPath checks a path component before it becomes part of a remote command.
+// Callers still quote each argument.
+func ShellPath(p, label string) error {
+	for _, bad := range [][2]string{{"\x60", "backtick (command substitution)"}, {"$(", "command substitution"}, {"${", "variable substitution with potential command injection"}, {"|", "pipe operator"}, {"&", "background/AND operator"}, {";", "command separator"}, {"\n", "newline (command separator)"}, {"\r", "carriage return"}, {"\t", "tab (token separator)"}, {">", "output redirection"}, {"<", "input redirection"}} {
+		if strings.Contains(p, bad[0]) {
+			return fmt.Errorf("Invalid %s: contains forbidden character '%s' (%s). Shell metacharacters are not allowed for security reasons.", label, bad[0], bad[1])
+		}
+	}
+	return nil
+}
+
+func Filename(p, label string) error {
+	if err := ShellPath(p, label); err != nil {
+		return err
+	}
+	switch {
+	case strings.ContainsRune(p, 0):
+		return fmt.Errorf("Invalid %s: contains null byte.", label)
+	case strings.ContainsAny(p, "/\\"):
+		return fmt.Errorf("Invalid %s: directory separators are not allowed.", label)
+	case strings.Contains(p, ".."):
+		return fmt.Errorf("Invalid %s: parent directory sequence ('..') is not allowed.", label)
+	case strings.ContainsAny(p, " *?[]~\"'"):
+		return fmt.Errorf("Invalid %s: whitespace, quotes and shell expansion characters are not allowed.", label)
+	}
+	return nil
 }

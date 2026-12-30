@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -291,11 +290,10 @@ func probe(ctx context.Context, a *app.App, s *store.Row) error {
 	if marker != "" && released(a, s, marker) {
 		return nil
 	}
-	var version struct{ Server struct{ Version string } }
-	json.Unmarshal([]byte(remote.Try(ctx, a.Remote, s, "docker version --format json")), &version)
-	values := map[string]any{"is_reachable": true, "is_usable": version.Server.Version != ""}
-	if version.Server.Version != "" {
-		values["docker_version"] = version.Server.Version
+	docker := app.DockerVersion(remote.Try(ctx, a.Remote, s, "docker version --format json"))
+	values := map[string]any{"is_reachable": true, "is_usable": docker != ""}
+	if docker != "" {
+		values["docker_version"] = docker
 		values["docker_version_checked_at"] = store.Now()
 		if compose := remote.Try(ctx, a.Remote, s, "docker compose version --short"); compose != "" {
 			values["compose_version"] = strings.TrimPrefix(compose, "v")

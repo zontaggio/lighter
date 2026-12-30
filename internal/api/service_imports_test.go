@@ -43,6 +43,7 @@ func TestServiceDatabaseImport(t *testing.T) {
 		}
 		return w
 	}
+	checkImportAbilities(t, a, call)
 	const upload = "11111111-2222-4333-8444-555555555555"
 	for _, tc := range []struct {
 		name, index, data string

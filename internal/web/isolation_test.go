@@ -130,6 +130,10 @@ func (x *site) estate(team, user int64) map[string]string {
 	invitation := add("team_invitations", body{"email": fmt.Sprintf("guest%d@example.com", team)})
 	out["invitations"] = invitation.UUID()
 	for scope, on := range map[string]body{"team": nil, "projects": {"project_id": project.ID()}, "environments": {"project_id": project.ID(), "environment_id": environment.ID()}, "servers": {"server_id": server.ID()}} {
+		if on == nil {
+			on = body{}
+		}
+		on["key"] = "TEST_" + scope
 		out[scope+"/envs"] = add("shared_environment_variables", on).Str("id")
 	}
 	out["{execution}"] = add("github_runner_executions", body{"server_id": server.ID(), "github_app_id": out["github-apps"], "trigger_workflow_job_id": team}).UUID()
@@ -138,7 +142,7 @@ func (x *site) estate(team, user int64) map[string]string {
 
 // constants are parameters that name no row.
 var constants = map[string]string{"{kind}": "application", "{scope}": "application", "{provider}": "github", "{op}": "list", "{action}": "refresh",
-	"{operation}": "restart", "{key}": "sponsor", "{registry}": "ghcr.io", "{owner}": "a", "{repo}": "b", "{format}": "spdx"}
+	"{operation}": "restart", "{key}": "sponsor", "{registry}": "ghcr.io", "{owner}": "a", "{repo}": "b", "{format}": "spdx", "{reportFormat}": "csv"}
 
 // fill puts rows into a path. The first parameter that names a row comes from parent, the others from child.
 func fill(t *testing.T, path string, parent, child map[string]string) (url string, names int) {
@@ -150,7 +154,7 @@ func fill(t *testing.T, path string, parent, child map[string]string) (url strin
 			kind = p
 		}
 	}
-	if strings.Contains(path, "{kind}") {
+	if strings.Contains(path, "{kind}") || strings.Contains(path, "/backups/volume/") {
 		kind = "applications"
 	}
 	parts := slices.Clone(raw)

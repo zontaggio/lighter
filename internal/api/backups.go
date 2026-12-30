@@ -1,8 +1,6 @@
 package api
 
 import (
-	"fmt"
-	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -139,7 +137,7 @@ func saveBackupStorage(c *Ctx) (int, any) {
 	if errs == nil {
 		errs = valid.Errors{}
 	}
-	if b := c.Str("bucket"); c.Filled("bucket") && (!valid.BucketPattern.MatchString(b) || strings.Contains(b, "..") || strings.Contains(b, ".-") || strings.Contains(b, "-.") || net.ParseIP(b) != nil) {
+	if b := c.Str("bucket"); c.Filled("bucket") && !valid.Bucket(b) {
 		errs.Add("bucket", "The bucket must be a valid S3 bucket name: 3-63 letters, numbers, dots, or hyphens; start and end with a letter or number; no consecutive dots, dot-hyphen pairs, or IP address format.")
 	}
 	endpoint, err := url.Parse(c.Str("endpoint"))
@@ -399,6 +397,47 @@ func (c *Ctx) SyncBackup(b *store.Row, v map[string]any, targets []*store.Row, r
 		return nil
 	})
 }
+
+// SaveInstanceSchedule shares retention validation and destination synchronization
+// with database backups. Only instance administrators can configure it.
+func (c *Ctx) SaveInstanceSchedule(b *store.Row) {
+	if c.Team != 0 || b.Int("team_id") != 0 || b.Str("database_type") != "instance" {
+		c.Fail(403, "Instance administrators only.")
+	}
+	ids, ok := c.In["s3_storage_uuids"].([]any)
+	if c.Has("s3_storage_uuids") && !ok {
+		panic(app.Invalid("s3_storage_uuids", "Choose a list of storage destinations."))
+	}
+	for _, key := range []string{"destination", "s3_storage_uuid"} {
+		if c.Filled(key) {
+			ids = append(ids, c.Str(key))
+		}
+		delete(c.In, key)
+	}
+	delete(c.In, "s3_storage_uuids")
+	v := c.backupInput(false, true)
+	var targets []*store.Row
+	seen := map[string]bool{}
+	for _, id := range ids {
+		uuid, ok := id.(string)
+		if !ok || seen[uuid] {
+			continue
+		}
+		seen[uuid] = true
+		if s := c.DB.One("s3_storages", "team_id=0 AND uuid=? AND type='s3' AND is_usable=1 AND endpoint LIKE 'https://%'", uuid); s != nil {
+			targets = append(targets, s)
+		}
+	}
+	if len(ids) > 0 && len(targets) == 0 {
+		c.Fail(422, "Choose usable HTTPS S3 destinations.")
+	}
+	v["save_s3"] = len(targets) > 0
+	if c.Bool("disable_local_backup", false) && len(targets) == 0 {
+		c.Fail(422, "Choose a destination before disabling local copies.")
+	}
+	c.SyncBackup(b, v, targets, true)
+}
+
 func saveBackup(c *Ctx) (int, any) {
 	c.NeedJSON()
 	create := c.R.Method == "POST"
@@ -408,6 +447,12 @@ func saveBackup(c *Ctx) (int, any) {
 		c.Authorize("manageBackups", r)
 	} else {
 		c.Authorize("update", r)
+	}
+	if c.Session != nil && c.Bool("backup_now", false) {
+		c.Authorize("deploy", r)
+		if status, _, _ := strings.Cut(r.Str("status"), ":"); status != "running" {
+			c.Fail(422, "The database must be running to start a backup.")
+		}
 	}
 	if c.Bool("backup_now", false) && !can(c.Actor.Token, "deploy") && !can(c.Actor.Token, "root") {
 		c.Fail(403, "Missing required permissions: deploy. A backup that runs now copies the database on the server, so it needs a token with the deploy permission.")
@@ -432,8 +477,12 @@ func saveBackup(c *Ctx) (int, any) {
 	} else {
 		b = c.backupConfig(r)
 		old := database.Destinations(c.DB, b)
-		if !replace || !c.Has("s3_storage_uuids") && len(targets) > 0 && slices.ContainsFunc(old, func(s *store.Row) bool { return s.ID() == targets[0].ID() }) {
+		if !replace {
 			targets = old
+		} else if !c.Has("s3_storage_uuids") && len(targets) > 0 {
+			if i := slices.IndexFunc(old, func(s *store.Row) bool { return s.ID() == targets[0].ID() }); i >= 0 {
+				targets = append(targets, slices.Delete(old, i, i+1)...)
+			}
 		}
 	}
 	save := c.Bool("save_s3", b.Bool("save_s3"))
@@ -448,14 +497,12 @@ func saveBackup(c *Ctx) (int, any) {
 	}
 	if input := store.String(v["databases_to_backup"]); input != "" {
 		for _, entry := range strings.Split(input, "|") {
-			for _, pair := range [][2]string{{"`", "backtick (command substitution)"}, {"$(", "command substitution"}, {"${", "variable substitution with potential command injection"}, {"&", "background/AND operator"}, {";", "command separator"}, {"\n", "newline (command separator)"}, {"\r", "carriage return"}, {"\t", "tab (token separator)"}, {">", "output redirection"}, {"<", "input redirection"}} {
-				if strings.Contains(entry, pair[0]) {
-					label := "database"
-					if _, rest, ok := strings.Cut(entry, ":"); ok && strings.Contains(rest, pair[0]) {
-						label = "collection"
-					}
-					panic(app.Invalid("databases_to_backup", fmt.Sprintf("Invalid %s name: contains forbidden character '%s' (%s). Shell metacharacters are not allowed for security reasons.", label, pair[0], pair[1])))
-				}
+			name, collections, _ := strings.Cut(entry, ":")
+			if err := valid.ShellPath(name, "database name"); err != nil {
+				panic(app.Invalid("databases_to_backup", err.Error()))
+			}
+			if err := valid.ShellPath(collections, "collection name"); err != nil {
+				panic(app.Invalid("databases_to_backup", err.Error()))
 			}
 		}
 	}
@@ -476,6 +523,7 @@ func saveBackup(c *Ctx) (int, any) {
 	}
 	if c.Bool("backup_now", false) {
 		c.Jobs.Push("database_backup", map[string]any{"id": b.ID()})
+		c.Audit("api.database.backup_started", map[string]any{"team_id": c.Team, "database_uuid": r.UUID(), "schedule_uuid": b.UUID()})
 	}
 	if create {
 		return 201, map[string]any{"uuid": b.UUID(), "message": "Backup configuration created successfully."}

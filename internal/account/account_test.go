@@ -49,7 +49,7 @@ func TestQR(t *testing.T) {
 }
 
 func TestIdentity(t *testing.T) {
-	for in, want := range map[string]string{"A.na+x@Gmail.com": "ana@gmail.com", "a.na+x@example.com": "a.na+x@example.com", "x": "", "+@gmail.com": ""} {
+	for in, want := range map[string]string{"A.na+x@Gmail.com": "ana@gmail.com", "a.na+x@example.com": "a.na+x@example.com", "x": "", "+@gmail.com": "", " J.a.ne+alerts@Googlemail.com ": "jane@googlemail.com", "": "", "@example.com": "", "local@": ""} {
 		if got := Identity(in); got != want {
 			t.Errorf("Identity(%q) = %q, want %q", in, got, want)
 		}

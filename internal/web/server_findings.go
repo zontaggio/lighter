@@ -37,10 +37,10 @@ func otherKernel(pkg, version, running string) bool {
 	return false
 }
 
-func hostFindings(x *place) []any {
+func hostReport(x *place) ([]any, []body) {
 	scan := x.DB.One("server_host_scans", "server_id=?", x.Row.ID())
 	if scan == nil {
-		return []any{Text("No host scan is available.")}
+		return []any{Text("No host scan is available.")}, nil
 	}
 	kernel := store.String(scan.Map("summary")["running_kernel"])
 	if kernel == "" {
@@ -61,7 +61,7 @@ func hostFindings(x *place) []any {
 	if scan.Bool("findings_truncated") {
 		out = append(out, Alert{"warn", "The scanner returned a partial list."})
 	}
-	var rows []map[string]any
+	rows := []body{}
 	for _, v := range scan.List("findings") {
 		r, ok := v.(map[string]any)
 		if !ok {
@@ -82,6 +82,14 @@ func hostFindings(x *place) []any {
 		}
 		return cmp.Compare(severity[strings.ToLower(store.String(b["severity"]))], severity[strings.ToLower(store.String(a["severity"]))])
 	})
+	return out, rows
+}
+func hostFindings(x *place) []any {
+	out, rows := hostReport(x)
+	if rows == nil {
+		return out
+	}
+	out = append(out, scanMenu(x.Ctx, len(rows), "finding")...)
 	table := Table{Head: []string{"ID", "Severity", "Package", "Installed", "Fixed in", "Title"}, Empty: "No matching findings."}
 	for _, r := range rows {
 		id := cmp.Or(store.String(r["displayId"]), store.String(r["id"]))

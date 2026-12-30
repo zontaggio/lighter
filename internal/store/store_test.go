@@ -155,6 +155,21 @@ func TestEncryptedColumns(t *testing.T) {
 	}
 }
 
+func TestBooleanColumns(t *testing.T) {
+	for name, table := range loadSchema() {
+		for _, col := range table.Cols {
+			if col.Kind != Bool {
+				continue
+			}
+			for _, n := range []int64{0, 1} {
+				if got := col.convert(n); got != (n == 1) {
+					t.Errorf("%s.%s = %#v", name, col.Name, got)
+				}
+			}
+		}
+	}
+}
+
 func TestSchema(t *testing.T) {
 	db := open(t)
 	if db.Value("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('users','teams','servers','applications')") != int64(4) {

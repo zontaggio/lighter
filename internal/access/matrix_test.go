@@ -201,7 +201,49 @@ func decision(a *access.Actor, op string, records map[string]*store.Row) string 
 	return allow(a.Allow(ability, r))
 }
 
-// The current team is deliberately unrelated to the records under test.
+func TestDatabasePolicies(t *testing.T) {
+	d := apptest.New(t).DB
+	type data = map[string]any
+	p := d.Create("projects", data{"name": "project", "team_id": 0})
+	e := d.One("environments", "project_id=?", p.ID())
+	r := d.Create("standalone_postgresqls", data{"environment_id": e.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "name": "db", "postgres_password": "example"})
+	v := d.Create("environment_variables", data{"key": "USER", "resourceable_id": r.ID(), "resourceable_type": app.Class(r.T.Name)})
+	for _, role := range []string{"admin", "member", "outsider"} {
+		u := d.Create("users", data{"name": role, "email": role + "@example.test", "password": "x"})
+		if role != "outsider" {
+			d.Create("team_user", data{"team_id": 0, "user_id": u.ID(), "role": role})
+		}
+		a := &access.Actor{DB: d, User: u}
+		for _, tc := range []struct {
+			row, parent  *store.Row
+			table, write string
+		}{
+			{e, p, "environments", "update delete"}, {r, e, "databases", "update delete manage manageBackups manageEnvironment"}, {v, r, "environment_variables", "update delete manageEnvironment"},
+		} {
+			if !a.Allow("viewAny", tc.row) || a.Allow("view", tc.row) != (role != "outsider") || (a.DenyCreate(tc.table, 0, tc.parent) == "") != (role == "admin") {
+				t.Error(role, tc.table, "view or create")
+			}
+			missing := d.New(tc.row.T.Name, data{"id": 99999})
+			for _, ability := range strings.Fields(tc.write + " view restore forceDelete") {
+				want := role == "admin" && ability != "restore" && ability != "forceDelete" || role == "member" && ability == "view"
+				if a.Allow(ability, tc.row) != want || a.Allow(ability, missing) {
+					t.Error(role, tc.table, ability)
+				}
+			}
+		}
+		if role == "admin" {
+			instance := d.New(r.T.Name, data{"id": 0})
+			if !a.Allow("update", instance) {
+				t.Fatal("admin cannot update instance")
+			}
+			a.Token = d.New("personal_access_tokens", data{"team_id": 0, "abilities": []any{"write"}, "scopes": []any{data{"scope": "resource", "uuid": r.UUID()}}})
+			if !a.Allow("update", r) || a.Allow("update", instance) {
+				t.Fatal("scope bypass")
+			}
+		}
+	}
+}
+
 func TestRecordPolicies(t *testing.T) {
 	instance := apptest.New(t)
 	d := instance.DB

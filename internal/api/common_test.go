@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"jangada/internal/access"
@@ -247,13 +248,39 @@ func TestDeletePreview(t *testing.T) {
 }
 
 func TestDeleteBackupFiles(t *testing.T) {
-	for _, remove := range []bool{true, false} {
-		f := commonFixture(t, "standalone_postgresqls")
-		f.DB.Update(f.DB.One("server_settings", "server_id = 0"), map[string]any{"is_reachable": true, "is_usable": true})
-		backup := f.DB.Create("scheduled_database_backups", map[string]any{"database_id": f.row.ID(), "database_type": app.Class(f.row.T.Name), "team_id": 0, "frequency": "daily"})
-		f.DB.Create("scheduled_database_backup_executions", map[string]any{"scheduled_database_backup_id": backup.ID(), "filename": "/data/coolify/backups/example.sql"})
+	for _, tc := range []struct {
+		table        string
+		remove, fail bool
+	}{
+		{"standalone_postgresqls", true, false}, {"standalone_postgresqls", false, false}, {"services", true, false}, {"standalone_postgresqls", true, true},
+	} {
+		f := commonFixture(t, tc.table)
+		f.DB.Update(f.DB.One("server_settings", "server_id=0"), map[string]any{"is_reachable": true, "is_usable": true})
+		owner := f.row
+		if tc.table == "services" {
+			owner = f.DB.Create("service_databases", map[string]any{"service_id": owner.ID(), "name": "db", "image": "postgres:16"})
+		}
+		bucket := f.DB.Create("s3_storages", map[string]any{"team_id": 0, "name": "copy", "type": "s3", "bucket": "example", "endpoint": "https://s3.amazonaws.com", "region": "us-east-1", "key": "test", "secret": "example"})
+		backup := f.DB.Create("scheduled_database_backups", map[string]any{"database_id": owner.ID(), "database_type": app.Class(owner.T.Name), "team_id": 0, "frequency": "daily", "s3_storage_id": bucket.ID()})
+		f.DB.Create("scheduled_database_backup_executions", map[string]any{"scheduled_database_backup_id": backup.ID(), "filename": "/data/coolify/backups/example.sql", "s3_uploaded": true})
+		var deleted, notified atomic.Bool
+		f.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+			if req.Method == "DELETE" && strings.HasSuffix(req.URL.Path, "/example.sql") {
+				deleted.Store(true)
+			}
+			if tc.fail {
+				return 403, "access denied"
+			}
+			return 204, ""
+		})
+		f.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error {
+			if j.Int("team") == 0 && strings.Contains(j.Str("message"), "backup files") {
+				notified.Store(true)
+			}
+			return nil
+		}})
 		f.DB.Delete(f.row)
-		f.Jobs.Push("delete_resource", map[string]any{"table": f.row.T.Name, "id": f.row.ID(), "delete_backups": remove})
+		f.Jobs.Push("delete_resource", map[string]any{"table": f.row.T.Name, "id": f.row.ID(), "delete_backups": tc.remove})
 		orphan := f.DB.Create("scheduled_database_backups", card{"database_id": 9999, "database_type": app.Class(f.row.T.Name), "team_id": 0, "frequency": "daily"})
 		resource.CleanupStuckedResources(f.App)
 		if f.DB.Find("scheduled_database_backups", backup.ID()) == nil || f.DB.Find("scheduled_database_backups", orphan.ID()) != nil {
@@ -261,8 +288,8 @@ func TestDeleteBackupFiles(t *testing.T) {
 		}
 		f.Jobs.Drain()
 		calls := strings.Join(f.Remote.(*apptest.Remote).Calls(), "\n")
-		if strings.Contains(calls, "example.sql") != remove || f.DB.Find("scheduled_database_backups", backup.ID()) != nil || resource.WithDeleted(f.DB, f.row.T.Name, f.row.ID()) != nil {
-			t.Fatal(remove, calls)
+		if strings.Contains(calls, "example.sql") != tc.remove || deleted.Load() != tc.remove || notified.Load() != tc.fail || f.DB.Find("scheduled_database_backups", backup.ID()) != nil || resource.WithDeleted(f.DB, f.row.T.Name, f.row.ID()) != nil {
+			t.Errorf("%v remote=%v notified=%v retained=%v calls=%s", tc, deleted.Load(), notified.Load(), f.DB.Find("scheduled_database_backups", backup.ID()) != nil, calls)
 		}
 	}
 }
@@ -455,6 +482,39 @@ func TestDeleteRunningApplication(t *testing.T) {
 	calls := strings.Join(fake.Calls(), "\n")
 	if !strings.Contains(calls, "--time=47") || !strings.Contains(calls, "abc") || strings.Contains(calls, "rm -rf") {
 		t.Fatal(calls)
+	}
+}
+
+func TestVariableComments(t *testing.T) {
+	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
+		f := commonFixture(t, table)
+		bulk := func(values string, status int) any {
+			return f.call("PATCH", "/envs/bulk", `{"data":[`+values+`]}`, status)
+		}
+		bulk(`{"key":"DB_HOST","value":"localhost","comment":"initial"},{"key":"PLAIN","value":"one"}`, 201)
+		for _, row := range f.DB.All("environment_variables", "key IN ('DB_HOST','PLAIN')") {
+			if row.Str("key") == "DB_HOST" && row.Str("comment") != "initial" || row.Str("key") == "PLAIN" && !row.Null("comment") {
+				t.Fatal("incorrect comment")
+			}
+		}
+		bulk(`{"key":"DB_HOST","value":"two","comment":"updated"},{"key":"DB_HOST","value":"three"}`, 201)
+		rows := f.DB.All("environment_variables", "key='DB_HOST' AND is_preview=0")
+		if len(rows) != 1 || rows[0].Str("value") != "three" || rows[0].Str("comment") != "updated" {
+			t.Fatal(table)
+		}
+		bulk(`{"key":"DB_HOST","value":"other","comment":"`+strings.Repeat("x", 257)+`"}`, 422)
+		if table == "applications" {
+			bulk(`{"key":"DB_HOST","value":"preview","is_preview":true}`, 201)
+			if f.DB.Count("environment_variables", "key='DB_HOST'") != 2 || f.DB.One("environment_variables", "key='DB_HOST' AND is_preview=1").Str("value") != "preview" {
+				t.Fatal("preview scope")
+			}
+		}
+		for _, key := range []string{"APP_ENV", "node.name", "XPACK.SECURITY.ENABLED", "NIXPACKS_TEST", "RAILPACK_TEST"} {
+			item := bulk(`{"key":"`+key+`","value":"x"}`, 201).([]any)[0].(map[string]any)
+			if item["is_buildpack_control"] != strings.HasSuffix(key, "_TEST") || item["is_nixpacks"] != nil {
+				t.Error(key)
+			}
+		}
 	}
 }
 

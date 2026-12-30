@@ -5,8 +5,11 @@ import (
 	"testing"
 
 	"jangada/internal/app"
+	"jangada/internal/apptest"
 	"jangada/internal/env"
+	"jangada/internal/remote"
 	"jangada/internal/resource"
+	"jangada/internal/store"
 )
 
 func TestDeveloperVariables(t *testing.T) {
@@ -34,6 +37,14 @@ func TestDeveloperVariables(t *testing.T) {
 	for _, bad := range []string{"# coolify:", "A=a\nA=b", "# coolify: literal\n\nA=a", "# coolify: runtime=yes\nA=a", "# coolify: unknown\nA=a"} {
 		b.refused(422, "", "POST", path, body{"variables": bad})
 	}
+	d.Update(r, body{"build_pack": "dockercompose", "docker_compose_raw": "services:\n  web:\n    image: nginx\n    environment:\n      - 'BACKUP_KEEP=${BACKUP_KEEP:-3}'\n"})
+	b.must("POST", path, body{"variables": "BACKUP_KEEP="})
+	backup := d.One("environment_variables", "key='BACKUP_KEEP' AND is_preview=0")
+	b.sees(page, "# Compose default: 3\nBACKUP_KEEP=", "Use Compose default")
+	b.must("POST", path, body{"variables": "# Compose default: 3\nBACKUP_KEEP="})
+	if d.Find(backup.T.Name, backup.ID()).Str("value") != "" {
+		t.Error("default saved as value")
+	}
 	u := x.user("reader@example.com")
 	d.Exec(`INSERT INTO team_user (team_id, user_id, role, access) VALUES (0, ?, 'member', '[{"scope":"team","levels":["read"]}]')`, u.ID())
 	reader := x.login(u.Str("email"), rootPassword)
@@ -43,6 +54,16 @@ func TestDeveloperVariables(t *testing.T) {
 		t.Errorf("reader got status %d or sensitive data", status)
 	}
 	reader.refused(403, "", "POST", path, body{"variables": "SECOND=new"})
+	if strings.Contains(html, "Compose default") {
+		t.Error("disclosed default")
+	}
+	use := path + "/compose-default"
+	reader.refused(403, "", "POST", use, body{"variable": backup.UUID()})
+	b.must("POST", use, body{"variable": backup.UUID()})
+	if d.Find(backup.T.Name, backup.ID()).Str("value") != "3" {
+		t.Error("default ignored")
+	}
+	d.Update(r, body{"docker_compose_raw": ""})
 	b.must("POST", path, body{"variables": "THIRD=three", "delete_missing": true})
 	if d.Exists("environment_variables", "key='SECOND' AND is_preview=0") || d.Find("environment_variables", v.ID()).Str("value") != "private-one" {
 		t.Error("unexpected deletion")
@@ -51,8 +72,21 @@ func TestDeveloperVariables(t *testing.T) {
 	b.sees("/shared-variables/team", "team.SHARED", "hello")
 }
 
+func storageRemote(result remote.Result) *apptest.Remote {
+	return &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "base=$(resolve") {
+			return remote.Result{Stdout: "OK"}
+		}
+		if strings.Contains(cmd, "state=missing") {
+			return remote.Result{Stdout: "1:file"}
+		}
+		return result
+	}}
+}
+
 func TestStorageTab(t *testing.T) {
 	x := start(t)
+	x.app.Remote = storageRemote(remote.Result{})
 	pages := x.resources()
 	b := x.root()
 	r := x.app.DB.One("applications", "1")
@@ -137,7 +171,69 @@ func TestDeveloperDirectives(t *testing.T) {
 	if d.Exists("environment_variables", "key='ADDED'") {
 		t.Error("partial save")
 	}
-	b.refused(422, "", "POST", "/ui/variables/team/current", body{"variables": "# coolify: buildtime=false\nA=x"})
+	b.refused(422, "Allowed flags: literal.", "POST", "/ui/variables/team/current", body{"variables": "# coolify: buildtime=false\nA=x"})
+}
+
+func TestGeneratedVariableKeys(t *testing.T) {
+	for k, want := range map[string]bool{"SERVICE_FQDN_APP": true, "SERVICE_URL_WEB": true, "SERVICE_NAME_APP": true, "SERVICE_FQDN_APP_8080": true, "SERVICE_URL_WEB_9000": true, "DATABASE_URL": false, "SECRET_KEY": false} {
+		if protectedKey(k) != want {
+			t.Error(k)
+		}
+	}
+}
+
+func TestStorageEdits(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	owner := x.root()
+	d := x.app.DB
+	u := x.user("storage-reader@example.test")
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	reader := x.login(u.Str("email"), rootPassword)
+	reader.must("POST", "/ui/team/switch", body{"team": 0})
+	path := pages["database"] + "/persistent-storage"
+	owner.sees(path, "Add Volume")
+	if code, page := reader.open(path); code != 200 || strings.Contains(page, "Add Volume") {
+		t.Error("storage write permission", code)
+	}
+	r := d.One("applications", "name='web'")
+	api := "/applications/" + r.UUID() + "/storages"
+	for _, field := range []string{"chown", "chmod"} {
+		owner.refused(422, field, "POST", api, body{"type": "file", "mount_path": "/etc/config", field: "777"})
+	}
+	for _, kind := range []string{"persistent", "file"} {
+		for _, name := range []string{"first", "second"} {
+			fields := body{"type": kind, "mount_path": "/" + kind + "-" + name}
+			if kind == "persistent" {
+				fields["name"] = name
+			}
+			owner.must("POST", api, fields)
+		}
+	}
+	v := d.One("local_file_volumes", "resource_id=? AND resource_type=? ORDER BY id", r.ID(), app.Class(r.T.Name))
+	d.Update(v, body{"fs_path": x.app.BasePath + "/applications/" + r.UUID() + "/changed"})
+	vol := d.One("local_persistent_volumes", "resource_id=? AND resource_type=? ORDER BY id", r.ID(), app.Class(r.T.Name))
+	d.Update(vol, body{"name": "renamed"})
+	_, page := owner.open(pages["application"] + "/persistent-storage")
+	for _, kind := range []string{"persistent", "file"} {
+		i, j := strings.Index(page, "/"+kind+"-first"), strings.Index(page, "/"+kind+"-second")
+		if i < 0 || i >= j {
+			t.Error(kind, "storage order")
+		}
+	}
+	owner.refused(422, "mount_path", "PATCH", api, body{"type": "file", "uuid": v.UUID(), "mount_path": "/foo/../bar"})
+	crypt, err := store.NewCrypt(x.app.AppKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.app.Remote = storageRemote(remote.Result{Code: 1, Stderr: "denied"})
+	for _, value := range []string{"plain", crypt.Encrypt("opaque")} {
+		d.Update(v, body{"content": value})
+		owner.refused(422, "Could not save", "PATCH", api, body{"type": "file", "uuid": v.UUID(), "content": "rejected"})
+		if d.Find(v.T.Name, v.ID()).Str("content") != value {
+			t.Error("changed content on failed write")
+		}
+	}
 }
 
 func TestLockedEditor(t *testing.T) {
@@ -171,11 +267,11 @@ func TestLockedEditor(t *testing.T) {
 	}
 	d.Create("shared_environment_variables", body{"team_id": 0, "type": "team", "key": "PUBLIC", "value": "visible-reference"})
 	b.must("POST", path, body{"key": "REF", "value": "prefix-{{team.TOKEN}}-{{team.PUBLIC}}"})
-	copy := b.must("POST", "/ui/variables/application/"+r.UUID()+"/copy/"+d.One("environment_variables", "key='REF'").UUID(), nil)
+	copy := b.must("POST", "/ui/variables/application/"+r.UUID()+"/copy", body{"id": d.One("environment_variables", "key='REF'").ID()})
 	if copy["show"].(body)["value"] != "prefix-{{team.TOKEN}}-visible-reference" {
 		t.Error("copy value")
 	}
-	b.refused(404, "", "POST", "/ui/variables/application/"+r.UUID()+"/copy/"+v.UUID(), nil)
+	b.refused(404, "", "POST", "/ui/variables/application/"+r.UUID()+"/copy", body{"id": v.ID()})
 	_, html := b.open(page)
 	if strings.Contains(html, "rotated-secret") || strings.Contains(html, "shared-secret") || !strings.Contains(html, "prefix-{{team.TOKEN}}-visible-reference") {
 		t.Fatal("resolved value")
@@ -199,7 +295,7 @@ func TestSharedReferenceDisplay(t *testing.T) {
 			}
 			ref := "prefix-{{" + kind + "." + key + "}}"
 			v := d.Create("environment_variables", body{"resourceable_type": app.Class(table), "resourceable_id": r.ID(), "key": key, "value": ref})
-			copy := b.must("POST", "/ui/variables/"+strings.TrimSuffix(table, "s")+"/"+r.UUID()+"/copy/"+v.UUID(), nil)
+			copy := b.must("POST", "/ui/variables/"+strings.TrimSuffix(table, "s")+"/"+r.UUID()+"/copy", body{"id": v.ID()})
 			if copy["show"].(body)["value"] != ref {
 				t.Fatal("copy", kind)
 			}
@@ -220,9 +316,128 @@ func TestEnvironmentCommentsAndQuotes(t *testing.T) {
 		{"simple", "simple", ""}, {"", "", ""}, {"value=a=b", "value=a=b", ""}, {"value #", "value", ""}, {"value#hash # note # next", "value#hash", "note # next"},
 		{" \tvalue \t# note", "value", "note"}, {`" secret # text " # note`, " secret # text ", "note"}, {`' secret' # note`, " secret", "note"}, {`"test\" #test" # tail`, `test" #test`, "tail"},
 	} {
-		out := parseDeveloper("# ignored\n\nKEY="+tc.value+"\r\n", false)
+		out := parseDeveloper("# ignored\n\nKEY="+tc.value+"\r\n", false, false)
 		if len(out) != 1 || out[0]["value"] != tc.want || text(out[0]["comment"]) != tc.comment {
 			t.Error(tc, out)
 		}
 	}
+}
+
+func TestDeveloperRoundTrip(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	b := x.root()
+	d := x.app.DB
+	r := d.One("applications", "1")
+	path := "/ui/variables/application/" + r.UUID()
+	for _, table := range []string{"environment_variables", "shared_environment_variables"} {
+		shared := table == "shared_environment_variables"
+		for _, value := range []string{"", "plain", "\"abc\"", "'$FOO'", "\"abc", "He said \"hi\" and 'bye'", "value #not-a-comment", "value#hash", "\"Example\" <test@example.org>", " secret", "secret\t", "path\\file"} {
+			v := d.New(table, body{"key": "KEY", "value": value, "is_literal": true})
+			flags := "# coolify: literal"
+			if !shared {
+				v.Set("is_buildtime", false)
+				v.Set("is_runtime", false)
+				flags += " buildtime=false runtime=false"
+			}
+			line := developerLine(v)
+			got := parseDeveloper(line, shared, false)
+			if !strings.HasPrefix(line, flags+"\nKEY=") || len(got) != 1 || got[0]["value"] != value || got[0]["is_literal"] != true || got[0]["comment"] != nil {
+				t.Error(value, line, got)
+			}
+		}
+	}
+	for value, want := range map[string]string{"'\"both\" quotes'": cannotShow, "one\ntwo": cannotShow} {
+		v := d.New("environment_variables", body{"key": "KEY", "value": value, "is_literal": true})
+		if developerLine(v) != "KEY="+want {
+			t.Error(value)
+		}
+	}
+	for scope, owner := range map[string]*store.Row{"environment": d.Find("environments", r.Int("environment_id")), "server": d.Find("servers", 0), "project": d.One("projects", "name='sea'")} {
+		endpoint := "/ui/variables/" + scope + "/" + owner.UUID()
+		key := "REMOVE_" + strings.ToUpper(scope)
+		b.must("POST", endpoint, body{"variables": key + "=one"})
+		b.must("POST", endpoint, body{"variables": "KEEP_ME=value", "delete_missing": true})
+		if !d.Exists("audit_events", "team_id=0 AND event='ui.shared_environment_variable.deleted' AND json_extract(metadata,'$.shared_environment_variable_name')=?", key) {
+			t.Error(scope, "missing audit")
+		}
+	}
+	b.must("POST", path, body{"variables": "# coolify: literal=false buildtime runtime=true\nCOMMENT=one # " + strings.Repeat("x", 256)})
+	b.refused(422, "256", "POST", path, body{"variables": "COMMENT=two # " + strings.Repeat("x", 257)})
+	if d.Count("environment_variables", "key='COMMENT' AND value IS NOT NULL AND length(comment)=256 AND is_buildtime=1 AND is_runtime=1 AND is_literal=0") != 2 {
+		t.Error("comment or flags")
+	}
+	b.refused(422, "Preview deployments: Line 2:", "POST", path, body{"variables": "A=1\n# coolify: literal", "preview": true})
+	b.must("POST", path, body{"variables": "ZEBRA=1\nALPHA=2\nMIDDLE=3", "preview": true})
+	b.sees(pages["application"]+"/environment-variables", "ZEBRA=1\nALPHA=2\nMIDDLE=3")
+	for _, endpoint := range []string{path, "/ui/variables/team/current"} {
+		b.must("POST", endpoint, body{"variables": "# coolify: literal\nFIRST=one # original\nSECOND=two\nTHIRD=three"})
+		b.must("POST", endpoint, body{"variables": "FIRST=changed\nSECOND=two # added\nTHIRD=three"})
+		table, kind := "environment_variables", "environment_variable"
+		if endpoint != path {
+			table, kind = "shared_environment_variables", "shared_environment_variable"
+		}
+		v := d.One(table, "key='FIRST' ORDER BY id")
+		if !v.Bool("is_literal") || v.Str("comment") != "original" || d.One(table, "key='SECOND' ORDER BY id").Str("comment") != "added" {
+			t.Error(table, "flags or comments lost")
+		}
+		d.Update(v, body{"value": "'\"both\" quotes'"})
+		b.must("POST", endpoint, body{"variables": developerLine(v), "delete_missing": true})
+		if d.Find(table, v.ID()).Str("value") != v.Str("value") {
+			t.Error("placeholder written")
+		}
+		for _, key := range []string{"SECOND", "THIRD"} {
+			if !d.Exists("audit_events", "team_id=0 AND event=? AND json_extract(metadata,?)=?", "ui."+kind+".deleted", "$."+kind+"_name", key) {
+				t.Error("missing audit", kind, key)
+			}
+		}
+	}
+}
+
+func TestCopyVariable(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	b := x.root()
+	d := x.app.DB
+	r := d.One("applications", "1")
+	path := "/ui/variables/application/" + r.UUID()
+	shared := d.Create("shared_environment_variables", body{"key": "TEAM_WIDE", "value": "shared-value", "team_id": 0, "type": "team"})
+	copyAt := func(path string, args body, want string) {
+		t.Helper()
+		if got := b.must("POST", path, args)["show"].(body)["value"]; got != want {
+			t.Errorf("copy = %v, want %s", got, want)
+		}
+	}
+	copyAt("/ui/variables/team/current/copy", body{"id": shared.ID()}, "shared-value")
+	add := func(key, value string, literal, locked bool) *store.Row {
+		return d.Create("environment_variables", body{"resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID(), "key": key, "value": value, "is_literal": literal, "is_shown_once": locked})
+	}
+	target := add("TARGET", "resolved", false, false)
+	secret := add("HIDDEN", "never-show", false, true)
+	for _, tc := range []struct {
+		key, value, want string
+		literal          bool
+	}{
+		{"PLAIN", "text", "text", false}, {"BARE", "$TARGET", "resolved", false}, {"BRACED", "${TARGET}", "resolved", false}, {"SHARED", "{{team.TEAM_WIDE}}", "shared-value", false}, {"UNKNOWN", "$UNKNOWN_KEY", "$UNKNOWN_KEY", false}, {"EMBED", "http://$TARGET", "http://$TARGET", false}, {"SECRET_REF", "$HIDDEN", "$HIDDEN", false}, {"LITERAL", "$TARGET", "$TARGET", true}, {"PASSWORD", "pa$$word", "pa$$word", true},
+	} {
+		v := add(tc.key, tc.value, tc.literal, false)
+		copyAt(path+"/copy", body{"id": v.ID()}, tc.want)
+	}
+	b.refused(404, "", "POST", path+"/copy", body{"id": secret.ID()})
+	d.Update(r, body{"docker_compose_raw": "services:\n  web:\n    image: nginx\n    environment:\n      USER: $TARGET\n      PASSWORD: $HIDDEN\n"})
+	copyAt(path+"/compose-value", body{"service": "web", "key": "USER"}, "resolved")
+	copyAt(path+"/compose-value", body{"service": "web", "key": "PASSWORD"}, "$HIDDEN")
+	b.refused(422, "", "POST", path+"/compose-value", body{"service": "web", "key": "USER", "value": "$HIDDEN"})
+	u := x.user("member@example.test")
+	d.Exec(`INSERT INTO team_user (team_id,user_id,role,access) VALUES(0,?,'member','[{"scope":"team","levels":["read"]}]')`, u.ID())
+	reader := x.login(u.Str("email"), rootPassword)
+	reader.must("POST", "/ui/team/switch", body{"team": 0})
+	if _, html := reader.open(pages["application"] + "/environment-variables"); strings.Contains(html, "Copy value") || strings.Contains(html, "never-show") {
+		t.Error("member sees copy option")
+	}
+	reader.refused(403, "", "POST", path+"/copy", body{"id": target.ID()})
+	reader.must("POST", "/ui/team/switch", body{"team": d.Ints("SELECT team_id FROM team_user WHERE user_id=? AND team_id!=0", u.ID())[0]})
+	reader.refused(404, "", "POST", path+"/copy", body{"id": target.ID()})
+	reader.must("POST", "/ui/team/switch", body{"team": 0})
+	reader.refused(403, "", "POST", path+"/compose-value", body{"service": "web", "key": "USER"})
 }

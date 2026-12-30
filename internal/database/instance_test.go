@@ -98,3 +98,32 @@ func TestInstanceBackup(t *testing.T) {
 		t.Fatal("incomplete snapshot")
 	}
 }
+
+func TestInstanceRotation(t *testing.T) {
+	a := apptest.New(t)
+	b := a.DB.Create(schedules, map[string]any{"database_type": "instance", "team_id": 0, "database_id": 0, "save_s3": true, "frequency": "weekly", "database_backup_retention_amount_locally": 1, "database_backup_retention_amount_s3": 1})
+	for _, name := range []string{"east", "west"} {
+		s := a.DB.Create("s3_storages", map[string]any{"team_id": 0, "name": name, "bucket": name, "endpoint": "https://s3.amazonaws.com", "key": "test", "secret": "example", "is_usable": true})
+		a.DB.Create("scheduled_database_backup_s3_storage", map[string]any{scheduleKey(b): b.ID(), "s3_storage_id": s.ID()})
+	}
+	calls := map[string]int{}
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { calls[r.Method]++; return 200, "" })
+	for range 2 {
+		if err := Backup(t.Context(), a, b, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(a.DataDir, "backups", "*.tar.gz"))
+	if len(files) != 1 || calls["PUT"] != 4 || calls["DELETE"] != 2 {
+		t.Fatal(files, calls)
+	}
+	a.DB.Update(b, map[string]any{"disable_local_backup": true})
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { return 503, "" })
+	if err := Backup(t.Context(), a, b, ""); err != nil {
+		t.Fatal(err)
+	}
+	x := a.DB.One(executionTable(b), "1=1 ORDER BY id DESC")
+	if _, err := os.Stat(x.Str("filename")); err != nil || x.Blank("message") || x.Bool("s3_uploaded") {
+		t.Fatal("lost local copy after failed upload")
+	}
+}

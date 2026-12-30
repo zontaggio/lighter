@@ -114,6 +114,9 @@ func Validate(m *doc.Map) error {
 			var source, target string
 			if long, ok := v.(*doc.Map); ok {
 				source, target = long.Str("source"), long.Str("target")
+				if err := validateArraySource(source); err != nil {
+					return fmt.Errorf("Service %s: %w", name, err)
+				}
 				if source == "" && long.Str("type") == "bind" && long.Has("content") {
 					return fmt.Errorf("Service %s: Invalid Docker volume definition (array syntax): A bind volume with content needs a source path.", name)
 				}

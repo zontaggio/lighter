@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"jangada/internal/app"
 	"net/http"
 	"net/netip"
 	"testing"
@@ -26,6 +27,9 @@ func TestPublicAddresses(t *testing.T) {
 	}
 }
 func TestDNSCheck(t *testing.T) {
+	if directQueryTimeout != 5*time.Second {
+		t.Fatal("incorrect direct DNS timeout")
+	}
 	a := apptest.New(t)
 	server := a.DB.Find("servers", 0)
 	a.UpdateSettings(map[string]any{"custom_dns_servers": "", "is_dns_validation_enabled": true})
@@ -89,6 +93,23 @@ func TestDNSOwnership(t *testing.T) {
 			t.Error(test, err)
 		}
 	}
+}
+
+func TestDNSGuidance(t *testing.T) {
+	for _, tc := range []struct{ ip, network, message string }{
+		{"172.16.0.3", "ip4", "Required DNS record type A pointing to 172.16.0.3"},
+		{"2001:db8::1", "ip6", "Required DNS record type AAAA pointing to 2001:db8::1"},
+		{"", "ip4", "DNS validation failed. Check your DNS records."},
+		{"example-host", "ip4", "DNS validation failed. Check your DNS records."},
+	} {
+		if _, network, message := dnsTarget(tc.ip); network != tc.network || message != tc.message {
+			t.Error(tc, network, message)
+		}
+	}
+	if !app.Cloudflare(netip.MustParseAddr("2606:4700:3037::6815:4f2b")) || app.Cloudflare(netip.MustParseAddr("2001:db8::1")) {
+		t.Error("Cloudflare IPv6 ranges")
+	}
+
 }
 
 func TestOrphanRecords(t *testing.T) {

@@ -7,13 +7,11 @@ import (
 	"database/sql"
 	"errors"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"jangada/internal/app"
-	"jangada/internal/notify"
 	"jangada/internal/store"
 )
 
@@ -32,9 +30,10 @@ func instanceBackup(ctx context.Context, a *app.App, b *store.Row) (err error) {
 	name := "jangada-" + store.Now().UTC().Format("20060102T150405Z") + "-" + app.Secret(8) + ".tar.gz"
 	file := filepath.Join(dir, name)
 	x := a.DB.Create(executionTable(b), map[string]any{scheduleKey(b): b.ID(), "status": "running", "filename": file})
+	warning := ""
 	defer func() {
 		status := "success"
-		message := ""
+		message := warning
 		if err != nil {
 			status = "failed"
 			message = err.Error()
@@ -68,56 +67,52 @@ func instanceBackup(ctx context.Context, a *app.App, b *store.Row) (err error) {
 		return err
 	}
 	a.DB.Update(x, map[string]any{"size": info.Size()})
+	var failures []error
 	if b.Bool("save_s3") {
 		targets := Destinations(a.DB, b)
 		if len(targets) == 0 {
-			return errors.New("Choose a usable S3 storage with HTTPS.")
+			failures = append(failures, errors.New("No S3 destination available."))
 		}
-		var failures []error
-		for _, dest := range targets {
-			replica := a.DB.Create(replicaTable(b), map[string]any{"execution_id": x.ID(), "s3_storage_id": dest.ID()})
-			e := uploadInstance(ctx, a, dest, file, name, info.Size())
-			changes := map[string]any{"s3_uploaded": e == nil}
+		for _, s := range targets {
+			e := instanceObject(ctx, a, s, "PUT", file)
+			values := map[string]any{"execution_id": x.ID(), "s3_storage_id": s.ID(), "s3_uploaded": e == nil}
 			if e != nil {
-				changes["message"] = e.Error()
+				values["message"] = e.Error()
 				failures = append(failures, e)
 			}
-			a.DB.Update(replica, changes)
+			a.DB.Create(replicaTable(b), values)
 		}
-		if len(failures) > 0 {
-			return errors.Join(failures...)
+		a.DB.Update(x, map[string]any{"s3_uploaded": len(failures) == 0})
+		if len(failures) == 0 && b.Bool("disable_local_backup") {
+			if e := removeInstance(a, x); e != nil {
+				failures = append(failures, e)
+			}
 		}
-		a.DB.Update(x, map[string]any{"s3_uploaded": true})
+	}
+	a.DB.Update(x, map[string]any{"status": "success"})
+	w := backup{App: a, ctx: ctx, schedule: b}
+	failures = append(failures, w.retention())
+	if e := errors.Join(failures...); e != nil {
+		warning = e.Error()
 	}
 	return nil
 }
-func uploadInstance(ctx context.Context, a *app.App, s *store.Row, file, name string, size int64) error {
+func removeInstance(a *app.App, x *store.Row) error {
+	file := x.Str("filename")
+	if filepath.Dir(file) != filepath.Join(a.DataDir, "backups") || !strings.HasPrefix(filepath.Base(file), "jangada-") || !strings.HasSuffix(file, ".tar.gz") {
+		return errors.New("Invalid instance backup path.")
+	}
+	if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	a.DB.Update(x, map[string]any{"local_storage_deleted": true})
+	return nil
+}
+func instanceObject(ctx context.Context, a *app.App, s *store.Row, method, file string) error {
 	if s.Int("team_id") != 0 || !s.Bool("is_usable") || s.Str("type") != "s3" || !strings.HasPrefix(s.Str("endpoint"), "https://") {
 		return errors.New("Choose a usable S3 storage with HTTPS.")
 	}
-	link, e := temporaryURL(s, "PUT", "jangada/"+name, "", 3600)
-	if e != nil {
-		return e
-	}
-	f, e := os.Open(file)
-	if e != nil {
-		return e
-	}
-	defer f.Close()
-	req, e := http.NewRequestWithContext(ctx, "PUT", link, f)
-	if e != nil {
-		return errors.New("Invalid S3 endpoint.")
-	}
-	req.ContentLength = size
-	res, e := notify.Do(a, req)
-	if e != nil {
-		return errors.New("Cannot reach backup storage.")
-	}
-	defer res.Body.Close()
-	if res.StatusCode/100 != 2 {
-		return errors.New("S3 backup upload failed.")
-	}
-	return nil
+	return s3Object(ctx, a, s, method, "jangada/"+filepath.Base(file), file)
 }
 
 func packInstance(a *app.App, work string) error {

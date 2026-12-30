@@ -18,6 +18,7 @@ import (
 	"jangada/internal/env"
 	"jangada/internal/remote"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 func Type(r *store.Row) string { return strings.TrimPrefix(app.Snake(r.T.Name), "standalone_") }
@@ -73,24 +74,6 @@ func (s *start) config(file, target, value string, chmod bool) {
 func Start(ctx context.Context, a *app.App, r *store.Row) error {
 	return startDatabase(ctx, a, r, nil)
 }
-func ConfigurationChanged(a *app.App, r *store.Row, save bool) bool {
-	var config strings.Builder
-	for _, k := range strings.Fields("image ports_mappings keydb_conf mariadb_conf mongo_conf mysql_conf postgres_initdb_args postgres_host_auth_method redis_conf sqlite_databases") {
-		if r.Has(k) {
-			config.WriteString(r.Str(k))
-		}
-	}
-	if r.Bool("health_check_enabled") {
-		config.WriteString("1")
-	} else {
-		config.WriteString("0")
-	}
-	for _, k := range strings.Fields("interval timeout retries start_period") {
-		config.WriteString("|" + r.Str("health_check_"+k))
-	}
-	return env.ConfigurationChanged(a, r, config.String(), save)
-}
-
 func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startOutput) error {
 	dest := app.Morph(a.DB, r, "destination")
 	server := app.ServerOf(a.DB, r)
@@ -102,6 +85,7 @@ func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startO
 		return errors.New("Invalid database UUID.")
 	}
 	s := &start{App: a, ctx: ctx, db: r, server: server, id: id, dir: a.BasePath + "/databases/" + id, kind: Type(r), network: dest.Str("network"), ssl: r.Has("enable_ssl") && r.Bool("enable_ssl"), names: doc.New(), service: doc.New("image", r.Str("image")), values: map[string]string{}}
+
 	e := env.New(a.DB, r)
 	if s.kind == "redis" {
 		a.DB.Exec(`DELETE FROM environment_variables WHERE id IN (SELECT id FROM environment_variables WHERE resourceable_type=? AND resourceable_id=? AND key='REDIS_USERNAME' AND is_preview=0 ORDER BY updated_at DESC,id DESC LIMIT -1 OFFSET 1)`, app.Class(r.T.Name), r.ID())
@@ -132,7 +116,9 @@ func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startO
 	if err := s.prepare(); err != nil {
 		return err
 	}
-	s.engine()
+	if err := s.engine(); err != nil {
+		return err
+	}
 	if s.ssl && s.kind != "postgresql" {
 		target := s.cert + "/coolify-ca.crt"
 		if s.kind == "mongodb" {
@@ -151,7 +137,7 @@ func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startO
 	readme := "Resource name: " + r.Str("name") + "\nLatest Deployment Date: " + store.Now().Format("2006-01-02 15:04:05")
 	s.add(write(path, doc.Dump(compose, 10, 4)), "echo "+remote.Quote(readme)+" | tee "+s.dir+"/README.md > /dev/null", "echo "+remote.Quote("Pulling "+r.Str("image")+" image."), pull)
 	s.add(s.after...)
-	s.add("docker stop --time=30 "+id+" 2>/dev/null || true", "docker rm -f "+id+" 2>/dev/null || true", cmd+" up -d", "echo 'Database started.'")
+	s.add(app.DockerStop(a.DB, server, 30, id)+" 2>/dev/null || true", "docker rm -f "+id+" 2>/dev/null || true", cmd+" up -d", "echo 'Database started.'")
 	runner := a.Remote
 	known, locked := e.LogSecrets(vars, true)
 	if output != nil {
@@ -233,8 +219,8 @@ func (s *start) compose() *doc.Map {
 		v.Set("ulimits", doc.New("nofile", doc.New("soft", 262144, "hard", 262144)))
 	}
 	v.Set("labels", []string{"coolify.managed=true", "coolify.type=database", "coolify.databaseUuid=" + id, "coolify.resourceName=" + slug(r.Str("name")), "coolify.serviceName=" + slug(r.Str("name")), "coolify.projectName=" + slug(project.Str("name")), "coolify.environmentName=" + slug(environment.Str("name")), "coolify.database.subType=standalone-" + s.kind})
-	if r.Bool("health_check_enabled") {
-		v.Set("healthcheck", doc.New("test", s.test, "interval", r.Str("health_check_interval")+"s", "timeout", r.Str("health_check_timeout")+"s", "retries", r.Int("health_check_retries"), "start_period", r.Str("health_check_start_period")+"s"))
+	if check := healthCheck(r); check.enabled {
+		v.Set("healthcheck", doc.New("test", s.test, "interval", fmt.Sprint(check.interval, "s"), "timeout", fmt.Sprint(check.timeout, "s"), "retries", check.retries, "start_period", fmt.Sprint(check.start, "s")))
 	}
 	cpu, _ := strconv.ParseFloat(r.Str("limits_cpus"), 64)
 	v.Set("mem_limit", r.Str("limits_memory")).Set("memswap_limit", r.Str("limits_memory_swap")).Set("mem_swappiness", r.Int("limits_memory_swappiness")).Set("mem_reservation", r.Str("limits_memory_reservation")).Set("cpus", cpu).Set("cpu_shares", r.Int("limits_cpu_shares"))
@@ -265,7 +251,7 @@ func (s *start) compose() *doc.Map {
 	return m
 }
 
-func (s *start) engine() {
+func (s *start) engine() error {
 	r, cert := s.db, s.cert
 	field := func(k string) string { return s.variable(strings.ToUpper(k), r.Str(k)) }
 	switch s.kind {
@@ -291,7 +277,13 @@ func (s *start) engine() {
 		for _, item := range r.List("init_scripts") {
 			script, _ := item.(map[string]any)
 			name := filepath.Base(store.String(script["filename"]))
-			if name == "." || name == ".." || name == "/" {
+			if name == ".." || name == "/" {
+				continue
+			}
+			if err := valid.Filename(name, "init script filename"); err != nil {
+				return err
+			}
+			if name == "." || name == "" {
 				continue
 			}
 			path := s.dir + "/docker-entrypoint-initdb.d/" + name
@@ -394,6 +386,7 @@ func (s *start) engine() {
 	default:
 		s.redis()
 	}
+	return nil
 }
 
 var requirePass = regexp.MustCompile(`(?im)^\s*requirepass\s+\S`)

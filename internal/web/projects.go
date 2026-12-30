@@ -47,7 +47,12 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 		}
 		dashboardCharts(c, hosts, servers.Items)
 		section := Section{Title: "Servers", Body: []any{servers}}
-		if c.Actor.DenyCreate("servers", c.Team, nil) == "" {
+		if len(servers.Items) == 0 && !s.DB.Exists("private_keys", "team_id=?", c.Team) {
+			section.Body = append(section.Body, Text("A private key is required to add a server."))
+			if c.Actor.DenyCreate("private_keys", c.Team, nil) == "" {
+				section.Body = append(section.Body, Button{Label: "Add private key", URL: "/security/private-key"})
+			}
+		} else if c.Actor.DenyCreate("servers", c.Team, nil) == "" {
 			section.Body = append(section.Body, Button{Label: "Add server", URL: "/servers/new/manual"})
 		}
 		p.Body = append(p.Body, section)
@@ -56,11 +61,11 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 	if stars := s.starred(c); len(stars.Items) > 0 {
 		p.Body = append([]any{Section{Title: "Starred", Body: []any{stars}}}, p.Body...)
 	}
-	p.Body = append(s.recentDeployments(c), p.Body...)
+	p.Body = append(s.dashboardDeployments(c), p.Body...)
 	if u := c.Actor.User; !account.NeedsLink(u) {
 		for _, inv := range s.DB.All("team_invitations", "email=? ORDER BY id", u.Str("email")) {
 			if team := s.DB.Find("teams", inv.Int("team_id")); team != nil && !c.Actor.Member(team.ID()) && !account.Expired(inv) {
-				p.Body = append([]any{Section{Title: "Invitation to " + team.Str("name"), Body: []any{Button{Label: "Review invitation", URL: "/invitations/" + inv.UUID()}}}}, p.Body...)
+				p.Body = append([]any{Section{Title: team.Str("name") + " invited you as " + headline(inv.Str("role")) + ".", Body: []any{Button{Label: "Review invitation", URL: "/invitations/" + inv.UUID()}}}}, p.Body...)
 			}
 		}
 	}
@@ -81,16 +86,20 @@ func serverBadge(db *store.DB, r *store.Row) Badge {
 	return Badge{"Not reachable", "bad"}
 }
 
-// deployments finds those of the applications that the user sees.
-func (s *Server) deployments(c *api.Ctx, which string) [][]any {
+func (s *Server) deploymentRows(c *api.Ctx, dashboard bool) [][]any {
 	where, args := c.Actor.Visible("applications", c.Team)
-	return s.DB.Rows(`SELECT q.deployment_uuid, COALESCE(q.application_name,a.name), q.server_name, q.status, a.uuid, e.uuid, p.uuid, p.name || ' / ' || e.name, q.created_at FROM application_deployment_queues q
-		JOIN applications a ON a.id = q.application_id JOIN environments e ON e.id = a.environment_id JOIN projects p ON p.id = e.project_id
-		WHERE a.deleted_at IS NULL AND p.team_id = ? AND a.id IN (SELECT id FROM applications WHERE `+where+`) AND `+which, append([]any{c.Team}, args...)...)
-}
-
-func (s *Server) pendingDeployments(c *api.Ctx) [][]any {
-	return s.deployments(c, "q.status IN ('in_progress','queued') ORDER BY q.id")
+	const active = "q.status IN ('in_progress','queued')"
+	query := `SELECT q.deployment_uuid, COALESCE(q.application_name,a.name), q.server_name, q.status, a.uuid, e.uuid, p.uuid, a.deleted_at, p.name || ' / ' || e.name, q.created_at
+ FROM application_deployment_queues q JOIN applications a ON a.id=q.application_id
+ JOIN environments e ON e.id=a.environment_id JOIN projects p ON p.id=e.project_id
+ WHERE p.team_id=? AND a.id IN (SELECT id FROM applications WHERE ` + where + ")"
+	values := append([]any{c.Team}, args...)
+	if !dashboard {
+		return s.DB.Rows(query+" AND a.deleted_at IS NULL AND "+active+" ORDER BY q.id", values...)
+	}
+	running := s.DB.Rows(query+" AND "+active+" ORDER BY q.status,q.id LIMIT 5", values...)
+	recent := s.DB.Rows(query+" AND NOT ("+active+") ORDER BY q.id DESC LIMIT 5", values...)
+	return append(running, recent...)
 }
 
 func deploymentLink(r []any) string {
@@ -98,7 +107,7 @@ func deploymentLink(r []any) string {
 }
 
 func (s *Server) deploymentMenu(c *api.Ctx) any {
-	rows := s.pendingDeployments(c)
+	rows := s.deploymentRows(c, false)
 	if len(rows) == 0 {
 		return nil
 	}
@@ -113,20 +122,36 @@ func (s *Server) deploymentMenu(c *api.Ctx) any {
 	}
 	return menu
 }
-func (s *Server) recentDeployments(c *api.Ctx) (parts []any) {
-	for _, list := range []struct {
-		title string
-		rows  [][]any
-	}{{"Deployments in progress", s.pendingDeployments(c)}, {"Recent deployments", s.deployments(c, "q.status NOT IN ('in_progress','queued') ORDER BY q.id DESC LIMIT 5")}} {
-		t := Table{Head: []string{"Application", "Environment", "Server", "Status", "Started"}}
-		for _, r := range list.rows {
-			t.Rows = append(t.Rows, Row{Cells: []any{Link{Label: store.String(r[1]), URL: deploymentLink(r)}, r[7], r[2], statusBadge(store.String(r[3])), moment(store.ParseTime(store.String(r[8])))}})
+func (s *Server) dashboardDeployments(c *api.Ctx) []any {
+	head := []string{"Application", "Environment", "Server", "Status", "Started"}
+	running, recent := Table{Head: head}, Table{Head: head}
+	for _, r := range s.deploymentRows(c, true) {
+		var name any = store.String(r[1])
+		if r[7] == nil {
+			name = Link{Label: store.String(r[1]), URL: deploymentLink(r)}
 		}
-		if len(t.Rows) > 0 {
-			parts = append(parts, Section{Title: list.title, Body: []any{t}})
+		status := store.String(r[3])
+		target := &recent
+		badge := statusBadge(status)
+		switch status {
+		case "in_progress":
+			badge.Label = "In progress"
+			target = &running
+		case "queued":
+			target = &running
+		case "finished":
+			badge.Label = "Success"
 		}
+		target.Rows = append(target.Rows, Row{Cells: []any{name, r[8], r[2], badge, moment(store.ParseTime(store.String(r[9])))}})
 	}
-	return parts
+	var sections []any
+	if len(running.Rows) > 0 {
+		sections = append(sections, Section{Title: "Running or queued right now", Body: []any{running}})
+	}
+	if len(recent.Rows) > 0 {
+		sections = append(sections, Section{Title: "Recent deployments", Body: []any{recent}})
+	}
+	return sections
 }
 
 // ---- projects
@@ -263,12 +288,36 @@ func resourceURL(p, e, r *store.Row) string {
 
 // statusBadge shows a status such as running:healthy, exited, or in_progress.
 func statusBadge(status string) Badge {
-	state, health, _ := strings.Cut(status, ":")
-	state = strings.TrimSuffix(state, "(excluded)")
-	label := headline(strings.NewReplacer("-", " ", "_", " ").Replace(state))
+	parts := strings.Split(status, ":")
+	state := parts[0]
+	if strings.HasPrefix(state, "Proxy") {
+		return Badge{app.Headline(status), ""}
+	}
+	var words strings.Builder
+	for i, r := range state {
+		if i > 0 && r >= 'A' && r <= 'Z' {
+			words.WriteByte(' ')
+		}
+		words.WriteRune(r)
+	}
+	label := app.Headline(words.String())
+	health := ""
+	if len(parts) > 1 {
+		health = parts[1]
+		if strings.HasSuffix(status, ":excluded") {
+			if len(parts) == 3 {
+				health += ", excluded"
+			} else {
+				health = "excluded"
+			}
+		}
+		label += " (" + health + ")"
+	}
 	switch {
+	case state == "running" && parts[len(parts)-1] == "excluded":
+		return Badge{label, ""}
 	case state == "running" && health == "unhealthy":
-		return Badge{"Running (unhealthy)", "warn"}
+		return Badge{label, "warn"}
 	case state == "running" || state == "finished" || state == "success":
 		return Badge{label, "ok"}
 	case strings.HasPrefix(state, "in") || state == "queued" || state == "starting" || state == "restarting":
@@ -277,8 +326,7 @@ func statusBadge(status string) Badge {
 		return Badge{label, "warn"}
 	case state == "failed":
 		return Badge{label, "bad"}
-	case state == "exited" || state == "":
-		return Badge{"Stopped", ""}
+
 	}
 	return Badge{label, ""}
 }

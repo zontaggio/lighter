@@ -14,6 +14,8 @@ import (
 	"jangada/internal/valid"
 )
 
+const directQueryTimeout = 5 * time.Second
+
 // CheckDomainDNS shares a single timeout across every hostname and resolver.
 func CheckDomainDNS(ctx context.Context, a *app.App, entries map[string]string, server *store.Row, expected string, multiple bool, timeout time.Duration) map[string]any {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -41,14 +43,7 @@ func CheckDomainDNS(ctx context.Context, a *app.App, entries map[string]string, 
 	return out
 }
 
-func check(ctx context.Context, a *app.App, server *store.Row, host, expected, servers string) (string, string) {
-	const failed = "Could not validate DNS for this domain."
-	if host == "" {
-		return "failed", failed
-	}
-	if strings.Contains(host, "sslip.io") {
-		return "ok", "DNS looks correct."
-	}
+func dnsTarget(expected string) (netip.Addr, string, string) {
 	target, err := netip.ParseAddr(expected)
 	network, kind := "ip4", "A"
 	if target.Is6() {
@@ -58,6 +53,18 @@ func check(ctx context.Context, a *app.App, server *store.Row, host, expected, s
 	if err == nil {
 		guidance = "Required DNS record type " + kind + " pointing to " + expected
 	}
+	return target, network, guidance
+}
+
+func check(ctx context.Context, a *app.App, server *store.Row, host, expected, servers string) (string, string) {
+	const failed = "Could not validate DNS for this domain."
+	if host == "" {
+		return "failed", failed
+	}
+	if strings.Contains(host, "sslip.io") {
+		return "ok", "DNS looks correct."
+	}
+	target, network, guidance := dnsTarget(expected)
 	received := false
 	for _, ns := range append(strings.FieldsFunc(servers, func(r rune) bool { return r == ',' || r == ' ' }), "") {
 		resolver := net.DefaultResolver
@@ -69,12 +76,14 @@ func check(ctx context.Context, a *app.App, server *store.Row, host, expected, s
 				continue
 			}
 			resolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ns, "53"))
+				return (&net.Dialer{Timeout: directQueryTimeout}).DialContext(ctx, network, net.JoinHostPort(ns, "53"))
 			}}
 		} else if received || ctx.Err() != nil {
 			break
 		}
-		ips, _ := resolver.LookupNetIP(ctx, network, host)
+		query, cancel := context.WithTimeout(ctx, directQueryTimeout)
+		ips, _ := resolver.LookupNetIP(query, network, host)
+		cancel()
 		if len(ips) == 0 {
 			continue
 		}

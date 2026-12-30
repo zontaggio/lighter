@@ -1,6 +1,8 @@
 package web
 
 import (
+	"encoding/csv"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -35,7 +37,12 @@ func TestImageScanPages(t *testing.T) {
 		b.sees(p, pages["application"]+"/vulnerabilities", "Security status")
 	}
 	page := pages["application"] + "/vulnerabilities"
-	b.sees(page, "web:v1", "CVE-2025-1234", "sample-package")
+	b.sees(page, "web:v1", "CVE-2025-1234", "sample-package", "Copy as Markdown table", "Copy IDs", "Download CSV")
+	b.sees(page+"/export/md", "[GHSA-test](https://github.com/advisories/GHSA-test)")
+	b.sees("/vulnerabilities/export/csv", "web", "last_checked")
+	if status, _ := b.open(strings.Replace(page, "/environment/", "/environment/wrong", 1) + "/export/json"); status != 404 {
+		t.Fatal("wrong environment", status)
+	}
 	download := page + "/sbom/" + scan.UUID() + "/"
 	for f, want := range map[string]string{"cyclonedx": "CycloneDX", "spdx": "MIT AND BSD-2-Clause"} {
 		status, data := b.open(download + f)
@@ -70,5 +77,46 @@ func TestImageScanPages(t *testing.T) {
 	b.must("DELETE", pathW+"/"+w.UUID(), nil)
 	if _, html := b.open(page); strings.Contains(html, "test waiver") {
 		t.Fatal("waiver remains")
+	}
+}
+
+func TestFindingExports(t *testing.T) {
+	resource := body{"type": "application", "name": "web", "uuid": "u1"}
+	f := body{"id": "CVE-2024-0001", "severity": "high", "aliases": []any{"CVE-2024-0001", "GHSA-aaaa-bbbb-cccc"}, "package": "a|b", "version": "3.0.1", "fixed_in": "3.0.2", "state": "fixed", "kev": true, "title": "@SUM(1)"}
+	render := func(format string, rows ...body) string {
+		var s strings.Builder
+		if err := writeReport(&s, format, resource, rows); err != nil {
+			t.Fatal(err)
+		}
+		return s.String()
+	}
+	if md := render("md", f); !strings.Contains(md, "| ID | Severity | Package | Version | Fixed in |\n") || !strings.Contains(md, "| a\\|b |") {
+		t.Fatal(md)
+	}
+	g := body{"id": "ALPINE-1", "severity": "high", "package": "openssl", "version": "3.0.1", "image_ref": "redis:7", "ignore": body{"reason": "Not used | test\nonly"}}
+	if md := render("md", f, g); !strings.Contains(md, "| Image | Ignored because |") || !strings.Contains(md, "| ALPINE-1 | High | openssl | 3.0.1 |  | redis:7 | Not used \\| test only |") {
+		t.Fatal(md)
+	}
+	if render("txt", f, f, g) != "CVE-2024-0001\nALPINE-1\n" || render("txt") != "" {
+		t.Error("ID list")
+	}
+	f["package"] = "=HYPERLINK(123)"
+	csvRows, err := csv.NewReader(strings.NewReader(render("csv", f))).ReadAll()
+	if err != nil || len(csvRows) != 2 || len(csvRows[1]) != 16 {
+		t.Fatal(err, csvRows)
+	}
+	if r := csvRows[1]; r[3] != "'=HYPERLINK(123)" || r[8] != "Fix available upstream" || r[11] != "GHSA-aaaa-bbbb-cccc" || r[15] != "'@SUM(1)" {
+		t.Error(r)
+	}
+	var report struct {
+		Resource body
+		Count    int
+		Findings []body
+	}
+	if err := json.Unmarshal([]byte(render("json", f)), &report); err != nil || report.Count != 1 || report.Resource["name"] != "web" || len(report.Findings) != 1 {
+		t.Fatal(err)
+	}
+	if r := report.Findings[0]; r["ignored"] != nil || r["known_exploited"] != true || r["fixed_in"] != "3.0.2" || r["url"] != "https://nvd.nist.gov/vuln/detail/CVE-2024-0001" {
+		t.Error(r)
 	}
 }

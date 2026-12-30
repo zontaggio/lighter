@@ -227,7 +227,7 @@ func (e entry) run(a *app.App, now time.Time) {
 				return nil
 			}
 			if e.kind == "database_backup" && r.Str("database_type") == "instance" && r.Int("team_id") == 0 {
-				a.Jobs.Enqueue(d, now, e.key, e.kind, args{"id": r.ID()})
+				a.Jobs.Enqueue(d, now, e.key, e.kind, args{"id": r.ID(), "scheduled": true})
 				return nil
 			}
 			p := resource(d, r)
@@ -245,6 +245,9 @@ func (e entry) run(a *app.App, now time.Time) {
 				return nil
 			}
 			payload["id"] = e.id
+			if e.kind == "volume_backup" || e.kind == "database_backup" {
+				payload["scheduled"] = true
+			}
 			if e.kind == "docker_cleanup" {
 				settings := app.SettingsOf(d, server)
 				payload["server"] = e.id

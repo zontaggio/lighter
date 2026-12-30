@@ -93,7 +93,7 @@ func (d *deployment) command(key string) {
 }
 
 func (d *deployment) stop(name string) {
-	d.call(d.server, fmt.Sprintf("docker stop --time=%d %s", app.StopGracePeriod(d.s), remote.Quote(name)), true)
+	d.call(d.server, app.DockerStop(d.a.DB, d.server, app.StopGracePeriod(d.s), remote.Quote(name)), true)
 	d.call(d.server, remove(name), true)
 }
 func (d *deployment) inspectLabels(image string) {
@@ -215,7 +215,7 @@ func (d *deployment) health() {
 		return
 	}
 	d.call(d.server, "timeout -k 5s 30s docker logs -n 100 "+name, true)
-	d.call(d.server, fmt.Sprintf("docker stop --time=%d %s", app.StopGracePeriod(d.s), name), true)
+	d.call(d.server, app.DockerStop(d.a.DB, d.server, app.StopGracePeriod(d.s), name), true)
 	fail("Container is unhealthy.")
 }
 

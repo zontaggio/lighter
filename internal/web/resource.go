@@ -135,7 +135,11 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 		return page
 	}
 	page.Crumbs = append(projectCrumbs(x.P, x.E), Link{Label: page.Heading, URL: x.URL})
-	note := []any{statusBadge(s.status(x.Row)), HTML(" "), addresses(s.DB, x.Row)}
+	status := s.status(x.Row)
+	if state, _, _ := strings.Cut(status, ":"); state == "exited" || state == "" {
+		status = "stopped"
+	}
+	note := []any{statusBadge(status), HTML(" "), addresses(s.DB, x.Row)}
 	if kind == "application" {
 		if host := app.ServerOf(x.DB, x.Row); host != nil && !app.Functional(x.DB, host) {
 			badge := serverBadge(x.DB, host)

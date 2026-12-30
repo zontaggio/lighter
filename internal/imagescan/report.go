@@ -256,14 +256,7 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 					aliases = []any{}
 				}
 				id := display(store.String(f["id"]), aliases)
-				var link any
-				if advisory.MatchString(id) {
-					if strings.HasPrefix(id, "CVE-") {
-						link = "https://nvd.nist.gov/vuln/detail/" + id
-					} else if strings.HasPrefix(id, "GHSA-") {
-						link = "https://github.com/advisories/" + id
-					}
-				}
+				link := AdvisoryURL(id)
 				ignored := ignore(f, policy.Ignores)
 				fix := "no_fix"
 				if f["fixedIn"] != nil && f["fixedIn"] != "" {
@@ -349,4 +342,16 @@ func Load(db *store.DB, team int64, r *store.Row) Result {
 		return cmp.Or(slices.Index(Severities, store.String(x["severity"]))-slices.Index(Severities, store.String(y["severity"])), cmp.Compare(number(y["risk"]), number(x["risk"])))
 	})
 	return result
+}
+
+func AdvisoryURL(id string) any {
+	if advisory.MatchString(id) {
+		if strings.HasPrefix(id, "CVE-") {
+			return "https://nvd.nist.gov/vuln/detail/" + id
+		}
+		if strings.HasPrefix(id, "GHSA-") {
+			return "https://github.com/advisories/" + id
+		}
+	}
+	return nil
 }

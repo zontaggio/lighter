@@ -201,7 +201,16 @@ func TestDestinationActions(t *testing.T) {
 	b.sees("/destinations", "New destination")
 	paths := x.resources()
 	dest := x.app.DB.One("standalone_dockers", "server_id=0")
-	b.sees("/destination/"+dest.UUID()+"/resources", paths["application"], paths["database"], paths["service"])
+	path := "/destination/" + dest.UUID() + "/resources"
+	b.sees(path, dest.Str("name"), paths["application"], paths["database"], paths["service"])
+	user := x.user("destination@example.test")
+	member := x.login(user.Str("email"), rootPassword)
+	if code, html := member.open(path); code != 404 || strings.Contains(html, paths["database"]) {
+		t.Fatal("foreign destination")
+	}
+	x.app.DB.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", user.ID())
+	member.must("POST", "/ui/team/switch", body{"team": 0})
+	member.sees(path, dest.Str("name"))
 	d := b.must("POST", "/servers/"+id+"/destinations", body{"network": "testing", "name": "Example"})
 	url := "/destinations/" + d["uuid"].(string)
 	b.sees("/server/"+id+"/destinations", "testing", "Example")
@@ -387,7 +396,10 @@ func TestHostFindings(t *testing.T) {
 	if strings.Contains(page, "test-a") || strings.Index(page, "test-c") >= strings.Index(page, "test-b") {
 		t.Error("wrong kernel or severity order")
 	}
-	b.sees(path+"?other=1", "test-a", "test-b", "test-c")
+	b.sees(path+"?other=1", "test-a", "test-b", "test-c", "Copy IDs", "Download CSV")
+	if status, ids := b.open(path + "/export/txt?search=ALIAS-b"); status != 200 || ids != "test-b\n" {
+		t.Error(status, ids)
+	}
 	_, page = b.open(path + "?search=ALIAS-b")
 	if !strings.Contains(page, "test-b") || strings.Contains(page, "test-c") {
 		t.Error("search did not match alias")
@@ -412,12 +424,12 @@ func TestPackageUpdates(t *testing.T) {
 }
 
 func TestDynamicNames(t *testing.T) {
-	for _, name := range []string{"service_name.yaml", "router-1.yml", "my.service.caddy", strings.Repeat("a", 255)} {
+	for _, name := range []string{"my-config", "Caddyfile.backup", "coolify-custom.yaml", "my.coolify.yml", "service_name.yaml", "router-1.yml", "my.service.caddy", strings.Repeat("a", 255)} {
 		if !validDynamicName(name) {
 			t.Error(name)
 		}
 	}
-	for _, name := range []string{"config..yaml", "", "../x.yaml", "a\\x", ".hidden", "coolify.yaml", "coolify.yml", "Caddyfile", "a;id", "a|x", "a\n", "file name", "$(id)", strings.Repeat("a", 256)} {
+	for _, name := range []string{"config..yaml", "a&b.yml", "a>b.yml", "x\x00.yml", "x\x60id\x60.yml", "", "../x.yaml", "a\\x", ".hidden", "coolify.yaml", "coolify.yml", "Caddyfile", "a;id", "a|x", "a\n", "file name", "$(id)", strings.Repeat("a", 256)} {
 		if validDynamicName(name) {
 			t.Error(name)
 		}

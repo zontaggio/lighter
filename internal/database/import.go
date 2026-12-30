@@ -1,6 +1,7 @@
 package database
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -79,6 +80,18 @@ func InspectUpload(file, ext string, size int64) (string, bool) {
 		return "application/x-xz", strings.HasPrefix(s, "\xfd7zXZ\x00")
 	case "bson":
 		return mime, len(buf) >= 5 && binary.LittleEndian.Uint32(buf) >= 5 && int64(binary.LittleEndian.Uint32(buf)) <= size
+	case "db.gz", "sqlite.gz", "sqlite3.gz":
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return "", false
+		}
+		z, err := gzip.NewReader(f)
+		if err != nil {
+			return "", false
+		}
+		defer z.Close()
+		var header [16]byte
+		_, err = io.ReadFull(z, header[:])
+		return "application/gzip", err == nil && string(header[:]) == "SQLite format 3\x00"
 	case "db", "sqlite", "sqlite3":
 		return "application/vnd.sqlite3", strings.HasPrefix(s, "SQLite format 3\x00")
 	default:
@@ -120,11 +133,12 @@ func registerImports(a *app.App) {
 	a.Jobs.Register("cleanup_database_import_uploads", app.Kind{Run: func(j app.Job) error {
 		dirs, err := filepath.Glob(filepath.Join(a.DataDir, "upload/imports/*/*/*"))
 		for _, dir := range dirs {
-			if info, e := os.Stat(dir); e == nil && info.ModTime().Before(store.Now().Add(-24*time.Hour)) {
-				// UI and API uploads share this directory. A queued or running
-				// import owns the database reservation until it releases its input.
-				uuid := filepath.Base(filepath.Dir(dir))
-				if a.DB.Value("SELECT 1 FROM jobs WHERE key=? AND kind='database_import'", "database-operation:"+uuid) != nil {
+			age := 24 * time.Hour
+			if strings.HasSuffix(dir, ".chunks") {
+				age = time.Hour
+			}
+			if info, e := os.Stat(dir); e == nil && info.ModTime().Before(store.Now().Add(-age)) {
+				if a.DB.Value("SELECT 1 FROM jobs WHERE key=?", "database-operation:"+filepath.Base(filepath.Dir(dir))) != nil {
 					continue
 				}
 				if e = os.RemoveAll(dir); e != nil {

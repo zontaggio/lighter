@@ -215,7 +215,7 @@ func (s *Server) removeApplicationContainers(ctx context.Context, host, r *store
 		if !valid.ContainerPattern.MatchString(x.ID) {
 			return errors.New("Invalid container id.")
 		}
-		if _, err = remote.Run(ctx, s.Remote, host, fmt.Sprintf("docker stop --time=%d ", grace)+remote.Quote(x.ID), "docker rm -f "+remote.Quote(x.ID)); err != nil {
+		if _, err = remote.Run(ctx, s.Remote, host, app.DockerStop(s.DB, host, grace, remote.Quote(x.ID)), "docker rm -f "+remote.Quote(x.ID)); err != nil {
 			return err
 		}
 	}

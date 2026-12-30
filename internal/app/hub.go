@@ -10,25 +10,39 @@ func stack() string { return string(debug.Stack()) }
 
 // Message tells the open pages of a team that something changed.
 type Message struct {
+	User *int64 `json:"-"`
 	Team int64  `json:"-"`
 	Type string `json:"type"`
 	UUID string `json:"uuid,omitempty"`
 	Data any    `json:"data,omitempty"`
 }
 
+type subscriber struct {
+	team int64
+	user *int64
+}
+
 // Hub sends live messages inside the process. It replaces Redis pub/sub and the WebSocket server.
 type Hub struct {
 	mu   sync.RWMutex
-	subs map[chan Message]int64
+	subs map[chan Message]subscriber
 }
 
-func NewHub() *Hub { return &Hub{subs: map[chan Message]int64{}} }
+func NewHub() *Hub { return &Hub{subs: map[chan Message]subscriber{}} }
 
 // Subscribe returns the messages of one team. Call the function to stop.
 func (h *Hub) Subscribe(team int64) (<-chan Message, func()) {
+	return h.subscribe(subscriber{team: team})
+}
+
+func (h *Hub) SubscribeUser(team, user int64) (<-chan Message, func()) {
+	return h.subscribe(subscriber{team: team, user: &user})
+}
+
+func (h *Hub) subscribe(who subscriber) (<-chan Message, func()) {
 	ch := make(chan Message, 32)
 	h.mu.Lock()
-	h.subs[ch] = team
+	h.subs[ch] = who
 	h.mu.Unlock()
 	return ch, func() {
 		h.mu.Lock()
@@ -41,8 +55,8 @@ func (h *Hub) Subscribe(team int64) (<-chan Message, func()) {
 func (h *Hub) Send(m Message) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	for ch, team := range h.subs {
-		if team == m.Team {
+	for ch, who := range h.subs {
+		if m.User == nil && who.team == m.Team || m.User != nil && who.user != nil && *who.user == *m.User {
 			select {
 			case ch <- m:
 			default:

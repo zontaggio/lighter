@@ -186,6 +186,53 @@ func TestAuthorize(t *testing.T) {
 	}
 }
 
+func TestStoredVariables(t *testing.T) {
+	a, r := setup(t)
+	e := New(a.DB, r)
+	for i, tc := range []struct {
+		value, stored, real string
+		shared              bool
+	}{
+		{"  first\nsecond\n\n", "  first\nsecond\n\n", "  first\nsecond\n\n", false},
+		{" pass word ", " pass word ", " pass word ", false}, {"\tvalue\t", "\tvalue\t", "\tvalue\t", false}, {"\n  value \r\n", "  value ", "  value ", false},
+		{"{{ project.KEY }}", "{{ project.KEY }}", "from project", true}, {"{{team.KEY}}", "{{team.KEY}}", "from team", true}, {"   {{  project.KEY   }}   ", "   {{  project.KEY   }}   ", "   from project   ", true},
+		{"{{ team.KEY }}/api", "{{ team.KEY }}/api", "from team/api", false}, {"prefix {{ project.KEY }} and {{team.KEY}}", "prefix {{ project.KEY }} and {{team.KEY}}", "prefix from project and from team", false},
+		{"{{unsupported.KEY}}", "{{unsupported.KEY}}", "{{unsupported.KEY}}", false}, {"", "", "", false},
+	} {
+		v := variable(a, r, fmt.Sprintf("  KEY_%d  ", i), tc.value)
+		v = a.DB.Find(v.T.Name, v.ID())
+		got, _ := e.Local(v)
+		if v.Str("key") != fmt.Sprintf("KEY_%d", i) || v.Str("value") != tc.stored || v.Bool("is_shared") != tc.shared || got != tc.real || v.Null("value") {
+			t.Error(i, got)
+		}
+		if v.Bool("is_multiline") || v.Bool("is_preview") || v.Bool("is_shown_once") || !v.Bool("is_runtime") || !v.Bool("is_buildtime") {
+			t.Error("wrong defaults")
+		}
+		if raw := a.DB.Value("SELECT value FROM environment_variables WHERE id=?", v.ID()); raw == nil || raw == tc.stored {
+			t.Error("unencrypted value", i)
+		}
+	}
+	v := variable(a, r, "EDGE", " secret", "uses_legacy_escaping")
+	if !e.Exact(v) || Dotenv(v.Str("value"), false) != `" secret"` {
+		t.Error("legacy edge spaces")
+	}
+	a.DB.Update(v, map[string]any{"value": nil})
+	if !a.DB.Find(v.T.Name, v.ID()).Null("value") || a.DB.Value("SELECT value FROM environment_variables WHERE id=?", v.ID()) != nil {
+		t.Fatal("null value changed")
+	}
+	for _, key := range []string{"BAD=KEY", "ONE TWO", "1BAD", "BAD-KEY", "BAD;KEY", "BAD$(id)"} {
+		for _, table := range []string{"environment_variables", "shared_environment_variables"} {
+			func() {
+				defer func() {
+					if p, ok := recover().(*app.Problem); !ok || p.Status != 422 {
+						t.Error(table, key)
+					}
+				}()
+				a.DB.Create(table, map[string]any{"key": key})
+			}()
+		}
+	}
+}
 func TestComposeDotenv(t *testing.T) {
 	for _, tc := range []struct {
 		value  string

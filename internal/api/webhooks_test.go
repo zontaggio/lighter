@@ -19,6 +19,23 @@ import (
 )
 
 func TestWatchPaths(t *testing.T) {
+	for _, tc := range []struct {
+		messages       []any
+		all, anyMarker bool
+	}{
+		{nil, false, false}, {[]any{nil, ""}, false, false}, {[]any{"title [skip cd]"}, true, true}, {[]any{"[SKIP CI]", "[skip cd]", nil, ""}, true, true}, {[]any{"test", "docs [Skip Ci]"}, false, true}, {[]any{"title [skip cd]", "code"}, false, true}, {[]any{"deploy"}, false, false},
+	} {
+		var commits []any
+		anyMarker := false
+		for _, msg := range tc.messages {
+			text, _ := msg.(string)
+			anyMarker = anyMarker || skipMarker(text)
+			commits = append(commits, map[string]any{"message": msg})
+		}
+		if readPush("", commits).skip != tc.all || anyMarker != tc.anyMarker {
+			t.Error(tc)
+		}
+	}
 	for _, c := range []struct {
 		pattern, file string
 		want          bool
@@ -313,6 +330,16 @@ func TestWebhookSignatures(t *testing.T) {
 		}
 		if !d.validSignature("secret") || d.validSignature("") || d.validSignature("other") {
 			t.Fatal(provider, "signature mismatch")
+		}
+	}
+}
+
+func TestComposeEndpoint(t *testing.T) {
+	s := New(apptest.New(t))
+	for path, want := range map[string]bool{"applications/dockercompose": false, "services": true} {
+		r, _, _ := s.routes.find("POST", path)
+		if (r != nil) != want {
+			t.Error(path)
 		}
 	}
 }

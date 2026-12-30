@@ -88,6 +88,22 @@ func TestSwarmCompose(t *testing.T) {
 	}
 }
 
+func TestPreviewComposeCommand(t *testing.T) {
+	for _, valid := range []string{"docker compose up -d", "docker compose up -d --remove-orphans --force-recreate", "docker compose --profile web build --pull"} {
+		if !previewComposeCommand(valid) {
+			t.Error(valid)
+		}
+	}
+	for _, bad := range []string{"-f a -f b up", "--file=b up", "-fb up", "-pf app b up", "\"-f\" a up", "--env-file .env up", "--project-directory=other up", "pull && docker compose up", "up || docker compose up", "up --project-directory=other", "up --env-file=.env", "up -pf extra", "build -ffile"} {
+		if previewComposeCommand("docker compose " + bad) {
+			t.Error(bad)
+		}
+	}
+	if previewComposeCommand("make up") || previewComposeCommand("COMPOSE_FILE=b docker compose up") {
+		t.Error("unexpected command prefix")
+	}
+}
+
 func TestCustomComposeCommands(t *testing.T) {
 	d := deployment{work: "/work"}
 	for _, option := range []string{"-f file.yml", "--file=name", "--file name", "-f=compose.yml", "-f./compose.yml", "-f/dir/f", "-f~/file", "--env-file=value", "--env-file value", "-foo", "--from", "-feature", "-fast", "--project-directory /other", ""} {

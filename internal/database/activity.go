@@ -25,7 +25,11 @@ func QueueStart(a *app.App, d *store.DB, r *store.Row, action string) error {
 			return app.Fail(400, "Server not found.")
 		}
 		x := tx.Create("activity_log", map[string]any{"description": "[]", "subject_type": app.Class(r.T.Name), "subject_id": r.ID(), "event": "inline", "properties": map[string]any{"server_uuid": server.UUID(), "type": "inline", "type_uuid": r.UUID(), "status": "queued", "team_id": server.Int("team_id"), "operation": "database-start"}})
-		a.Jobs.Enqueue(tx, store.Now(), key, "database_"+action, map[string]any{"table": r.T.Name, "id": r.ID(), "activity_id": x.ID()})
+		args := map[string]any{"table": r.T.Name, "id": r.ID(), "activity_id": x.ID()}
+		if by, _ := d.By.(*app.By); by != nil && by.Actor != nil && by.Actor.User != nil {
+			args["user_id"] = by.Actor.User.ID()
+		}
+		a.Jobs.Enqueue(tx, store.Now(), key, "database_"+action, args)
 		return nil
 	})
 }

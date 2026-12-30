@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"encoding/base64"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -51,6 +52,12 @@ func TestImageParser(t *testing.T) {
 		{"mirror:5000/team/app:${TAG:-latest}", "mirror:5000", "team/app", "${TAG:-latest}", false},
 		{"ghcr.io/team/app@sha256:" + hash, "ghcr.io", "team/app", hash, true},
 		{"nginx:" + hash, "", "nginx", hash, true},
+		{"nginx:latest", "", "nginx", "latest", false},
+		{"mirror:5000/team/app", "mirror:5000", "team/app", "latest", false},
+		{"mirror:5000/team/app:" + hash, "mirror:5000", "team/app", hash, true},
+		{"mirror:5000/team/app@sha256:" + hash, "mirror:5000", "team/app", hash, true},
+		{"nginx:" + hash[:63], "", "nginx", hash[:63], false},
+		{"nginx:" + strings.Repeat("g", 64), "", "nginx", strings.Repeat("g", 64), false},
 	} {
 		got := ParseImage(tc.raw)
 		if got != (Image{tc.registry, tc.name, tc.tag, tc.digest}) {
@@ -146,6 +153,16 @@ func TestCaddyVersionAndDrains(t *testing.T) {
 	db.Update(s, map[string]any{"is_logdrain_custom_enabled": true})
 	if logDrain(s).Str("driver") != "fluentd" {
 		t.Fatal("fluentd precedence")
+	}
+}
+
+func TestHelperQuoting(t *testing.T) {
+	for _, cmd := range []string{"", "ls -la /app", "echo 'hello world'", "echo 'a' && echo 'b'", "cd /dir && docker compose build'; id; #", "npx prisma generate && npm run build", "echo $HOME; true", "say \"hello\"", "NIXPACKS_BUILD_CMD='npx prisma generate && npx prisma db push && npm run build'"} {
+		actual := helperCommand("test-container", cmd)
+		out, err := exec.Command("sh", "-c", `docker(){ [ "$1 $2 $3 $4" = "exec test-container bash -c" ] && [ "$#" = 5 ] && printf %s "$5"; }; `+actual).Output()
+		if err != nil || string(out) != cmd {
+			t.Error(cmd, err)
+		}
 	}
 }
 

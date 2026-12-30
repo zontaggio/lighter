@@ -2,7 +2,7 @@ package server
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"html"
 	"jangada/internal/app"
@@ -153,9 +153,8 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 		return installAndRetry(dockerInstall(os))
 	}
 	step(5)
-	var version struct{ Server struct{ Version string } }
-	json.Unmarshal([]byte(remote.Try(ctx, a.Remote, s, "docker version --format json")), &version)
-	docker := version.Server.Version
+	docker := app.DockerVersion(remote.Try(ctx, a.Remote, s, "docker version --format json"))
+
 	compose := strings.TrimPrefix(remote.Try(ctx, a.Remote, s, "docker compose version --short"), "v")
 	major, _, _ := strings.Cut(strings.TrimPrefix(docker, "v"), ".")
 	usable := store.ToInt(major) >= 24

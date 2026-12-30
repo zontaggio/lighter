@@ -37,6 +37,17 @@ func ServicePort(s *doc.Map, serviceType string) string {
 			return m[3]
 		}
 	}
+	if ports := HTTPPorts(s); len(ports) > 0 {
+		return ports[0]
+	}
+	if http && serviceType != "" && TemplatePort != nil {
+		return TemplatePort(serviceType)
+	}
+	return ""
+}
+
+func HTTPPorts(s *doc.Map) []string {
+	var result []string
 	for _, list := range []string{"expose", "ports"} {
 		for _, v := range s.List(list) {
 			port, protocol, _ := strings.Cut(doc.Text(v), "/")
@@ -48,14 +59,13 @@ func ServicePort(s *doc.Map, serviceType string) string {
 				continue
 			}
 			if n, err := strconv.Atoi(port); err == nil && n >= 1 && n <= 65535 {
-				return strconv.Itoa(n)
+				if value := strconv.Itoa(n); !slices.Contains(result, value) {
+					result = append(result, value)
+				}
 			}
 		}
 	}
-	if http && serviceType != "" && TemplatePort != nil {
-		return TemplatePort(serviceType)
-	}
-	return ""
+	return result
 }
 func (p *parser) labels(name string, s *doc.Map, cn, domain string, opt *store.Row) []string {
 	labels := []string{}

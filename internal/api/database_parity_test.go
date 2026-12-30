@@ -1,0 +1,263 @@
+package api
+
+import (
+	"encoding/json"
+	"jangada/internal/access"
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/store"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestDatabaseWrites(t *testing.T) {
+	f := commonFixture(t, "standalone_postgresqls")
+	f.path = "/api/v1/databases"
+	d := f.DB
+	e := d.Find("environments", f.row.Get("environment_id"))
+	type data = map[string]any
+	create := func(kind string, v data, status int) data {
+		t.Helper()
+		v["server_uuid"] = d.Find("servers", 0).UUID()
+		v["environment_uuid"] = e.UUID()
+		v["project_uuid"] = d.Find("projects", e.Get("project_id")).UUID()
+		raw, _ := json.Marshal(v)
+		return f.call("POST", "/"+kind, string(raw), status).(data)
+	}
+	pg := "/" + f.row.UUID()
+	root := f.token
+	write, _ := CreateToken(d, 0, 0, "write", []string{"write"}, nil)
+	deploy, _ := CreateToken(d, 0, 0, "deploy", []string{"write", "deploy"}, nil)
+	sensitive, _ := CreateToken(d, 0, 0, "sensitive", []string{"write", "read:sensitive"}, nil)
+	f.token = write
+	d.Update(f.row, data{"postgres_password": "old$value", "postgres_db": "legacy-name", "config_hash": "previous"})
+	f.call("PATCH", pg, `{"health_check_enabled":false}`, 200)
+	f.token, _ = CreateToken(d, 0, 0, "reader", []string{"read"}, nil)
+	f.call("PATCH", pg, `{"health_check_enabled":true}`, 403)
+	if row := d.Find(f.row.T.Name, f.row.ID()); row.Bool("health_check_enabled") || row.Str("config_hash") != "previous" || row.Str("postgres_password") != "old$value" || row.Str("postgres_db") != "legacy-name" {
+		t.Fatal("unexpected configuration update")
+	}
+	f.token = write
+	for _, input := range []string{`{"postgres_user":"bad; id"}`, `{"postgres_user":"user$(id)"}`, `{"postgres_password":"old$value"}`, `{"postgres_db":"legacy-name"}`} {
+		f.call("PATCH", pg, input, 422)
+	}
+	f.call("PATCH", pg, `{"health_check_enabled":true,"postgres_user":"Valid_2","postgres_password":"Test!123","postgres_db":"db"}`, 200)
+	for _, bad := range []data{{"limits_cpus": true}, {"limits_cpus": []float64{1.5}}, {"limits_memory": []string{"512m"}}, {"limits_memory_swap": data{"value": 1}}, {"instant_deploy": "false"}, {"instant_deploy": "abc"}, {"is_public": "abc", "public_port": 15432}, {"limits_cpu_shares": "abc"}} {
+		create("postgresql", bad, 422)
+	}
+	create("postgresql", data{"instant_deploy": true}, 403)
+	f.call("PATCH", pg, `{"name":"renamed","instant_deploy":true}`, 403)
+	f.call("PATCH", pg, `{"instant_deploy":"abc"}`, 422)
+	if d.Count(f.row.T.Name, "1=1") != 1 || d.Find(f.row.T.Name, f.row.ID()).Str("name") == "renamed" {
+		t.Fatal("invalid write persisted")
+	}
+	f.call("PATCH", pg, `{"name":"edited","instant_deploy":false}`, 200)
+	for _, image := range []string{"not a valid image name!!", "postgres:17-alpine; echo x", "foo && bar", "", "postgres:16-alpine", "registry.example.com:5000/team/postgres:16", "postgres@sha256:" + strings.Repeat("a", 64)} {
+		status := 200
+		if image == "" || strings.Contains(image, " ") {
+			status = 422
+			create("postgresql", data{"image": image}, 422)
+		}
+		f.call("PATCH", pg, `{"image":"`+image+`"}`, status)
+		if status == 200 && d.Find(f.row.T.Name, f.row.ID()).Str("image") != image {
+			t.Error(image)
+		}
+	}
+	for _, tc := range []struct{ image, user, want string }{{"supabase/postgres:15", "", "supabase_admin"}, {"supabase/postgres:15", "custom", "custom"}, {"postgres:17", "", "postgres"}} {
+		fields := data{"image": tc.image}
+		if tc.user != "" {
+			fields["postgres_user"] = tc.user
+		}
+		id := create("postgresql", fields, 201)["uuid"].(string)
+		if d.ByUUID("standalone_postgresqls", id).Str("postgres_user") != tc.want {
+			t.Error(tc)
+		}
+	}
+	port := 15432
+	for _, table := range access.DatabaseTables {
+		kind := strings.TrimPrefix(app.Snake(table), "standalone_")
+		limits := data{"limits_memory": 0, "limits_memory_swap": 1024, "limits_memory_reservation": 512, "limits_cpus": 1.5, "limits_cpuset": 1}
+		id := create(kind, limits, 201)["uuid"].(string)
+		r := d.ByUUID(table, id)
+		for key, value := range limits {
+			if strings.HasPrefix(key, "limits_") && r.Str(key) != store.String(value) {
+				t.Error(kind, key, r.Get(key))
+			}
+		}
+		if kind == "redis" {
+			f.call("PATCH", "/"+id, `{"redis_password":"Example456","public_port_timeout":60}`, 200)
+			vars := d.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND key='REDIS_PASSWORD'", app.Class(table), r.ID())
+			if len(vars) != 1 || vars[0].Str("value") != "Example456" || d.ByUUID(table, id).Int("public_port_timeout") != 60 {
+				t.Fatal("redis update")
+			}
+		}
+		if kind == "sqlite" || kind == "dragonfly" {
+			continue
+		}
+		for _, token := range []string{write, sensitive, root} {
+			f.token = token
+			port++
+			result := create(kind, data{"is_public": true, "public_port": port}, 201)
+			for _, key := range []string{"internal_db_url", "external_db_url"} {
+				if _, ok := result[key]; ok != (token != write) {
+					t.Error(kind, key, "visibility")
+				}
+			}
+		}
+		f.token = write
+	}
+	result := create("postgresql", data{"limits_memory": "512m", "limits_cpus": "0.5", "instant_deploy": false, "public_port_timeout": 45}, 201)
+	r := d.ByUUID(f.row.T.Name, result["uuid"].(string))
+	if r.Str("limits_memory") != "512m" || r.Str("limits_cpus") != "0.5" || r.Int("public_port_timeout") != 45 || len(d.Rows("SELECT id FROM jobs WHERE kind IN ('database_start','database_restart')")) != 0 {
+		t.Fatal("unexpected limits or deployment")
+	}
+	f.call("PATCH", pg, `{"public_port_timeout":0}`, 422)
+	f.call("PATCH", pg, `{"public_port_timeout":12}`, 200)
+	f.call("PATCH", pg, `{"public_port_timeout":null}`, 200)
+	f.token = deploy
+	for _, value := range []any{true, "1"} {
+		create("postgresql", data{"instant_deploy": value}, 201)
+	}
+	f.call("PATCH", pg, `{"name":"renamed","instant_deploy":true}`, 200)
+	if len(d.Rows("SELECT id FROM jobs WHERE kind='database_start'")) != 2 || len(d.Rows("SELECT id FROM jobs WHERE kind='database_restart'")) != 1 {
+		t.Fatal("missing deployments")
+	}
+}
+func TestBackupTypeScope(t *testing.T) {
+	f := commonFixture(t, "standalone_postgresqls")
+	d := f.DB
+	other := d.Create("standalone_mysqls", map[string]any{"name": "mysql", "id": f.row.ID(), "mysql_password": "example", "mysql_root_password": "example", "environment_id": f.row.Get("environment_id"), "destination_type": app.Class("standalone_dockers"), "destination_id": 0})
+	b := d.Create("scheduled_database_backups", map[string]any{"team_id": 0, "frequency": "daily", "database_type": app.Class(f.row.T.Name), "database_id": f.row.ID()})
+	f.path = "/api/v1/databases"
+	for _, item := range f.call("GET", "", "", 200).([]any) {
+		m := item.(map[string]any)
+		configs := m["backup_configs"].([]any)
+		if m["uuid"] == other.UUID() && len(configs) != 0 || m["uuid"] == f.row.UUID() && (len(configs) != 1 || configs[0].(map[string]any)["uuid"] != b.UUID()) {
+			t.Fatal("wrong backup type")
+		}
+	}
+	path := "/" + other.UUID() + "/backups"
+	if len(f.call("GET", path, "", 200).([]any)) != 0 || len(f.call("GET", "/"+f.row.UUID()+"/backups", "", 200).([]any)) != 1 {
+		t.Fatal("wrong list")
+	}
+	f.call("GET", path+"/"+b.UUID()+"/executions", "", 404)
+	f.call("PATCH", path+"/"+b.UUID(), `{"frequency":"weekly"}`, 404)
+	f.call("DELETE", path+"/"+b.UUID(), "", 404)
+	if d.Find(b.T.Name, b.ID()).Str("frequency") != "daily" {
+		t.Fatal("other backup changed")
+	}
+}
+
+func TestBackupDeletion(t *testing.T) {
+	for _, reachable := range []bool{true, false} {
+		for _, schedule := range []bool{true, false} {
+			f := commonFixture(t, "standalone_postgresqls")
+			d := f.DB
+			d.Update(app.SettingsOf(d, d.Find("servers", 0)), map[string]any{"is_reachable": reachable, "is_usable": reachable})
+			b := d.Create("scheduled_database_backups", map[string]any{"team_id": 0, "frequency": "daily", "database_type": app.Class(f.row.T.Name), "database_id": f.row.ID()})
+			x := d.Create("scheduled_database_backup_executions", map[string]any{"scheduled_database_backup_id": b.ID(), "filename": f.BasePath + "/backups/sample.dmp", "status": "success"})
+			path := "/backups/" + b.UUID()
+			if !schedule {
+				path += "/executions/" + x.UUID()
+			}
+			f.call("DELETE", path, "", 200)
+			if d.Find(x.T.Name, x.ID()) != nil || strings.Contains(strings.Join(f.Remote.(*apptest.Remote).Calls(), " "), "rm -f") != reachable {
+				t.Fatal("incorrect remote cleanup")
+			}
+		}
+	}
+}
+
+func TestBackupSchedules(t *testing.T) {
+	type data = map[string]any
+	f := commonFixture(t, "standalone_postgresqls")
+	d := f.DB
+	vol := d.One("local_persistent_volumes", "resource_type=? AND resource_id=?", app.Class(f.row.T.Name), f.row.ID())
+	path := "/storages/" + vol.UUID() + "/backups"
+	other := d.Create("teams", data{"name": "other"})
+	storage := func(name string, team int64) string {
+		return d.Create("s3_storages", data{"name": name, "team_id": team, "key": "example", "secret": "sample", "bucket": "archive", "endpoint": "https://example.test", "is_usable": true}).UUID()
+	}
+	a, b, c, foreign := storage("A", 0), storage("B", 0), storage("C", 0), storage("foreign", other.ID())
+	both := []any{a, b}
+	send := func(method, url string, in data, status int) data {
+		t.Helper()
+		raw, _ := json.Marshal(in)
+		return f.call(method, url, string(raw), status).(data)
+	}
+	assertDestinations := func(m data, want ...any) {
+		t.Helper()
+		got, _ := m["s3_storage_uuids"].([]any)
+		if !slices.Equal(got, want) || m["s3_storage_uuid"] != want[0] || m["s3"] != nil || m["s3_storages"] != nil {
+			t.Error("unexpected destinations", got, want)
+		}
+	}
+	multi := data{"frequency": "daily", "save_s3": true, "s3_storage_uuids": both, "s3_storage_uuid": b}
+	id := send("POST", "/backups", multi, 201)["uuid"].(string)
+	edit := "/backups/" + id
+	list := func() data { return f.call("GET", "/backups", "", 200).([]any)[0].(data) }
+	assertDestinations(list(), b, a)
+	assertDestinations(send("PUT", path, multi, 201), b, a)
+	for _, bad := range []data{{"s3_storage_uuid": foreign}, {"s3_storage_uuids": []string{a, foreign}}, {"s3_storage_uuids": both, "s3_storage_uuid": c}, {"s3_storage_uuids": []string{}}} {
+		bad["frequency"] = "daily"
+		bad["save_s3"] = true
+		for method, url := range map[string]string{"PATCH": edit, "POST": "/backups", "PUT": path} {
+			send(method, url, bad, 422)
+		}
+		assertDestinations(list(), b, a)
+	}
+	single := data{"frequency": "daily", "save_s3": true, "s3_storage_uuid": a}
+	assertDestinations(send("PUT", path, single, 200), a)
+	send("PATCH", edit, single, 200)
+	assertDestinations(list(), a, b)
+	send("PATCH", edit, data{"s3_storage_uuid": c}, 200)
+	assertDestinations(list(), c)
+	send("PATCH", edit, data{"s3_storage_uuids": both}, 200)
+	assertDestinations(list(), a, b)
+	for _, bad := range []data{{"enabled": true}, {"frequency": "invalid-frequency"}, {"frequency": "daily", "extra": 1}, {"frequency": "daily", "save_s3": true}, {"frequency": "daily", "database_backup_retention_amount_locally": -1}, {"frequency": "daily", "database_backup_retention_days_s3": "bad"}} {
+		send("POST", "/backups", bad, 422)
+	}
+	for _, frequency := range []string{"every_minute", "hourly", "daily", "weekly", "monthly", "yearly", "0 2 * * *"} {
+		uuid := send("POST", "/backups", data{"frequency": frequency}, 201)["uuid"].(string)
+		if d.ByUUID("scheduled_database_backups", uuid).Bool("save_s3") {
+			t.Fatal("unexpected S3")
+		}
+	}
+	for key, value := range map[string]any{"missing_backup_notification_days": 366, "retention_amount_locally": 10001, "retention_days_s3": 2147483648, "retention_max_storage_locally": 10000000000, "timeout": 36001, "disable_local_backup": true} {
+		send("PUT", path, data{"frequency": "daily", key: value}, 422)
+	}
+	base := f.path
+	for _, tc := range []struct {
+		table          string
+		fields         data
+		selected, want string
+		status         int
+	}{
+		{"standalone_redis", data{}, "", "", 422},
+		{"standalone_clickhouses", data{"clickhouse_admin_password": "example", "clickhouse_db": "reports"}, "", "reports", 201},
+		{"standalone_sqlites", data{"image": "sqlite", "sqlite_databases": "one.db,two.db"}, "", "", 201},
+		{"standalone_sqlites", data{"image": "sqlite", "sqlite_databases": "one.db,two.db"}, "one.db", "one.db", 201},
+	} {
+		fields := tc.fields
+		fields["name"] = "example"
+		fields["environment_id"] = f.row.Get("environment_id")
+		fields["destination_id"] = 0
+		fields["destination_type"] = app.Class("standalone_dockers")
+		r := d.Create(tc.table, fields)
+		f.path = "/api/v1/databases/" + r.UUID()
+		input := data{"frequency": "daily"}
+		if tc.selected != "" {
+			input["databases_to_backup"] = tc.selected
+		}
+		result := send("POST", "/backups", input, tc.status)
+		if tc.status == 201 && d.ByUUID("scheduled_database_backups", result["uuid"].(string)).Str("databases_to_backup") != tc.want {
+			t.Error(tc.table, tc.want)
+		}
+	}
+	f.path = "/api/v1/databases/missing"
+	send("POST", "/backups", single, 404)
+	f.path = base
+	f.token = ""
+	send("POST", "/backups", single, 401)
+}

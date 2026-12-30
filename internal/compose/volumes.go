@@ -11,6 +11,7 @@ import (
 	"jangada/internal/doc"
 	"jangada/internal/env"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 var windowsPath = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
@@ -32,6 +33,11 @@ func (p *parser) mounts(name string, s *doc.Map) error {
 			rest = ":" + target
 			if mode != "" {
 				rest += ":" + mode
+			}
+		}
+		if long != nil {
+			if err := validateArraySource(source); err != nil {
+				return err
 			}
 		}
 		if source == "" {
@@ -380,6 +386,21 @@ func validateMount(source, target string) error {
 	}
 	if strings.ContainsAny(target, forbidden+"$") {
 		return unsafe("volume target", target)
+	}
+	return nil
+}
+
+var arraySource = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*\}(?:[/\w.-]*)$|^\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}$`)
+
+func validateArraySource(source string) error {
+	if strings.IndexFunc(source, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
+		return unsafe("volume source", source)
+	}
+	if m := arraySource.FindStringSubmatch(source); m != nil {
+		source = m[1]
+	}
+	if err := valid.ShellPath(source, "volume source"); err != nil {
+		return fmt.Errorf("Invalid Docker volume definition (array syntax): %w", err)
 	}
 	return nil
 }

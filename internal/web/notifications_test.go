@@ -221,7 +221,13 @@ func TestEmailProviderSelection(t *testing.T) {
 			t.Fatal(v)
 		}
 	}
-	b.refused(422, "SMTP host", "PATCH", "/notifications/email", body{"smtp_host": "169.254.169.254"})
+	b.refused(422, "SMTP host", "PATCH", "/notifications/email", body{"smtp_enabled": true, "smtp_host": "169.254.169.254", "smtp_from_name": "Blocked", "smtp_port": 587})
+	b.must("PATCH", "/notifications/email", body{"resend_enabled": false, "resend_from_address": ""})
+	b.must("PATCH", "/notifications/email", body{"deployment_failure_email_notifications": true})
+	b.must("PATCH", "/notifications/email", body{"use_instance_email_settings": true})
+	if r := x.app.DB.One("email_notification_settings", "team_id=0"); r.Str("smtp_from_name") == "Blocked" || r.Bool("resend_enabled") || !r.Bool("use_instance_email_settings") {
+		t.Error("unsaved provider settings persisted")
+	}
 }
 
 func TestLoginAudit(t *testing.T) {

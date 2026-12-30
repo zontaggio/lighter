@@ -102,6 +102,10 @@ func DatabaseImport(c *Ctx, r *store.Row) (int, any) {
 	if kind == "sqlite" && c.Has("sqlite_database") && !slices.Contains(strings.Split(r.Str("sqlite_databases"), ","), c.Str("sqlite_database")) {
 		c.Fail(422, "The SQLite database file is not one of the files of this database.")
 	}
+	if source == "upload" {
+		unlock := lockStaging(r)
+		defer unlock()
+	}
 	checkImportSource(c, r, server, container)
 	args := c.Only(fields...)
 	args["team"], args["table"], args["id"] = c.Team, r.T.Name, r.ID()
@@ -147,7 +151,7 @@ func checkImportSource(c *Ctx, r, server *store.Row, container string) {
 	var storage *store.Row
 	if source == "s3" {
 		storage = c.DB.One("s3_storages", "team_id=? AND (uuid=? OR CAST(id AS TEXT)=?) AND is_usable=1", c.Team, c.Str("s3_storage_uuid"), c.Str("s3_storage_uuid"))
-		if storage == nil || storage.Str("type") == "s3" && !valid.BucketPattern.MatchString(storage.Str("bucket")) {
+		if storage == nil || storage.Str("type") == "s3" && !valid.Bucket(storage.Str("bucket")) {
 			c.Fail(422, "S3 storage was not found or has an invalid bucket.")
 		}
 		c.In["s3_storage_uuid"] = storage.UUID()
@@ -237,7 +241,7 @@ func uploadImport(c *Ctx, r *store.Row) (int, any) {
 	if file == "" || i >= n {
 		c.Fail(422, "Invalid upload.")
 	}
-	dir := filepath.Dir(file)
+	dir := filepath.Dir(file) + ".chunks"
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		panic(err)
 	}
@@ -254,73 +258,133 @@ func uploadImport(c *Ctx, r *store.Row) (int, any) {
 		c.Fail(429, "Too many uploads at the same time. Try again later.")
 	}
 	defer os.Remove(lock)
-	if _, err := os.Stat(file); err == nil {
-		c.Fail(409, "Upload already completed.")
-	}
-	reserveUpload(c, dir, total)
-	pending := filepath.Join(dir, fmt.Sprint(i)+".partial")
-	next := filepath.Join(dir, fmt.Sprint(i+1)+".partial")
-	progress := map[string]any{"upload_id": id, "status": true, "done": (i + 1) * 100 / n}
-	// A lost response can cause the client to retry the previous chunk.
-	if i+1 < n {
-		if _, err := os.Stat(next); err == nil {
-			return 200, progress
-		}
-	}
-	flags := os.O_APPEND | os.O_WRONLY
-	if i == 0 {
-		parts, _ := filepath.Glob(filepath.Join(dir, "*.partial"))
-		if len(parts) > 0 {
-			c.Fail(409, "Upload in progress.")
-		}
-		flags |= os.O_CREATE | os.O_EXCL
-	}
-	out, err := os.OpenFile(pending, flags, 0600)
-	if err != nil {
-		c.Fail(422, "Missing upload chunk.")
-	}
-	info, err := out.Stat()
-	if err != nil {
-		out.Close()
-		panic(err)
-	}
-	size := info.Size() + h.Size
-	if size > total {
-		out.Close()
+	if h.Size == 0 {
 		c.Fail(422, "The upload is larger than its declared size.")
 	}
-	// A rejected chunk must not erase the previously accepted prefix.
-	committed := false
-	defer func() {
-		if !committed {
-			if i == 0 {
-				_ = os.Remove(pending)
-			} else {
-				_ = os.Truncate(pending, info.Size())
-			}
-		}
-	}()
-	_, err = io.Copy(out, in)
-	if closeErr := out.Close(); err != nil || closeErr != nil {
-		c.Fail(500, "Could not store the uploaded backup.")
+	reserveUpload(c, dir, total)
+	part := func(index int64) string { return filepath.Join(dir, fmt.Sprint(index)+".part") }
+	entries, err := filepath.Glob(filepath.Join(dir, "*.part"))
+	if err != nil {
+		panic(err)
 	}
-	if i+1 < n {
-		if err := os.Rename(pending, next); err != nil {
+	size, count := h.Size, int64(1)
+	for _, path := range entries {
+		if path == part(i) {
+			continue
+		}
+		idx, err := strconv.ParseInt(strings.TrimSuffix(filepath.Base(path), ".part"), 10, 64)
+		if err != nil || idx >= n {
+			c.Fail(422, "Invalid upload chunk count.")
+		}
+		info, err := os.Stat(path)
+		if err != nil {
 			panic(err)
 		}
-		committed = true
-		return 200, progress
+		size += info.Size()
+		count++
+	}
+	if size > total {
+		c.Fail(422, "The upload is larger than its declared size.")
+	}
+	if err := writePart(part(i), in); err != nil {
+		c.Fail(500, "Could not store the uploaded backup.")
+	}
+	if count < n {
+		return 200, map[string]any{"upload_id": id, "status": true, "done": count * 100 / n}
+	}
+	defer os.RemoveAll(dir)
+	pending := part(0)
+	for k := int64(1); k < n; k++ {
+		if err := appendPart(pending, part(k)); err != nil {
+			panic(err)
+		}
 	}
 	mime, ok := database.InspectUpload(pending, ext, size)
-	if !ok || total > 0 && size != total {
+	if !ok {
 		panic(app.Invalid("file", "Uploaded file failed validation."))
 	}
-	if err := os.Link(pending, file); err != nil {
-		c.Fail(409, "Upload already completed.")
+	unlock := lockStaging(r)
+	defer unlock()
+	busy := c.DB.Value("SELECT 1 FROM jobs WHERE key=?", "database-operation:"+r.UUID()) != nil
+	if busy {
+		if _, err := os.Stat(file); err == nil {
+			c.Fail(409, "Upload already in use.")
+		}
 	}
-	committed = true
-	_ = os.Remove(pending)
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		panic(err)
+	}
+	// Account for the reservation or the staged file on every quota check.
+	uploadMu.Lock()
+	defer uploadMu.Unlock()
+	if err := os.Rename(pending, file); err != nil {
+		panic(err)
+	}
+	os.Remove(filepath.Join(dir, ".size"))
+	if !busy {
+		pruneUploads(filepath.Dir(file))
+	}
 	return 201, map[string]any{"upload_id": id, "filename": h.Filename, "mime_type": mime, "size": size}
+}
+
+// A queued import owns its staged file until the worker removes it.
+var staging sync.Map
+
+func lockStaging(r *store.Row) func() {
+	key := r.UUID()
+	if _, loaded := staging.LoadOrStore(key, true); loaded {
+		panic(app.Fail(429, "Too many uploads at the same time. Try again later."))
+	}
+	return func() { staging.Delete(key) }
+}
+
+func writePart(path string, in io.Reader) error {
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(path)
+	}
+	return err
+}
+
+func appendPart(dst, src string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if closeErr := out.Close(); err != nil {
+		return err
+	} else if closeErr != nil {
+		return closeErr
+	}
+	return os.Remove(src)
+}
+
+func pruneUploads(current string) {
+	paths, _ := filepath.Glob(filepath.Join(filepath.Dir(current), "*", "restore"))
+	var old []os.FileInfo
+	for _, path := range paths {
+		dir := filepath.Dir(path)
+		if info, err := os.Stat(dir); err == nil && dir != current {
+			old = append(old, info)
+		}
+	}
+	slices.SortFunc(old, func(a, b os.FileInfo) int { return b.ModTime().Compare(a.ModTime()) })
+	for _, info := range old[min(2, len(old)):] {
+		os.RemoveAll(filepath.Join(filepath.Dir(current), info.Name()))
+	}
 }
 
 // Reservations include the bytes that have not arrived yet. They expire with the staged files.
@@ -338,7 +402,17 @@ func reserveUpload(c *Ctx, dir string, total int64) {
 	}
 	var own, all, outstanding int64
 	root := filepath.Join(c.DataDir, "upload", "imports")
-	files, err := filepath.Glob(filepath.Join(root, "*", "*", "*", ".size"))
+	staged, _ := filepath.Glob(filepath.Join(root, "*", "*", "*", "restore"))
+	teamRoot := filepath.Join(root, fmt.Sprint(c.Team)) + "/"
+	for _, file := range staged {
+		if info, err := os.Stat(file); err == nil {
+			all += info.Size()
+			if strings.HasPrefix(file, teamRoot) {
+				own += info.Size()
+			}
+		}
+	}
+	files, err := filepath.Glob(filepath.Join(root, "*", "*", "*.chunks", ".size"))
 	if err != nil {
 		panic(err)
 	}
@@ -351,6 +425,9 @@ func reserveUpload(c *Ctx, dir string, total int64) {
 		all += size
 		var stored int64
 		entries, err := os.ReadDir(filepath.Dir(f))
+		if os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
 			panic(err)
 		}
@@ -362,7 +439,7 @@ func reserveUpload(c *Ctx, dir string, total int64) {
 			}
 		}
 		outstanding += max(0, size-stored)
-		if strings.HasPrefix(f, filepath.Join(root, fmt.Sprint(c.Team))+"/") {
+		if strings.HasPrefix(f, teamRoot) {
 			own += size
 		}
 	}
@@ -373,10 +450,14 @@ func reserveUpload(c *Ctx, dir string, total int64) {
 		c.Fail(507, "The backup uploads of all teams use their storage limit. Try again later.")
 	}
 	var fs syscall.Statfs_t
-	if syscall.Statfs(dir, &fs) != nil || int64(fs.Bavail)*int64(fs.Bsize)-total-outstanding < int64(fs.Blocks)*int64(fs.Bsize)/10 {
+	if syscall.Statfs(dir, &fs) != nil || !uploadFits(int64(fs.Bavail)*int64(fs.Bsize), int64(fs.Blocks)*int64(fs.Bsize), total+outstanding) {
 		c.Fail(507, "Not enough free disk space for this upload.")
 	}
 	if err := os.WriteFile(reservation, []byte(fmt.Sprint(total)), 0600); err != nil {
 		panic(err)
 	}
+}
+
+func uploadFits(free, disk, incoming int64) bool {
+	return free-incoming >= max(2<<30, disk/10)
 }

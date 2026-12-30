@@ -132,6 +132,15 @@ func TestServiceCreation(t *testing.T) {
 	b.must("POST", path+"/storages", body{"resource_uuid": p.UUID(), "type": "file", "mount_path": "/config.txt", "content": "hello"})
 	b.sees(at, "/config.txt", "hello")
 	file := db.One("local_file_volumes", "mount_path='/config.txt'")
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "base=$(resolve"):
+			return remote.Result{Stdout: "OK"}
+		case strings.Contains(cmd, "state=missing"):
+			return remote.Result{Stdout: "1:file"}
+		}
+		return remote.Result{}
+	}}
 	b.must("PATCH", path+"/storages", body{"uuid": file.UUID(), "type": "file", "content": "updated"})
 	b.sees(at, "updated")
 	db.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
