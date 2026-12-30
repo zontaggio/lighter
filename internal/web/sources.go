@@ -173,9 +173,28 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 		p.Body = append(p.Body, Section{Title: "Danger zone", Kind: "danger", Body: []any{Button{Label: "Delete source", Action: "DELETE " + action, Kind: "danger", Confirm: &Confirm{Title: "Delete source?", Text: r.Str("name"), Password: true}}}})
 	case "/permissions":
 		facts := Facts{}
+		var notes []any
+		missing := func(what string, list []string) any {
+			return Alert{"info", "Not ready for " + what + ". Update the App on GitHub, then refresh the permissions. Missing: " + strings.Join(list, "; ") + "."}
+		}
 		if provider == "github" {
 			for _, k := range strings.Fields("contents metadata pull_requests administration deployments actions organization_self_hosted_runners") {
 				facts = append(facts, Fact{headline(k), r.Str(k)})
+			}
+			var events []string
+			for _, event := range r.List("webhook_events") {
+				events = append(events, store.String(event))
+			}
+			facts = append(facts, Fact{"Webhook events", strings.Join(events, ", ")})
+			if !r.Blank("app_id") {
+				_, permissions := git.GitHubPaths(r)
+				p.Actions = append(p.Actions, Button{Label: "Update on GitHub", URL: permissions})
+				if r.Str("deployments") != "write" {
+					notes = append(notes, missing("GitHub deployments", []string{`Repository permission "Deployments": write`}))
+				}
+				if m := missingForRunners(r); len(m) > 0 {
+					notes = append(notes, missing("runners", m))
+				}
 			}
 			if edit && !r.Blank("app_id") {
 				p.Actions = append(p.Actions, Button{Label: "Refresh permissions", Action: "POST " + action + "/refresh-permissions", Done: "Refresh queued."})
@@ -183,7 +202,7 @@ func (s *Server) sourcePage(c *api.Ctx, provider, tab string) *Page {
 		} else {
 			facts = append(facts, Fact{"Connected", git.Connected(r)})
 		}
-		p.Body = append(p.Body, facts)
+		p.Body = append(append(p.Body, facts), notes...)
 	default:
 		facts := Facts{{"Webhook URL", account.BaseURL(c.App) + "/webhooks/source/" + provider + "/events"}}
 		if provider != "github" {

@@ -1,6 +1,7 @@
 package account
 
 import (
+	"net/url"
 	"testing"
 
 	"jangada/internal/app"
@@ -206,5 +207,64 @@ func TestTeamSources(t *testing.T) {
 	}
 	if d.Find("private_keys", key.ID()) != nil || d.Find("github_apps", 459) != nil || d.Find("gitlab_apps", 459) != nil {
 		t.Fatal("team records remain")
+	}
+}
+
+func TestInviteAgain(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	first := d.Find("teams", 0)
+	second := d.Create("teams", map[string]any{"name": "second"})
+	expire := func(i *store.Row) {
+		d.Exec("UPDATE team_invitations SET created_at=? WHERE id=?", store.Now().AddDate(0, 0, -10), i.ID())
+	}
+	works := func(i *store.Row) bool {
+		link, _ := url.Parse(i.Str("link"))
+		if link.Path != "/auth/link" {
+			return false
+		}
+		user, invitation := FromLink(d, link.Query().Get("token"))
+		return user != nil && invitation != nil && invitation.ID() == i.ID()
+	}
+	invite := func(team *store.Row, email string) *store.Row {
+		return Invite(a, d, team, email, "member", "link", nil)
+	}
+
+	old := invite(first, "new@example.org")
+	other := invite(second, "new@example.org")
+	if !works(old) || works(other) {
+		t.Error("the second team replaced the login of the first")
+	}
+	expire(old)
+	d.Delete(other)
+	again := invite(first, "new@example.org")
+	if !works(again) || works(old) || d.Count("team_invitations", "email='new@example.org'") != 1 {
+		t.Error("invited again after the expiry")
+	}
+	expire(again)
+	if third := invite(second, "new@example.org"); !works(third) {
+		t.Error("an expired invitation of another team blocks the login")
+	}
+
+	for email, tc := range map[string]struct {
+		fields map[string]any
+		member bool
+		magic  bool
+	}{
+		"left@example.org":   {map[string]any{"force_password_reset": true, "created_by_invitation": true}, false, true},
+		"own@example.org":    {map[string]any{"force_password_reset": false}, false, false},
+		"member@example.org": {map[string]any{"force_password_reset": true, "created_by_invitation": true}, true, false},
+	} {
+		u := Create(a, d, "x", email, "password")
+		d.Update(u, tc.fields)
+		if tc.member {
+			d.Create("team_user", map[string]any{"team_id": second.ID(), "user_id": u.ID(), "role": "member"})
+		} else {
+			d.Exec("DELETE FROM team_user WHERE user_id=?", u.ID())
+		}
+		i := invite(first, email)
+		if works(i) != tc.magic || (d.Find("users", u.ID()).Str("password") == u.Str("password")) == tc.magic {
+			t.Error(email, i.Str("link"))
+		}
 	}
 }

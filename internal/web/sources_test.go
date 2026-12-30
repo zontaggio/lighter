@@ -461,3 +461,17 @@ func TestGitHubInstallation(t *testing.T) {
 		t.Fatal("organization ownership")
 	}
 }
+
+func TestGitHubPermissionNotices(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	source := x.app.DB.Create("github_apps", body{"team_id": 0, "name": "demo", "app_id": 1, "html_url": "https://github.com", "api_url": "https://api.github.com"})
+	path := "/source/github/" + source.UUID() + "/permissions"
+	b.sees(path, "Not ready for GitHub deployments", "Deployments&#34;: write", "https://github.com/settings/apps/demo/permissions",
+		"Not ready for runners", "An organization", "Self-hosted runners&#34;: write", "Actions&#34;: read", "Workflow job")
+	x.app.DB.Update(source, body{"deployments": "write", "organization": "acme", "organization_self_hosted_runners": "write", "actions": "read", "webhook_events": []any{"push", "workflow_job"}})
+	b.sees(path, "push, workflow_job", "https://github.com/organizations/acme/settings/apps/demo/permissions")
+	if _, page := b.open(path); strings.Contains(page, "Not ready for") {
+		t.Error("notice shown for an app that has everything")
+	}
+}

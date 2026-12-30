@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -114,6 +115,102 @@ func TestGithubSync(t *testing.T) {
 	sync()
 	if created != 1 || strings.Join(states, ",") != "in_progress,in_progress,success,inactive" {
 		t.Fatal(created, states)
+	}
+}
+
+func TestGithubSyncCases(t *testing.T) {
+	a, r := setup(t)
+	db := a.DB
+	Register(a)
+	key, _, err := sshkey.Generate(2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := db.Create("private_keys", map[string]any{"name": "github-test", "team_id": 0, "private_key": key})
+	source := db.Create("github_apps", map[string]any{"name": "test", "team_id": 0, "private_key_id": private.ID(), "is_public": false, "app_id": 1, "installation_id": 2, "api_url": "https://example.org", "html_url": "https://example.org", "deployments": "write"})
+	db.Update(r, map[string]any{"source_id": source.ID(), "source_type": app.Class("github_apps"), "git_repository": "org/repo", "fqdn": "https://app.example.org"})
+	db.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 7, "pull_request_html_url": "https://example.org/7", "fqdn": "https://preview.example.org"})
+	head := `{"base":{"repo":{"full_name":"org/repo"}},"head":{"ref":"feature","sha":"abc","repo":{"full_name":"org/repo"}}}`
+	for name, tc := range map[string]struct {
+		queue      map[string]any
+		pull       string
+		deployment int
+		deactivate bool
+		want       string
+		state      string
+		fails      bool
+	}{
+		"preview uses the head branch":        {queue: map[string]any{"pull_request_id": 7, "commit": "abc", "status": "in_progress"}, want: "create feature app (preview) transient;in_progress", state: "in_progress"},
+		"preview of a fork uses the commit":   {queue: map[string]any{"pull_request_id": 7, "commit": "abc", "status": "in_progress"}, pull: strings.Replace(head, `"abc","repo":{"full_name":"org`, `"abc","repo":{"full_name":"fork`, 1), want: "create abc app (preview) transient;in_progress", state: "in_progress"},
+		"preview of a moved head":             {queue: map[string]any{"pull_request_id": 7, "commit": "old", "status": "in_progress"}, want: "create old app (preview) transient;in_progress", state: "in_progress"},
+		"preview result links to its domain":  {queue: map[string]any{"pull_request_id": 7, "commit": "abc", "status": "finished", "github_deployment_id": 17}, want: "success https://preview.example.org", state: "success"},
+		"unknown commit uses the branch":      {queue: map[string]any{"commit": "HEAD", "status": "in_progress"}, want: "create main app;in_progress", state: "in_progress"},
+		"cancelled before the first report":   {queue: map[string]any{"commit": "abc", "status": "cancelled-by-user"}},
+		"cancelled later":                     {queue: map[string]any{"commit": "abc", "status": "cancelled-by-user", "github_deployment_id": 17, "github_deployment_state": "in_progress"}, want: "error", state: "error"},
+		"never started":                       {queue: map[string]any{"commit": "abc", "status": "failed"}},
+		"failed before the first report":      {queue: map[string]any{"commit": "abc", "status": "failed", "horizon_job_worker": "worker"}, want: "create abc app;failure", state: "failure"},
+		"still queued":                        {queue: map[string]any{"commit": "abc", "status": "queued"}},
+		"additional server":                   {queue: map[string]any{"commit": "abc", "status": "in_progress", "parent_deployment_uuid": "parent"}},
+		"closed before the first report":      {queue: map[string]any{"pull_request_id": 7, "commit": "abc", "status": "in_progress"}, deactivate: true, state: "inactive"},
+		"no report after the pull was closed": {queue: map[string]any{"pull_request_id": 7, "commit": "abc", "status": "finished", "github_deployment_id": 17, "github_deployment_state": "inactive"}, state: "inactive"},
+		"request rejected":                    {queue: map[string]any{"commit": "abc", "status": "in_progress"}, deployment: 403, want: "create abc app", fails: true},
+	} {
+		q := db.Create(queues, map[string]any{"application_id": r.ID(), "server_id": 0, "deployment_uuid": strings.ReplaceAll(name, " ", "-"), "deployment_url": "/deployment/1", "force_rebuild": false, "pull_request_id": 0})
+		db.Update(q, tc.queue)
+		var calls []string
+		a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+			if strings.HasSuffix(req.URL.Path, "/access_tokens") {
+				return 201, `{"token":"test"}`
+			}
+			if req.URL.Path == "/repos/org/repo/pulls/7" {
+				return 200, cmp.Or(tc.pull, head)
+			}
+			var body map[string]any
+			json.NewDecoder(req.Body).Decode(&body)
+			if req.URL.Path == "/repos/org/repo/deployments" {
+				call := "create " + body["ref"].(string) + " " + body["environment"].(string)
+				if body["transient_environment"] == true {
+					call += " transient"
+				}
+				if body["transient_environment"] == body["production_environment"] || body["auto_merge"] != false || len(body["required_contexts"].([]any)) != 0 {
+					t.Error(name, body)
+				}
+				calls = append(calls, call)
+				return cmp.Or(tc.deployment, 201), `{"id":17}`
+			}
+			address, _ := body["environment_url"].(string)
+			calls = append(calls, strings.TrimSpace(body["state"].(string)+" "+address))
+			return 201, "{}"
+		})
+		g := github{a: a, s: source, r: r, j: app.Job{Context: t.Context(), Args: map[string]any{"id": q.ID(), "deactivate": tc.deactivate}}, repo: "repos/org/repo"}
+		if err := g.sync(); (err != nil) != tc.fails {
+			t.Error(name, err)
+		}
+		after := db.Find(queues, q.ID())
+		if got := strings.Join(calls, ";"); got != tc.want || after.Str("github_deployment_state") != tc.state || after.Str("status") != q.Str("status") {
+			t.Errorf("%s: %q, state %q, status %q", name, got, after.Str("github_deployment_state"), after.Str("status"))
+		}
+	}
+
+	// A status change reaches GitHub only with the permission, and only for the main server.
+	count := func() any {
+		return db.Value("SELECT count(*) FROM jobs WHERE kind='sync_github_deployment'")
+	}
+	before := count()
+	child := db.One(queues, "deployment_uuid='additional-server'")
+	db.Update(child, map[string]any{"status": "finished"})
+	if count() != before {
+		t.Error("an additional server reported to GitHub")
+	}
+	main := db.One(queues, "deployment_uuid='still-queued'")
+	db.Update(main, map[string]any{"status": "cancelled-by-user"})
+	if count() != before.(int64)+1 {
+		t.Error("the cancellation was not reported")
+	}
+	db.Update(source, map[string]any{"deployments": "read"})
+	db.Update(main, map[string]any{"status": "in_progress"})
+	if count() != before.(int64)+1 {
+		t.Error("reported without the permission")
 	}
 }
 

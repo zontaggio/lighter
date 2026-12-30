@@ -1777,6 +1777,37 @@ func TestTwoFactorSwitch(t *testing.T) {
 	root.refused(403, "requires two-factor", "PATCH", "/ui/team", body{"is_two_factor_required": false})
 	db.Exec("UPDATE users SET force_password_reset=1 WHERE id=0")
 	root.redirects("/two-factor-required", "/force-password-reset")
+	db.Exec("UPDATE users SET force_password_reset=0 WHERE id=0")
+
+	// The canvas of another team checks the rule of that team.
+	root.must("POST", "/ui/team/switch", body{"team": open})
+	canvas := func(team int64) (int, string) {
+		req, _ := http.NewRequest("GET", x.url+"/canvas/api/projects/canvas", nil)
+		req.Header.Set("X-Canvas-Team", fmt.Sprint(team))
+		res, err := root.http.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(raw)
+	}
+	for team, want := range map[int64]int{open: 200, 0: 403, locked: 403, foreign: 401} {
+		if status, text := canvas(team); status != want || strings.Contains(text, "two-factor") != (want == 403) {
+			t.Error(team, status, text)
+		}
+	}
+	db.Exec("UPDATE users SET two_factor_confirmed_at='2026-01-01 00:00:00' WHERE id=0")
+	if status, text := canvas(locked); status != 200 {
+		t.Error(status, text)
+	}
+	db.Exec("UPDATE users SET two_factor_confirmed_at=NULL WHERE id=0")
+
+	// A member that signs in with a provider has no password to confirm.
+	root.must("POST", "/ui/team/switch", body{"team": 0})
+	root.refused(423, "Confirm your password", "POST", "/ui/profile/two-factor", nil)
+	db.Create("oauth_identities", body{"user_id": 0, "provider": "oidc", "issuer": "https://idp.example.com", "provider_user_id": "one", "email": "root@example.com"})
+	root.must("POST", "/ui/profile/two-factor", nil)
 }
 
 func TestDashboardRedirectControl(t *testing.T) {

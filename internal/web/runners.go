@@ -26,8 +26,24 @@ func (s *Server) runnerPages() {
 	s.api.UI("POST /servers/{uuid}/github-runners/disable", api.Ready, disableRunner)
 }
 
-func runnerReady(source *store.Row) bool {
-	return source.Str("organization_self_hosted_runners") == "write" && slices.Contains([]string{"read", "write"}, source.Str("actions")) && contains(source.List("webhook_events"), "workflow_job")
+func runnerReady(source *store.Row) bool { return len(missingForRunners(source)) == 0 }
+
+// missingForRunners lists what a GitHub App still needs before it can run workflow jobs.
+func missingForRunners(source *store.Row) []string {
+	var out []string
+	if source.Blank("organization") {
+		out = append(out, "An organization, because runners are registered for one")
+	}
+	if source.Str("organization_self_hosted_runners") != "write" {
+		out = append(out, `Organization permission "Self-hosted runners": write`)
+	}
+	if !slices.Contains([]string{"read", "write"}, source.Str("actions")) {
+		out = append(out, `Repository permission "Actions": read`)
+	}
+	if !contains(source.List("webhook_events"), "workflow_job") {
+		out = append(out, `Webhook event "Workflow job"`)
+	}
+	return out
 }
 
 func runnerTab(x *place) []any {

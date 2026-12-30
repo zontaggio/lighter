@@ -265,10 +265,20 @@ func TestServiceFileActions(t *testing.T) {
 	b.sees(page, "Convert to file")
 	b.must("POST", path+"/convert", body{})
 	b.sees(page, "Convert to directory")
-	b.must("DELETE", base+"/"+f.UUID(), body{})
-	if d.Find("local_file_volumes", f.ID()) != nil {
+	b.sees(page, "Also delete the file on the server")
+	x.app.Remote.(*apptest.Remote).Calls()
+	b.must("DELETE", base+"/"+f.UUID(), body{"delete_on_server": false})
+	if d.Find("local_file_volumes", f.ID()) != nil || strings.Contains(strings.Join(x.app.Remote.(*apptest.Remote).Calls(), "\n"), "rm -rf") {
 		t.Fatal("file still exists")
 	}
+	b.must("POST", base, body{"resource_uuid": part.UUID(), "type": "file", "mount_path": "/app/other"})
+	x.app.Remote.(*apptest.Remote).Calls()
+	b.must("DELETE", base+"/"+d.One("local_file_volumes", "mount_path='/app/other'").UUID(), body{"delete_on_server": true})
+	if !strings.Contains(strings.Join(x.app.Remote.(*apptest.Remote).Calls(), "\n"), "rm -rf") {
+		t.Error("file kept on the server")
+	}
+	b.must("POST", base, body{"resource_uuid": part.UUID(), "type": "file", "mount_path": "/app/etc", "fs_path": "/etc/app", "is_directory": true})
+	b.sees(pages["service"]+"/storages", "The directory is not deleted on the server")
 }
 
 func TestReadOnlyCommonTabs(t *testing.T) {

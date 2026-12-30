@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"jangada/internal/api"
 	"jangada/internal/app"
 	"jangada/internal/compose"
@@ -154,7 +155,19 @@ func mountPanel(x *place, owner, v *store.Row) Section {
 			s.Body = append(s.Body, button)
 		}
 	} else if !readonly && !sqlite && x.can("delete") {
-		s.Body = append(s.Body, removeButton("Delete", "DELETE "+x.API+"/storages/"+v.UUID()))
+		button := removeButton("Delete", "DELETE "+x.API+"/storages/"+v.UUID())
+		if file && !v.Bool("is_host_file") {
+			what := "file"
+			if v.Bool("is_directory") {
+				what = "directory"
+			}
+			if base := resource.Directory(x.BasePath, x.DB, cmp.Or(owner, x.Row)); resource.Inside(base, v.Str("fs_path")) {
+				button.Confirm.Checks = []Field{{Name: "delete_on_server", Label: "Also delete the " + what + " on the server", Value: true}}
+			} else {
+				button.Confirm.Text = "The " + what + " is not deleted on the server, because it is outside the directory of this resource."
+			}
+		}
+		s.Body = append(s.Body, button)
 	}
 	return s
 }
