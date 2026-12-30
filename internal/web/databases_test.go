@@ -715,6 +715,10 @@ func TestBackupDestinations(t *testing.T) {
 	if status, _ := b.open(path); status != 404 {
 		t.Fatal(status)
 	}
+	d.Update(e, body{"filename": filepath.Join(x.app.DataDir, "backups", "gone.tar.gz")})
+	if _, page := b.open("/settings/backup"); strings.Contains(page, path) {
+		t.Fatal("a missing archive has a link")
+	}
 	b.refused(422, "HTTPS", "PATCH", action, body{"frequency": "daily", "s3_storage_uuids": []string{foreign.UUID()}})
 	b.must("PATCH", action, body{"frequency": "daily", "s3_storage_uuids": []string{}})
 	if d.Find(schedule.T.Name, schedule.ID()).Bool("save_s3") || d.Count("scheduled_database_backup_s3_storage", "scheduled_database_backup_id=?", schedule.ID()) != 0 {

@@ -48,7 +48,8 @@ func (s *Server) instanceBackupPage(c *api.Ctx) *Page {
 	if b.ID() != 0 {
 		for _, e := range c.DB.All("scheduled_database_backup_executions", "scheduled_database_backup_id=? ORDER BY id DESC LIMIT 50", b.ID()) {
 			var archive any = filepath.Base(e.Str("filename"))
-			if e.Int("size") > 0 && !e.Bool("local_storage_deleted") {
+			// A restore into a new directory keeps the history, not the files.
+			if _, err := os.Stat(e.Str("filename")); err == nil && e.Int("size") > 0 && !e.Bool("local_storage_deleted") {
 				archive = Link{Label: "Download " + filepath.Base(e.Str("filename")), URL: "/settings/backup/" + e.UUID()}
 			}
 			logs.Rows = append(logs.Rows, Row{Cells: []any{e.Str("created_at"), e.Str("status"), archive, formatBytes(e.Int("size"), 2), e.Bool("s3_uploaded"), e.Str("message")}})
