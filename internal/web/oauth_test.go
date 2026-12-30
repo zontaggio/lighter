@@ -271,3 +271,41 @@ func TestOAuthFirstUser(t *testing.T) {
 		t.Fatal("root provisioning")
 	}
 }
+
+func TestIdentityBinding(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	u := x.user("verified@example.com")
+	d.Update(u, body{"email_verified_at": store.Now()})
+	before := u.Str("password")
+	r := d.New("oauth_settings", body{"provider": "oidc", "require_email_verified": false})
+	i := oauth.Identity{Issuer: "https://one.example", Subject: "42", Email: u.Str("email")}
+	if _, notice := account.OAuth(x.app, d, r, &i); notice != "unverified" {
+		t.Fatal(notice)
+	}
+	i.Verified = true
+	results := make(chan *store.Row, 2)
+	for range 2 {
+		go func() { user, _ := account.OAuth(x.app, d, r, &i); results <- user }()
+	}
+	for range 2 {
+		if got := <-results; got == nil || got.ID() != u.ID() || got.Str("password") != before {
+			t.Fatal("verified account changed")
+		}
+	}
+	if d.Count("oauth_identities", "user_id=?", u.ID()) != 1 {
+		t.Fatal("duplicate identity")
+	}
+	i.Issuer = "https://two.example"
+	if _, notice := account.OAuth(x.app, d, r, &i); notice != "linked" {
+		t.Fatal("second issuer", notice)
+	}
+	i.Issuer = "https://one.example"
+	i.Email = "other@example.com"
+	i.Verified = false
+	if got, notice := account.OAuth(x.app, d, r, &i); notice != "" || got.ID() != u.ID() || got.Str("email") != u.Str("email") {
+		t.Fatal("identity moved")
+	}
+	b := x.login(u.Str("email"), rootPassword)
+	b.must("POST", "/ui/profile/two-factor", nil)
+}

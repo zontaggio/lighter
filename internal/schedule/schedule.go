@@ -138,16 +138,26 @@ func entries(a *app.App, now time.Time) []entry {
 		slot := team % 120
 		add("image_scan_digest", fmt.Sprintf("image-scan-digest:%d", team), fmt.Sprintf("%d %d * * *", slot%60, 6+slot/60), s.Str("instance_timezone"), team)
 	}
-	for _, server := range db.All("servers", "ip != '' AND ip != '1.2.3.4'") {
-		if settings := app.SettingsOf(db, server); settings != nil {
-			freq := settings.Str("docker_cleanup_frequency")
-			if freq == "" {
-				freq = "hourly"
-			}
-			add("docker_cleanup", fmt.Sprintf("docker-cleanup:%d", server.ID()), freq, settings.Str("server_timezone"), server.ID())
+	for _, row := range db.Rows(`SELECT h.id,s.docker_cleanup_frequency,s.server_timezone FROM servers h JOIN server_settings s ON s.server_id=h.id WHERE h.deleted_at IS NULL AND h.ip NOT IN ('','1.2.3.4')`) {
+		id := store.ToInt(row[0])
+		freq := store.String(row[1])
+		if freq == "" {
+			freq = "hourly"
 		}
+		add("docker_cleanup", fmt.Sprintf("docker-cleanup:%d", id), freq, store.String(row[2]), id)
 	}
-	for _, kind := range []string{"database_backup", "scheduled_task", "volume_backup"} {
+	// Only the due occurrence needs the task command and resource configuration.
+	for _, row := range db.Rows(`SELECT t.id,t.frequency,s.server_timezone FROM scheduled_tasks t
+ LEFT JOIN applications a ON a.id=t.application_id AND a.deleted_at IS NULL
+ LEFT JOIN services v ON v.id=t.service_id AND v.deleted_at IS NULL
+ LEFT JOIN standalone_dockers d ON d.id=coalesce(a.destination_id,v.destination_id) AND coalesce(a.destination_type,v.destination_type)=?
+ LEFT JOIN swarm_dockers w ON w.id=coalesce(a.destination_id,v.destination_id) AND coalesce(a.destination_type,v.destination_type)=?
+ JOIN server_settings s ON s.server_id=coalesce(v.server_id,d.server_id,w.server_id)
+ WHERE t.enabled=1`, app.Class("standalone_dockers"), app.Class("swarm_dockers")) {
+		id := store.ToInt(row[0])
+		add("scheduled_task", fmt.Sprintf("scheduled-task:%d", id), store.String(row[1]), store.String(row[2]), id)
+	}
+	for _, kind := range []string{"database_backup", "volume_backup"} {
 		for _, r := range db.All(table(kind), "enabled = 1") {
 			if kind == "database_backup" && r.Str("database_type") == "instance" && r.Int("team_id") == 0 {
 				add(kind, fmt.Sprintf("scheduled-backup:%d", r.ID()), r.Str("frequency"), s.Str("instance_timezone"), r.ID())
@@ -165,7 +175,7 @@ func entries(a *app.App, now time.Time) []entry {
 			if settings == nil {
 				continue
 			}
-			key := map[string]string{"database_backup": "scheduled-backup", "scheduled_task": "scheduled-task", "volume_backup": "scheduled-volume-backup"}[kind]
+			key := map[string]string{"database_backup": "scheduled-backup", "volume_backup": "scheduled-volume-backup"}[kind]
 			add(kind, fmt.Sprintf("%s:%d", key, r.ID()), r.Str("frequency"), settings.Str("server_timezone"), r.ID())
 		}
 	}

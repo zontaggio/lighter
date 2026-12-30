@@ -128,7 +128,7 @@ func sendMail(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 	if !s.Bool("smtp_enabled") {
 		return errors.New("email delivery is disabled")
 	}
-	host := strings.TrimSuffix(strings.Trim(s.Str("smtp_host"), "[]"), ".")
+	host := smtpHost(s.Str("smtp_host"))
 	target := host
 	if !instance {
 		ips, why := resolve(ctx, a, host, true)

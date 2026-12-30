@@ -41,6 +41,9 @@ func (s *Server) backupRoutes() {
 	})
 	s.on("POST /s3-storages/{uuid}/validate", "write", func(c *Ctx) (int, any) {
 		v := c.backupStorage("validateConnection")
+		if c.Session != nil && len(c.In) > 0 && v.Str("type") == "s3" {
+			return saveBackupStorage(c)
+		}
 		err := database.ValidateStorage(c.R.Context(), c.App, v)
 		label := map[string]string{"s3": "S3", "sftp": "SFTP", "ftps": "FTPS", "webdav": "WebDAV"}[v.Str("type")]
 		message := label + " storage connection is valid."
@@ -85,7 +88,8 @@ func (c *Ctx) storageView(v *store.Row) store.Show {
 var backupMessages = valid.Messages{"required": "This field is required."}
 
 func saveBackupStorage(c *Ctx) (int, any) {
-	create := c.R.Method == "POST"
+	test := c.Session != nil && strings.HasSuffix(c.R.URL.Path, "/validate")
+	create := c.R.Method == "POST" && !test
 	var r *store.Row
 	kind := c.Str("type")
 	if create {
@@ -165,6 +169,13 @@ func saveBackupStorage(c *Ctx) (int, any) {
 	}
 	v := c.Only(allowed...)
 	delete(v, "private_key_uuid")
+	if test {
+		r.Fill(v)
+		if err := database.CheckStorage(c.R.Context(), c.App, r, false); err != nil {
+			c.Fail(422, err.Error())
+		}
+		return 200, map[string]any{"valid": true, "toast": "S3 storage connection is valid."}
+	}
 	if kind == "sftp" {
 		if c.Filled("private_key_uuid") {
 			key := c.DB.One("private_keys", "uuid = ? AND team_id = ? AND is_git_related = 0", c.Str("private_key_uuid"), c.Team)
@@ -280,6 +291,7 @@ func deleteBackup(c *Ctx) (int, any) {
 		}
 	}
 	c.DB.Delete(b)
+	c.Audit("api.database.backup_schedule_deleted", map[string]any{"team_id": c.Team, "database_uuid": r.UUID(), "backup_uuid": b.UUID()})
 	return 200, msg("Backup configuration and all executions deleted.")
 }
 
@@ -425,6 +437,9 @@ func saveBackup(c *Ctx) (int, any) {
 		}
 	}
 	save := c.Bool("save_s3", b.Bool("save_s3"))
+	if save && !b.Bool("save_s3") && !replace {
+		c.AuthorizeCreate("credentials", nil)
+	}
 	if save && len(targets) == 0 {
 		panic(app.Invalid("s3_storage_uuid", "The s3_storage_uuid or s3_storage_uuids field is required when save_s3 is true."))
 	}
@@ -444,7 +459,21 @@ func saveBackup(c *Ctx) (int, any) {
 			}
 		}
 	}
+	b.Fill(v)
+	fields := []string{}
+	for _, col := range b.T.Cols {
+		if b.Dirty(col.Name) {
+			fields = append(fields, col.Name)
+		}
+	}
 	c.SyncBackup(b, v, targets, replace)
+	if create || len(fields) > 0 {
+		event := "updated"
+		if create {
+			event = "created"
+		}
+		c.Audit("api.database.backup_schedule_"+event, map[string]any{"team_id": c.Team, "database_uuid": r.UUID(), "backup_uuid": b.UUID(), "changed_fields": fields})
+	}
 	if c.Bool("backup_now", false) {
 		c.Jobs.Push("database_backup", map[string]any{"id": b.ID()})
 	}

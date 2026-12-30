@@ -303,6 +303,15 @@ func TestFirstUser(t *testing.T) {
 
 func TestPasswordReset(t *testing.T) {
 	x := start(t)
+	x.app.URL = "https://fallback.example/"
+	for _, tc := range []struct{ v4, v6, want string }{
+		{"", "", "https://fallback.example"}, {"", "2001:db8::1", "http://[2001:db8::1]:8000"}, {"192.0.2.1", "", "http://192.0.2.1:8000"},
+	} {
+		x.app.UpdateSettings(body{"fqdn": nil, "public_ipv4": tc.v4, "public_ipv6": tc.v6})
+		if got := account.BaseURL(x.app); got != tc.want {
+			t.Error(got)
+		}
+	}
 	mail := make(chan map[string]string, 2)
 	x.web.Mail = func(to, event string, data map[string]string) error {
 		data["to"] = to
@@ -458,6 +467,7 @@ func TestTeamNeedsTwoFactor(t *testing.T) {
 	root.redirects("/projects", "/two-factor-required")
 	root.sees("/select-team", "Root Team")
 	root.refused(403, "requires two-factor", "GET", "/v1/projects", nil)
+	x.app.UpdateSettings(body{"disable_two_step_confirmation": true})
 	root.refused(423, "Confirm your password", "POST", "/ui/profile/two-factor", nil)
 	root.refused(422, "password is incorrect", "POST", "/ui/confirm-password", body{"password": "wrong"})
 	root.must("POST", "/ui/confirm-password", body{"password": rootPassword})
@@ -504,7 +514,21 @@ func TestDeleteAccounts(t *testing.T) {
 	root.refused(423, "Confirm your password", "DELETE", "/ui/users/"+ana.Str("id"), nil)
 	root.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	root.refused(400, "root user cannot", "DELETE", "/ui/users/0", nil)
-	root.must("DELETE", "/ui/users/"+ana.Str("id"), nil)
+	admin := x.user("admin@site.test")
+	owner := x.user("owner@site.test")
+	for id, role := range map[int64]string{admin.ID(): "admin", owner.ID(): "owner", ana.ID(): "admin"} {
+		x.app.DB.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,?)", id, role)
+	}
+	mgr := x.login(admin.Str("email"), rootPassword)
+	mgr.must("POST", "/ui/team/switch", body{"team": 0})
+	mgr.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	mgr.refused(400, "root user", "DELETE", "/ui/users/0", nil)
+	mgr.refused(400, "own account", "DELETE", "/ui/users/"+admin.Str("id"), nil)
+	mgr.refused(403, "higher role", "DELETE", "/ui/users/"+owner.Str("id"), nil)
+	mgr.must("DELETE", "/ui/users/"+x.user("outside@site.test").Str("id"), nil)
+	mgr.must("DELETE", "/ui/users/"+ana.Str("id"), nil)
+	root.must("DELETE", "/ui/users/"+admin.Str("id"), nil)
+	root.must("DELETE", "/ui/users/"+owner.Str("id"), nil)
 	b.redirects("/", "/login")
 	if account.Role(x.app.DB, team, eva.ID()) != "owner" || !x.app.DB.Exists("projects", "name = 'kept'") {
 		t.Error("the team of a deleted user did not go to its admin")
@@ -571,6 +595,10 @@ func TestSettings(t *testing.T) {
 	const warning = "API access is open to every source"
 	const advanced = "/ui/settings/advanced"
 	b.must("PATCH", advanced, body{"is_api_enabled": true, "is_registration_enabled": true, "disable_two_step_confirmation": true, "image_cdn_url": "https://cdn.example.com/"})
+	b.must("PATCH", advanced, body{"image_cdn_url": "https://cdn.example.com"})
+	if x.app.DB.Count("audit_events", "event='ui.instance.settings.updated' AND metadata LIKE '%image_cdn_url%' AND metadata NOT LIKE '%cdn.example.com%'") != 1 {
+		t.Fatal("instance audit")
+	}
 	b.sees("/settings/advanced", warning)
 	if r := x.app.Settings(); !r.Bool("is_registration_enabled") || !r.Bool("disable_two_step_confirmation") || r.Str("image_cdn_url") != "https://cdn.example.com" {
 		t.Error("settings not saved")
@@ -676,6 +704,19 @@ func TestBoarding(t *testing.T) {
 	b.sees(at, "Create a project")
 	project := b.must("POST", "/v1/projects", body{"name": "first"})["uuid"].(string)
 	b.sees(at+"&project="+project, "New service", "production")
+	u := x.user("outsider@site.test")
+	other := x.login(u.Str("email"), rootPassword)
+	for _, path := range []string{at, "/onboarding?project=" + project} {
+		if code, _ := other.open(path); code != 404 {
+			t.Error(path, code)
+		}
+	}
+	db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	other.must("POST", "/ui/team/switch", body{"team": 0})
+	if code, page := other.open(at); code != 200 || strings.Contains(page, "Create a project") {
+		t.Error("member boarding", code)
+	}
+	other.refused(403, "", "POST", "/v1/servers/"+uuid+"/validate", body{})
 	b.must("POST", "/ui/onboarding/skip", body{})
 	b.sees("/", "first")
 }
@@ -1069,7 +1110,8 @@ func TestCurrentPasswordLimits(t *testing.T) {
 func TestIdentityLimits(t *testing.T) {
 	x := start(t)
 	x.app.UpdateSettings(body{"is_registration_enabled": true})
-	for path, limit := range map[string]int{"login": 5, "register": 3} {
+	x.app.UpdateSettings(body{"smtp_enabled": true})
+	for path, limit := range map[string]int{"login": 5, "register": 3, "forgot-password": 3} {
 		for domain, shared := range map[string]bool{"gmail.com": true, "example.com": false} {
 			for i := 0; i <= limit; i++ {
 				email := "First.Name+" + string(rune('a'+i)) + "@" + domain
@@ -1081,6 +1123,9 @@ func TestIdentityLimits(t *testing.T) {
 				w := httptest.NewRecorder()
 				x.web.api.ServeHTTP(w, req)
 				want := 422
+				if path == "forgot-password" {
+					want = 200
+				}
 				if shared && i == limit {
 					want = 429
 				}
@@ -1179,6 +1224,37 @@ func TestSecondInvitation(t *testing.T) {
 	if strings.Contains(invite.Str("link"), "token=") {
 		t.Error("unexpected link token")
 	}
+}
+
+func TestResourceLinks(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	u := x.user("links@example.org")
+	own := d.Ints("SELECT team_id FROM team_user WHERE user_id=?", u.ID())[0]
+	b := x.login(u.Str("email"), rootPassword)
+	p := d.Create("projects", body{"name": "shared", "team_id": 0})
+	project := "/project/" + p.UUID()
+	if status, _ := b.open(project); status != 404 {
+		t.Fatal(status)
+	}
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'admin')", u.ID())
+	source := d.Create("github_apps", body{"name": "github", "team_id": 0, "is_public": false, "html_url": "https://example.org", "api_url": "https://example.org"})
+	storage := d.Create("s3_storages", body{"team_id": 0, "name": "archive", "key": "test", "secret": "secret", "bucket": "archive", "endpoint": "https://example.org", "region": "test"})
+	git := "/source/github/" + source.UUID()
+	for _, path := range []string{project, "/server/" + d.Find("servers", 0).UUID(), "/destination/" + d.Find("standalone_dockers", 0).UUID() + "/resources", "/storages/" + storage.UUID(), git} {
+		b.must("POST", "/ui/team/switch", body{"team": own})
+		if code, _ := b.open(path); code != 200 || d.Find("users", u.ID()).Int("current_team_id") != 0 {
+			t.Error(path, code)
+		}
+	}
+	b.must("POST", "/ui/team/switch", body{"team": own})
+	d.Update(source, body{"is_system_wide": true})
+	b.open(git)
+	if d.Find("users", u.ID()).Int("current_team_id") != own {
+		t.Fatal("shared source changed team")
+	}
+	d.Exec("UPDATE teams SET is_two_factor_required=1 WHERE id=0")
+	b.redirects(project, "/two-factor-required")
 }
 
 func TestBrowserDialogs(t *testing.T) {

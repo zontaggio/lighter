@@ -201,6 +201,23 @@ func TestBareDefaults(t *testing.T) {
 	}
 }
 
+func TestServiceResolver(t *testing.T) {
+	db := apptest.New(t).DB
+	h := db.Find("servers", 0)
+	st := app.SettingsOf(db, h)
+	st.Set("traefik_certificate_resolver", "parent")
+	r := db.New("services", map[string]any{"name": "stack", "uuid": "stack"})
+	sub := db.New("service_applications", map[string]any{"name": "web", "uuid": "web"})
+	p := parser{db: db, r: r, server: h, settings: st, options: db.New("application_settings"), service: true}
+	for value, want := range map[string]string{"": "parent", "none": "", "custom": "custom"} {
+		sub.Set("traefik_certificate_resolver", value)
+		labels := strings.Join(p.labels("web", doc.New("image", "nginx"), "web", "https://example.com", sub), "\n")
+		if strings.Contains(labels, "tls.certresolver=") != (want != "") || want != "" && !strings.Contains(labels, "tls.certresolver="+want) {
+			t.Fatal(value, labels)
+		}
+	}
+}
+
 func TestVolumeFields(t *testing.T) {
 	p := parser{}
 	for _, tc := range []struct{ raw, src, dst, mode string }{

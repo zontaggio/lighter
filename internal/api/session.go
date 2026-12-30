@@ -31,7 +31,11 @@ func (s *Server) SignIn(c *Ctx) {
 		}
 		s.Sessions.Save(x)
 	}
-	c.Team = x.Team
+	c.setTeam(x.Team)
+}
+
+func (c *Ctx) setTeam(team int64) {
+	c.Team = team
 	whole := c.Actor.WholeTeam(c.Team)
 	c.MaybeSensitive = true
 	c.Sensitive = c.Actor.Admin(c.Team)
@@ -62,7 +66,8 @@ func (c *Ctx) SwitchTeam(team int64) {
 	if !c.Actor.Member(team) {
 		c.Fail(404, "Team not found.")
 	}
-	c.Team, c.Session.Team = team, team
+	c.setTeam(team)
+	c.Session.Team = team
 	c.API.Sessions.Save(c.Session)
 	c.DB.Exec("UPDATE users SET current_team_id = ? WHERE id = ?", team, c.Actor.User.ID())
 }

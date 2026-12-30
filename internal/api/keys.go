@@ -70,7 +70,7 @@ func saveKey(c *Ctx) (int, any) {
 		if other := c.DB.One("private_keys", "team_id=? AND fingerprint=?", c.Team, sshkey.Fingerprint(key)); other != nil && (create || other.ID() != k.ID()) {
 			c.Fail(422, "Private key already exists.")
 		}
-		values["private_key"] = key
+		values["private_key"] = sshkey.Format(key)
 	}
 	if create {
 		values["team_id"] = c.Team

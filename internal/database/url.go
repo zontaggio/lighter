@@ -107,6 +107,12 @@ func (vars URLVariables) URLs(d *store.DB, r, server *store.Row) (any, any) {
 			if e.Locked(v) {
 				return nil, nil
 			}
+			by, _ := d.By.(*app.By)
+			for _, ref := range env.Refs(v.Str("value")) {
+				if shared := e.Shared(ref); shared != nil && by != nil && by.Actor != nil && !by.Actor.Allow("viewSensitive", shared) {
+					return nil, nil
+				}
+			}
 			value, _ := e.Local(v)
 			if e.Remote(v) {
 				value = v.Str("value")

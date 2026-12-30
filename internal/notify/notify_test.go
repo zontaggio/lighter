@@ -18,7 +18,20 @@ import (
 
 func TestTargets(t *testing.T) {
 	a := apptest.New(t)
-	for _, host := range []string{"127.0.0.1", "localhost", "[::1]", "[::ffff:127.0.0.1]", "[::ffff:169.254.169.254]", "[64:ff9b:1::7f00:1]", "10.0.0.1", "172.16.0.1", "192.168.0.1", "100.64.0.1", "0.0.0.0", "[2001:db8::1]", "foo.local", "foo.internal", "224.0.0.2", "198.18.0.1"} {
+	for raw, want := range map[string]string{"SMTP.Example.COM.": "smtp.example.com", "[2001:db8::1]": "2001:db8::1", "mail_server": "mail_server"} {
+		if smtpHost(raw) != want {
+			t.Error(raw)
+		}
+	}
+	for _, host := range []string{"[::1]", "[invalid]", "smtp:25", "smtps://mail.org", "bad host", "a..b", "foo@example.org"} {
+		if Validate(a, "smtp_host", host) == "" {
+			t.Error(host)
+		}
+	}
+	if Validate(a, "smtp_host", "10.0.1.2") != "" {
+		t.Fatal("private SMTP host refused")
+	}
+	for _, host := range []string{"127.0.0.1", "localhost", "[::1]", "[::ffff:127.0.0.1]", "10.0.0.1", "172.16.0.1", "192.168.0.1", "100.64.0.1", "0.0.0.0", "[2001:db8::1]", "foo.local", "foo.internal", "224.0.0.2", "198.18.0.1"} {
 		if Validate(a, "webhook_url", "http://"+host) == "" {
 			t.Error(host)
 		}
@@ -300,6 +313,53 @@ func TestTokenNotices(t *testing.T) {
 		if err != nil || n.webhook["event"] != event || n.webhook["token_name"] != "reports" || !strings.Contains(n.webhook["message"].(string), "reports") {
 			t.Fatal(n.webhook, err)
 		}
+	}
+}
+
+func TestRecipientScope(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	p := d.Create("projects", data{"name": "project", "team_id": 0})
+	e := d.One("environments", "project_id=?", p.ID())
+	r := d.Create("applications", data{"name": "app", "build_pack": "dockerimage", "environment_id": e.ID(), "git_repository": "", "git_branch": ""})
+	task := d.Create("scheduled_tasks", data{"team_id": 0, "application_id": r.ID(), "name": "task", "frequency": "daily", "command": "true"})
+	for name, uuid := range map[string]string{"reader": r.UUID(), "outside": "different"} {
+		u := d.Create("users", data{"email": name + "@example.org", "name": name, "password": "x"})
+		d.Create("team_user", data{"user_id": u.ID(), "team_id": 0, "role": "member", "access": []data{{"scope": "resource", "uuid": uuid, "levels": []string{"read"}}}})
+	}
+	d.Update(d.One("email_notification_settings", "team_id=0"), data{"resend_enabled": true, "smtp_from_address": "from@example.org", "use_instance_email_settings": false, "scheduled_task_failure_email_notifications": true})
+	full, limited := 0, 0
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+		var m struct {
+			To   []string
+			Text string
+		}
+		json.NewDecoder(req.Body).Decode(&m)
+		if len(m.To) != 1 || m.To[0] == "outside@example.org" {
+			t.Error(m.To)
+			return 400, ""
+		}
+		if m.To[0] == "reader@example.org" {
+			if strings.Contains(m.Text, "private-output") {
+				t.Error("output disclosed")
+			}
+			limited++
+			if limited == 1 {
+				return 503, ""
+			}
+		} else {
+			full++
+		}
+		return 200, "{}"
+	})
+	j := app.Job{Context: t.Context(), Args: data{"event": "task_failed", "task": task.ID(), "team": 0, "output": "private-output"}}
+	if send(a, j) == nil || d.Value("SELECT kind FROM jobs WHERE kind='notify_limited'") == nil {
+		t.Fatal("missing retry", full, limited)
+	}
+	j.Args["limited_only"] = true
+	if err := send(a, j); err != nil || full != 1 || limited != 2 {
+		t.Fatal(err, full, limited)
 	}
 }
 

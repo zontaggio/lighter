@@ -140,17 +140,23 @@ func addMember(db *store.DB, team, user int64, role string, grants any) {
 
 // SetRole changes the role. A member starts with access to the whole team.
 func SetRole(a *app.App, db *store.DB, team, user int64, role string) {
-	before := Role(db, team, user)
-	db.Exec("UPDATE team_user SET role = ?, access = CASE WHEN ? = 'member' THEN NULL ELSE access END, updated_at = ? WHERE team_id = ? AND user_id = ?", role, role, store.Now(), team, user)
-	if Outranks(before, role) {
-		RevokeTokens(a, db, user, team, "role_lowered")
-	}
+	db.Tx(func(db *store.DB) error {
+		before := Role(db, team, user)
+		db.Exec("UPDATE team_user SET role = ?, access = CASE WHEN ? = 'member' THEN NULL ELSE access END, updated_at = ? WHERE team_id = ? AND user_id = ?", role, role, store.Now(), team, user)
+		if Outranks(before, role) {
+			RevokeTokens(a, db, user, team, "role_lowered")
+		}
+		return nil
+	})
 }
 
 func Leave(a *app.App, db *store.DB, team, user int64, reason string) {
-	db.Exec("DELETE FROM team_user WHERE team_id = ? AND user_id = ?", team, user)
-	RevokeTokens(a, db, user, team, reason)
-	db.Exec("UPDATE users SET current_team_id = NULL WHERE id = ? AND current_team_id = ?", user, team)
+	db.Tx(func(db *store.DB) error {
+		db.Exec("DELETE FROM team_user WHERE team_id = ? AND user_id = ?", team, user)
+		RevokeTokens(a, db, user, team, reason)
+		db.Exec("UPDATE users SET current_team_id = NULL WHERE id = ? AND current_team_id = ?", user, team)
+		return nil
+	})
 }
 
 // RevokeTokens deletes the API tokens of a user in a team, or in every team when team is -1, and tells each team why.

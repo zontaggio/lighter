@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"path"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -147,6 +148,42 @@ func (s *Server) show(w http.ResponseWriter, r *http.Request, guest bool, v View
 	s.write(c, status, page)
 }
 
+// A direct resource link follows its team. A background refresh must never switch the user's team.
+func (s *Server) followTeam(c *api.Ctx) {
+	if c.R.Header.Get("X-Page-Team") != "" || c.R.Method != "GET" || c.Actor.User.Bool("force_password_reset") {
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(c.R.URL.Path, "/"), "/")
+	id := c.Param("uuid")
+	var row *store.Row
+	switch parts[0] {
+	case "project":
+		row = c.DB.ByUUID("projects", c.Param("project"))
+	case "server":
+		row = c.DB.ByUUID("servers", id)
+	case "destination":
+		row = c.DB.ByUUID("standalone_dockers", id)
+		if row == nil {
+			row = c.DB.ByUUID("swarm_dockers", id)
+		}
+	case "storages":
+		row = c.DB.ByUUID("s3_storages", id)
+	case "source":
+		if len(parts) < 3 || id == "" || !slices.Contains(gitProviders, parts[1]) {
+			return
+		}
+		row = c.DB.ByUUID(parts[1]+"_apps", id)
+		if row != nil && row.Bool("is_system_wide") {
+			return
+		}
+	default:
+		return
+	}
+	if team, ok := s.TeamOf(c.DB, row); ok && team != c.Team && c.Actor.Member(team) && c.Actor.Allow("view", row) {
+		c.SwitchTeam(team)
+	}
+}
+
 // enter sends guests to the login and lets a user finish the setup of the account first.
 func (s *Server) enter(c *api.Ctx) {
 	at := c.R.URL.Path
@@ -157,6 +194,7 @@ func (s *Server) enter(c *api.Ctx) {
 		http.SetCookie(c.W, &http.Cookie{Name: "next", Value: url.QueryEscape(c.R.URL.RequestURI()), Path: "/", MaxAge: 600, SameSite: http.SameSiteLaxMode, HttpOnly: true})
 		goTo("/login")
 	}
+	s.followTeam(c)
 	need := func(p string) {
 		if at != p {
 			goTo(p)

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 
+	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/sshkey"
@@ -121,6 +122,50 @@ func TestHostKeys(t *testing.T) {
 	d.saveHosts("example.org " + other)
 	if a.DB.Find("applications", r.ID()).Str("git_ssh_known_hosts") != "example.org "+strings.TrimSpace(key) {
 		t.Fatal("did not pin first host key")
+	}
+}
+
+func TestBuilderApproval(t *testing.T) {
+	for _, limitedUser := range []bool{false, true} {
+		a, r := setup(t)
+		a.Remote = &apptest.Remote{}
+		d := a.DB
+		type values = map[string]any
+		u := d.Create("users", values{"email": "builder@site.test", "name": "builder", "password": "x"})
+		d.Create("team_user", values{"team_id": 0, "user_id": u.ID(), "role": "member", "access": []values{{"scope": "resource", "uuid": r.UUID(), "levels": []string{"write"}}}})
+		builder := d.Create("servers", values{"team_id": 0, "name": "builder", "ip": "192.0.2.20", "private_key_id": 0})
+		d.Update(app.SettingsOf(d, builder), values{"server_role": "build", "is_reachable": true, "is_usable": true})
+		settings := d.One("application_settings", "application_id=?", r.ID())
+		d.Update(settings, values{"is_build_server_enabled": !limitedUser})
+		if !limitedUser {
+			u = d.Find("users", 0)
+		}
+		actor := &access.Actor{DB: d, User: u}
+		Queue(a, d.As(&app.By{Actor: actor}), r, Options{})
+		q := d.One(queues, "1")
+		want := "build settings changed"
+		if limitedUser {
+			d.Update(settings, values{"is_build_server_enabled": true})
+			want = limited
+		} else {
+			d.Update(r, values{"build_command": "changed"})
+		}
+		Run(a, q)
+		if got := d.Find(queues, q.ID()).Str("logs"); !strings.Contains(got, want) {
+			t.Fatal(limitedUser, got)
+		}
+		if !needsApproval(a, d, r, 0) || Queue(a, d, r, Options{IsWebhook: true}).Status != "skipped" {
+			t.Fatal("unapproved webhook")
+		}
+		d.Update(q, values{"status": "finished", "build_server_id": builder.ID()})
+		saveConfiguration(d, r, q, Snapshot(a, d, r))
+		if needsApproval(a, d, r, 0) {
+			t.Fatal("unchanged settings")
+		}
+		d.Update(r, values{"build_command": "new command"})
+		if !needsApproval(a, d, r, 0) {
+			t.Fatal("approved changed command")
+		}
 	}
 }
 

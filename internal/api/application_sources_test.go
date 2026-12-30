@@ -92,9 +92,37 @@ func TestPrivateApplications(t *testing.T) {
 		}
 		return w.Body.String()
 	}
+	root := token
+	team := d.Create("teams", card{"name": "other", "show_boarding": false})
+	d.Create("team_user", card{"team_id": team.ID(), "user_id": 0, "role": "owner"})
+	other := d.Create("projects", card{"name": "other", "team_id": team.ID()})
+	h := d.Create("servers", card{"name": "other", "team_id": team.ID(), "ip": "192.0.2.8", "private_key_id": 0})
+	token, _ = CreateToken(d, 0, team.ID(), "other", []string{"root"}, nil)
+	api("POST", "applications/public", card{"name": "other", "git_repository": "https://github.com/org/demo.git", "git_branch": "main", "build_pack": "nixpacks", "project_uuid": other.UUID(), "server_uuid": h.UUID(), "environment_name": "production", "autogenerate_domain": false}, 201)
+	token = root
+	for kind, in := range map[string]card{
+		"public":             {"git_repository": "https://github.com/org/demo.git", "git_branch": "main", "build_pack": "nixpacks"},
+		"private-deploy-key": {"git_repository": "git@github.com:org/demo.git", "git_branch": "main", "build_pack": "nixpacks", "private_key_uuid": private.UUID()},
+		"dockerfile":         {"dockerfile": "RlJPTSBuZ2lueApFWFBPU0UgODA4MAo="},
+		"dockerimage":        {"docker_registry_image_name": "nginx", "ports_exposes": "80"},
+	} {
+		in["project_uuid"], in["server_uuid"], in["environment_name"] = project.UUID(), d.Find("servers", 0).UUID(), "production"
+		in["name"], in["autogenerate_domain"], in["is_auto_deploy_enabled"] = kind, false, false
+		in["use_build_secrets"] = "invalid"
+		api("POST", "applications/"+kind, in, 422)
+		in["use_build_secrets"] = true
+		api("POST", "applications/"+kind, in, 201)
+		settings := d.One("application_settings", "application_id=?", d.One("applications", "name=?", kind).ID())
+		if settings.Bool("is_auto_deploy_enabled") || !settings.Bool("use_build_secrets") {
+			t.Fatal(kind, "settings")
+		}
+	}
 	for provider, src := range map[string]*store.Row{"github": source, "gitea": tea} {
-		api("POST", "applications/private-"+provider+"-app", map[string]any{"name": provider, "project_uuid": project.UUID(), "environment_name": "production", "server_uuid": d.Find("servers", 0).UUID(), "git_repository": "org/demo", "git_branch": "main", "build_pack": "nixpacks", provider + "_app_uuid": src.UUID(), "autogenerate_domain": false}, 201)
+		api("POST", "applications/private-"+provider+"-app", map[string]any{"name": provider, "use_build_secrets": true, "is_auto_deploy_enabled": false, "project_uuid": project.UUID(), "environment_name": "production", "server_uuid": d.Find("servers", 0).UUID(), "git_repository": "org/demo", "git_branch": "main", "build_pack": "nixpacks", provider + "_app_uuid": src.UUID(), "autogenerate_domain": false}, 201)
 		r := d.One("applications", "name=?", provider)
+		if flags := d.One("application_settings", "application_id=?", r.ID()); flags.Bool("is_auto_deploy_enabled") || !flags.Bool("use_build_secrets") {
+			t.Fatal(provider)
+		}
 		if r.Int("repository_project_id") != 888 || r.Int("source_id") != src.ID() {
 			t.Fatal("source was not persisted")
 		}

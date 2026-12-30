@@ -82,6 +82,12 @@ func TestBackupStoragePages(t *testing.T) {
 	path := "/v1/s3-storages/" + id
 	b.sees(p, "Archive", "Validate")
 	b.must("PATCH", path, body{"name": "Edited"})
+	var target string
+	x.app.HTTP = apptest.HTTP(func(r *http.Request) (int, string) { target = r.URL.String(); return 200, "<ListBucketResult/>" })
+	b.must("POST", path+"/validate", body{"bucket": "unsaved", "key": "new-key", "secret": "new-secret"})
+	if !strings.Contains(target, "unsaved") || x.app.DB.ByUUID("s3_storages", id).Str("bucket") != "archive" {
+		t.Fatal("unsaved test", target)
+	}
 	b.must("POST", path+"/validate", body{})
 	b.sees(p, "Edited", "Usable")
 	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})

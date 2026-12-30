@@ -79,6 +79,15 @@ func TestTask(t *testing.T) {
 	env := d.One("environments", "project_id = ?", p.ID())
 	svc := d.Create("services", args{"docker_compose_raw": "services: {}", "name": "web", "environment_id": env.ID(), "server_id": 0, "destination_id": 0, "destination_type": app.Class("standalone_dockers")})
 	row := d.Create("scheduled_tasks", args{"name": "test", "service_id": svc.ID(), "team_id": 0, "enabled": true, "frequency": "daily", "command": "echo 'ok'"})
+	found := false
+	for _, e := range entries(a, time.Now()) {
+		if e.kind == "scheduled_task" && e.id == row.ID() {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("service task missing from schedule")
+	}
 	fake := &apptest.Remote{}
 	a.Remote = fake
 	run := func(want string) {
@@ -98,10 +107,44 @@ func TestTask(t *testing.T) {
 	if d.Find("scheduled_tasks", row.ID()).Bool("enabled") || strings.Contains(d.One("scheduled_task_executions", "status = 'failed'").Str("message"), "hidden") {
 		t.Fatal("disable or redaction failed")
 	}
+	queued := app.Job{Context: t.Context(), Args: args{"id": row.ID(), "occurrence": "queued"}}
+	if err := task(a, queued); err != nil || queued.Str("task_result") != "skipped" || d.Count("scheduled_task_executions", "") != 2 {
+		t.Fatal("ran disabled task", err)
+	}
 	fake.Reply = nil
 	run("success")
 	if d.Find("scheduled_tasks", row.ID()).Int("consecutive_failures") != 0 || !strings.Contains(fake.Calls()[0], "docker exec 'api-") {
 		t.Fatal("recovery")
+	}
+	host := d.Find("servers", 0)
+	application := d.Create("applications", args{"environment_id": env.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "name": "test", "build_pack": "dockerfile", "git_repository": "", "git_branch": ""})
+	d.Update(row, args{"service_id": nil})
+	if resource(d, row) != nil {
+		t.Fatal("orphan task has parent")
+	}
+	d.Update(row, args{"application_id": application.ID()})
+	if app.ServerOf(d, resource(d, row)).ID() != host.ID() {
+		t.Fatal("wrong task server")
+	}
+	for _, tc := range []struct{ pack, container, want string }{
+		{"dockerfile", "", "serving"}, {"dockerfile", "stopped", "serving"}, {"dockerfile", "starting", "starting"}, {"dockercompose", "worker", "worker-" + application.UUID()},
+	} {
+		application.Set("build_pack", tc.pack)
+		row.Set("container", tc.container)
+		used := ""
+		fake.Reply = func(cmd string) remote.Result {
+			if strings.Contains(cmd, "docker exec") {
+				used = cmd
+				return remote.Result{}
+			}
+			return remote.Result{Stdout: `{"Names":"stopped","State":"exited"}
+{"Names":"serving","State":"running","CreatedAt":"01","Status":"Up (healthy)"}
+{"Names":"starting","State":"running","CreatedAt":"02","Status":"Up (health: starting)"}
+{"Names":"worker-` + application.UUID() + `","State":"running"}`}
+		}
+		if status, msg := execute(a, app.Job{Context: t.Context()}, host, application, row); status != "success" || !strings.Contains(used, "docker exec '"+tc.want+"'") {
+			t.Fatal(tc, status, msg, used)
+		}
 	}
 }
 func TestTokenWarnings(t *testing.T) {

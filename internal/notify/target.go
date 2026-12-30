@@ -50,10 +50,24 @@ func inRanges(ip netip.Addr, ranges string) bool {
 const metadata = "100.100.100.200/32 168.63.129.16/32 fd00:ec2::/32 fd20:ce::254/128 fd00:c1::a9fe:a9fe/128 fd00:42::42/128 fd00:a9fe:a9fe::1/128"
 const reserved = "0.0.0.0/8 100.64.0.0/10 192.0.0.0/24 192.0.2.0/24 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 240.0.0.0/4 ::/96 64:ff9b::/96 64:ff9b:1::/48 100::/64 2001::/23 2001:db8::/32 2002::/16"
 
+func smtpHost(raw string) string {
+	host := strings.ToLower(strings.TrimSpace(raw))
+	if len(host) > 2 && host[0] == '[' && host[len(host)-1] == ']' {
+		if ip, err := netip.ParseAddr(host[1 : len(host)-1]); err == nil && ip.Is6() {
+			return ip.String()
+		}
+	}
+	return strings.TrimSuffix(host, ".")
+}
+
 func resolve(ctx context.Context, a *app.App, host string, private bool) ([]netip.Addr, string) {
 	host = strings.ToLower(host)
 	literal, err := netip.ParseAddr(host)
-	if err != nil && HostError(host) != "" || literal.Zone() != "" {
+	check := host
+	if private {
+		check = strings.ReplaceAll(check, "_", "a")
+	}
+	if err != nil && HostError(check) != "" || literal.Zone() != "" {
 		return nil, "must be a valid hostname or IP address."
 	}
 	settings := a.Settings()
@@ -114,7 +128,7 @@ func Validate(a *app.App, field, value string) string {
 		return ""
 	}
 	if field == "smtp_host" {
-		_, why := resolve(context.Background(), a, strings.TrimSuffix(strings.Trim(value, "[]"), "."), true)
+		_, why := resolve(context.Background(), a, smtpHost(value), true)
 		if why != "" {
 			return "The SMTP host " + why
 		}

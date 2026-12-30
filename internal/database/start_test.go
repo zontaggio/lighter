@@ -254,6 +254,22 @@ func TestActivityPrivateKey(t *testing.T) {
 	}
 }
 
+func TestRedisUsername(t *testing.T) {
+	a, r, f := fixture(t, "standalone_redis", map[string]any{})
+	for _, name := range []string{"first", "latest"} {
+		a.DB.Create("environment_variables", map[string]any{"key": "REDIS_USERNAME", "value": name, "resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID()})
+	}
+	if err := Start(t.Context(), a, r); err != nil {
+		t.Fatal(err)
+	}
+	raw, _, _ := strings.Cut(f.Calls()[0], "' | base64 -d | tee ")
+	raw = raw[strings.LastIndex(raw, "'")+1:]
+	data, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil || strings.Count(string(data), "REDIS_USERNAME=") != 1 || !strings.Contains(string(data), "REDIS_USERNAME=latest") || len(a.DB.All("environment_variables", "key='REDIS_USERNAME'")) != 1 {
+		t.Fatal(err, string(data))
+	}
+}
+
 func TestDatabaseConfiguration(t *testing.T) {
 	a, r, _ := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "private-password"})
 	if err := Start(t.Context(), a, r); err != nil {

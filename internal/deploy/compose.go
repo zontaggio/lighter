@@ -387,7 +387,7 @@ func (d *deployment) fingerprint(build []string, prefix string) string {
 }
 
 func (d *deployment) reuseCompose(services *doc.Map, fingerprint string) bool {
-	if d.q.Bool("force_rebuild") || d.builder != d.server || d.pr != 0 || d.s.Bool("is_raw_compose_deployment_enabled") || !d.r.Blank("docker_compose_custom_build_command") || fingerprint == "" || d.commit == "" || d.commit == "HEAD" {
+	if d.q.Bool("force_rebuild") || d.builder != d.server || d.pr != 0 || d.s.Bool("is_raw_compose_deployment_enabled") || !d.r.Blank("docker_compose_custom_build_command") || fingerprint == "" || d.commit == "" || d.commit == "HEAD" || d.remoteBuildSecret() {
 		return false
 	}
 	var images []string

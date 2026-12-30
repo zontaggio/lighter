@@ -133,12 +133,35 @@ func TestScheduledTask(t *testing.T) {
 	task := f.call("POST", "/scheduled-tasks", `{"name":"job","frequency":"daily","command":"true","enabled":false}`, 201).(map[string]any)
 	path := "/scheduled-tasks/" + task["uuid"].(string)
 	f.call("PATCH", path, `{"enabled":true,"frequency":"*/10 * * * *"}`, 200)
-	f.call("GET", path+"/executions", "", 200)
+	f.call("PATCH", path, `{"use_shell":false}`, 200)
+	job := f.DB.ByUUID("scheduled_tasks", task["uuid"])
+	if job.Bool("use_shell") {
+		t.Fatal("shell option ignored")
+	}
+	f.DB.Create("scheduled_task_executions", card{"scheduled_task_id": job.ID(), "message": "private-output"})
+	root := f.token
+	for _, sensitive := range []bool{true, false} {
+		levels := []string{"read"}
+		if sensitive {
+			levels = append(levels, "read:sensitive")
+		}
+		f.token, _ = CreateToken(f.DB, 0, 0, "reader", levels, nil)
+		for url, field := range map[string]string{"/scheduled-tasks": "command", path + "/executions": "message"} {
+			rows := f.call("GET", url, "", 200).([]any)
+			if (rows[0].(map[string]any)[field] != nil) != sensitive {
+				t.Error(url, field, sensitive)
+			}
+		}
+		f.call("PATCH", path, `{"enabled":false}`, 403)
+		f.call("POST", "/scheduled-tasks", `{"name":"blocked","command":"true","frequency":"daily"}`, 403)
+	}
+	f.token = root
 	f.call("POST", path+"/execute", "", 200)
 	if f.DB.Value("SELECT kind FROM jobs WHERE kind = 'scheduled_task'") == nil {
 		t.Fatal("no job")
 	}
 	f.call("DELETE", path, "", 200)
+	f.call("GET", path+"/executions", "", 404)
 }
 
 func TestCloneApplication(t *testing.T) {
@@ -228,6 +251,11 @@ func TestDeleteBackupFiles(t *testing.T) {
 		f.DB.Create("scheduled_database_backup_executions", map[string]any{"scheduled_database_backup_id": backup.ID(), "filename": "/data/coolify/backups/example.sql"})
 		f.DB.Delete(f.row)
 		f.Jobs.Push("delete_resource", map[string]any{"table": f.row.T.Name, "id": f.row.ID(), "delete_backups": remove})
+		orphan := f.DB.Create("scheduled_database_backups", card{"database_id": 9999, "database_type": app.Class(f.row.T.Name), "team_id": 0, "frequency": "daily"})
+		resource.CleanupStuckedResources(f.App)
+		if f.DB.Find("scheduled_database_backups", backup.ID()) == nil || f.DB.Find("scheduled_database_backups", orphan.ID()) != nil {
+			t.Fatal("cleanup raced database deletion")
+		}
 		f.Jobs.Drain()
 		calls := strings.Join(f.Remote.(*apptest.Remote).Calls(), "\n")
 		if strings.Contains(calls, "example.sql") != remove || f.DB.Find("scheduled_database_backups", backup.ID()) != nil || resource.WithDeleted(f.DB, f.row.T.Name, f.row.ID()) != nil {
@@ -424,6 +452,55 @@ func TestDeleteRunningApplication(t *testing.T) {
 	calls := strings.Join(fake.Calls(), "\n")
 	if !strings.Contains(calls, "--time=47") || !strings.Contains(calls, "abc") || strings.Contains(calls, "rm -rf") {
 		t.Fatal(calls)
+	}
+}
+
+func TestStoppedLogs(t *testing.T) {
+	for table, missing := range map[string]int{"services": 404, "applications": 400, "standalone_postgresqls": 400} {
+		f := commonFixture(t, table)
+		path := "/logs?"
+		if table == "services" {
+			path += "sub_service_name=web&"
+		}
+		f.call("GET", path, "", missing)
+		used := ""
+		f.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+			switch {
+			case strings.Contains(cmd, "docker ps -a"):
+				if table == "applications" {
+					return remote.Result{Stdout: `{"ID":"old","State":"exited"}
+{"ID":"active","State":"running"}`}
+				}
+				return remote.Result{Stdout: "old"}
+			case strings.Contains(cmd, "docker logs"):
+				used = cmd
+				return remote.Result{Stdout: "sample"}
+			}
+			return remote.Result{}
+		}}
+		f.call("GET", path+"since=invalid", "", 422)
+		f.call("GET", path+"since=2h&until=1h", "", 200)
+		want := "old"
+		if table == "applications" {
+			want = "active"
+		}
+		if !strings.Contains(used, "--since '2h' --until '1h' '"+want+"'") {
+			t.Error(table, used)
+		}
+	}
+}
+func TestServiceDeletion(t *testing.T) {
+	for _, reachable := range []bool{false, true} {
+		f := commonFixture(t, "services")
+		f.DB.Update(app.SettingsOf(f.DB, f.DB.Find("servers", 0)), card{"is_reachable": reachable})
+		f.call("DELETE", "?delete_from_coolify_only=true", "", 422)
+		if len(f.DB.Rows("SELECT id FROM jobs WHERE kind='delete_resource'")) != 0 || f.DB.Find("services", f.row.ID()) == nil {
+			t.Fatal("deleted")
+		}
+		got := f.call("DELETE", "", "", 200).(map[string]any)
+		if got["message"] != "Service deletion request queued." || len(f.DB.Rows("SELECT id FROM jobs WHERE kind='delete_resource'")) != 1 {
+			t.Fatal(got)
+		}
 	}
 }
 

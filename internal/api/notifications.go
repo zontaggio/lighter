@@ -74,6 +74,9 @@ func notificationSettings(channel string) Handler {
 					rule = append(rule, valid.Func(func(v any) []string {
 						if s, ok := v.(string); ok {
 							if m := notify.Validate(c.App, k, s); m != "" {
+								if prefix, _, blocked := strings.Cut(m, " Configure allowed internal targets:"); blocked && k == "smtp_host" && !c.Actor.InstanceAdmin() {
+									m = prefix + " Ask your Coolify administrator to allow this host."
+								}
 								return []string{m}
 							}
 						}

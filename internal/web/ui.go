@@ -75,6 +75,8 @@ type Field struct {
 	Type        string // text (default), password, email, number, area, code, check, select (one of a list), list (some of a list), many (checkboxes), abilities, hidden, file
 	Value       any
 	Options     []Option
+	Suggestions []string
+	Browse      string
 	Help        string
 	Placeholder string
 	Required    bool

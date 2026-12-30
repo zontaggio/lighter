@@ -8,6 +8,7 @@ import (
 	"jangada/internal/doc"
 	"jangada/internal/env"
 	"jangada/internal/remote"
+	"jangada/internal/store"
 	"strings"
 	"testing"
 )
@@ -37,6 +38,16 @@ func TestComposeCache(t *testing.T) {
 		a.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: out} }}
 		if d.reuseCompose(services, "ok") != (out == "ok\nok") {
 			t.Fatal(out)
+		}
+	}
+	d.values = env.New(a.DB, r)
+	v := a.DB.New("environment_variables", map[string]any{"key": "TOKEN", "value": "{{vault.TOKEN}}"})
+	d.vars = []*store.Row{v}
+	a.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: "ok\nok"} }}
+	for _, build := range []bool{true, false} {
+		v.Set("is_buildtime", build)
+		if d.reuseCompose(services, "ok") == build {
+			t.Fatal("secret reuse", build)
 		}
 	}
 	services.Map("a").Set("image", "custom")

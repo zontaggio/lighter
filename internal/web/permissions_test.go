@@ -154,7 +154,7 @@ func TestMemberResourceReads(t *testing.T) {
 	q := d.Create("application_deployment_queues", body{"application_id": app.ID(), "deployment_uuid": "fixture-deployment", "status": "finished"})
 	p := d.Create("projects", body{"team_id": 0, "name": "Other project"})
 	sibling := d.Create("applications", body{"name": "Sibling", "environment_id": d.One("environments", "project_id=?", p.ID()).ID(), "destination_type": app.Get("destination_type"), "destination_id": 0, "build_pack": "dockerimage", "git_repository": "", "git_branch": ""})
-	for _, role := range []string{"other", "member", "viewer", "isolated"} {
+	for _, role := range []string{"other", "member", "viewer", "isolated", "removed"} {
 		u := x.user(role + "@example.org")
 		if role != "other" {
 			d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
@@ -167,6 +167,12 @@ func TestMemberResourceReads(t *testing.T) {
 		b := x.login(u.Str("email"), rootPassword)
 		if role != "other" {
 			b.must("POST", "/ui/team/switch", body{"team": 0})
+		}
+		if role == "removed" {
+			d.Exec("UPDATE team_user SET role='admin' WHERE user_id=? AND team_id=0", u.ID())
+			b.sees(pages["application"]+"/deployment", "<h1>")
+			b.sees(pages["server"], "<h1>")
+			d.Exec("DELETE FROM team_user WHERE user_id=? AND team_id=0", u.ID())
 		}
 		if role != "viewer" {
 			want := 404
@@ -199,7 +205,7 @@ func TestMemberResourceReads(t *testing.T) {
 			{"/api/v1/applications/" + app.UUID(), true}, {"/api/v1/applications/" + app.UUID() + "/envs", true}, {"/api/v1/databases/" + db.UUID(), false},
 		} {
 			want := 200
-			if role == "other" || role == "isolated" || role == "viewer" && !tc.app || strings.HasSuffix(tc.path, "/logs") || strings.HasSuffix(tc.path, "/terminal") {
+			if role == "other" || role == "removed" || role == "isolated" || role == "viewer" && !tc.app || strings.HasSuffix(tc.path, "/logs") || strings.HasSuffix(tc.path, "/terminal") {
 				want = 404
 			}
 			req, _ := http.NewRequest("GET", x.url+tc.path, nil)

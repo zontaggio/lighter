@@ -67,6 +67,10 @@ func SecretSource(c *Ctx, r *store.Row) (int, any) {
 				rules["settings.project"], rules["settings.config"] = []any{"required|string"}, []any{"required|string"}
 			}
 		}
+		// The web selector links a token before its provider fields are filled in.
+		if supplied, ok := c.In["settings"].(map[string]any); c.Session != nil && ok && len(supplied) == 0 && (link == nil || link.Int("integration_token_id") != token.ID()) {
+			rules = valid.Rules{"integration_token_uuid": {"required|string"}}
+		}
 		c.Check([]string{"integration_token_uuid", "settings"}, rules, commonRequired)
 		c.AuthorizeCreate("credentials", nil)
 		settings := map[string]any{}

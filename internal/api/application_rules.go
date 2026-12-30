@@ -1,8 +1,8 @@
 package api
 
 import (
-	"go.yaml.in/yaml/v3"
 	"jangada/internal/app"
+	"jangada/internal/dockeropts"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 	"net/url"
@@ -133,27 +133,8 @@ func applicationRules() valid.Rules {
 
 // A device request accepts a flat YAML mapping or one key=value option per line.
 func gpuOptionsErrors(v any) []string {
-	text := strings.TrimSpace(store.String(v))
-	invalid := []string{"The gpu_options must be key=value pairs or a YAML mapping."}
-	var mapping map[string]any
-	if yaml.Unmarshal([]byte(text), &mapping) == nil && len(mapping) > 0 {
-		for _, value := range mapping {
-			switch value.(type) {
-			case bool, string, int, uint64, float64:
-			default:
-				return invalid
-			}
-		}
-		return nil
-	}
-	for pair := range strings.SplitSeq(text, "\n") {
-		if strings.TrimSpace(pair) == "" {
-			continue
-		}
-		k, _, ok := strings.Cut(pair, "=")
-		if !ok || strings.TrimSpace(k) == "" {
-			return invalid
-		}
+	if dockeropts.GPUOptions(store.String(v)) == nil {
+		return []string{"The gpu_options must be key=value pairs or a YAML mapping."}
 	}
 	return nil
 }

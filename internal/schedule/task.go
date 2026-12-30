@@ -164,7 +164,14 @@ func task(a *app.App, j app.Job) error {
 	if t == nil {
 		return nil
 	}
+	if j.Str("occurrence") != "" && !t.Bool("enabled") {
+		j.Args["task_result"] = "skipped"
+		return nil
+	}
 	p := resource(d, t)
+	if p == nil {
+		return nil
+	}
 	team, ok := a.TeamOf(d, p)
 	if !ok || team != t.Int("team_id") {
 		return nil

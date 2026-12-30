@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/base64"
 	"net/http"
 	"os"
 	"strings"
@@ -18,9 +19,17 @@ func TestCredentialPages(t *testing.T) {
 	key, _, _ := sshkey.Generate(0)
 	id := b.must("POST", "/v1/security/keys", body{"name": "Deploy", "private_key": key})["uuid"].(string)
 	path := "/v1/security/keys/" + id
+	b.refused(422, "already exists", "POST", "/v1/security/keys", body{"name": "duplicate", "private_key": key})
+	other := x.login(x.user("other@site.test").Str("email"), rootPassword)
+	other.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	dup := other.must("POST", "/v1/security/keys", body{"private_key": base64.StdEncoding.EncodeToString([]byte(key)), "description": "0"})["uuid"]
+	if x.app.DB.ByUUID("private_keys", dup).Str("description") != "0" {
+		t.Fatal("description lost")
+	}
+	b.must("PATCH", path, body{"private_key": key})
 	b.must("PATCH", path, body{"name": "Deploy SSH"})
 	b.must("PATCH", path, body{"name": "Deploy SSH"})
-	if x.app.DB.Count("audit_events", "event='ui.private_key.updated'") != 1 || x.app.DB.Count("audit_events", "event='ui.private_key.created'") != 1 {
+	if x.app.DB.Count("audit_events", "event='ui.private_key.updated'") != 1 || x.app.DB.Count("audit_events", "event='ui.private_key.created'") != 2 {
 		t.Error("duplicate update audit")
 	}
 	stored, err := os.ReadFile(x.app.KeyPath(id))

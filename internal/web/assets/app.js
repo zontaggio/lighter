@@ -15,6 +15,11 @@ function toast(text, bad, persistent = false) {
   const top = $$('dialog[open]').pop() || document.body
   if (box.parentElement !== top) top.append(box)
   const node = el('div', { className: 'toast', textContent: text })
+  const target = '/settings/advanced#endpoint-section'
+  if (bad && typeof text === 'string' && text.includes(target) && text.includes("Configure allowed internal targets:")) {
+    node.textContent = text.slice(0, text.indexOf('Configure allowed internal targets:'))
+    node.append(el('a', { href: target, textContent: 'Configure allowed internal targets' }))
+  }
   node.setAttribute('role', bad ? 'alert' : 'status')
   box.append(node)
   node.onclick = () => node.remove()
@@ -134,6 +139,10 @@ async function act(button, extra) {
   const d = button.dataset
   button.setAttribute('aria-busy', 'true')
   const body = { ...(d.body ? JSON.parse(d.body) : {}), ...extra }
+  if (button.form && d.action.endsWith('/validate')) {
+    const before = initial.get(button.form)
+    for (const [k, v] of Object.entries(values(button.form))) if (v !== before[k]) body[k] = v
+  }
   if (d.action === '/api/ui/settings/email/test') {
     const form = $('form[data-action="/api/v1/settings/email"]')
     if (form) {
@@ -153,6 +162,8 @@ async function act(button, extra) {
   const res = await send(d.method, d.action, d.method === 'DELETE' && !Object.keys(body).length ? undefined : body)
   button.removeAttribute('aria-busy')
   if (!res.ok) toast(explain(res.data), true)
+  else if (res.data?.valid === false) toast(res.data.message, true)
+  else if (res.data?.valid && button.form && Object.keys(body).length) toast(res.data.toast || res.data.message)
   else await after(button, res.data)
   return res.ok
 }
@@ -165,7 +176,7 @@ const busy = () => dirty || $('dialog[open], [data-terminal], [data-source]') ||
 // refresh loads the page again and replaces its content, without a flash and without losing the place.
 async function refresh(force) {
   if (!force && busy()) return
-  const res = await fetch(location.href, { headers: { Accept: 'text/html' } })
+  const res = await fetch(location.href, { headers: { Accept: 'text/html', 'X-Page-Team': document.documentElement.dataset.team } })
   if (res.redirected) return void (location.href = res.url)
   if (!res.ok || !force && busy()) return
   const next = new DOMParser().parseFromString(await res.text(), 'text/html')
@@ -468,6 +479,12 @@ document.addEventListener('click', e => {
   if (!e.target.closest('[aria-expanded=true] + *')) shut(opener)
   if (!t) return
   const d = t.dataset
+  if ('copy' in d) {
+    const input = t.previousElementSibling
+    input.select()
+    navigator.clipboard?.writeText(input.value).then(() => { t.textContent = 'Copied' }, () => toast('Copy the selected text manually.', true))
+    return
+  }
   if (opener) {
     const list = $(':scope > div, :scope > ul', t.parentElement)
     list.hidden = t.getAttribute('aria-expanded') === 'true'
@@ -868,6 +885,25 @@ function codeEditor(area) {
 }
 
 function start(root = document) {
+  $$('[data-insert]', root).forEach(select => select.onchange = () => {
+    const field = document.getElementById(select.dataset.insert)
+    field.setRangeText(select.value, field.selectionStart, field.selectionEnd, 'end')
+    select.value = ''
+    field.focus()
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  $$('[data-browse]', root).forEach(button => button.onclick = async () => {
+    const res = await send('GET', button.dataset.browse)
+    if (!res.ok) return toast(res.data.message, true)
+    const field = document.getElementById(button.dataset.field)
+    const select = el('select', { ariaLabel: 'Secret manager keys' })
+    select.add(new Option(res.data.keys.length ? 'Choose a key…' : 'No keys found', ''))
+    for (const key of res.data.keys) select.add(new Option(key, key))
+    select.onchange = () => { field.value = select.value; select.remove(); field.focus() }
+    button.parentNode.querySelector('select')?.remove()
+    button.after(select)
+    select.focus()
+  })
   $$('textarea.code', root).forEach(codeEditor)
   trafficTables(root)
   $$('[data-poll]', root).forEach(el => {
@@ -883,7 +919,13 @@ function start(root = document) {
   $$('[data-source]', root).forEach(follow)
   $$('[data-canvas]', root).forEach(graph)
 }
-document.addEventListener('DOMContentLoaded', () => { start(); live(); $$('form[data-load-form]').forEach(f => submit(f)) })
+document.addEventListener('DOMContentLoaded', () => {
+  start()
+  live()
+  $$('form[data-load-form]').forEach(f => submit(f))
+  const task = new URLSearchParams(location.search).get('task_uuid')
+  if (task) document.querySelector('[data-opens="task-' + CSS.escape(task) + '"]')?.click()
+})
 
 
 // A job reports its steps while the dialog is open.

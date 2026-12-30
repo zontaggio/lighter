@@ -124,6 +124,9 @@ func (a *Actor) Deny(ability string, r *store.Row) string {
 			return denied
 		}
 		if ability == "useAsDeployKey" {
+			if !a.CanTeam(Write, team) {
+				return denied
+			}
 			if a.Admin(team) || r.ID() != 0 && !a.DB.Exists("servers", "private_key_id = ? AND (id = 0 OR ip = 'host.docker.internal')", r.ID()) {
 				return ""
 			}

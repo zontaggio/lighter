@@ -96,7 +96,8 @@ func generated(x *place, current string) string {
 
 func appDomains(x *place) []any {
 	out := domainFields(x, x.Row, x.API)
-	f := appForm(x, "Proxy", "is_force_https_enabled is_gzip_enabled is_stripprefix_enabled is_permanent_redirect_enabled traefik_certificate_resolver is_http_basic_auth_enabled http_basic_auth_username http_basic_auth_password http_basic_auth_hash_algorithm http_basic_auth_bcrypt_cost http_basic_auth_argon2id_memory_cost http_basic_auth_argon2id_time_cost")
+	f := appForm(x, "Proxy", "is_force_https_enabled is_gzip_enabled is_stripprefix_enabled is_permanent_redirect_enabled traefik_certificate_resolver")
+	auth := appForm(x, "HTTP Basic Authentication", "is_http_basic_auth_enabled http_basic_auth_username http_basic_auth_password http_basic_auth_hash_algorithm http_basic_auth_bcrypt_cost http_basic_auth_argon2id_memory_cost http_basic_auth_argon2id_time_cost")
 	blocked := Field{Name: "noindex_domains", Label: "Prevent search engine indexing", Type: "many", Value: x.Row.List("noindex_domains"), Disabled: !x.can("update")}
 	t := Table{Head: []string{"Domain", "DNS", "Message"}, Empty: "No domains configured."}
 	for _, d := range app.Domains(x.Row) {
@@ -110,7 +111,8 @@ func appDomains(x *place) []any {
 	if len(blocked.Options) > 0 {
 		f.Fields = append(f.Fields, blocked)
 	}
-	return append(out, t, f)
+	auth.Note = "Argon2id requires Caddy 2.11 or newer. Other proxies use bcrypt."
+	return append(out, t, f, auth)
 }
 
 func checkAppDNS(c *api.Ctx) (int, any) {

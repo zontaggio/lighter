@@ -220,7 +220,25 @@ func (v variableSet) panel(preview bool) Section {
 		title = "Shared Variables"
 	}
 	section := Section{Title: title}
-	t := Table{Head: []string{"Key", "Value", "Comment", ""}, Empty: "No environment variables."}
+	t := Table{Head: []string{"Key", "Value", "Comment", ""}, Search: "Search variables", Empty: "No environment variables."}
+	var refs []string
+	if v.write {
+		ids := map[string]int64{"team": v.Team}
+		if !shared {
+			ids = env.New(v.DB, v.owner).IDs()
+		}
+		for _, scope := range []string{"team", "project", "environment", "server"} {
+			id, ok := ids[scope]
+			if !ok {
+				continue
+			}
+			for _, row := range v.DB.All("shared_environment_variables", "team_id=? AND type=? AND "+scope+"_id=? ORDER BY key", ids["team"], scope, id) {
+				if v.Actor.Allow("viewSensitive", row) {
+					refs = append(refs, "{{"+scope+"."+row.Str("key")+"}}")
+				}
+			}
+		}
+	}
 	var lines []string
 	form := func(r *store.Row) Form {
 		f := Form{Action: "POST " + v.endpoint, Submit: "Add", Extra: body{}}
@@ -243,7 +261,7 @@ func (v variableSet) panel(preview bool) Section {
 		if r.Bool("is_shown_once") {
 			f.Fields = append(f.Fields, Field{Name: "new_locked_value", Type: "password", Complete: "new-password", Label: "Replace locked value", Help: "Leave blank to keep the existing value."})
 		} else if v.read || !r.Stored {
-			f.Fields = append(f.Fields, Field{Name: "value", Type: "area", Label: "Value", Value: r.Get("value"), Help: "Use {{team.KEY}}, {{project.KEY}}, {{environment.KEY}} or {{server.KEY}}."}, Field{Name: "is_shown_once", Label: "Lock permanently", Type: "check"})
+			f.Fields = append(f.Fields, Field{Name: "value", Type: "area", Suggestions: refs, Label: "Value", Value: r.Get("value"), Help: "Use {{team.KEY}}, {{project.KEY}}, {{environment.KEY}} or {{server.KEY}}."}, Field{Name: "is_shown_once", Label: "Lock permanently", Type: "check"})
 		}
 		f.Fields = append(f.Fields, Field{Name: "comment", Label: "Comment", Value: r.Get("comment")})
 		for _, k := range []string{"is_literal", "is_multiline", "is_buildtime", "is_runtime"} {
@@ -617,24 +635,40 @@ func secretPanel(x *place) Section {
 	link := env.New(x.DB, x.Row).Link()
 	path := x.API + "/secret-manager"
 	if link != nil {
-		s.Body = append(s.Body, Form{Action: "POST " + path + "/references", Fields: []any{Field{Name: "key", Label: "Key", Required: true}}, Submit: "Add reference"}, Button{Label: "Import references", Action: "POST " + path + "/import"}, removeButton("Disconnect", "DELETE "+path))
+		s.Body = append(s.Body, Form{Action: "POST " + path + "/references", Fields: []any{Field{Name: "key", Label: "Key", Required: true, Browse: "/api" + path + "/keys"}}, Submit: "Add reference"}, Button{Label: "Import references", Action: "POST " + path + "/import"}, removeButton("Disconnect", "DELETE "+path))
 	}
 	if x.Actor.DenyCreate("credentials", x.Team, nil) == "" {
-		for _, token := range x.DB.All("integration_tokens", "team_id = ? AND provider IN ('vault','doppler','infisical')", x.Team) {
+		action := "PATCH /ui/variables/" + x.Kind + "/" + x.Row.UUID() + "/secret-manager"
+		selector := Field{Name: "integration_token_uuid", Label: "Source", Type: "select", Options: []Option{{Label: "Choose a token"}}}
+		var fields []any
+		for _, token := range x.DB.All("integration_tokens", "team_id = ? AND provider IN ('vault','doppler','infisical') ORDER BY name", x.Team) {
 			if !slices.Contains(token.List("capabilities"), any("secrets")) {
 				continue
 			}
-			settings := body{}
-			f := Form{Title: token.Str("name"), Submit: "Connect", Action: "PATCH /ui/variables/" + x.Kind + "/" + x.Row.UUID() + "/secret-manager", All: true, Extra: body{"integration_token_uuid": token.UUID()}}
-			if link != nil && link.Int("integration_token_id") == token.ID() {
-				settings = link.Map("settings")
-				f.Submit = "Update"
+			selector.Options = append(selector.Options, Option{Value: token.UUID(), Label: token.Str("name")})
+			if link == nil || link.Int("integration_token_id") != token.ID() {
+				continue
 			}
-			keys := map[string]string{"vault": "mount path", "infisical": "project_id environment secret_path", "doppler": "project config"}
-			for _, key := range strings.Fields(keys[token.Str("provider")]) {
-				f.Fields = append(f.Fields, Field{Name: key, Label: headline(key), Value: settings[key]})
+			selector.Value = token.UUID()
+			keys := "mount path"
+			switch token.Str("provider") {
+			case "infisical":
+				keys = "project_id environment secret_path"
+			case "doppler":
+				if !strings.HasPrefix(token.Str("token"), "dp.sa.") {
+					continue
+				}
+				keys = "project config"
 			}
-			s.Body = append(s.Body, f)
+			for _, key := range strings.Fields(keys) {
+				fields = append(fields, Field{Name: key, Label: app.Headline(key), Value: link.Map("settings")[key], Required: key != "secret_path"})
+			}
+		}
+		if len(selector.Options) > 1 {
+			s.Body = append(s.Body, Form{Action: action, Auto: true, Fields: []any{selector}})
+		}
+		if len(fields) > 0 {
+			s.Body = append(s.Body, Form{Action: action, Auto: true, All: true, Fields: fields, Extra: body{"integration_token_uuid": selector.Value}})
 		}
 	}
 	if len(s.Body) == 0 {

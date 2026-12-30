@@ -38,8 +38,12 @@ func CleanupStuckedResources(a *app.App) {
 		d.Delete(task)
 	}
 	for _, backup := range d.All("scheduled_database_backups", "") {
-		db := app.Morph(d, backup, "database")
-		if db == nil || app.ServerOf(d, db) == nil {
+		// DeleteResource still needs the archives of soft-deleted databases and services.
+		table := app.TableOf(backup.Str("database_type"))
+		if backup.Str("database_type") == "instance" {
+			continue
+		}
+		if table == "" || d.Value("SELECT 1 FROM "+table+" WHERE id=?", backup.Int("database_id")) == nil {
 			d.Exec("DELETE FROM scheduled_database_backup_executions WHERE scheduled_database_backup_id = ?", backup.ID())
 			d.Delete(backup)
 		}

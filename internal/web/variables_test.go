@@ -25,9 +25,10 @@ func TestDeveloperVariables(t *testing.T) {
 	for _, row := range d.All("environment_variables", "key='FIRST'") {
 		d.Update(row, body{"is_shown_once": true})
 	}
-	b.sees(page, "SECOND", "private-two", "Locked", "example")
+	d.Create("shared_environment_variables", body{"team_id": 0, "type": "team", "key": "SUGGESTED", "value": "hidden-value"})
+	b.sees(page, "{{team.SUGGESTED}}", "SECOND", "private-two", "Locked", "example")
 	_, html := b.open(page)
-	if strings.Contains(html, "private-one") {
+	if strings.Contains(html, "hidden-value") || strings.Contains(html, "private-one") {
 		t.Error("locked value visible")
 	}
 	for _, bad := range []string{"# coolify:", "A=a\nA=b", "# coolify: literal\n\nA=a", "# coolify: runtime=yes\nA=a", "# coolify: unknown\nA=a"} {

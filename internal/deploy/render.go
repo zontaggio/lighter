@@ -197,11 +197,7 @@ func (d *deployment) generate() string {
 		d.swarmService(svc)
 	}
 	if d.s.Bool("is_gpu_enabled") {
-		value := d.s.Str("gpu_count")
-		if ids := d.s.Str("gpu_device_ids"); ids != "" {
-			value = "device=" + ids
-		}
-		reservation := dockeropts.GPU(d.s.Str("gpu_driver"), value)
+		reservation := dockeropts.GPU(d.s.Str("gpu_driver"), d.s.Str("gpu_count"), d.s.Str("gpu_device_ids"), d.s.Str("gpu_options"))
 		if d.swarm {
 			svc.Map("deploy").Map("resources").Map("reservations").Set("devices", reservation.Map("resources").Map("reservations").List("devices"))
 		} else {

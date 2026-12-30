@@ -63,7 +63,7 @@ func Destinations(d *store.DB, b *store.Row) []*store.Row {
 func ValidateStorage(ctx context.Context, a *app.App, s *store.Row) error {
 	return validateStorage(ctx, a, s, true)
 }
-func validateStorage(ctx context.Context, a *app.App, s *store.Row, firstUse bool) error {
+func CheckStorage(ctx context.Context, a *app.App, s *store.Row, firstUse bool) error {
 	var err error
 	if s.Str("type") == "s3" && !s.Bool("skip_tls_verification") {
 		err = listBucket(ctx, a, s, s.Bool("use_path_style_endpoint"))
@@ -99,6 +99,10 @@ func validateStorage(ctx context.Context, a *app.App, s *store.Row, firstUse boo
 			s.Set("sftp_host_key", nil)
 		}
 	}
+	return err
+}
+func validateStorage(ctx context.Context, a *app.App, s *store.Row, firstUse bool) error {
+	err := CheckStorage(ctx, a, s, firstUse)
 	s.Set("is_usable", err == nil)
 	if err == nil {
 		s.Set("unusable_email_sent", false)

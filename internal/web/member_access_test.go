@@ -154,3 +154,38 @@ func TestInvitePrivileges(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberTokenLifecycle(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	d := x.app.DB
+	u := x.user("token@example.org")
+	d.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	path := "/ui/team/members/" + u.Str("id")
+	issue := func() int64 { _, r := api.CreateToken(d, u.ID(), 0, "lifecycle", []string{"read"}, nil); return r.ID() }
+	id := issue()
+	b.must("PATCH", path, body{"role": "owner"})
+	if d.Find("personal_access_tokens", id) == nil {
+		t.Fatal("promotion revoked token")
+	}
+	for _, role := range []string{"admin", "member", ""} {
+		method := "PATCH"
+		if role == "" {
+			method = "DELETE"
+		}
+		before := d.Value("SELECT role FROM team_user WHERE team_id=0 AND user_id=?", u.ID())
+		d.Exec("CREATE TRIGGER prevent_revoke BEFORE DELETE ON personal_access_tokens BEGIN SELECT RAISE(ABORT, 'revocation failed'); END")
+		b.refused(500, "", method, path, body{"role": role})
+		d.Exec("DROP TRIGGER prevent_revoke")
+		if d.Value("SELECT role FROM team_user WHERE team_id=0 AND user_id=?", u.ID()) != before || d.Find("personal_access_tokens", id) == nil {
+			t.Fatal("partial role change")
+		}
+		b.must(method, path, body{"role": role})
+		if d.Find("personal_access_tokens", id) != nil {
+			t.Fatal("stale token", role)
+		}
+		if role != "" {
+			id = issue()
+		}
+	}
+}

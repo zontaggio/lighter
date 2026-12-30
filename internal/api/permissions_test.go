@@ -8,6 +8,7 @@ import (
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/remote"
 	"jangada/internal/session"
 	"jangada/internal/store"
 )
@@ -256,6 +257,29 @@ func TestApplicationPlacementReferences(t *testing.T) {
 	}
 }
 
+func TestScopedBackup(t *testing.T) {
+	f := commonFixture(t, "standalone_postgresqls")
+	d := f.DB
+	storage := d.Create("s3_storages", card{"team_id": 0, "name": "s3", "key": "example", "secret": "secret", "bucket": "archive", "region": "us-east-1", "endpoint": "https://example.org", "is_usable": true})
+	created := f.call("POST", "/backups", `{"frequency":"daily","save_s3":false,"s3_storage_uuid":"`+storage.UUID()+`"}`, 201).(map[string]any)
+	path := "/backups/" + created["uuid"].(string)
+	root := f.token
+	f.token, _ = CreateToken(d, 0, 0, "scoped", []string{"write", "read", "deploy"}, card{"scopes": []card{{"scope": "resource", "uuid": f.row.UUID()}}})
+	for range 2 {
+		f.call("PATCH", path, `{"frequency":"weekly"}`, 200)
+	}
+	if d.Count("audit_events", "event='api.database.backup_schedule_updated' AND metadata LIKE '%frequency%'") != 1 {
+		t.Fatal("schedule audit")
+	}
+	f.call("PATCH", path, `{"save_s3":true}`, 403)
+	f.call("PATCH", path, `{"save_s3":true,"s3_storage_uuid":"`+storage.UUID()+`"}`, 403)
+	if d.One("scheduled_database_backups", "database_id=?", f.row.ID()).Bool("save_s3") {
+		t.Fatal("saved unauthorized S3 destination")
+	}
+	f.token = root
+	f.call("PATCH", path, `{"save_s3":true}`, 200)
+}
+
 func TestBackupStorageReferences(t *testing.T) {
 	f := commonFixture(t, "standalone_postgresqls")
 	f.call("GET", "", "", 200)
@@ -323,4 +347,130 @@ func TestRepositoryCredentials(t *testing.T) {
 			t.Error("unexpected credential change")
 		}
 	}
+}
+
+func TestApplicationFlags(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	settings := func() *store.Row { return d.One("application_settings", "application_id=?", f.row.ID()) }
+	for _, k := range []string{"traefik_certificate_resolver", "gpu_options", "gpu_count", "http_basic_auth_hash_algorithm"} {
+		f.call("PATCH", "", `{"`+k+`":"bad value"}`, 422)
+	}
+	f.call("PATCH", "", `{"gpu_count":"all","gpu_options":"foo=bar","traefik_certificate_resolver":"le-1","custom_container_name_prefix":"My API"}`, 200)
+	if settings().Str("custom_container_name_prefix") != "my-api" {
+		t.Fatal("container prefix")
+	}
+	f.call("PATCH", "", `{"custom_container_name_prefix":["bad"]}`, 422)
+	f.call("PATCH", "", `{"gpu_device_ids":"0"}`, 422)
+	f.call("PATCH", "", `{"gpu_count":null,"gpu_device_ids":"0"}`, 200)
+	for _, k := range strings.Fields("use_build_secrets include_source_commit_in_build is_auto_deploy_enabled is_preview_deployments_enabled redact_all_env_values_in_logs include_coolify_default_variables") {
+		f.call("PATCH", "", `{"`+k+`":"invalid"}`, 422)
+		for _, v := range []string{"true", "false"} {
+			f.call("PATCH", "", `{"`+k+`":`+v+`}`, 200)
+			f.call("PATCH", "", `{"description":"changed"}`, 200)
+			if settings().Bool(k) != (v == "true") {
+				t.Fatal(k, v)
+			}
+		}
+	}
+	root := f.token
+	e := d.Find("environments", f.row.Int("environment_id"))
+	p := d.Find("projects", e.Int("project_id"))
+	limited, _ := CreateToken(d, 0, 0, "limited", []string{"write", "read"}, card{"scopes": []any{card{"scope": "project", "uuid": p.UUID()}}})
+	f.token = limited
+	f.call("PATCH", "", `{"use_build_server":true}`, 403)
+	f.token = root
+	f.call("PATCH", "", `{"use_build_server":true}`, 200)
+	f.token = limited
+	f.call("PATCH", "", `{"description":"unchanged","use_build_server":true}`, 200)
+	if !settings().Bool("is_build_server_enabled") {
+		t.Fatal("lost build server")
+	}
+	f.call("PATCH", "", `{"use_build_server":false}`, 200)
+	if settings().Bool("is_build_server_enabled") {
+		t.Fatal("still enabled")
+	}
+}
+
+func TestFileDeployPermission(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	f.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Stdout: "OK"} }}
+	f.token, _ = CreateToken(d, 0, 0, "writer", []string{"write"}, nil)
+	f.call("POST", "/storages", `{"type":"file","mount_path":"/app/conf","content":"hello"}`, 403)
+	f.call("POST", "/storages", `{"type":"file","mount_path":"/mnt/data","is_directory":true,"fs_path":"./sub"}`, 201)
+	f.token, _ = CreateToken(d, 0, 0, "deployer", []string{"write", "deploy"}, nil)
+	f.call("POST", "/storages", `{"type":"file","mount_path":"/app/conf","content":"hello"}`, 201)
+	f.call("PATCH", "", `{"instant_deploy":true}`, 200)
+	if d.Count("application_deployment_queues", "") != 1 {
+		t.Fatal("missing deployment")
+	}
+}
+
+func TestSharedDatabasePassword(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	r := d.Create("standalone_redis", card{"environment_id": f.row.Int("environment_id"), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "name": "redis"})
+	d.Create("shared_environment_variables", card{"type": "team", "team_id": 0, "key": "REDIS_SECRET", "value": "private-team-secret"})
+	d.Create("environment_variables", card{"resourceable_id": r.ID(), "resourceable_type": app.Class(r.T.Name), "key": "REDIS_PASSWORD", "value": "{{team.REDIS_SECRET}}", "is_runtime": true})
+	f.path = "/api/v1/databases/" + r.UUID()
+	for _, limited := range []bool{false, true} {
+		if limited {
+			f.token, _ = CreateToken(d, 0, 0, "limited", []string{"read", "read:sensitive"}, card{"scopes": []card{{"scope": "resource", "uuid": r.UUID()}}})
+		}
+		result := f.call("GET", "", "", 200)
+		if strings.Contains(string(store.AppendJSON(nil, result)), "private-team-secret") == limited {
+			t.Fatal("unexpected shared password visibility", limited)
+		}
+	}
+}
+
+func TestImageScope(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	d.Update(f.row, card{"build_pack": "dockerfile", "docker_registry_image_name": "acme/shop"})
+	other := d.Create("projects", card{"name": "other", "team_id": 0})
+	e := d.One("environments", "project_id=?", other.ID())
+	d.Create("applications", card{"environment_id": e.ID(), "name": "other-app", "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "build_pack": "dockerimage", "docker_registry_image_name": "acme/blog", "git_repository": "", "git_branch": ""})
+	d.Create("standalone_postgresqls", card{"environment_id": e.ID(), "name": "db", "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "image": "registry.example.org:5000/blog:16", "postgres_password": "test"})
+	d.Create("services", card{"environment_id": e.ID(), "server_id": 0, "name": "stack", "docker_compose_raw": "services:\n  web:\n    image: nginx:latest"})
+	root := f.token
+	f.token, _ = CreateToken(d, 0, 0, "writer", []string{"write", "read"}, card{"scopes": []card{{"scope": "resource", "uuid": f.row.UUID()}}})
+	for _, name := range []string{"acme/blog", "index.docker.io/acme/blog", "registry.example.org:5000/blog", "docker.io/library/nginx"} {
+		f.call("PATCH", "", `{"docker_registry_image_name":"`+name+`"}`, 403)
+	}
+	f.call("PATCH", "", `{"docker_registry_image_name":"acme/demo"}`, 200)
+	f.token = root
+	f.call("PATCH", "", `{"docker_registry_image_name":"acme/blog"}`, 200)
+}
+
+func TestActionMethods(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.path = "/api/v1/"
+	paths := []string{"disable", "deploy", "servers/example/validate"}
+	for _, kind := range []string{"applications/example", "databases/example", "services/example", "services/example/applications/part"} {
+		for _, action := range []string{"start", "restart", "stop"} {
+			paths = append(paths, kind+"/"+action)
+		}
+	}
+	for _, path := range paths {
+		got := f.call("GET", path, "", 405)
+		if !strings.Contains(string(store.AppendJSON(nil, got)), "POST") {
+			t.Error(path, got)
+		}
+	}
+}
+
+func TestMoveReferences(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	p := d.Create("projects", card{"team_id": 0, "name": "new"})
+	target := d.One("environments", "project_id=?", p.ID())
+	d.Create("environment_variables", card{"key": "TEST", "value": "{{project.X}}", "resourceable_type": app.Class("applications"), "resourceable_id": f.row.ID()})
+	root := f.token
+	f.token, _ = CreateToken(d, 0, 0, "limited", []string{"write", "read"}, card{"scopes": []card{{"scope": "resource", "uuid": f.row.UUID()}, {"scope": "environment", "uuid": target.UUID()}}})
+	body := `{"environment_uuid":"` + target.UUID() + `"}`
+	f.call("POST", "/move", body, 422)
+	f.token = root
+	f.call("POST", "/move", body, 200)
 }

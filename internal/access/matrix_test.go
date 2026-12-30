@@ -11,6 +11,7 @@ import (
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
+	"jangada/internal/sshkey"
 	"jangada/internal/store"
 )
 
@@ -325,6 +326,43 @@ func TestGrantVisibility(t *testing.T) {
 				t.Error(tc.scope, tc.role, level)
 			}
 		}
+	}
+}
+
+func TestCredentialScope(t *testing.T) {
+	d := apptest.New(t).DB
+	type values = map[string]any
+	u := d.Create("users", values{"email": "member@site.test", "name": "member", "password": "x"})
+	m := d.Create("team_user", values{"team_id": 0, "user_id": u.ID(), "role": "member"})
+	p := d.Create("projects", values{"team_id": 0, "name": "project"})
+	e := d.One("environments", "project_id=?", p.ID())
+	host := d.Find("servers", 0)
+	other := d.Create("servers", values{"name": "other", "ip": "192.0.2.55", "team_id": 0, "private_key_id": 0})
+	private, _, _ := sshkey.Generate(0)
+	key := d.Create("private_keys", values{"name": "deploy", "private_key": private, "team_id": 0})
+	for _, scope := range []string{"project", "team", "admin"} {
+		role := "member"
+		if scope == "admin" {
+			role = "admin"
+		}
+		d.Update(m, values{"role": role, "access": []values{{"scope": scope, "uuid": p.UUID(), "levels": []string{"write"}}}})
+		a := &access.Actor{DB: d, User: u}
+		for _, kind := range []string{"credentials", "build_servers"} {
+			if (a.DenyCreate(kind, 0, e) == "") != (scope != "project") {
+				t.Error(scope, kind)
+			}
+		}
+		if a.Allow("placeResource", host) != (role == "admin") || a.Allow("placeResource", other) != (scope != "project") {
+			t.Error(scope, "placement")
+		}
+		if a.Allow("useAsDeployKey", d.Find("private_keys", 0)) != (role == "admin") || a.Allow("useAsDeployKey", key) != (scope != "project") {
+			t.Error(scope, "selection")
+		}
+		d.Update(host, values{"private_key_id": key.ID()})
+		if a.Allow("useAsDeployKey", key) != (role == "admin") {
+			t.Error(scope, "changed host key")
+		}
+		d.Update(host, values{"private_key_id": 0})
 	}
 }
 

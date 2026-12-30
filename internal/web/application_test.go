@@ -87,11 +87,26 @@ func TestApplicationConfiguration(t *testing.T) {
 	if len(db.Find("applications", r.ID()).Map("domain_port_overrides")) != 0 {
 		t.Fatal("port override remained")
 	}
+	b.must("PATCH", apiPath, body{"ports_exposes": "8082,8083"})
+	b.sees(path, "8082,8083")
+	password := strings.Repeat("p", 64)
+	b.must("PATCH", apiPath, body{"is_http_basic_auth_enabled": true, "http_basic_auth_username": "user", "http_basic_auth_password": password, "http_basic_auth_bcrypt_cost": 6})
+	b.sees(path+"/domains", "Argon2id requires", "user")
+	if db.Find("applications", r.ID()).Str("http_basic_auth_password") != password {
+		t.Fatal("basic auth password")
+	}
+	b.must("PATCH", apiPath, body{"is_http_basic_auth_enabled": false})
 	b.must("POST", ui+"/dns", nil)
 	b.must("PATCH", ui+"/maintenance", body{"maintenance_page": "custom503"})
 	b.sees(path+"/maintenance", "custom503")
 	b.refused(422, "1024 KB", "PATCH", ui+"/maintenance", body{"maintenance_page": strings.Repeat("x", 1048577)})
 	b.refused(422, "Swarm", "PATCH", ui+"/swarm", body{"swarm_replicas": 3})
+	b.must("PATCH", apiPath, body{"is_preview_deployments_enabled": !db.One("application_settings", "application_id=?", r.ID()).Bool("is_preview_deployments_enabled")})
+	st := db.One("application_settings", "application_id=?", r.ID())
+	b.must("PATCH", apiPath, body{"is_preview_deployments_enabled": st.Bool("is_preview_deployments_enabled")})
+	if db.Count("audit_events", "event='ui.application.settings_updated' AND metadata LIKE '%is_preview_deployments_enabled%'") != 1 {
+		t.Fatal("settings audit")
+	}
 	b.sees(path+"/preview-deployments", "Reset to default")
 	b.must("PATCH", apiPath, body{"preview_url_template": " pr-{{pr_id}}. {{domain}}"})
 	b.sees(path+"/preview-deployments", "pr-{{pr_id}}.{{domain}}")
@@ -101,6 +116,12 @@ func TestApplicationConfiguration(t *testing.T) {
 	b.must("DELETE", apiPath+"/previews/17", nil)
 	db.Exec("UPDATE applications SET restart_limit_reached=1,status='exited'")
 	b.sees(path, "Retry deployment", "Restart limit reached")
+	swarm := db.Create("swarm_dockers", body{"server_id": 0, "name": "swarm", "network": "edge"})
+	db.Update(r, body{"destination_id": swarm.ID(), "destination_type": app.Class("swarm_dockers")})
+	b.must("PATCH", ui+"/swarm", body{"swarm_replicas": 3})
+	if db.Find("applications", r.ID()).Int("swarm_replicas") != 3 {
+		t.Fatal("swarm replicas")
+	}
 }
 
 func TestApplicationReaders(t *testing.T) {

@@ -94,8 +94,14 @@ func storagePage(c *api.Ctx) *Page {
 	p := &Page{Title: r.Str("name"), Crumbs: []Link{{Label: "Storages", URL: "/storages"}}, Note: storageState(r), Live: true}
 	path := "/s3-storages/" + r.UUID()
 	if c.Actor.Allow("update", r) && c.Actor.Admin(c.Team) {
-		p.Body = append(p.Body, storageForm(c, r, false))
-		p.Actions = []any{Button{Label: "Validate", Action: "POST " + path + "/validate"}}
+		f := storageForm(c, r, false)
+		validate := Button{Label: "Validate", Action: "POST " + path + "/validate"}
+		if r.Str("type") == "s3" {
+			f.Fields = append(f.Fields, validate)
+		} else {
+			p.Actions = []any{validate}
+		}
+		p.Body = append(p.Body, f)
 	}
 	targets := []Option{{Label: "Choose a change"}, {Label: "Remove this storage", Value: "remove"}}
 	if c.Actor.Allow("update", r) {

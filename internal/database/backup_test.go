@@ -372,6 +372,22 @@ func TestBackupCompression(t *testing.T) {
 	}
 }
 
+func TestBackupPermissions(t *testing.T) {
+	for _, user := range []string{"root", "ubuntu"} {
+		a, r, f := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "test"})
+		a.DB.Update(r, map[string]any{"status": "running"})
+		a.DB.Update(a.DB.Find("servers", 0), map[string]any{"user": user})
+		f.Reply = func(string) remote.Result { return remote.Result{Stdout: "123"} }
+		if err := Backup(t.Context(), a, schedule(a, r), ""); err != nil {
+			t.Fatal(err)
+		}
+		commands := strings.Join(f.Calls(), "\n")
+		if !strings.Contains(commands, "chmod 700 '") || strings.Contains(commands, "chown -h ubuntu:ubuntu") != (user != "root") {
+			t.Error(user, commands)
+		}
+	}
+}
+
 func TestRevalidationRestart(t *testing.T) {
 	a := apptest.New(t)
 	const kind = "revalidate_unusable_s3_storages"

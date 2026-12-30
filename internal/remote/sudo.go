@@ -18,7 +18,11 @@ var (
 
 func addOwnership(line, user string) string {
 	m := mkdir.FindStringSubmatch(line)
-	if m == nil || !strings.HasPrefix(m[2], "/data/coolify") && !strings.HasPrefix(m[2], "/tmp/coolify") {
+	if m == nil {
+		return line
+	}
+	path := strings.Trim(m[2], "'")
+	if !strings.HasPrefix(path+"/", "/data/coolify/") && !strings.HasPrefix(path+"/", "/tmp/coolify/") || strings.Contains(path+"/", "/../") {
 		return line
 	}
 	return m[1] + " && find " + m[2] + " -user root -exec chown -h " + user + ":" + user + " {} + && chmod o-rwx " + m[2] + m[3]

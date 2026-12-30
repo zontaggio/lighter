@@ -11,6 +11,7 @@ import (
 	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/store"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -52,6 +53,7 @@ func Register(a *app.App) {
 	a.TokenFailing = func(t *store.Row, last string) {
 		a.Jobs.Push("notify", data{"event": "api_token_failing_notification", "team": t.Int("team_id"), "token_name": t.Str("name"), "failed_requests": a.FailedLimit, "last_request": last})
 	}
+	a.Jobs.Register("notify_limited", app.Kind{Run: func(j app.Job) error { return send(a, j) }, Tries: 2, Backoff: time.Minute, Timeout: 3 * time.Minute})
 	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error {
 		err := send(a, j)
 		if err != nil && j.Str("claimed_at") != "" {
@@ -92,6 +94,9 @@ func send(a *app.App, j app.Job) error {
 	checked := false
 	claimedAt := store.Now()
 	for _, ch := range Channels {
+		if j.Bool("limited_only") && ch != "email" {
+			continue
+		}
 		r := a.DB.One(ch+"_notification_settings", "team_id = ?", team)
 		if r == nil {
 			continue
@@ -104,7 +109,7 @@ func send(a *app.App, j app.Job) error {
 			continue
 		}
 		if !checked {
-			if !n.claim(a.DB, j, claimedAt) {
+			if !j.Bool("limited_only") && !n.claim(a.DB, j, claimedAt) {
 				return nil
 			}
 			checked = true
@@ -142,12 +147,19 @@ func send(a *app.App, j app.Job) error {
 				continue
 			}
 			err = nil
-			if len(to) > 0 {
+			if len(to) > 0 && !j.Bool("limited_only") {
 				err = sendMail(j.Context, a, settings, to, n.mail, true)
 			}
 			if len(limited) > 0 {
-				if second := sendMail(j.Context, a, settings, limited, n.withoutOutput, true); err == nil {
-					err = second
+				if second := sendMail(j.Context, a, settings, limited, n.withoutOutput, true); second != nil {
+					if !j.Bool("limited_only") {
+						retry := maps.Clone(j.Args)
+						retry["limited_only"] = true
+						a.Jobs.PushAt(time.Now().Add(time.Minute), "", "notify_limited", retry)
+					}
+					if err == nil {
+						err = second
+					}
 				}
 			}
 		} else {

@@ -81,7 +81,25 @@ func (s *Server) serverTabs() {
 				if problem, ok := x.ServerProgress.Load("sentinel-problem:" + x.Row.UUID()); ok {
 					out = append(out, Alert{"warn", store.String(problem)})
 				}
-				out = append(out, hostButton(x, "Restore Sentinel defaults", "restore_sentinel"), hostButton(x, "Start Sentinel", "start_sentinel"), hostButton(x, "Stop Sentinel", "stop_sentinel"))
+				out = append(out, hostButton(x, "Start Sentinel", "start_sentinel"), hostButton(x, "Stop Sentinel", "stop_sentinel"), hostButton(x, "Restore defaults", "restore_sentinel"))
+				interval := st.Int("sentinel_push_interval_seconds")
+				waiting := !x.Row.Null("sentinel_waiting_since")
+				switch {
+				case !st.Bool("is_sentinel_enabled"):
+					out = append(out, Text("Sentinel is disabled."))
+				case waiting && time.Since(x.Row.Time("sentinel_waiting_since")) < time.Duration(max(30, interval+30))*time.Second:
+					out = append(out, Text("Waiting for the first Sentinel report."))
+				case waiting || time.Since(x.Row.Time("sentinel_updated_at")) > time.Duration(max(120, interval*3))*time.Second:
+					out = append(out, Alert{"warn", "Sentinel has not reported within the expected interval."}, Button{Label: "Open Sentinel logs", URL: x.URL + "/sentinel/logs"})
+					if x.Row.ID() == 0 {
+						out = append(out, Text("Sync Sentinel to recreate it on the Docker network of this instance."))
+					}
+				default:
+					out = append(out, Text("Sentinel is in sync."))
+				}
+				if x.Row.ID() != 0 && strings.HasPrefix(st.Str("sentinel_custom_url"), "http://") {
+					out = append(out, Alert{"warn", "Sentinel reports over plain HTTP."})
+				}
 			}
 			return out
 		})

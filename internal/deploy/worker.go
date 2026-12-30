@@ -239,7 +239,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 			fail(limited)
 		}
 		if snapshot := q.Map("configuration_snapshot"); snapshot != nil && reachesBuilder(snapshot, initial) {
-			fail("Build settings changed while waiting in the queue.")
+			fail("This application builds on a build server of the team, and its build settings changed while the deployment waited in the queue. A user with write access on the whole team must deploy it again.")
 		}
 		if q.Bool("is_webhook") && needsApproval(a, db, r, server.Int("team_id")) {
 			fail(unapproved)

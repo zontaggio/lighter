@@ -34,6 +34,16 @@ func (s *Server) commonPages() {
 		return 200, body{}
 	})
 	s.tab("application database", config, "Resource Limits", "resource-limits", nil, limitsTab)
+	for _, kind := range []string{"application", "service"} {
+		s.page("/project/{project}/environment/{environment}/"+kind+"/{uuid}/tasks/{task}", func(c *api.Ctx) *Page {
+			x := s.placeOf(c, kind)
+			if !x.DB.Exists("scheduled_tasks", kind+"_id=? AND uuid=?", x.Row.ID(), c.Param("task")) {
+				c.Fail(404, "Scheduled task not found.")
+			}
+			goTo(x.URL + "/scheduled-tasks?task_uuid=" + url.QueryEscape(c.Param("task")))
+			return nil
+		})
+	}
 	s.tab("application service", config, "Scheduled Tasks", "scheduled-tasks", nil, taskTab)
 	s.page("/tags", s.tagsPage)
 	s.page("/tags/{name}", s.tagsPage)
@@ -239,12 +249,17 @@ func taskTab(x *place) []any {
 		at := base + "/" + task.UUID()
 		section := Section{Title: task.Str("name"), Note: task.Str("frequency")}
 		if x.can("update") && x.can("viewSensitive") {
-			section.Body = append(section.Body, edit(task))
+			id := "task-" + task.UUID()
+			fields := []any{edit(task)}
+			if x.can("delete") {
+				fields = append(fields, removeButton("Delete Task", "DELETE "+at))
+			}
+			section.Body = append(section.Body, Button{Label: "Edit", Opens: id}, Dialog{ID: id, Title: task.Str("name"), Body: fields})
 		}
 		if x.can("deploy") && x.can("update") {
 			section.Body = append(section.Body, Button{Label: "Run Now", Action: "POST " + at + "/execute"})
 		}
-		if x.can("delete") {
+		if x.can("delete") && !(x.can("update") && x.can("viewSensitive")) {
 			section.Body = append(section.Body, removeButton("Delete Task", "DELETE "+at))
 		}
 		t := Table{Head: []string{"Execution", "Status", "Logs"}, Empty: "No executions yet."}

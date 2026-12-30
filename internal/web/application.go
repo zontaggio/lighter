@@ -39,7 +39,7 @@ func (s *Server) applicationPages() {
 	s.tab(a, config, "Servers", "servers", nil, serversApp)
 	s.tab(a, config, "Healthcheck", "healthcheck", func(x *place) bool { return x.Row.Str("build_pack") != "dockercompose" }, healthApp)
 	s.tab(a, config, "Rollback", "rollback", nil, rollbackApp)
-	s.tab(a, config, "Preview Deployments", "preview-deployments", func(x *place) bool { return x.Row.Blank("dockerfile") }, previewApp)
+	s.tab(a, config, "Preview Deployments", "preview-deployments", gitApp, previewApp)
 	s.api.UI("PATCH /applications/{uuid}/swarm", api.Ready, saveSwarm)
 	s.api.UI("PATCH /applications/{uuid}/maintenance", api.Ready, saveMaintenance)
 	s.api.UI("POST /applications/{uuid}/compose", api.Ready, saveCompose)

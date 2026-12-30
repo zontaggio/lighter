@@ -227,7 +227,7 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		if instant {
 			c.Authorize("deploy", r)
 		}
-		if c.Bool("use_build_server", false) {
+		if c.Bool("use_build_server", false) && !c.DB.One("application_settings", "application_id=?", r.ID()).Bool("is_build_server_enabled") {
 			c.AuthorizeCreate("build_servers", r)
 		}
 		if c.Has("redact_all_env_values_in_logs") || c.Has("include_coolify_default_variables") {
@@ -404,7 +404,11 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 	if create && r.Null("custom_labels") {
 		r.Set("custom_labels", "")
 	}
+	var changed []string
 	if err := c.DB.Tx(func(d *store.DB) error {
+		if (create || r.Dirty("build_pack", "docker_registry_image_name")) && deploy.ImageOutsideAccess(d, c.Actor, c.Team, r) {
+			c.Fail(403, "A resource that you cannot change uses the Docker image "+r.Str("docker_registry_image_name")+". Set a different Docker image name.")
+		}
 		checkApplicationDomains(c, d, r)
 		checkContainerNames(d, r, server, settings)
 		d.Save(r)
@@ -415,7 +419,23 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		}
 		s := d.One("application_settings", "application_id = ?", r.ID())
 		if len(settings) > 0 {
-			d.Update(s, settings)
+			count, ids := s.Str("gpu_count"), s.Str("gpu_device_ids")
+			if c.Has("gpu_count") {
+				count = c.Str("gpu_count")
+			}
+			if c.Has("gpu_device_ids") {
+				ids = c.Str("gpu_device_ids")
+			}
+			if count != "" && ids != "" && (count != s.Str("gpu_count") || ids != s.Str("gpu_device_ids")) {
+				panic(app.Invalid("gpu_count", "Set either GPU count or device IDs."))
+			}
+			s.Fill(settings)
+			for k := range settings {
+				if s.Dirty(k) {
+					changed = append(changed, k)
+				}
+			}
+			d.Save(s)
 		}
 		if !create && s.Bool("is_container_label_readonly_enabled") && server != nil && server.Map("proxy")["type"] != "NONE" {
 			for _, key := range strings.Fields("domains noindex_domains ports_exposes redirect is_force_https_enabled is_gzip_enabled is_stripprefix_enabled is_permanent_redirect_enabled traefik_certificate_resolver is_container_label_readonly_enabled is_http_basic_auth_enabled http_basic_auth_username http_basic_auth_password http_basic_auth_hash_algorithm http_basic_auth_bcrypt_cost http_basic_auth_argon2id_memory_cost http_basic_auth_argon2id_time_cost") {
@@ -433,6 +453,10 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 		return nil
 	}); err != nil {
 		panic(err)
+	}
+	if !create && len(changed) > 0 {
+		slices.Sort(changed)
+		c.Audit("api.application.settings_updated", map[string]any{"application_uuid": r.UUID(), "team_id": c.Team, "changed_fields": changed})
 	}
 	event := "updated"
 	if create {

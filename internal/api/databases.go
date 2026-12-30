@@ -427,7 +427,7 @@ func databaseLogs(c *Ctx) (int, any) {
 	r := c.Database(c.Param("uuid"))
 	c.Authorize("viewSensitive", r)
 	server := app.ServerOf(c.DB, r)
-	id := remote.Try(c.R.Context(), c.Remote, server, "docker ps --filter "+remote.Quote("label=coolify.databaseUuid="+r.UUID())+" --format '{{.ID}}'")
+	id := remote.Try(c.R.Context(), c.Remote, server, "docker ps -a --filter "+remote.Quote("label=coolify.databaseUuid="+r.UUID())+" --format '{{.ID}}'")
 	if c.mcpOrigin && !valid.ContainerPattern.MatchString(id) && valid.ContainerPattern.MatchString(r.UUID()) && remote.Try(c.R.Context(), c.Remote, server, "docker inspect --format '{{json .State}}' -- "+remote.Quote(r.UUID())) != "" {
 		id = r.UUID()
 	}

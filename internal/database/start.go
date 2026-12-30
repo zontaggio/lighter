@@ -103,6 +103,9 @@ func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startO
 	}
 	s := &start{App: a, ctx: ctx, db: r, server: server, id: id, dir: a.BasePath + "/databases/" + id, kind: Type(r), network: dest.Str("network"), ssl: r.Has("enable_ssl") && r.Bool("enable_ssl"), names: doc.New(), service: doc.New("image", r.Str("image")), values: map[string]string{}}
 	e := env.New(a.DB, r)
+	if s.kind == "redis" {
+		a.DB.Exec(`DELETE FROM environment_variables WHERE id IN (SELECT id FROM environment_variables WHERE resourceable_type=? AND resourceable_id=? AND key='REDIS_USERNAME' AND is_preview=0 ORDER BY updated_at DESC,id DESC LIMIT -1 OFFSET 1)`, app.Class(r.T.Name), r.ID())
+	}
 	vars := a.DB.All("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND is_runtime = 1 ORDER BY id", app.Class(r.T.Name), r.ID())
 	for _, v := range vars {
 		raw, _, err := e.Value(v)

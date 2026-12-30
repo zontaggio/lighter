@@ -71,6 +71,15 @@ func (d *deployment) checkout(o git.Options) {
 	d.a.DB.Update(d.q, map[string]any{"commit_message": optional(env.RedactText(message, d.known, d.locked))})
 }
 
+func (d *deployment) remoteBuildSecret() bool {
+	for _, v := range d.vars {
+		if v.Bool("is_buildtime") && d.values.Remote(v) {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *deployment) cached() bool {
 	if d.q.Bool("force_rebuild") || d.s.Bool("disable_build_cache") && !d.q.Bool("restart_only") || d.pr != 0 {
 		return false
@@ -88,12 +97,7 @@ func (d *deployment) cached() bool {
 		return true
 	}
 	last := d.a.DB.One(queues, "application_id = ? AND status = 'finished' AND pull_request_id = 0 ORDER BY id DESC", d.r.ID())
-	for _, v := range d.vars {
-		if v.Bool("is_buildtime") && d.values.Remote(v) {
-			return false
-		}
-	}
-	return last != nil && last.Map("configuration_snapshot") != nil && Diff(last.Map("configuration_snapshot"), Snapshot(d.a, d.a.DB, d.r))["requires_build"] == false
+	return !d.remoteBuildSecret() && last != nil && last.Map("configuration_snapshot") != nil && Diff(last.Map("configuration_snapshot"), Snapshot(d.a, d.a.DB, d.r))["requires_build"] == false
 }
 
 // A pull request must never change the production health check.
@@ -404,23 +408,8 @@ func (d *deployment) push() {
 	team := d.project.Int("team_id")
 	for _, m := range db.All("team_user", "team_id = ? AND role = 'member'", team) {
 		actor := access.Actor{DB: db, User: db.Find("users", m.Get("user_id"))}
-		if !actor.Can(access.Write, d.r) || actor.CanTeam(access.Write, team) {
-			continue
-		}
-		for _, table := range append(slices.Clone(access.DatabaseTables), "applications") {
-			column := "image"
-			if table == "applications" {
-				column = "docker_registry_image_name"
-			}
-			if !db.Table(table).Has(column) {
-				continue
-			}
-			for _, other := range db.All(table, "environment_id IN (SELECT id FROM environments WHERE project_id IN (SELECT id FROM projects WHERE team_id = ?))", team) {
-				name := ParseImage(other.Str(column)).Repository()
-				if name == d.r.Str("docker_registry_image_name") && !actor.Can(access.Write, other) {
-					fail("Registry image used by a different project.")
-				}
-			}
+		if actor.Can(access.Write, d.r) && ImageOutsideAccess(db, &actor, team, d.r) {
+			fail("Registry image used by a different project.")
 		}
 	}
 	d.call(d.builder, "docker images --format '{{json .}}' "+d.image, false)

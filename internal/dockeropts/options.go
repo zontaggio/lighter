@@ -1,11 +1,13 @@
 package dockeropts
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
 	"jangada/internal/doc"
 )
 
@@ -77,7 +79,7 @@ func Parse(text string) *doc.Map {
 				opts.Set(key, value)
 			}
 		case "gpus":
-			opts.Set("deploy", GPU("nvidia", strings.Trim(value, "\"")))
+			opts.Set("deploy", GPU("nvidia", strings.Trim(value, "\""), "", ""))
 		case "extra_hosts", "cap_add", "cap_drop", "security_opt", "sysctls", "devices", "dns", "tmpfs":
 			if !slices.Contains(opts.List(key), any(value)) {
 				opts.Set(key, append(opts.List(key), value))
@@ -87,12 +89,55 @@ func Parse(text string) *doc.Map {
 	return opts
 }
 
-func GPU(driver, value string) *doc.Map {
-	device := doc.New("driver", driver, "capabilities", []string{"gpu"})
-	if ids, ok := strings.CutPrefix(value, "device="); ok {
-		device.Set("device_ids", strings.Split(ids, ","))
+func GPUOptions(text string) map[string]string {
+	opts := map[string]string{}
+	if yaml.Unmarshal([]byte(text), &opts) == nil && len(opts) > 0 {
+		return opts
+	}
+	opts = map[string]string{}
+	for pair := range strings.SplitSeq(text, "\n") {
+		if strings.TrimSpace(pair) == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(pair, "=")
+		if !ok || strings.TrimSpace(k) == "" {
+			return nil
+		}
+		opts[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
+	return opts
+}
+
+func GPU(driver, value, ids, options string) *doc.Map {
+	device := doc.New("capabilities", []string{"gpu"})
+	if driver != "" {
+		device.Set("driver", driver)
+	}
+	if strings.HasPrefix(value, "device=") {
+		ids = strings.TrimPrefix(value, "device=")
+		value = ""
+	}
+	if value == "all" {
+		device.Set("count", "all")
 	} else if n, err := strconv.Atoi(value); err == nil && n >= 0 {
 		device.Set("count", n)
+	} else if value == "" && ids != "" {
+		var list []string
+		for id := range strings.SplitSeq(ids, ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				list = append(list, id)
+			}
+		}
+		if len(list) > 0 {
+			device.Set("device_ids", list)
+		}
+	}
+	if opts := GPUOptions(options); len(opts) > 0 {
+		m := doc.New()
+		for _, k := range slices.Sorted(maps.Keys(opts)) {
+			m.Set(k, opts[k])
+		}
+		device.Set("options", m)
 	}
 	return doc.New("resources", doc.New("reservations", doc.New("devices", []any{device})))
 }

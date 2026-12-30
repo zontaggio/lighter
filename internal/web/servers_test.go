@@ -70,6 +70,16 @@ func TestServerTabs(t *testing.T) {
 		b.sees(path+"/"+test.tab, "Save")
 		b.must("PATCH", apiPath+"/"+test.tab, test.data)
 	}
+	st := app.SettingsOf(x.app.DB, x.app.DB.ByUUID("servers", id))
+	token := st.Str("sentinel_token")
+	x.app.DB.Update(st, body{"sentinel_push_interval_seconds": 120, "is_sentinel_debug_enabled": true})
+	b.sees(path+"/sentinel", "Restore defaults")
+	b.must("POST", ui+"/jobs/restore_sentinel", nil)
+	st = x.app.DB.Find("server_settings", st.ID())
+	if st.Int("sentinel_push_interval_seconds") != 60 || st.Bool("is_sentinel_debug_enabled") || !st.Bool("is_metrics_enabled") || st.Str("sentinel_token") != token {
+		t.Fatal("Sentinel reset")
+	}
+
 	b.refused(422, "", "PATCH", apiPath+"/log-drains", body{"is_logdrain_axiom_enabled": true, "logdrain_axiom_dataset_name": "test"})
 	b.must("PATCH", apiPath+"/log-drains", body{"is_logdrain_axiom_enabled": true, "logdrain_axiom_dataset_name": "test", "logdrain_axiom_api_key": "synthetic", "logdrain_axiom_domain": "eu-central-1.aws.edge.axiom.co"})
 	b.sees(path+"/log-drains", "eu-central-1.aws.edge.axiom.co")

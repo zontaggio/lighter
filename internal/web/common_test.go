@@ -97,6 +97,11 @@ func TestCommonActions(t *testing.T) {
 	b.must("POST", taskPath, body{"name": "Archive", "command": "pwd", "frequency": "daily"})
 	task := d.One("scheduled_tasks", "name='Archive'")
 	taskPath += "/" + task.UUID()
+	b.redirects(page+"/tasks/"+task.UUID(), page+"/scheduled-tasks?task_uuid="+task.UUID())
+	b.sees(page+"/scheduled-tasks?task_uuid="+task.UUID(), `data-opens="task-`+task.UUID(), "Delete Task", "use_shell")
+	if code, _ := b.open(page + "/tasks/missing"); code != 404 {
+		t.Fatal(code)
+	}
 	b.must("PATCH", taskPath, body{"frequency": "hourly"})
 	d.Create("scheduled_task_executions", body{"scheduled_task_id": task.ID(), "message": "execution-output", "status": "success"})
 	b.sees(page+"/scheduled-tasks", "hourly", "Run Now", "execution-output")
@@ -136,7 +141,21 @@ func TestVariableEditor(t *testing.T) {
 	token := d.Create("integration_tokens", body{"team_id": 0, "name": "My vault", "provider": "vault", "capabilities": []string{"secrets"}, "token": "dummy"})
 	b.sees(page, "My vault")
 	b.must("PATCH", "/ui/variables/service/"+r.UUID()+"/secret-manager", body{"integration_token_uuid": token.UUID(), "mount": "secret", "path": "testing"})
-	b.sees(page, "Disconnect", "Import references")
+	b.sees(page, "Disconnect", "Import references", "Browse keys", "/secret-manager/keys")
+	next := d.Create("integration_tokens", body{"team_id": 0, "name": "Second", "provider": "vault", "capabilities": []string{"secrets"}, "token": "dummy2"})
+	switchPath := "/ui/variables/service/" + r.UUID() + "/secret-manager"
+	b.refused(422, "mount", "PATCH", switchPath, body{"integration_token_uuid": next.UUID(), "mount": "", "path": "demo"})
+	if d.One("secret_manager_links", "1").Int("integration_token_id") != token.ID() {
+		t.Fatal("invalid source saved")
+	}
+	b.must("PATCH", switchPath, body{"integration_token_uuid": next.UUID(), "mount": "kv", "path": "demo", "ignored": "value"})
+	if settings := d.One("secret_manager_links", "1").Map("settings"); len(settings) != 2 || settings["mount"] != "kv" {
+		t.Error(settings)
+	}
+	b.must("PATCH", switchPath, body{"integration_token_uuid": token.UUID()})
+	if !d.One("secret_manager_links", "1").Null("settings") {
+		t.Fatal("inherited provider settings")
+	}
 	b.must("DELETE", path+"/secret-manager", body{})
 }
 

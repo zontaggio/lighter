@@ -105,6 +105,11 @@ func TestPasskeys(t *testing.T) {
 	b.refused(404, "", "DELETE", path, nil)
 	x.app.UpdateSettings(body{"is_passkey_enabled": true})
 	b.must("DELETE", path, nil)
+	for _, event := range []string{"registered", "verified", "deleted"} {
+		if !x.app.DB.Exists("audit_events", "event=?", "auth.user.passkey_"+event) {
+			t.Error(event)
+		}
+	}
 	if x.app.DB.Exists("passkeys", "1") {
 		t.Fatal("key remains")
 	}
