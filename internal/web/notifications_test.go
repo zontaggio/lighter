@@ -403,3 +403,21 @@ func TestNotificationActivation(t *testing.T) {
 		}
 	}
 }
+
+func TestImageNotificationSettings(t *testing.T) {
+	x := start(t)
+	b := x.root()
+	for _, ch := range notify.Channels {
+		key := "image_vulnerabilities_" + ch + "_notifications"
+		row := func() bool { return x.app.DB.One(ch+"_notification_settings", "team_id=0").Bool(key) }
+		if row() != (ch == "email") {
+			t.Fatal(ch, "unexpected default")
+		}
+		for _, enabled := range []bool{true, false} {
+			b.must("PATCH", "/notifications/"+ch, body{key: enabled})
+			if row() != enabled {
+				t.Fatal(ch, "notification preference not saved")
+			}
+		}
+	}
+}

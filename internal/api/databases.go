@@ -1,7 +1,9 @@
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -235,6 +237,14 @@ func createDatabase(c *Ctx, k, table string) (int, any) {
 		c.requireDatabaseDeploy()
 	}
 	c.NeedJSON()
+	submission := ""
+	if c.Session != nil && c.Has("submission") {
+		submission = c.Str("submission")
+		if len(submission) != 24 || c.Bool("instant_deploy", false) {
+			panic(app.Invalid("submission", "Invalid database creation request."))
+		}
+		delete(c.In, "submission")
+	}
 	all := strings.Fields(dbCommon + " " + dbPublic + " " + dbPlacement)
 	for _, v := range DatabaseFields {
 		all = append(all, strings.Fields(v)...)
@@ -287,6 +297,10 @@ func createDatabase(c *Ctx, k, table string) (int, any) {
 	c.checkPort(server, nil)
 	v := databaseInput(c, k, true)
 	id := store.NewID()
+	if submission != "" {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%d/%d/%d/%s/%s", c.Team, c.Session.User, e.ID(), k, submission)))
+		id = fmt.Sprintf("%x", sum[:12])
+	}
 	v["uuid"], v["environment_id"], v["destination_type"], v["destination_id"], v["status"] = id, e.ID(), app.Class(dest.T.Name), dest.ID(), "exited"
 	if v["name"] == nil {
 		v["name"] = k + "-database-" + id
@@ -304,6 +318,15 @@ func createDatabase(c *Ctx, k, table string) (int, any) {
 	}
 	var r *store.Row
 	if err := c.DB.Tx(func(db *store.DB) error {
+		if submission != "" {
+			if existing := db.ByUUID(table, id); existing != nil {
+				if existing.Int("environment_id") != e.ID() || existing.Int("destination_id") != dest.ID() || existing.Str("destination_type") != app.Class(dest.T.Name) || c.Filled("image") && existing.Str("image") != c.Str("image") {
+					return app.Invalid("submission", "This choice has already been used for another database.")
+				}
+				r = existing
+				return nil
+			}
+		}
 		r = db.Create(table, v)
 		if k == "redis" {
 			password := c.Str("redis_password")

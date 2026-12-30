@@ -250,7 +250,7 @@ func refreshCandidates(ctx context.Context, a *app.App, scan *store.Row, last bo
 		found["base"] = of
 	}
 	a.DB.Tx(func(d *store.DB) error {
-		if row := d.Find("image_scans", scan.ID()); row != nil {
+		if row := d.Find("image_scans", scan.ID()); row != nil && row.Time("scanned_at").Equal(scan.Time("scanned_at")) {
 			d.Update(row, Fields{"candidates": found})
 		}
 		return nil

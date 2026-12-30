@@ -651,6 +651,7 @@ func (s *Server) search(c *api.Ctx) (int, any) {
 		if strings.HasPrefix("server", term) && c.Actor.Admin(c.Team) && c.Actor.WholeTeam(c.Team) && c.Actor.DenyCreate("servers", c.Team, nil) == "" {
 			add("New server", "Setup", "/onboarding?new=manual")
 		}
+		servers := targets(c)
 		for _, e := range s.visible(c, "environments", "project_id IN (SELECT id FROM projects WHERE team_id=?) ORDER BY name", c.Team) {
 			if c.Actor.DenyCreate("applications", c.Team, e) != "" {
 				continue
@@ -665,6 +666,11 @@ func (s *Server) search(c *api.Ctx) (int, any) {
 			for _, o := range resourceKinds(c, e) {
 				if strings.Contains(strings.ToLower(o.Label), term) || strings.Contains(o.Value, strings.ReplaceAll(term, " ", "-")) {
 					add("New "+o.Label, note, link+"?type="+o.Value)
+					if slices.Contains(databaseNames, o.Label) {
+						if choice := databaseChoice(c, p, e, servers); choice != nil {
+							items = append(items, body{"name": "Create " + o.Label + " on " + servers[0].Str("name"), "note": note, "url": link + "?type=" + o.Value, "create": "/api/v1/databases/" + o.Value, "body": choice, "then": environmentURL(p, e) + "/database/{uuid}"})
+						}
+					}
 				}
 			}
 			count := 0

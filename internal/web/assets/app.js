@@ -686,7 +686,17 @@ function search(field) {
     if (value !== field.value || local !== (dialog.dataset.scope === 'page')) return
     empty.hidden = !value.trim() || items.length > 0
     results.replaceChildren(...items.map(i =>
-      el('li', {}, el('a', { href: i.url, onclick: e => {
+      el('li', {}, el('a', { href: i.url, onclick: async e => {
+        if (i.create) {
+          e.preventDefault()
+          if (i.pending) return
+          i.pending = true
+          const reply = await send('POST', i.create, i.body)
+          i.pending = false
+          if (!reply.ok) return toast(explain(reply.data), true)
+          location.href = fill(i.then, reply.data)
+          return
+        }
         if (!i.url.startsWith('#')) return
         dialog.close()
         if (i.url === '#new-team') { e.preventDefault(); $('[data-opens=new-team]').click() }

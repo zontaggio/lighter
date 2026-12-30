@@ -385,3 +385,28 @@ func TestTaskOutputLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestImageDigestSlot(t *testing.T) {
+	a := apptest.New(t)
+	a.Jobs.Register("image_scan_digest", app.Kind{})
+	a.DB.Exec("UPDATE server_settings SET is_image_scan_enabled=1 WHERE server_id=0")
+	for _, job := range entries(a, store.Now()) {
+		if job.kind != "image_scan_digest" {
+			continue
+		}
+		if job.next.Hour() < 6 || job.next.Hour() >= 8 || job.cron.Next(job.next).Sub(job.next) != 24*time.Hour {
+			t.Fatal(job.next)
+		}
+		job.run(a, job.next)
+		if a.DB.Value("SELECT count(*) FROM jobs WHERE kind='image_scan_digest' AND json_extract(args,'$.team')=0") != int64(1) {
+			t.Fatal("digest not queued")
+		}
+		a.DB.Exec("DELETE FROM jobs WHERE kind='image_scan_digest'")
+		job.run(a, job.next.Add(time.Minute))
+		if a.DB.Value("SELECT count(*) FROM jobs WHERE kind='image_scan_digest'") != int64(0) {
+			t.Fatal("duplicate digest")
+		}
+		return
+	}
+	t.Fatal("missing digest schedule")
+}

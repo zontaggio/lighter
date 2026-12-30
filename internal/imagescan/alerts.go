@@ -3,6 +3,7 @@ package imagescan
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"jangada/internal/app"
@@ -12,10 +13,10 @@ import (
 
 func Register(a *app.App) {
 	registerJobs(a)
-	a.Jobs.Register("image_scan_alert_check", app.Kind{Run: func(j app.Job) error {
+	a.Jobs.Register("image_scan_alert_check", app.Kind{Tries: 3, Backoff: time.Minute, Run: func(j app.Job) error {
 		return a.DB.Tx(func(d *store.DB) error {
 			scan := d.Find("image_scans", j.Int("id"))
-			if scan != nil && scan.Str("status") == "completed" {
+			if scan != nil && scan.Str("status") == "completed" && (!j.Bool("waiting") || j.Int("at") == scan.Time("scanned_at").UnixMilli()) {
 				if r := app.Morph(d, scan, "resource"); r != nil {
 					updateAlerts(a, d, r, scan, false)
 				}
@@ -23,10 +24,14 @@ func Register(a *app.App) {
 			return nil
 		})
 	}})
-	a.Jobs.Register("image_scan_digest", app.Kind{Run: func(j app.Job) error { return digest(a, j.Int("team")) }})
+	a.Jobs.Register("image_scan_digest", app.Kind{Tries: 3, Backoff: time.Minute, Run: func(j app.Job) error { return digest(a, j.Int("team")) }})
 	a.DB.On("image_scans", func(d *store.DB, e store.Event, r *store.Row) {
 		if (e == store.Created || e == store.Updated && r.Dirty("status", "findings", "candidates", "scanned_at")) && r.Str("status") == "completed" {
-			a.Jobs.Enqueue(d, store.Now(), fmt.Sprintf("scan-alert:%d", r.ID()), "image_scan_alert_check", Fields{"id": r.ID()})
+			key := fmt.Sprintf("scan-alert:%d", r.ID())
+			if e == store.Updated && r.Dirty("candidates") {
+				key += "/versions"
+			}
+			a.Jobs.Enqueue(d, store.Now(), key, "image_scan_alert_check", Fields{"id": r.ID()})
 		}
 	})
 	a.DB.On("application_deployment_queues", func(d *store.DB, e store.Event, r *store.Row) {
@@ -40,6 +45,10 @@ func Register(a *app.App) {
 
 func digest(a *app.App, team int64) error {
 	return a.DB.Tx(func(d *store.DB) error {
+		delivery := fmt.Sprintf("scan-digest-notify:%d", team)
+		if d.Value("SELECT 1 FROM jobs WHERE key=?", delivery) != nil {
+			return nil
+		}
 		items := []Fields{}
 		for _, state := range d.All("image_scan_notification_states", "team_id = ?", team) {
 			r := app.Morph(d, state, "resource")
@@ -53,7 +62,7 @@ func digest(a *app.App, team int64) error {
 		}
 		ignores, servers := endingIgnores(a, d, team), failingServers(d, team)
 		if len(items)+len(ignores)+len(servers) > 0 {
-			a.Jobs.Enqueue(d, store.Now(), "", "notify", Fields{"team": team, "event": "vulnerability_digest", "resources": items, "ignores": ignores, "servers": servers})
+			a.Jobs.Enqueue(d, store.Now(), delivery, "notify", Fields{"team": team, "event": "vulnerability_digest", "resources": items, "ignores": ignores, "servers": servers})
 		}
 		return nil
 	})
@@ -116,75 +125,191 @@ func updateAlerts(a *app.App, d *store.DB, r, scan *store.Row, daily bool) Field
 			return nil
 		}
 		for _, id := range state.List("notified_ids") {
-			notified[store.String(id)] = true
+			notified[strings.ToLower(store.String(id))] = true
 		}
 		for _, id := range state.List("digest_ids") {
-			reported[store.String(id)] = true
+			reported[strings.ToLower(store.String(id))] = true
 		}
 		baseline = state.Bool("is_baseline") && (daily || scan != nil && !scan.Null("deployment_queue_id") && scan.Int("deployment_queue_id") == state.Int("baseline_deployment_queue_id") && state.Time("created_at").After(store.Now().Add(-2*time.Hour)))
 	}
-	signals, fixes := []string{}, []string{}
-	var reasons []Fields
+	if daily && r.T.Name == "applications" && d.Exists("application_deployment_queues", "application_id=? AND status IN ('queued','in_progress')", r.ID()) {
+		return nil
+	}
+	signals, fixes, versions := []string{}, []string{}, []string{}
+	var reasons, changes []Fields
 	count := 0
-	exploited, fixable, newFix := false, false, false
+	exploited, fixable, newFix, uncertain := false, false, false, false
+	action, digestAction := "", ""
+	pending, stale, urgent := false, false, false
+	now := store.Now()
 	for _, row := range current {
+		view := inspect(d, row, r, p)
+		sortActions(view.actions)
+		c := row.Map("candidates")
+		failed := c["status"] == "failed" || c["status"] == "auth_required"
+		wait := !versionsChecked(row, r) && !failed && (view.relevant > 0 || view.open > 0 || view.eol != nil)
+		pending = pending || wait
+		if row.Time("scanned_at").Before(now.Add(-48*time.Hour)) || failed || wait && row.Time("created_at").Before(now.Add(-24*time.Hour)) {
+			stale = true
+		}
+		line, build := updates(row)
+		candidateKeys := map[string]string{}
+		for _, candidate := range []Fields{build, line} {
+			for id := range set(texts(candidate["fixed_ids"])) {
+				candidateKeys[id] = store.String(candidate["ref"]) + "@" + store.String(candidate["digest"])
+			}
+		}
+		adviceByID := map[string]string{}
+		for _, x := range view.actions {
+			for _, f := range x.findings {
+				adviceByID[keys(f)[0]] = x.Sentence
+			}
+		}
+		needsFollowup := false
 		for _, f := range storedReport(row).Findings {
-			if !relevant(f, p.CountMedium) || ignore(f, p.Ignores) != nil {
+			ids := keys(f)
+			known := hits(f, notified)
+			if ignore(f, p.Ignores) != nil {
 				continue
 			}
-			ids := keys(f)
-			fixed := f["fixState"] == "fixed" && store.String(f["fixedIn"]) != ""
-			if fixed {
-				if !slices.ContainsFunc(ids, func(id string) bool { return reported[id] }) {
-					newFix = true
+			if known {
+				signals = append(signals, ids...)
+			}
+			if !relevant(f, p.CountMedium) {
+				continue
+			}
+			fixed := view.fixed[ids[0]] || f["fixState"] == "fixed" && store.String(f["fixedIn"]) != ""
+			advice := adviceByID[ids[0]]
+			changed := fixed && !hits(f, reported)
+			for _, id := range ids {
+				key := candidateKeys[id]
+				if key == "" {
+					continue
 				}
+				if !slices.Contains(versions, key) {
+					versions = append(versions, key)
+				}
+				if state != nil && !slices.Contains(texts(state.Get("notified_candidates")), key) {
+					changed = true
+				}
+				break
+			}
+			why := Fields{"package": f["package"], "version": f["version"], "severity": f["severity"], "displayId": f["displayId"], "title": storedTitle(f), "kev": signal(f) == 2}
+			if fixed {
 				fixes = append(fixes, ids...)
 			}
-			if signal(f) == 0 {
+			if changed {
+				newFix = true
+				if len(changes) < 10 {
+					changes = append(changes, why)
+				}
+				if digestAction == "" || signal(f) > 0 {
+					digestAction = advice
+				}
+				urgent = urgent || signal(f) > 0
+			}
+			if signal(f) == 0 || known || daily {
 				continue
 			}
-			if !slices.ContainsFunc(ids, func(id string) bool { return notified[id] }) {
-				count++
-				if len(reasons) < 5 {
-					reasons = append(reasons, Fields{"package": f["package"], "version": f["version"], "severity": f["severity"], "displayId": f["displayId"], "kev": signal(f) == 2})
-				}
-				exploited = exploited || signal(f) == 2
-				fixable = fixable || fixed
+			if !baseline && !fixed && wait && row.Time("scanned_at").Add(time.Hour).After(now) {
+				needsFollowup = true
+				continue
 			}
+			signals = append(signals, ids...)
 			for _, id := range ids {
 				notified[id] = true
 			}
-			signals = append(signals, ids...)
+			count++
+			if len(reasons) < 5 {
+				reasons = append(reasons, why)
+			}
+			exploited = exploited || signal(f) == 2
+			fixable = fixable || fixed
+			uncertain = uncertain || failed || wait
+			if action == "" {
+				action = advice
+			}
+		}
+		if needsFollowup {
+			at := row.Time("scanned_at")
+			// Persist any immediately actionable alerts before asking the queue to check back.
+			d.AfterCommit(func() {
+				a.Jobs.PushAt(at.Add(time.Hour), fmt.Sprintf("scan-wait:%d:%d", row.ID(), at.UnixMilli()), "image_scan_alert_check", Fields{"id": row.ID(), "waiting": true, "at": at.UnixMilli()})
+			})
 		}
 	}
+	incomplete := len(unchecked(d, r, current)) > 0
+	if state != nil {
+		if incomplete {
+			signals = append(signals, texts(state.Get("notified_ids"))...)
+			fixes = append(fixes, texts(state.Get("digest_ids"))...)
+		}
+		if pending || incomplete {
+			versions = append(versions, texts(state.Get("notified_candidates"))...)
+		}
+	}
+	for _, v := range []*[]string{&signals, &fixes, &versions} {
+		slices.Sort(*v)
+		*v = slices.Compact(*v)
+	}
 	if state == nil {
-		d.Create("image_scan_notification_states", Fields{"team_id": team, "resource_type": class, "resource_id": r.ID(), "is_baseline": true, "baseline_deployment_queue_id": current[0].Get("deployment_queue_id"), "notified_ids": signals, "digest_ids": fixes})
+		d.Create("image_scan_notification_states", Fields{"team_id": team, "resource_type": class, "resource_id": r.ID(), "is_baseline": true, "baseline_deployment_queue_id": current[0].Get("deployment_queue_id"), "notified_ids": signals, "digest_ids": fixes, "notified_candidates": versions})
 		return nil
 	}
 	item := Fields{"resource_type": class, "resource_id": r.ID(), "name": r.Str("name"), "uuid": r.UUID()}
 	if daily {
-		if r.T.Name == "applications" && d.Exists("application_deployment_queues", "application_id = ? AND status IN ('queued','in_progress')", r.ID()) {
+		patch := Fields{"digest_ids": fixes, "notified_candidates": versions, "held_digests": 0, "check_reported": stale}
+		if baseline {
+			patch["is_baseline"] = false
+			d.Update(state, patch)
 			return nil
 		}
-		d.Update(state, Fields{"is_baseline": false, "digest_ids": fixes, "notified_ids": signals})
-		if !baseline && newFix {
-			item["status"] = "update_available"
-			return item
+		if pending && !stale && !urgent {
+			return nil
 		}
-		return nil
+		if stale && !urgent && newFix && state.Int("held_digests") < 3 {
+			patch["held_digests"] = state.Int("held_digests") + 1
+			delete(patch, "digest_ids")
+			delete(patch, "notified_candidates")
+			newFix = false
+		}
+		if !newFix && (!stale || state.Bool("check_reported")) {
+			d.Update(state, patch)
+			return nil
+		}
+		status := "update_available"
+		if urgent {
+			status = "update_now"
+		}
+		if stale {
+			status = "check_needed"
+			if !newFix {
+				digestAction = "Check again: the last check is incomplete."
+				if pending {
+					digestAction = "Check again: Jangada has not checked for newer versions yet."
+				}
+				changes = nil
+			}
+		}
+		item["status"], item["badge"], item["why"] = status, Labels[status], changes
+		if digestAction != "" {
+			item["action"] = digestAction
+		}
+		item["state_id"], item["state_patch"] = state.ID(), patch
+		return item
 	}
 	patch := Fields{"is_baseline": baseline, "notified_ids": signals}
 	if baseline {
-		patch["digest_ids"] = fixes
+		patch["digest_ids"], patch["notified_candidates"] = fixes, versions
 	}
 	d.Update(state, patch)
 	if !baseline && count > 0 {
-		item["team"] = team
-		item["event"] = "exploited_problem_found"
-		item["why"] = reasons
-		item["count"] = count
-		item["exploited"] = exploited
-		item["fixable"] = fixable
+		item["team"], item["event"], item["why"] = team, "exploited_problem_found", reasons
+		item["count"], item["exploited"], item["fixable"] = count, exploited, fixable
+		item["check_needed"] = uncertain && !fixable
+		if action != "" {
+			item["action"] = action
+		}
 		a.Jobs.Enqueue(d, store.Now(), "", "notify", item)
 	}
 	return nil

@@ -98,3 +98,32 @@ async function test() {
   assert.equal(style.checked, true)
 }
 test().catch(e => { console.error(e); process.exitCode = 1 })
+
+async function searchChoice() {
+  let render, result, posts = 0
+  const dialog = { dataset: { scope: 'global' } }
+  const choice = { url: '/new?type=mongodb', create: '/api/v1/databases/mongodb', body: { submission: 'one' }, then: '/database/{uuid}' }
+  const ctx = {
+    searching: null, clearTimeout() {}, setTimeout(fn) { render = fn }, location: {},
+    $$: () => [], $: name => name === '.results' ? { replaceChildren(row) { result = row } } : {},
+    el: (_, props, ...children) => ({ ...props, children }),
+    async send(method, path, body) {
+      if (method === 'GET') return { data: { items: [choice] } }
+      assert.equal(method, 'POST')
+      assert.equal(path, choice.create)
+      assert.equal(body, choice.body)
+      posts++
+      return { ok: true, data: { uuid: 'created' } }
+    }
+  }
+  const start = js.indexOf('function search(')
+  vm.runInNewContext(js.slice(js.indexOf('const fill ='), js.indexOf('\n', js.indexOf('const fill ='))) + '\n' + js.slice(start, js.indexOf('\n}', start) + 2), ctx)
+  ctx.search({ value: 'new mongodb', closest: () => dialog })
+  await render()
+  assert.equal(posts, 0)
+  const click = () => result.children[0].onclick({ preventDefault() {} })
+  await Promise.all([click(), click()])
+  assert.equal(posts, 1)
+  assert.equal(ctx.location.href, '/database/created')
+}
+searchChoice().catch(e => { console.error(e); process.exitCode = 1 })

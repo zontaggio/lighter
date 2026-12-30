@@ -54,6 +54,38 @@ func Register(a *app.App) {
 	}
 	a.Jobs.Register("notify", app.Kind{Run: func(j app.Job) error {
 		err := send(a, j)
+		if j.Str("event") == "vulnerability_digest" {
+			if err != nil && j.Attempt < 3 {
+				delay := time.Minute
+				if j.Attempt == 2 {
+					delay *= 5
+				}
+				return app.Later{After: delay, Args: j.Args}
+			}
+			if err == nil {
+				// Commit only the digest fields. A new immediate alert can arrive during delivery.
+				return a.DB.Tx(func(d *store.DB) error {
+					rows, _ := j.Args["resources"].([]any)
+					for _, raw := range rows {
+						item, _ := raw.(data)
+						patch, _ := item["state_patch"].(data)
+						if len(patch) == 0 {
+							continue
+						}
+						state := d.One("image_scan_notification_states", "id=? AND team_id=? AND resource_type=? AND resource_id=?", item["state_id"], j.Int("team"), item["resource_type"], item["resource_id"])
+						if state == nil || state.Bool("is_baseline") {
+							continue
+						}
+						r := app.Morph(d, state, "resource")
+						if team, ok := a.TeamOf(d, r); !ok || team != j.Int("team") || r.UUID() != item["uuid"] {
+							continue
+						}
+						d.Update(state, patch)
+					}
+					return nil
+				})
+			}
+		}
 		if err != nil && j.Str("claimed_at") != "" {
 			if table := map[string]string{"backup_missing": "scheduled_database_backups", "volume_backup_missing": "scheduled_volume_backups"}[j.Str("event")]; table != "" {
 				a.DB.Exec("DELETE FROM notification_throttles WHERE notifiable_type=? AND notifiable_id=? AND notification=? AND sent_at=?", table, j.Int("backup_id"), j.Str("event"), store.ParseTime(j.Str("claimed_at")))
@@ -90,8 +122,19 @@ func send(a *app.App, j app.Job) error {
 	}
 	var failures []error
 	checked := false
+	var delivered data
+	if j.Str("event") == "vulnerability_digest" {
+		delivered, _ = j.Args["delivered"].(data)
+		if delivered == nil {
+			delivered = data{}
+			j.Args["delivered"] = delivered
+		}
+	}
 	claimedAt := store.Now()
 	for _, ch := range Channels {
+		if delivered[ch] == true {
+			continue
+		}
 		r := a.DB.One(ch+"_notification_settings", "team_id = ?", team)
 		if r == nil {
 			continue
@@ -160,6 +203,8 @@ func send(a *app.App, j app.Job) error {
 		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s delivery failed", ch))
+		} else if delivered != nil {
+			delivered[ch] = true
 		}
 	}
 	if len(failures) > 0 && checked && n.resource != nil {

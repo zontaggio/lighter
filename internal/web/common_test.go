@@ -621,9 +621,34 @@ func TestDatabaseImageChoice(t *testing.T) {
 	if d.Count("standalone_postgresqls", "1") != before {
 		t.Fatal("an unconfirmed image was deployed")
 	}
-	out := b.must("POST", "/v1/databases/postgresql", body{"name": "confirmed", "project_uuid": p.UUID(), "environment_uuid": e.UUID(), "server_uuid": d.Find("servers", 0).UUID(), "image": "postgres:18-alpine"})
+	b.sees(environmentURL(p, e)+"/new", "Create PostgreSQL on", "submission")
+	choice := body{"name": "confirmed", "project_uuid": p.UUID(), "environment_uuid": e.UUID(), "server_uuid": d.Find("servers", 0).UUID(), "image": "postgres:18-alpine", "submission": store.NewID()}
+	out := b.must("POST", "/v1/databases/postgresql", choice)
+	if again := b.must("POST", "/v1/databases/postgresql", choice); again["uuid"] != out["uuid"] {
+		t.Fatal("duplicate creation")
+	}
+	choice["image"] = "example.com/other:18"
+	b.refused(422, "already been used", "POST", "/v1/databases/postgresql", choice)
 	if d.Count("standalone_postgresqls", "1") != before+1 || d.ByUUID("standalone_postgresqls", out["uuid"]).Str("image") != "postgres:18-alpine" {
 		t.Fatal("different choice deployed")
+	}
+	before = d.Count("standalone_mongodbs", "1")
+	for _, raw := range b.must("GET", "/ui/search?q=new+mongodb", nil)["items"].([]any) {
+		item := raw.(body)
+		if item["create"] != "/api/v1/databases/mongodb" {
+			continue
+		}
+		input := item["body"].(body)
+		if input["environment_uuid"] != e.UUID() {
+			continue
+		}
+		for range 2 {
+			b.must("POST", "/v1/databases/mongodb", input)
+		}
+		break
+	}
+	if d.Count("standalone_mongodbs", "1") != before+1 {
+		t.Fatal("global search should create once")
 	}
 }
 

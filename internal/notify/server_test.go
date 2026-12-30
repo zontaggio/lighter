@@ -282,3 +282,40 @@ func TestTraefikLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestSecurityMessages(t *testing.T) {
+	a := apptest.New(t)
+	a.URL = "https://example.com"
+	d := a.DB
+	p := d.Create("projects", data{"team_id": 0, "name": "test"})
+	r := d.Create("applications", data{"environment_id": d.One("environments", "project_id=?", p.ID()).ID(), "name": strings.Repeat("&", 100), "build_pack": "dockerimage", "git_branch": "", "git_repository": ""})
+	args := data{"team": 0, "event": "exploited_problem_found", "resource_type": app.Class("applications"), "resource_id": r.ID(), "check_needed": true, "count": 1, "why": []any{data{"displayId": "CVE-2026-1234", "package": "<b>x</b>"}}}
+	n, err := render(a, app.Job{Args: args})
+	if err != nil || n.title != "Check needed" || n.webhook["status"] != "check_needed" || !strings.Contains(n.telegram, "could not check") || strings.Contains(n.telegram, "no fixed version") {
+		t.Fatal(err, n.telegram)
+	}
+	settings := d.One("telegram_notification_settings", "team_id=0")
+	d.Update(settings, data{"telegram_notifications_image_vulnerabilities_thread_id": "321"})
+	if n.telegramBody(settings)["message_thread_id"] != "321" {
+		t.Fatal("wrong vulnerability thread")
+	}
+	args["fixable"] = true
+	args["action"] = "Update to 1.28."
+	n, err = render(a, app.Job{Args: args})
+	if err != nil || n.webhook["action"] != args["action"] || !strings.Contains(n.mail.html, "CVE-2026-1234") || strings.Contains(n.mail.html, "<b>x</b>") {
+		t.Fatal(err, n.mail.html)
+	}
+	var rows []any
+	for range 60 {
+		rows = append(rows, data{"resource_type": app.Class("applications"), "resource_id": r.ID(), "status": "update_available", "why": []any{data{"displayId": "CVE-2026-1234", "title": "<b>x</b>"}}})
+	}
+	n, err = render(a, app.Job{Args: data{"team": 0, "event": "vulnerability_digest", "resources": rows}})
+	if err != nil || len(n.webhook["resources"].([]data)) != 60 || strings.Contains(n.mail.html, "<b>x</b>") || strings.Count(n.mail.html, "nvd.nist.gov/vuln/detail") != 10 {
+		t.Fatal("digest details", err)
+	}
+	for text, limit := range map[string]int{n.push: 1024, n.telegram: 4096, n.discord: 4096, n.slack: 3000} {
+		if len([]rune(text)) > limit || !strings.Contains(text, " more.") || strings.Contains(text, "CVE-") {
+			t.Fatal(limit, len([]rune(text)))
+		}
+	}
+}

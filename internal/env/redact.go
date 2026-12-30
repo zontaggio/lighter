@@ -125,6 +125,7 @@ func (e *Env) LogSecrets(vars []*store.Row, fetch bool) (known, locked []string)
 			}
 		}
 	}
+	warned := false
 	for _, v := range vars {
 		if e.Remote(v) {
 			// A failed fetch disables further network calls for this batch. Keep
@@ -133,12 +134,22 @@ func (e *Env) LogSecrets(vars []*store.Row, fetch bool) (known, locked []string)
 			if !fetch {
 				continue
 			}
-			value, _, err := e.Value(v)
+			secrets, err := e.Secrets()
+			value, _ := e.Local(v)
+			for _, match := range secret.FindAllStringSubmatch(value, -1) {
+				if found, ok := secrets[match[1]]; ok {
+					locked = append(locked, SecretForms(found)...)
+				}
+			}
+			resolved, missing := resolveSecrets(value, secrets)
+			if err == nil && len(missing) == 0 {
+				locked = append(locked, SecretForms(resolved)...)
+			} else if !warned {
+				slog.Warn("cannot hide all secrets of a secret manager in logs", "resource", r.UUID())
+				warned = true
+			}
 			if err != nil {
-				slog.Warn("cannot hide the secrets of a secret manager in logs", "resource", r.UUID(), "variable", v.Str("key"), "error", err)
 				fetch = false
-			} else {
-				locked = append(locked, SecretForms(value)...)
 			}
 			continue
 		}

@@ -2,6 +2,7 @@ package env
 
 import (
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"strings"
 	"testing"
@@ -309,6 +310,11 @@ func TestLogSecretSources(t *testing.T) {
 	a, db := setup(t)
 	d := a.DB
 	token := d.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "vault", "name": "vault", "token": "sample", "capabilities": []string{"secrets"}})
+	var warnings strings.Builder
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&warnings, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	d.Update(db, map[string]any{"postgres_password": "stored-db-password"})
 	for _, table := range []string{"applications", "services", db.T.Name} {
 		fields := map[string]any{"environment_id": db.Get("environment_id"), "name": "resource", "destination_type": app.Class("standalone_dockers"), "destination_id": 0}
 		if table == "applications" {
@@ -349,6 +355,35 @@ func TestLogSecretSources(t *testing.T) {
 			}
 			if mode == "normal" && strings.Contains(RedactText("first-value second-value", nil, locked), "value") {
 				t.Error(table, mode)
+			}
+		}
+		mixed := variable(a, r, "PARTIAL", "{{vault.ONE}}-{{vault.MISSING}}")
+		missing := variable(a, r, "MISSING", "{{vault.MISSING}}")
+		for _, mode := range []string{"partial", "offline", "unlinked"} {
+			if mode == "unlinked" {
+				d.Delete(New(d, r).Link())
+			}
+			e := New(d, r)
+			e.Fetch = func(*store.Row) (map[string]string, error) {
+				if mode == "offline" {
+					return nil, fmt.Errorf("first-value")
+				}
+				return map[string]string{"ONE": "first-value", "TWO": "second-value"}, nil
+			}
+			warnings.Reset()
+			_, locked := e.LogSecrets([]*store.Row{mixed, missing, vars[1]}, true)
+			raw := "{{vault.ONE}}-{{vault.MISSING}} {{vault.MISSING}}"
+			if mode == "partial" {
+				raw += " first-value second-value"
+			}
+			if table == db.T.Name {
+				raw += " stored-db-password"
+			}
+			if got := RedactText(raw, nil, locked); strings.ContainsAny(got, "{}") || strings.Contains(got, "value") || strings.Contains(got, "stored-db-password") {
+				t.Fatal(table, mode, "unmasked secret")
+			}
+			if strings.Count(warnings.String(), "level=WARN") != 1 || strings.Contains(warnings.String(), "value") || strings.Contains(warnings.String(), "stored-db-password") {
+				t.Fatal(table, mode, "unsafe or duplicate warning")
 			}
 		}
 	}

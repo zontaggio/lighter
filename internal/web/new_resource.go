@@ -38,6 +38,23 @@ func resourceKinds(c *api.Ctx, e *store.Row) []Option {
 	return kinds
 }
 
+// When placement is unambiguous the choice itself can be a create action.
+func databaseChoice(c *api.Ctx, p, e *store.Row, servers []*store.Row) body {
+	if len(servers) != 1 || c.Actor.DenyCreate("databases", c.Team, e) != "" {
+		return nil
+	}
+	h := servers[0]
+	table := "standalone_dockers"
+	if app.SettingsOf(c.DB, h).Bool("is_swarm_manager") {
+		table = "swarm_dockers"
+	}
+	dests := c.DB.All(table, "server_id=?", h.ID())
+	if len(dests) != 1 {
+		return nil
+	}
+	return body{"project_uuid": p.UUID(), "environment_uuid": e.UUID(), "server_uuid": h.UUID(), "destination_uuid": dests[0].UUID(), "submission": store.NewID()}
+}
+
 func (s *Server) newResource(c *api.Ctx) *Page {
 	p, e := s.environment(c)
 	c.AuthorizeCreate("applications", e)
@@ -50,10 +67,15 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 	kinds := resourceKinds(c, e)
 	if kind == "" {
 		apps, databases := []any{}, []any{}
+		servers := targets(c)
+		choice := databaseChoice(c, p, e, servers)
 		for _, o := range kinds {
 			b := Button{Label: o.Label, Name: "Configure " + o.Label, Then: "?type=" + o.Value}
 			if slices.Contains(databaseNames, o.Label) {
 				databases = append(databases, b)
+				if choice != nil {
+					databases = append(databases, Button{Label: "Create " + o.Label + " on " + servers[0].Str("name"), Action: "POST /databases/" + o.Value, Body: choice, Then: environmentURL(p, e) + "/database/{uuid}"})
+				}
 			} else {
 				apps = append(apps, b)
 			}
@@ -144,6 +166,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 		}
 	case slices.ContainsFunc(databaseNames, func(n string) bool { return strings.ToLower(n) == kind }):
 		f.Action = "POST /databases/" + kind
+		f.Extra["submission"] = store.NewID()
 		f.Then = base + "/database/{uuid}"
 		f.Title = headline(kind)
 		if image := q.Get("database_image"); image != "" {

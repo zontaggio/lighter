@@ -263,3 +263,5 @@ tests/v4/Browser/UpgradeBadgeLayoutTest.php = TestUpdatePage TestEditorControls
 tests/Unit/ResourceCreateOpenApiTest.php = TestOpenAPI
 tests/Unit/DatabaseImportOpenApiTest.php = TestOpenAPI
 tests/Feature/ServerCanvasTest.php = TestCanvas TestCanvasPages TestCanvasPermissions TestCanvasPreference TestDashboardAccess TestCanvasUsage TestCanvasMovement
+tests/Feature/ImageScan/ImageScanNotificationsTest.php = TestAlertState TestAlertWait TestComposeAlerts TestDigest TestDigestDelivery TestHeldDigest TestSecurityMessages TestServerNotifications TestImageDigestSlot TestImageNotificationSettings TestBlockedDeploy
+tests/Feature/ResourceCreationConfirmationTest.php = TestNewResource TestDatabaseImageChoice TestFormSubmission
