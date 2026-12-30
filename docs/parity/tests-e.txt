@@ -187,3 +187,4 @@ tests/Unit/VultrServiceTest.php = TestProviderProvisioning TestCloudErrors TestC
 tests/v4/Browser/FleetMetricsTableSortTest.php = TestFleetCharts TestFleetEnable TestInventory
 tests/v4/Browser/TransferFinishChecklistTest.php = TestServerActions
 tests/Feature/SshMultiplexingLockTest.php = TestSSH TestPooledSessions
+tests/Feature/ServerFunctionalRecheckTest.php = TestFunctionalNow

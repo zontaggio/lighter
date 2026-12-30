@@ -956,3 +956,38 @@ func TestCanceledProbe(t *testing.T) {
 		t.Error("canceled probe marked host offline")
 	}
 }
+
+func TestFunctionalNow(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		reachable, usable, disabled bool
+		answers                     int // of the server: 0 none, 1 no Docker, 2 all
+		want, asked                 bool
+	}{
+		{"back", false, false, false, 2, true, true},
+		{"offline", false, false, false, 0, false, true},
+		{"no Docker", false, false, false, 1, false, true},
+		{"unusable", true, false, false, 2, false, false},
+		{"functional", true, true, false, 0, true, false},
+		{"disabled", false, false, true, 2, false, false},
+	} {
+		a := apptest.New(t)
+		h := a.DB.Create("servers", payload{"team_id": 0, "private_key_id": 0, "name": "remote", "ip": "192.0.2.31"})
+		a.DB.Update(app.SettingsOf(a.DB, h), payload{"is_reachable": tc.reachable, "is_usable": tc.usable, "force_disabled": tc.disabled})
+		fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			switch {
+			case tc.answers == 0:
+				return remote.Result{Code: 255}
+			case strings.Contains(cmd, "docker version") && tc.answers == 2:
+				return remote.Result{Stdout: `{"Server":{"Version":"29.4.3"}}`}
+			case strings.Contains(cmd, "docker"):
+				return remote.Result{Code: 1}
+			}
+			return remote.Result{}
+		}}
+		a.Remote = fake
+		if got := FunctionalNow(t.Context(), a, h); got != tc.want || app.Functional(a.DB, h) != tc.want || (len(fake.Calls()) > 0) != tc.asked {
+			t.Error(tc.name, got)
+		}
+	}
+}
