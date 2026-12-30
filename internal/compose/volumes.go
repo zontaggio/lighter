@@ -311,6 +311,9 @@ func (p *parser) resolveBind(owner *store.Row, source, target string) (string, e
 		}
 		if strings.HasPrefix(source, "../") {
 			old := base + source[1:]
+			if p.legacy && !p.service {
+				return path.Clean(old), nil
+			}
 			for _, row := range p.db.All("local_file_volumes", "resource_type=? AND resource_id=? AND mount_path=?", app.Class(owner.T.Name), owner.ID(), target) {
 				if previewPath.ReplaceAllString(row.Str("fs_path"), "") == old {
 					source = old
@@ -320,7 +323,6 @@ func (p *parser) resolveBind(owner *store.Row, source, target string) (string, e
 		}
 	}
 	return p.bindPath(source), nil
-
 }
 
 func (p *parser) externalWarning(decl *doc.Map, source, legacy string) {

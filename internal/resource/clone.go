@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"context"
 	"regexp"
 	"strings"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
+
+func init() { deploy.EnsureComposeFiles = EnsureContentFilesOnServer }
 
 func CanHost(d *store.DB, s *store.Row) bool {
 	if s == nil {
@@ -35,6 +38,27 @@ func copyFields(r *store.Row) map[string]any {
 }
 
 var cloneSuffix = regexp.MustCompile(`(?i)(-clone-[a-z0-9]{7,})+$`)
+
+// Load missing service configuration before opening the clone transaction.
+// Host mounts and paths outside this service are never read into a clone.
+func LoadCloneFiles(ctx context.Context, a *app.App, r *store.Row) error {
+	if r.T.Name != "services" {
+		return nil
+	}
+	base := Directory(a.BasePath, a.DB, r)
+	for _, part := range children(a.DB, r) {
+		for _, v := range a.DB.All(Files, Scope+" AND content IS NULL AND is_directory=0 AND is_host_file=0 AND is_based_on_git=0", app.Class(part.T.Name), part.ID()) {
+			p, err := Resolve(base, v.Str("fs_path"), "storage path")
+			if err != nil || !Inside(base, p) {
+				continue
+			}
+			if err := FileOperation(ctx, a, v, nil, "load"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 func Clone(a *app.App, db *store.DB, r, dest *store.Row, name string, volumes bool) *store.Row {
 	return CloneInto(a, db, r, dest, r.Int("environment_id"), name, volumes)
@@ -130,7 +154,7 @@ func CloneInto(a *app.App, db *store.DB, r, dest *store.Row, environment int64, 
 			// Save previews first to avoid generating a second copy from production.
 			order := " ORDER BY id"
 			if table == "environment_variables" {
-				order = " ORDER BY is_preview DESC,id"
+				order = " ORDER BY is_preview DESC,updated_at,id"
 			}
 			for _, v := range d.All(table, where+order, class, r.ID()) {
 				if table == "secret_manager_links" {
@@ -156,7 +180,7 @@ func CloneInto(a *app.App, db *store.DB, r, dest *store.Row, environment int64, 
 			}
 			for _, table := range []string{Files, Volumes} {
 				for _, v := range d.All(table, Scope, typ, source.ID()) {
-					if part {
+					if part && !v.Bool("service_mount") {
 						next := d.One(table, Scope+" AND mount_path = ?", typ, target.ID(), v.Str("mount_path"))
 						if next == nil {
 							continue
@@ -177,7 +201,9 @@ func CloneInto(a *app.App, db *store.DB, r, dest *store.Row, environment int64, 
 					} else {
 						fields["ignores_compose_driver_options"] = false
 						name := strings.ReplaceAll(v.Str("name"), r.UUID(), result.UUID())
-						if name == v.Str("name") {
+						if part {
+							name = target.UUID() + "-" + strings.TrimPrefix(v.Str("name"), source.UUID()+"-")
+						} else if name == v.Str("name") {
 							if r.T.Name == "applications" && v.Null("standalone_sqlite_id") {
 								name = name[strings.LastIndex(name, "-")+1:]
 							}

@@ -243,3 +243,128 @@ func TestWithoutPort(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviewNetworksAndSecrets(t *testing.T) {
+	for _, tc := range []struct {
+		network         string
+		connect, shared bool
+	}{
+		{"", false, false}, {"", true, true}, {"networks: {other: {name: fixed}}", false, true}, {"networks: {other: {}}", false, false},
+	} {
+		d := apptest.New(t).DB
+		project := d.Create("projects", map[string]any{"team_id": 0, "name": "test"})
+		raw := `services:
+  search: {image: redis}
+  web:
+    image: nginx
+    depends_on: [search]
+    environment:
+      SEARCH_HOST: http://search:7700
+      MODE: searching
+      TOKEN: ${SERVICE_PASSWORD_WEB}
+  worker:
+    image: nginx
+    environment: [SEARCH_ADDRESS=search:7700]
+` + tc.network
+		r := d.Create("applications", map[string]any{"name": "web", "build_pack": "dockercompose", "docker_compose_raw": raw, "git_repository": "org/repo", "git_branch": "main", "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "compose_parsing_version": 3, "environment_id": d.One("environments", "project_id=?", project.ID()).ID()})
+		d.Exec("UPDATE application_settings SET connect_to_docker_network=?", tc.connect)
+		d.Create("application_previews", map[string]any{"application_id": r.ID(), "pull_request_id": 7, "is_same_repository": true, "pull_request_html_url": "https://example.org/pull/7"})
+		d.Create("environment_variables", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "key": "DATABASE_URL", "value": "postgres://user:example@search:5432/app", "is_preview": true})
+		var secret string
+		for _, pr := range []int64{7, 7, 0, 7} {
+			var warnings []string
+			m, err := ParseWithWarnings(d, r, pr, "", func(w string) { warnings = append(warnings, w) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			suffix := ""
+			if pr != 0 && tc.shared {
+				suffix = "-pr-7"
+				if len(warnings) != 3 || strings.Contains(strings.Join(warnings, " "), "example") {
+					t.Error(tc, warnings)
+				}
+			} else if len(warnings) != 0 {
+				t.Error(warnings)
+			}
+			web := m.Map("services").Map("web" + suffix)
+			if web == nil || web.List("depends_on")[0] != "search"+suffix {
+				t.Fatal(tc, m.Map("services").Keys())
+			}
+			v := d.One("environment_variables", "key='SERVICE_PASSWORD_WEB' AND is_preview=?", pr != 0)
+			if v == nil || v.Blank("value") {
+				t.Fatal("missing secret")
+			}
+			if secret == "" {
+				secret = v.Str("value")
+				if d.Exists("environment_variables", "key='SERVICE_PASSWORD_WEB' AND is_preview=0") {
+					t.Error("preview changed production")
+				}
+			}
+			if (v.Str("value") == secret) != (pr != 0) {
+				t.Error("secret reuse across environments or rotation on parse")
+			}
+		}
+	}
+}
+
+func TestServiceDefaultVariables(t *testing.T) {
+	d := apptest.New(t).DB
+	p := d.Create("projects", map[string]any{"team_id": 0, "name": "Shop $live"})
+	r := d.Create("services", map[string]any{"name": "web", "environment_id": d.One("environments", "project_id=?", p.ID()).ID(), "server_id": 0, "docker_compose_raw": "services: {web: {image: nginx, environment: {COOLIFY_APP_NAME: custom}}}"})
+	for _, enabled := range []bool{true, false} {
+		d.Update(r, map[string]any{"include_coolify_default_variables": enabled})
+		m, err := Parse(d, r, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := m.Map("services").Map("web").Map("environment")
+		if v.Str("COOLIFY_APP_NAME") != "custom" || v.Str("COOLIFY_RESOURCE_UUID") != r.UUID() || v.Has("COOLIFY_PROJECT_NAME") != enabled || enabled && v.Str("COOLIFY_PROJECT_NAME") != "Shop $$live" {
+			t.Error(v)
+		}
+	}
+}
+
+func TestParentBindCompatibility(t *testing.T) {
+	for _, table := range []string{"services", "applications"} {
+		d := apptest.New(t).DB
+		project := d.Create("projects", map[string]any{"team_id": 0, "name": "test"})
+		values := map[string]any{"name": "web", "environment_id": d.One("environments", "project_id=?", project.ID()).ID(), "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "docker_compose_raw": "services: {web: {image: nginx, volumes: ['../outside:/data']}}"}
+		if table == "services" {
+			values["server_id"] = 0
+		} else {
+			values["build_pack"] = "dockercompose"
+			values["git_repository"] = "org/repo"
+			values["git_branch"] = "main"
+		}
+		r := d.Create(table, values)
+		dir := "/data/coolify/" + table + "/"
+		old := dir + r.UUID() + "./outside"
+		for _, saved := range []string{"", old, old + "-pr-7", dir + "different", "legacy"} {
+			if saved == "legacy" && table == "services" {
+				continue
+			}
+			d.Exec("DELETE FROM local_file_volumes")
+			want := dir + "outside"
+			if saved == "legacy" {
+				r.Set("compose_parsing_version", 2)
+				want = old
+			} else if saved != "" {
+				owner := r
+				if table == "services" {
+					owner = d.One("service_applications", "service_id=?", r.ID())
+				}
+				d.Create("local_file_volumes", map[string]any{"resource_id": owner.ID(), "resource_type": app.Class(owner.T.Name), "mount_path": "/data", "fs_path": saved})
+				if strings.HasPrefix(saved, old) {
+					want = old
+				}
+			}
+			m, err := Parse(d, r, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := m.Map("services").Map("web").List("volumes")[0]; got != want+":/data" {
+				t.Error(table, saved, got)
+			}
+		}
+	}
+}

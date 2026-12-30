@@ -133,6 +133,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 	switch {
 	case kind == "service" || kind == "compose":
 		f.Action = "POST /services"
+		f.Extra["submission"] = store.NewID()
 		f.Then = base + "/service/{uuid}"
 		if kind == "service" {
 			f.Title = headline(key)
@@ -183,7 +184,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 				f.Action = "POST /ui/applications/" + kind
 			}
 		}
-		f.Fields = append(f.Fields, repo, branch, Field{Type: "scan", Value: kind}, Field{Name: "build_pack", Label: "Build Pack", Type: "select", Options: buildPacks, Value: "railpack"}, Field{Name: "is_static", Label: "Is it a static site?", Type: "check"}, Field{Name: "base_directory", Label: "Base Directory", Value: "/"}, Field{Name: "docker_compose_location", Label: "Compose file", When: "build_pack=dockercompose", Value: "/docker-compose.yaml", Placeholder: "/docker-compose.yaml"}, Field{Name: "publish_directory", Label: "Publish Directory", Placeholder: "/dist"}, Field{Name: "ports_exposes", Label: "Port", Value: "3000"})
+		f.Fields = append(f.Fields, repo, branch, Field{Type: "scan", Value: kind}, Field{Name: "build_pack", Label: "Build Pack", Type: "select", Options: buildPacks, Value: "railpack"}, Field{Name: "is_static", Label: "Is it a static site?", Type: "check"}, Field{Name: "base_directory", Label: "Base Directory", Value: "/"}, Field{Name: "dockerfile_location", Label: "Dockerfile location", When: "build_pack=dockerfile", Value: "/Dockerfile"}, Field{Name: "docker_compose_location", Label: "Compose file", When: "build_pack=dockercompose", Value: "/docker-compose.yaml", Placeholder: "/docker-compose.yaml"}, Field{Name: "publish_directory", Label: "Publish Directory", Placeholder: "/dist"}, Field{Name: "ports_exposes", Label: "Port", Value: "3000"})
 		if kind == "public" {
 			f.Fields = append(f.Fields, Fold{Label: "HTTPS credentials", Fields: []any{Field{Name: "git_https_username", Label: "Username"}, Field{Name: "git_https_password", Label: "Password", Type: "password"}}})
 		}

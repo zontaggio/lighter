@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -265,6 +266,8 @@ func applyDestination(a *app.App, j app.Job) error {
 	})
 }
 
+var cloneDirectory = regexp.MustCompile(`^/var/tmp/jangada-clone\.[a-zA-Z0-9]{10}$`)
+
 func cloneHostPath(a *app.App, j app.Job) error {
 	source, target := a.DB.Find("servers", j.Int("source_server_id")), a.DB.Find("servers", j.Int("target_server_id"))
 	if source == nil || target == nil || source.Int("team_id") != target.Int("team_id") {
@@ -290,24 +293,35 @@ func cloneHostPath(a *app.App, j app.Job) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	dir := "/tmp/hostpath-" + store.NewID()
+	var dirs []string
 	for _, s := range []*store.Row{source, target} {
-		if _, err = remote.Run(ctx, a.Remote, s, "mkdir -m 700 "+q(dir)); err != nil {
+		dir := path.Join(a.BasePath, "clone", store.NewID())
+		if user := s.Str("user"); user != "" && user != "root" {
+			// Run as the SSH account so it can open the archive over SFTP.
+			dir, err = remote.RunRaw(ctx, a.Remote, s, "mktemp -d /var/tmp/jangada-clone.XXXXXXXXXX")
+			if err != nil {
+				return err
+			}
+			if !cloneDirectory.MatchString(dir) {
+				return errors.New("Invalid clone staging directory.")
+			}
+		} else if _, err = remote.Run(ctx, a.Remote, s, "mkdir -p "+q(path.Dir(dir)), "mkdir -m 700 "+q(dir)); err != nil {
 			return err
 		}
 		defer remote.Try(context.WithoutCancel(ctx), a.Remote, s, "rm -rf -- "+q(dir))
+		dirs = append(dirs, dir)
 	}
-	archive := dir + "/hostpath-data.tar.gz"
-	if _, err = remote.Run(ctx, a.Remote, source, "test -e "+q(src), "docker run --rm -v "+q(src)+":/source:ro -v "+q(dir)+":/clone alpine sh -c 'cd /source && tar czf /clone/hostpath-data.tar.gz .'"); err != nil {
+	const archive = "/hostpath-data.tar.gz"
+	if _, err = remote.Run(ctx, a.Remote, source, "test -e "+q(src), "docker run --rm -v "+q(src)+":/source:ro -v "+q(dirs[0])+":/clone alpine sh -c 'cd /source && tar czf /clone/hostpath-data.tar.gz .'"); err != nil {
 		return err
 	}
 	local := tmp + "/archive"
-	if err = a.Remote.Download(ctx, source, archive, local); err != nil {
+	if err = a.Remote.Download(ctx, source, dirs[0]+archive, local); err != nil {
 		return err
 	}
-	if err = a.Remote.Upload(ctx, target, local, archive); err != nil {
+	if err = a.Remote.Upload(ctx, target, local, dirs[1]+archive); err != nil {
 		return err
 	}
-	_, err = remote.Run(ctx, a.Remote, target, "mkdir -p "+q(tgt), "docker run --rm -v "+q(tgt)+":/target -v "+q(dir)+":/clone:ro alpine sh -c 'cd /target && tar xzf /clone/hostpath-data.tar.gz'")
+	_, err = remote.Run(ctx, a.Remote, target, "mkdir -p "+q(tgt), "docker run --rm -v "+q(tgt)+":/target -v "+q(dirs[1])+":/clone:ro alpine sh -c 'cd /target && tar xzf /clone/hostpath-data.tar.gz'")
 	return err
 }

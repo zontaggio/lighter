@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -65,6 +67,38 @@ func fileExec(target container) string {
 	}
 	return p
 }
+
+type fileEntry struct {
+	name, mode, size, owner, group string
+	directory                      bool
+}
+
+func fileEntries(raw string) []fileEntry {
+	var files []fileEntry
+	for entry := range strings.SplitSeq(raw, "\x00") {
+		meta, name, ok := strings.Cut(entry, "\n")
+		name = strings.TrimPrefix(name, "./")
+		if !ok || name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\r\n") {
+			continue
+		}
+		fields := strings.SplitN(meta, " ", 5)
+		if len(fields) != 5 || !fileMode.MatchString(fields[0]) {
+			continue
+		}
+		files = append(files, fileEntry{name, fields[0], fields[1], fields[2], fields[3], fields[4] == "directory"})
+	}
+	slices.SortStableFunc(files, func(a, b fileEntry) int {
+		if a.directory != b.directory {
+			if a.directory {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
+	})
+	return files
+}
+
 func (s *Server) filesTab(x *place) []any {
 	list, parts := s.containers(x)
 	if len(list) == 0 {
@@ -99,7 +133,9 @@ func (s *Server) filesTab(x *place) []any {
 		return Form{Action: "POST /ui" + prefix + op, Title: label, Submit: label, All: true, Then: link, Fields: append([]any{Field{Name: "server", Type: "hidden", Value: target.Server.UUID()}, Field{Name: "container", Type: "hidden", Value: target.Name}, Field{Name: "path", Type: "hidden", Value: name}}, fields...)}
 	}
 	run := func(cmd string) (string, error) {
-		res, err := s.Remote.Do(x.R.Context(), remote.Call{Server: target.Server, Command: fileExec(target) + "sh -c " + remote.Quote(cmd)})
+		ctx, cancel := context.WithTimeout(x.R.Context(), 30*time.Second)
+		defer cancel()
+		res, err := s.Remote.Do(ctx, remote.Call{Server: target.Server, Command: fileExec(target) + "sh -c " + remote.Quote(cmd)})
 		if err == nil && res.Code != 0 {
 			err = remote.Failure(res)
 		}
@@ -123,20 +159,17 @@ func (s *Server) filesTab(x *place) []any {
 		}
 		return append(parts, Button{Label: "Close", URL: link}, form("save", "Save", name, Field{Name: "content", Type: "code", Label: name, Value: data}))
 	}
-	raw, err := run("cd " + remote.Quote(dir) + ` && for f in .[!.]* ..?* *; do [ -e "$f" ] || [ -L "$f" ] || continue; stat -c '%a %s %F' -- "$f" && printf '%s\0' "$f"; done`)
+	raw, err := run("cd " + remote.Quote(dir) + ` && for f in .[!.]* ..?* *; do [ -e "$f" ] || [ -L "$f" ] || continue; stat -c '%a %s %u %g %F' -- "$f" && printf '%s\0' "$f"; done`)
 	if err != nil {
+		if strings.Contains(err.Error(), "executable file not found") || strings.Contains(err.Error(), "sh: not found") {
+			return append(parts, Alert{"bad", "The container has no shell. Jangada needs sh to browse files."})
+		}
 		return append(parts, Alert{"bad", "Cannot list the directory."})
 	}
-	rows := Table{Head: []string{"Name", "Permissions", "Bytes", "Actions"}, Search: "Filter files", Empty: "Empty directory."}
-	for i, entry := range strings.Split(raw, "\x00") {
-		meta, n, ok := strings.Cut(entry, "\n")
-		if !ok || n == "" || strings.ContainsAny(n, "/\r\n") {
-			continue
-		}
-		mode, rest, _ := strings.Cut(meta, " ")
-		size, typ, _ := strings.Cut(rest, " ")
+	rows := Table{Head: []string{"Name", "Permissions", "Owner", "Group", "Bytes", "Actions"}, Search: "Filter files", Empty: "Empty directory."}
+	for i, entry := range fileEntries(raw) {
+		n, mode, isdir := entry.name, entry.mode, entry.directory
 		name := path.Join(dir, n)
-		isdir := typ == "directory"
 		href := link + "&edit=" + url.QueryEscape(name)
 		if isdir {
 			href = base + url.QueryEscape(name)
@@ -152,7 +185,7 @@ func (s *Server) filesTab(x *place) []any {
 		} else {
 			actions = append(actions, Button{Label: "Download", URL: prefix + "download?" + params.Encode()})
 		}
-		rows.Rows = append(rows.Rows, Row{Cells: []any{Button{Label: n, Kind: "link", URL: href}, mode, size, actions}})
+		rows.Rows = append(rows.Rows, Row{Cells: []any{Button{Label: n, Kind: "link", URL: href}, mode, entry.owner, entry.group, entry.size, actions}})
 		parts = append(parts, Dialog{ID: id, Title: n, Body: []any{form("rename", "Rename", name, Field{Name: "name", Label: "Name", Value: n, Required: true}), form("chmod", "Change permissions", name, Field{Name: "mode", Label: "Permissions", Value: mode}), Button{Label: "Delete", Kind: "danger", Action: "POST /ui" + prefix + "delete", Body: body{"path": name, "container": target.Name, "server": target.Server.UUID()}, Confirm: &Confirm{Title: "Delete " + n + "?", Password: true}}}})
 	}
 	parts = append(parts, rows)
@@ -257,7 +290,9 @@ func (s *Server) fileChange(x *place) (int, any) {
 	default:
 		x.Fail(404, "Unknown file operation.")
 	}
-	result, err := s.Remote.Do(x.R.Context(), remote.Call{Server: t.Server, Command: fileExec(t) + "sh -c " + remote.Quote(cmd), Input: data, Reader: input})
+	ctx, cancel := context.WithTimeout(x.R.Context(), 30*time.Second)
+	defer cancel()
+	result, err := s.Remote.Do(ctx, remote.Call{Server: t.Server, Command: fileExec(t) + "sh -c " + remote.Quote(cmd), Input: data, Reader: input})
 	if err != nil || result.Code != 0 {
 		x.Fail(422, "The container could not complete the file operation.")
 	}
@@ -276,13 +311,26 @@ func sendArchive(c *api.Ctx, server *store.Row, id, p string, dir bool) *Page {
 	if n, _ := c.Limits.Hit(key, time.Minute); n > 30 {
 		c.Fail(429, "Too many downloads.")
 	}
-	ctx, cancel := context.WithCancel(c.R.Context())
+	ctx, cancel := context.WithTimeout(c.R.Context(), time.Hour)
 	defer cancel()
 	requireArchiveKey(c, server)
 	limit := int64(1 << 30)
 	expected := int64(-1)
 	contentType := "application/octet-stream"
-	if id == "" {
+	if id != "" {
+		meta, err := remote.RunRaw(ctx, c.Remote, server, fileExec(container{Name: id, Server: server})+"stat -L -c '%s %F' -- "+remote.Quote(p))
+		size, kind, _ := strings.Cut(meta, " ")
+		n, parseErr := strconv.ParseInt(size, 10, 64)
+		if err != nil || parseErr != nil || n < 0 || dir && kind != "directory" || !dir && kind != "regular file" && kind != "regular empty file" {
+			c.Fail(404, "Cannot download file.")
+		}
+		if !dir {
+			if n > limit {
+				c.Fail(413, "File too large.")
+			}
+			expected, limit = n, n
+		}
+	} else {
 		prefix := ""
 		if server.Str("user") != "" && server.Str("user") != "root" {
 			prefix = "sudo "
@@ -317,6 +365,8 @@ func sendArchive(c *api.Ctx, server *store.Row, id, p string, dir bool) *Page {
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	sent := int64(0)
+	idle := time.AfterFunc(time.Minute, cancel)
+	defer idle.Stop()
 	res, err := c.Remote.Do(ctx, remote.Call{Server: server, Command: cmd, Stream: true, Output: func(stderr bool, b string) {
 		if stderr || ctx.Err() != nil {
 			return
@@ -325,6 +375,7 @@ func sendArchive(c *api.Ctx, server *store.Row, id, p string, dir bool) *Page {
 			cancel()
 			return
 		}
+		idle.Reset(time.Minute)
 		n, e := io.WriteString(c.W, b)
 		sent += int64(n)
 		if e != nil {

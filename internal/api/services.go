@@ -1,8 +1,10 @@
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -139,6 +141,10 @@ func saveService(c *Ctx) (int, any) {
 	fields := strings.Fields("name description instant_deploy docker_compose_raw connect_to_docker_network urls force_domain_override is_container_label_escape_enabled redact_all_env_values_in_logs")
 	rules := valid.Rules{"name": valid.OptionalName[1:], "description": valid.Description, "instant_deploy": {"boolean"}, "docker_compose_raw": {"nullable", "string"}, "connect_to_docker_network": {"boolean"}, "urls": {"nullable", "array"}, "urls.*": {"array:name,url"}, "urls.*.name": {"required", "string"}, "urls.*.url": valid.Domains, "force_domain_override": {"boolean"}, "is_container_label_escape_enabled": {"boolean"}, "redact_all_env_values_in_logs": {"boolean"}}
 	if create {
+		if c.Session != nil {
+			fields = append(fields, "submission")
+			rules["submission"] = []any{"string|size:24"}
+		}
 		fields = append(fields, strings.Fields("type project_uuid server_uuid destination_uuid environment_name environment_uuid tags")...)
 		rules["type"] = []any{"string", "required_without:docker_compose_raw"}
 		rules["docker_compose_raw"] = []any{"string", "required_without:type"}
@@ -219,7 +225,7 @@ func saveService(c *Ctx) (int, any) {
 		if err != nil {
 			panic(app.Invalid("docker_compose_raw", "Invalid YAML format: "+err.Error()))
 		}
-		if m.Map("services") == nil {
+		if m.Map("services") == nil || create && c.Session != nil && m.Map("services").Len() == 0 {
 			panic(app.Invalid("docker_compose_raw", `Docker Compose file must contain a "services" section`))
 		}
 		if !create && !can(c.Actor.Token, "deploy") && !can(c.Actor.Token, "root") && newServiceFileContent(c, r, m.Map("services")) {
@@ -230,11 +236,26 @@ func saveService(c *Ctx) (int, any) {
 	if create && values["uuid"] == nil {
 		values["uuid"] = store.NewID()
 	}
+	// Give retries of the same browser form the same identity, including
+	// concurrent requests that both pass the remote Compose check.
+	retry := create && c.Session != nil && c.Filled("submission")
+	if retry {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%d/%d/%v/%s", c.Team, c.Session.User, values["environment_id"], c.Str("submission"))))
+		values["uuid"] = fmt.Sprintf("%x", sum[:12])
+	}
+	var repeated bool
 	var checked *remote.Error
 	trial := errors.New("trial")
 	save := func(db *store.DB, try bool) error {
 		old := ""
 		if create {
+			if retry {
+				if existing := db.ByUUID("services", values["uuid"].(string)); existing != nil {
+					r = existing
+					repeated = true
+					return nil
+				}
+			}
 			r = db.Create("services", values)
 		} else {
 			r = db.Find("services", r.ID())
@@ -278,7 +299,7 @@ func saveService(c *Ctx) (int, any) {
 	if !create {
 		applyServiceURLs(c, c.DB, r)
 	}
-	if deploy {
+	if deploy && !repeated {
 		c.Jobs.Push("start_service", map[string]any{"id": r.ID()})
 	}
 	domains := []string{}
@@ -291,7 +312,9 @@ func saveService(c *Ctx) (int, any) {
 	if create {
 		status, event = 201, "created"
 	}
-	c.Audit("api.service."+event, map[string]any{"team_id": c.Team, "service_uuid": r.UUID(), "service_name": r.Str("name")})
+	if !repeated {
+		c.Audit("api.service."+event, map[string]any{"team_id": c.Team, "service_uuid": r.UUID(), "service_name": r.Str("name")})
+	}
 	return status, map[string]any{"uuid": r.UUID(), "domains": domains}
 }
 

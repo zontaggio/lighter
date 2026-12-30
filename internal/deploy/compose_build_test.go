@@ -1,6 +1,8 @@
 package deploy
 
 import (
+	"context"
+	"encoding/base64"
 	"fmt"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
@@ -513,4 +515,67 @@ func TestOversizedCompose(t *testing.T) {
 	if _, err := LoadCompose(t.Context(), a, r); err == nil || !strings.Contains(err.Error(), "5 MiB") {
 		t.Fatal(err)
 	}
+}
+
+func TestComposeMultilineArguments(t *testing.T) {
+	value := "first\nsecond 'quoted' $literal"
+	if got := flags(doc.New("CERT", value)); got != " --env "+remote.Quote("CERT="+value) {
+		t.Fatal("invalid assignment")
+	}
+	got := buildOptions("docker compose build --pull", "--build-arg "+remote.Quote("CERT"))
+	if got != "docker compose build --build-arg 'CERT' --pull" {
+		t.Error(got)
+	}
+	if got := rewriteDockerfile("FROM alpine\nRUN echo ok", []string{"ARG CERT"}, nil); got != "FROM alpine\nARG CERT\nRUN echo ok" {
+		t.Error(got)
+	}
+}
+
+func TestComposeBuildInputs(t *testing.T) {
+	a, r := setup(t)
+	d := a.DB
+	d.Update(r, map[string]any{"build_pack": "dockercompose", "docker_compose_location": "/compose.yaml", "git_repository": "org/repo"})
+	d.Exec("UPDATE application_settings SET inject_build_args_to_dockerfile=1,use_build_secrets=0,include_source_commit_in_build=0")
+	d.Create("environment_variables", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "key": "APP_ENV", "value": "one\ntwo", "is_buildtime": true})
+	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+		switch {
+		case strings.Contains(cmd, "__COOLIFY_COMPOSE_SYMLINK__"):
+			return remote.Result{Stdout: "services:\n  api: {build: .}\n  ui: {build: {context: ./ui, labels: {existing: yes}}}\n  db: {image: postgres}"}
+		case strings.Contains(cmd, "found=inside"):
+			return remote.Result{Stdout: "inside"}
+		case strings.Contains(cmd, "cat ") && strings.Contains(cmd, "Dockerfile"):
+			return remote.Result{Stdout: "FROM alpine"}
+		}
+		return remote.Result{}
+	}}
+	previous := EnsureComposeFiles
+	t.Cleanup(func() { EnsureComposeFiles = previous })
+	EnsureComposeFiles = func(ctx context.Context, a *app.App, server *store.Row, files []*store.Row, log func(string, string)) int {
+		remote.Try(ctx, a.Remote, server, "check configuration files")
+		return 0
+	}
+	a.Remote = fake
+	Queue(a, d, r, Options{Commit: strings.Repeat("a", 40)})
+	if err := Run(a, d.One(queues, "")); err != "" {
+		t.Fatal(err)
+	}
+	calls := fake.Calls()
+	commands := strings.Join(calls, "\n")
+	if check, up := strings.Index(commands, "check configuration files"), strings.Index(commands, " up -d"); check < 0 || up < check {
+		t.Fatal("configuration files must precede compose up")
+	}
+	prefix := base64.StdEncoding.EncodeToString([]byte("FROM alpine\nARG APP_ENV"))
+	if !strings.Contains(commands, "--build-arg") || strings.Count(commands, prefix) != 2 {
+		t.Error("both Dockerfiles need key-only ARG declarations")
+	}
+	for _, cmd := range calls {
+		if !strings.Contains(cmd, "<<< services:") {
+			continue
+		}
+		if strings.Count(cmd, "coolify.build-fingerprint") != 2 || !strings.Contains(cmd, "existing:") {
+			t.Error("missing or misplaced fingerprints")
+		}
+		return
+	}
+	t.Fatal("no fingerprinted compose file")
 }

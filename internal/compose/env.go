@@ -371,7 +371,11 @@ func (p *parser) environmentFor(name string, s *doc.Map, cn, domain string) *doc
 		setDomainEntries(entries, domain, p.service)
 	}
 	if !p.r.Has("include_coolify_default_variables") || p.r.Bool("include_coolify_default_variables") {
-		entries.Set("COOLIFY_APP_NAME", p.r.Str("name")).Set("COOLIFY_PROJECT_NAME", p.project).Set("COOLIFY_ENVIRONMENT_NAME", p.environment).Set("COOLIFY_SERVER_IP", p.server.Str("ip"))
+		for _, pair := range [][2]string{{"COOLIFY_APP_NAME", p.r.Str("name")}, {"COOLIFY_PROJECT_NAME", p.project}, {"COOLIFY_ENVIRONMENT_NAME", p.environment}, {"COOLIFY_SERVER_IP", p.server.Str("ip")}} {
+			if !entries.Has(pair[0]) {
+				entries.Set(pair[0], strings.ReplaceAll(pair[1], "$", "$$"))
+			}
+		}
 	}
 	if p.legacy {
 		return entries

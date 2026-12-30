@@ -139,6 +139,9 @@ func (d *deployment) fork() bool {
 	return d.pr != 0 && (d.preview == nil || !d.preview.Bool("is_same_repository"))
 }
 
+// Installed by resource, which also owns the clone and migration jobs.
+var EnsureComposeFiles func(context.Context, *app.App, *store.Row, []*store.Row, func(string, string)) int
+
 func (d *deployment) composePack() {
 	d.checkout(d.resolve())
 	file := path.Join(d.work, d.r.Str("docker_compose_location"))
@@ -335,11 +338,23 @@ func (d *deployment) composePack() {
 		}
 		buildCmd = d.custom(custom, file, "/artifacts/build-time.env")
 	}
+	keys := vars.Keys()
+	if !d.s.Bool("use_build_secrets") {
+		keys = nil
+		var flags []string
+		for _, k := range vars.Keys() {
+			if !d.builtins.Has(k) {
+				keys = append(keys, k)
+				flags = append(flags, "--build-arg "+remote.Quote(k))
+			}
+		}
+		buildCmd = buildOptions(buildCmd, strings.Join(flags, " "))
+	}
 	if d.reuseCompose(services, fingerprint) {
 		d.log("Images found with the same Git Commit SHA and build inputs. Build step skipped.", "stdout", "")
 	} else {
-		if d.s.Bool("use_build_secrets") && !d.s.Bool("is_raw_compose_deployment_enabled") && d.s.Bool("inject_build_args_to_dockerfile") {
-			d.composeDockerfiles(services, vars.Keys())
+		if len(keys) > 0 && !d.s.Bool("is_raw_compose_deployment_enabled") && d.s.Bool("inject_build_args_to_dockerfile") {
+			d.composeDockerfiles(services, keys)
 		}
 		d.helper(buildCmd)
 	}
@@ -378,6 +393,13 @@ func (d *deployment) composePack() {
 			d.call(d.server, "docker stop "+remote.Quote(old.Container), true)
 			d.host(remove(old.Container))
 		}
+	}
+	if EnsureComposeFiles != nil && !d.fork() {
+		files := d.files()
+		for _, f := range files {
+			f.Set("fs_path", d.filePath(f))
+		}
+		EnsureComposeFiles(d.ctx, d.a, d.server, files, func(message, stream string) { d.log(message, stream, "") })
 	}
 	custom := d.r.Str("docker_compose_custom_start_command")
 	if custom == "" {
@@ -676,21 +698,66 @@ func composeSecrets(m *doc.Map, keys []string, hash string) {
 }
 
 func (d *deployment) composeDockerfiles(services *doc.Map, keys []string) {
-	var mounts []string
+	var args, mounts []string
 	for _, k := range keys {
-		mounts = append(mounts, "--mount=type=secret,id="+k+",env="+k)
+		if d.s.Bool("use_build_secrets") {
+			mounts = append(mounts, "--mount=type=secret,id="+k+",env="+k)
+		} else {
+			args = append(args, "ARG "+k)
+		}
+	}
+	if len(mounts) > 0 {
+		args = []string{"ARG COOLIFY_BUILD_SECRETS_HASH"}
 	}
 	seen := map[string]bool{}
 	for _, name := range services.Keys() {
-		file := composeDockerfile(services.Map(name).Get("build"))
-		if file == "" || path.IsAbs(file) || seen[file] || strings.ContainsAny(file, "\x00\r\n") {
+		build := services.Map(name).Get("build")
+		if build == nil {
+			continue
+		}
+		file := composeDockerfile(build)
+		if file == "" || path.IsAbs(file) || strings.ContainsAny(file, "\x00\r\n:") {
+			d.log(composeArgWarning(name, build, keys), "stdout", "")
+			continue
+		}
+		if seen[file] {
 			continue
 		}
 		seen[file] = true
 		d.checkPaths([]string{file})
 		file = path.Join(d.work, file)
 		raw := d.helper("cat " + remote.Quote(file))
-		d.helper(write(remote.Quote(file), rewriteDockerfile(raw, []string{"ARG COOLIFY_BUILD_SECRETS_HASH"}, mounts)))
-		d.log("Modified Dockerfile for service "+name+" to use build secrets.", "stdout", "")
+		d.helper(write(remote.Quote(file), rewriteDockerfile(raw, args, mounts)))
+		if len(mounts) > 0 {
+			d.log("Modified Dockerfile for service "+name+" to use build secrets.", "stdout", "")
+		} else {
+			d.log(fmt.Sprintf("Added %d ARG declarations to Dockerfile for service %s.", len(args), name), "stdout", "")
+		}
 	}
+}
+
+func composeArgWarning(name string, build any, keys []string) string {
+	b, _ := build.(*doc.Map)
+	dir := buildContext(build)
+	reason := "Jangada cannot inspect the build definition"
+	switch {
+	case b.Has("dockerfile_inline"):
+		reason = "the service uses an inline Dockerfile (dockerfile_inline)"
+	case strings.Contains(dir+b.Str("dockerfile"), "$"):
+		reason = "the build context or Dockerfile path uses variables"
+	case remoteContext.MatchString(dir):
+		reason = "the build context is remote"
+	}
+	var valid []string
+	for _, k := range keys {
+		if variableKey.MatchString(k) {
+			valid = append(valid, k)
+		}
+	}
+	slices.Sort(valid)
+	list := strings.Join(valid[:min(len(valid), 10)], ", ")
+	if len(valid) > 10 {
+		list += fmt.Sprintf(" and %d more", len(valid)-10)
+	}
+	return "Skipping ARG injection for service " + name + ": " + reason + ". Declare ARG in the Dockerfile for the variables you need: " + list + "."
 }

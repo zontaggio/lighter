@@ -419,6 +419,9 @@ func ReadOnly(d *store.DB, base string, r, owner, v *store.Row) bool {
 				return true
 			}
 			matches := func(p string) bool {
+				if strings.HasPrefix(p, "../") && path.Clean(dir+p[1:]) == v.Str("fs_path") {
+					return true
+				}
 				resolved, err := Resolve(dir, p, "source")
 				return p == v.Str("fs_path") || err == nil && resolved == v.Str("fs_path")
 			}

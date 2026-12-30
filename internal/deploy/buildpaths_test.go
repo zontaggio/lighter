@@ -66,3 +66,19 @@ func TestComposeBuildLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestComposeArgWarnings(t *testing.T) {
+	keys := strings.Fields("A B C D E F G H I J K L M")
+	keys = append(keys, "BAD NAME;id")
+	for _, tc := range []struct {
+		build  any
+		reason string
+	}{
+		{"git@example.org:repo.git", "remote"}, {"https://example.org/repo", "remote"}, {"${DIR}", "variables"}, {doc.New("dockerfile", "${FILE}"), "variables"}, {doc.New("dockerfile_inline", "FROM alpine"), "inline"}, {doc.New("context", []any{"bad"}), "cannot inspect"},
+	} {
+		got := composeArgWarning("api", tc.build, keys)
+		if !strings.Contains(got, tc.reason) || !strings.HasSuffix(got, "A, B, C, D, E, F, G, H, I, J and 3 more.") || strings.Contains(got, "BAD") {
+			t.Error(got)
+		}
+	}
+}

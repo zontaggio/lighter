@@ -23,8 +23,10 @@ func TestFileBrowser(t *testing.T) {
 		switch {
 		case strings.Contains(cmd, "docker ps"):
 			return remote.Result{Stdout: "web-1 0\n"}
+		case strings.Contains(cmd, "stat -L"):
+			return remote.Result{Stdout: "5 regular file"}
 		case strings.Contains(cmd, "stat -c"):
-			return remote.Result{Stdout: "644 4 regular file\nfile name\x00"}
+			return remote.Result{Stdout: "644 4 1000 1001 regular file\nfile name\x00"}
 		case strings.Contains(cmd, "head -c"), strings.Contains(cmd, "cat --"):
 			return remote.Result{Stdout: "text\n"}
 		}
@@ -78,5 +80,12 @@ func TestFileBrowser(t *testing.T) {
 	b.refused(404, "Container", "POST", base+"save", v)
 	if !strings.Contains(strings.Join(fake.Calls(), "\n"), "<<< updated") {
 		t.Fatal("file body missing")
+	}
+}
+
+func TestContainerListing(t *testing.T) {
+	got := fileEntries("644 4 7 8 regular file\n./a name\x00755 0 0 0 directory\nz\x00755 0 0 0 directory\nB\x00644 1 0 0 regular file\n../bad\x00invalid")
+	if len(got) != 3 || got[0].name != "B" || got[1].name != "z" || got[2].name != "a name" || got[2].owner != "7" || got[2].group != "8" {
+		t.Fatal(got)
 	}
 }

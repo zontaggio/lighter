@@ -79,6 +79,16 @@ page.submit(form).then(async () => {
   assert.deepEqual({ ...sent[1][1] }, { address: '', hostname: 'a.test', record_id: 'r1', current: '1.1.1.1' })
   assert.equal(sent[1][0], '/dns/replace')
   assert.equal(finished.length, 1)
+  form.dataset = { method: 'POST', action: '/create' }
+  for (const [pack, input, expected] of [
+    ['dockerfile', '/nested/custom', '/nested/custom'],
+    ['dockerfile', '', '/Dockerfile'],
+    ['dockercompose', '/ignore', undefined],
+  ]) {
+    page.values = () => ({ build_pack: pack, dockerfile_location: input })
+    await page.submit(form)
+    assert.equal(sent.at(-1)[1].dockerfile_location, expected)
+  }
 }).catch(e => { console.error(e); process.exit(1) })
 
 const row = {}

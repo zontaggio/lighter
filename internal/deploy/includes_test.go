@@ -64,3 +64,22 @@ func TestComposeFlatten(t *testing.T) {
 		}
 	}
 }
+
+func TestComposeIncludeSyntax(t *testing.T) {
+	for _, tc := range []struct{ source, file string }{
+		{"? include\n: [a.yml]", "a.yml"},
+		{"include: !override [a.yml]\nservices: {web: {ports: !reset []}}", "a.yml"},
+		{"services: {web: {? extends : {file: b.yml}}}", "b.yml"},
+		{"services: !override {web: !override {extends: {file: !override ../unsafe.yml}}}", ""},
+		{"include: [{path: !override ../unsafe.yml}]", ""},
+	} {
+		m, err := doc.ParseMap(tc.source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, _, err := composeReferences(m, ".")
+		if tc.file == "" && err == nil || tc.file != "" && (err != nil || len(files) != 1 || files[0].file != tc.file) {
+			t.Error(tc, files, err)
+		}
+	}
+}

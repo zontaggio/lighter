@@ -1,6 +1,8 @@
 package web
 
 import (
+	"os"
+
 	"jangada/internal/access"
 	"jangada/internal/api"
 	"jangada/internal/app"
@@ -27,10 +29,10 @@ func (s *Server) operationPages() {
 	s.api.UI("POST "+path, api.Ready, s.cloneEnvironment)
 }
 
-func cloneForm(c *api.Ctx) Form {
+func destinationField(c *api.Ctx, exclude *store.Row) Field {
 	dest := Field{Name: "destination_uuid", Label: "Destination", Type: "select", Required: true}
 	for _, server := range c.DB.All("servers", "team_id = ? ORDER BY name", c.Team) {
-		if !resource.CanHost(c.DB, server) || !c.Actor.Allow("placeResource", server) {
+		if exclude != nil && server.ID() == exclude.ID() || !resource.CanHost(c.DB, server) || !c.Actor.Allow("placeResource", server) {
 			continue
 		}
 		for _, table := range []string{"standalone_dockers", "swarm_dockers"} {
@@ -39,17 +41,15 @@ func cloneForm(c *api.Ctx) Form {
 			}
 		}
 	}
+	return dest
+}
+func cloneForm(c *api.Ctx) Form {
+	dest := destinationField(c, nil)
 	return Form{Title: "Clone", Submit: "Clone", Fields: []any{Field{Name: "name", Label: "Name"}, dest, Field{Name: "clone_volumes", Type: "check", Label: "Copy volume data", Help: "Leave unchecked to keep running resources unchanged. Copying volume data temporarily stops running sources."}}}
 }
 
 func (s *Server) operations(x *place) []any {
 	var out []any
-	if x.Actor.DenyCreate(x.Kind+"s", x.Team, x.E) == "" {
-		f := cloneForm(x.Ctx)
-		f.Action = "POST " + x.API + "/clone"
-		f.Then = environmentURL(x.P, x.E) + "/" + x.Kind + "/{uuid}"
-		out = append(out, f)
-	}
 	target := Field{Name: "environment_uuid", Label: "Environment", Type: "select", Required: true}
 	for _, p := range s.visible(x.Ctx, "projects", "team_id = ? ORDER BY name", x.Team) {
 		for _, e := range s.visible(x.Ctx, "environments", "project_id = ? ORDER BY name", p.ID()) {
@@ -58,8 +58,24 @@ func (s *Server) operations(x *place) []any {
 			}
 		}
 	}
+	if x.Actor.DenyCreate(x.Kind+"s", x.Team, x.E) == "" {
+		f := cloneForm(x.Ctx)
+		f.Action = "POST " + x.API + "/clone"
+		f.Then = "/project/{project_uuid}/environment/{environment_uuid}/" + x.Kind + "/{uuid}"
+		choice := target
+		choice.Value = x.E.UUID()
+		choice.Options = append([]Option{{Label: x.P.Str("name") + " / " + x.E.Str("name"), Value: x.E.UUID()}}, target.Options...)
+		f.Fields = append(f.Fields, choice)
+		out = append(out, f)
+	}
 	if len(target.Options) > 0 {
 		out = append(out, Form{Title: "Move", Action: "POST " + x.API + "/move", Submit: "Move", Then: "/project/{project_uuid}/environment/{environment_uuid}/" + x.Kind + "/" + x.Row.UUID(), Fields: []any{target}})
+	}
+	if os.Getenv("APP_ENV") == "local" && x.can("update") {
+		dest := destinationField(x.Ctx, app.ServerOf(x.DB, x.Row))
+		if len(dest.Options) > 0 {
+			out = append(out, Form{Title: "Migrate to another server", Note: "Migration stops the source. Redeploy after the transfer completes.", Action: "POST " + x.API + "/migrate", Submit: "Migrate", All: true, Fields: []any{dest, Field{Name: "migrate_volumes", Label: "Transfer volume data", Type: "check", Value: true}}})
+		}
 	}
 	return out
 }
@@ -88,6 +104,9 @@ func (s *Server) cloneEnvironment(c *api.Ctx) (int, any) {
 			}
 			if c.DB.Exists("secret_manager_links", "resourceable_type = ? AND resourceable_id = ?", app.Class(table), r.ID()) {
 				c.AuthorizeCreate("credentials", nil)
+			}
+			if err := resource.LoadCloneFiles(c.R.Context(), c.App, r); err != nil {
+				c.Fail(422, "Could not read the source service configuration.")
 			}
 			sources = append(sources, r)
 		}

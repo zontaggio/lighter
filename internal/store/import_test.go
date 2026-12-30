@@ -80,3 +80,29 @@ func TestImportedVariables(t *testing.T) {
 		t.Fatal("wrong copies retained")
 	}
 }
+
+func TestImportedNodeVersions(t *testing.T) {
+	d := open(t)
+	for _, preview := range []bool{false, true} {
+		for _, id := range []int{1, 2} {
+			for _, v := range []string{"20", "22"} {
+				if id == 2 && v == "20" {
+					continue
+				}
+				row := d.Create("environment_variables", map[string]any{"resourceable_type": "App\\Models\\Application", "resourceable_id": id, "is_preview": preview, "key": "NIXPACKS_NODE_VERSION", "value": v, "uuid": NewID()})
+				if v == "20" {
+					d.Exec("UPDATE environment_variables SET updated_at='2099-01-01 00:00:00' WHERE id=?", row.ID())
+				}
+			}
+		}
+	}
+	d.deduplicateVariables()
+	if d.Count("environment_variables", "1") != 4 {
+		t.Fatal("unexpected variable count")
+	}
+	for _, v := range d.All("environment_variables", "1") {
+		if (v.Int("resourceable_id") == 1) != (v.Str("value") == "20") {
+			t.Error("wrong Node version after import")
+		}
+	}
+}

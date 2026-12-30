@@ -287,7 +287,7 @@ function smartScan(button) {
   const form = button.form, results = button.nextElementSibling
   form.addEventListener('change', e => buildPackDefaults(form.elements, e.target))
   const source = () => Object.fromEntries(Object.entries(values(form)).filter(([k]) => k.startsWith('git_') || k.endsWith('_uuid') || k === 'base_directory'))
-  const clear = () => { results.replaceChildren(); delete form.scan }
+  const clear = () => results.replaceChildren()
   for (const event of ['input', 'change']) form.addEventListener(event, e => {
     if (Object.hasOwn(source(), e.target.name)) clear()
   })
@@ -314,6 +314,7 @@ function smartScan(button) {
       }
       const docker = files('Dockerfile', dockerfiles, file => {
         setPack('dockerfile')
+        form.elements.dockerfile_location.value = '/' + file
         form.elements.ports_exposes.value = ports[file] || 3000
       })
       const stack = files('Compose file', compose, file => {
@@ -324,7 +325,7 @@ function smartScan(button) {
       })
       if (build_pack) setPack(build_pack)
       if (stack && pack.value === 'dockercompose') stack.onchange()
-      if (docker && pack.value === 'dockerfile') form.elements.ports_exposes.value = ports[docker.value] || 3000
+      if (docker && pack.value === 'dockerfile') docker.onchange()
       const example = files('Environment example', Object.keys(examples), file => { editor.value = examples[file] || '' })
       const editor = el('textarea', { value: examples[example?.value] || '', disabled: true, hidden: true, name: 'env_example' })
       if (example) {
@@ -333,7 +334,6 @@ function smartScan(button) {
         results.append(el('label', {}, check, ' Import environment variables on creation'), editor)
       }
       if (!results.childElementCount) results.textContent = 'No Dockerfiles, Compose files or environment examples found.'
-      form.scan = { docker }
     } finally { button.disabled = false }
   }
 }
@@ -346,8 +346,8 @@ async function submit(form, approved = false, automatic = false) {
   if (automatic) body.automatic = true
   if (body.build_pack && body.build_pack !== 'dockercompose') delete body.docker_compose_location
   if (body.clone_volumes === true && !approved) return showConfirm(form, clonePrompt(form.dataset.action), () => submit(form, true))
-  const scan = form.scan
-  if (scan?.docker && body.build_pack === 'dockerfile') body.dockerfile_location = '/' + scan.docker.value
+  if (body.build_pack && body.build_pack !== 'dockerfile') delete body.dockerfile_location
+  else if (Object.hasOwn(body, 'dockerfile_location') && body.build_pack === 'dockerfile' && !body.dockerfile_location) body.dockerfile_location = '/Dockerfile'
   const files = $$('input[type=file]', form)
   if (form.dataset.upload) {
     const file = files[0].files[0]

@@ -21,13 +21,22 @@ func moveResource(c *Ctx, r *store.Row) (int, any) {
 			c.Fail(422, "This field is not allowed.")
 		}
 	}
-	where, args := c.Actor.Visible("environments", c.Team)
-	target := c.need(c.DB.One("environments", "uuid = ? AND project_id IN (SELECT id FROM projects WHERE team_id = ?) AND "+where, append([]any{c.Str("environment_uuid"), c.Team}, args...)...), "Target environment not found or not owned by your team.")
-	c.Authorize("update", target)
+	target := relocationTarget(c, r)
 	name := app.Headline(resourceKind(r))
 	if target.ID() == r.Int("environment_id") {
 		c.Fail(400, name+" is already in this environment.")
 	}
+	old := c.DB.Find("environments", r.Int("environment_id"))
+	project := c.DB.Find("projects", target.Int("project_id"))
+	c.DB.Update(r, map[string]any{"environment_id": target.ID()})
+	c.Audit("api."+resourceKind(r)+".moved", map[string]any{"team_id": c.Team, "resource_uuid": r.UUID(), "resource_type": resourceKind(r), "from_project_uuid": c.DB.Find("projects", old.Int("project_id")).UUID(), "from_environment_uuid": old.UUID(), "to_project_uuid": project.UUID(), "to_environment_uuid": target.UUID()})
+	return 200, map[string]any{"message": name + " moved successfully.", "uuid": r.UUID(), "project_uuid": project.UUID(), "environment_uuid": target.UUID()}
+}
+
+func relocationTarget(c *Ctx, r *store.Row) *store.Row {
+	where, args := c.Actor.Visible("environments", c.Team)
+	target := c.need(c.DB.One("environments", "uuid = ? AND project_id IN (SELECT id FROM projects WHERE team_id = ?) AND "+where, append([]any{c.Str("environment_uuid"), c.Team}, args...)...), "Target environment not found or not owned by your team.")
+	c.Authorize("update", target)
 	old := c.DB.Find("environments", r.Int("environment_id"))
 	project := c.DB.Find("projects", target.Int("project_id"))
 	denyProject := old.Int("project_id") != project.ID() && !c.Actor.Allow("viewSensitive", project)
@@ -62,29 +71,48 @@ func moveResource(c *Ctx, r *store.Row) (int, any) {
 			}
 		}
 	}
-	c.DB.Update(r, map[string]any{"environment_id": target.ID()})
-	c.Audit("api."+resourceKind(r)+".moved", map[string]any{"team_id": c.Team, "resource_uuid": r.UUID(), "resource_type": resourceKind(r), "from_project_uuid": c.DB.Find("projects", old.Int("project_id")).UUID(), "from_environment_uuid": old.UUID(), "to_project_uuid": project.UUID(), "to_environment_uuid": target.UUID()})
-	return 200, map[string]any{"message": name + " moved successfully.", "uuid": r.UUID(), "project_uuid": project.UUID(), "environment_uuid": target.UUID()}
+	return target
 }
 
 func cloneResource(c *Ctx, find func(*Ctx, string) *store.Row) (int, any) {
 	c.NeedJSON()
-	c.Check([]string{"destination_uuid", "name", "clone_volumes"}, valid.Rules{"destination_uuid": {"required|string"}, "name": valid.OptionalName, "clone_volumes": {"boolean"}}, commonRequired, valid.NameMessages)
+	fields := []string{"destination_uuid", "name", "clone_volumes"}
+	if c.Session != nil {
+		fields = append(fields, "environment_uuid")
+	}
+	c.Check(fields, valid.Rules{"destination_uuid": {"required|string"}, "name": valid.OptionalName, "clone_volumes": {"boolean"}, "environment_uuid": {"string"}}, commonRequired, valid.NameMessages)
 	r := find(c, c.Param("uuid"))
 	c.Authorize("update", r)
 	kind := resourceKind(r)
-	c.AuthorizeCreate(kind+"s", c.DB.Find("environments", r.Int("environment_id")))
+	target := c.DB.Find("environments", r.Int("environment_id"))
+	if c.Session != nil && c.Filled("environment_uuid") && c.Str("environment_uuid") != target.UUID() {
+		target = relocationTarget(c, r)
+	}
+	c.AuthorizeCreate(kind+"s", target)
 	volumes := c.Bool("clone_volumes", false)
 	if volumes {
+		if r.T.Name == "services" {
+			c.Authorize("stop", r)
+		} else {
+			c.Authorize("deploy", r)
+		}
 		c.requireDeploy("Cloning volume data stops and starts the source resource, so it needs a token with the deploy permission.")
 	}
 	dest := ResourceDestination(c)
 	if c.DB.Exists("secret_manager_links", variableScope, app.Class(r.T.Name), r.ID()) {
 		c.AuthorizeCreate("credentials", nil)
 	}
-	clone := resource.Clone(c.App, c.DB, r, dest, strings.TrimSpace(c.Str("name")), volumes)
+	if err := resource.LoadCloneFiles(c.R.Context(), c.App, r); err != nil {
+		c.Fail(422, "Could not read the source service configuration.")
+	}
+	clone := resource.CloneInto(c.App, c.DB, r, dest, target.ID(), strings.TrimSpace(c.Str("name")), volumes)
 	c.Audit("api."+kind+".cloned", map[string]any{"team_id": c.Team, "source_uuid": r.UUID(), kind + "_uuid": clone.UUID(), kind + "_name": clone.Str("name"), "destination_uuid": dest.UUID(), "clone_volumes": volumes})
-	return 201, map[string]any{"uuid": clone.UUID(), "message": app.Headline(kind) + " cloned."}
+	out := map[string]any{"uuid": clone.UUID(), "message": app.Headline(kind) + " cloned."}
+	if c.Session != nil {
+		out["environment_uuid"] = target.UUID()
+		out["project_uuid"] = c.DB.Find("projects", target.Int("project_id")).UUID()
+	}
+	return 201, out
 }
 
 func ResourceDestination(c *Ctx) *store.Row {

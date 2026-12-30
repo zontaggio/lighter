@@ -163,6 +163,9 @@ func ParseWithWarnings(db *store.DB, r *store.Row, pr int64, commit string, warn
 				delete(defaults, key)
 			}
 		}
+		if p.rename && p.warn != nil {
+			p.warnPreviewHosts()
+		}
 		p.declarations()
 		if p.publicPreview {
 			// Production variables are copied into the preview namespace on creation.
@@ -533,4 +536,24 @@ func ImageOverrides(r *store.Row) map[string]any {
 		}
 	}
 	return out
+}
+
+// A shared network can resolve the production alias. Never log the URL itself.
+func (p *parser) warnPreviewHosts() {
+	check := func(key, value string) {
+		for _, token := range strings.FieldsFunc(value, func(r rune) bool { return strings.ContainsRune(":/@, \t\r\n", r) }) {
+			if p.services.Has(token) {
+				p.warn(fmt.Sprintf("%s uses the hostname %s on a shared preview network. Use ${SERVICE_NAME_%s} to reach the preview service.", key, token, keyName(token)))
+			}
+		}
+	}
+	for _, v := range p.db.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_preview=1 ORDER BY id", app.Class(p.r.T.Name), p.r.ID()) {
+		check(v.Str("key"), v.Str("value"))
+	}
+	for _, name := range p.services.Keys() {
+		items := assignments(p.services.Map(name))
+		for _, key := range items.Keys() {
+			check(key, items.Str(key))
+		}
+	}
 }

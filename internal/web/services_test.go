@@ -329,3 +329,27 @@ func TestServiceRequiredVariables(t *testing.T) {
 		t.Error("stale required variable warning")
 	}
 }
+
+func TestComposeServiceSubmission(t *testing.T) {
+	x := start(t)
+	x.resources()
+	b := x.root()
+	d := x.app.DB
+	x.app.Remote = &apptest.Remote{}
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1,wildcard_domain='https://example.test'")
+	token := d.Create("integration_tokens", body{"team_id": 0, "name": "test", "token": "fixture", "capabilities": []string{"dns"}, "provider": "cloudflare"})
+	d.Create("dns_provider_zones", body{"integration_token_id": token.ID(), "provider_zone_id": "zone", "name": "example.test"})
+	p := d.One("projects", "name='sea'")
+	input := body{"server_uuid": d.Find("servers", 0).UUID(), "project_uuid": p.UUID(), "environment_uuid": d.One("environments", "project_id=?", p.ID()).UUID(), "submission": "123456789012345678901234"}
+	before := d.Count("services", "")
+	for _, raw := range []string{"services: {}", "networks: {}"} {
+		input["docker_compose_raw"] = base64.StdEncoding.EncodeToString([]byte(raw))
+		b.refused(422, "", "POST", "/v1/services", input)
+	}
+	input["docker_compose_raw"] = base64.StdEncoding.EncodeToString([]byte("services:\n  web:\n    image: nginx\n    environment: [SERVICE_URL_WEB_80]"))
+	first := b.must("POST", "/v1/services", input)
+	next := b.must("POST", "/v1/services", input)
+	if first["uuid"] != next["uuid"] || d.Count("services", "") != before+1 || d.Value("SELECT count(*) FROM jobs WHERE kind='configure_dns_record'") != int64(1) {
+		t.Fatal(first, next, d.Value("SELECT count(*) FROM jobs WHERE kind='configure_dns_record'"))
+	}
+}

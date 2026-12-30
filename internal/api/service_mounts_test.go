@@ -7,6 +7,7 @@ import (
 	"jangada/internal/compose"
 	"jangada/internal/doc"
 	"jangada/internal/remote"
+	"jangada/internal/resource"
 )
 
 func TestServiceStorageInGeneratedCompose(t *testing.T) {
@@ -48,5 +49,23 @@ func TestServiceStorageInGeneratedCompose(t *testing.T) {
 			}
 			delete(want, m.Str("target"))
 		}
+	}
+
+	clone := resource.Clone(f.App, f.DB, f.row, f.DB.Find("standalone_dockers", 0), "copy", true)
+	parsed, err := compose.Parse(f.DB, clone, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mounts := parsed.Map("services").Map("web").List("volumes")
+	if len(mounts) != 3 {
+		t.Fatal(mounts)
+	}
+	copyPart := f.DB.One("service_applications", "service_id=?", clone.ID())
+	if !f.DB.Exists("local_persistent_volumes", "resource_id=? AND name=?", copyPart.ID(), copyPart.UUID()+"-backup") {
+		t.Error("volume missing")
+	}
+	file := f.DB.One("local_file_volumes", "resource_id=? AND is_directory=0", copyPart.ID())
+	if file == nil || file.Str("content") != "original" || !resource.Inside(resource.Directory(f.BasePath, f.DB, clone), file.Str("fs_path")) {
+		t.Error("configuration not copied")
 	}
 }

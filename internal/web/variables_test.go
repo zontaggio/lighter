@@ -587,3 +587,36 @@ func TestComposeStorageActions(t *testing.T) {
 		}
 	}
 }
+
+func TestCloneResourceEnvironment(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	d, b := x.app.DB, x.root()
+	r := d.One("applications", "name='web'")
+	p := d.Create("projects", body{"name": "Other project", "team_id": 0})
+	e := d.One("environments", "project_id=?", p.ID())
+	b.sees(pages["application"]+"/resource-operations", "Other project / production")
+	input := body{"environment_uuid": e.UUID(), "destination_uuid": d.Find("standalone_dockers", 0).UUID()}
+	path := "/applications/" + r.UUID() + "/clone"
+	result := b.must("POST", path, input)
+	if result["project_uuid"] != p.UUID() || result["environment_uuid"] != e.UUID() || !d.Exists("applications", "uuid=? AND environment_id=?", result["uuid"], e.ID()) {
+		t.Fatal(result)
+	}
+	input["environment_uuid"] = "unknown"
+	b.refused(404, "", "POST", path, input)
+}
+
+func TestMigrationVisibility(t *testing.T) {
+	x := start(t)
+	path := x.resources()["application"] + "/resource-operations"
+	b := x.root()
+	d := x.app.DB
+	d.Create("servers", body{"name": "other", "team_id": 0, "ip": "192.0.2.32", "private_key_id": 0})
+	for _, mode := range []string{"production", "local"} {
+		t.Setenv("APP_ENV", mode)
+		status, html := b.open(path)
+		if status != 200 || strings.Contains(html, "Migrate to another server") != (mode == "local") {
+			t.Error(mode, status)
+		}
+	}
+}

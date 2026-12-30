@@ -40,7 +40,7 @@ func TestNewResource(t *testing.T) {
 	if db.Count("standalone_postgresqls", "1") != before {
 		t.Fatal("opening a create link provisioned a database")
 	}
-	b.sees(path+"?type=public", "/docker-compose.yaml", "build_pack=dockercompose")
+	b.sees(path+"?type=public", "/docker-compose.yaml", "build_pack=dockercompose", "dockerfile_location")
 	for _, name := range databaseNames {
 		b.sees(path+"?type="+strings.ToLower(name), "/api/v1/databases/"+strings.ToLower(name))
 	}
