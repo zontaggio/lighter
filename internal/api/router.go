@@ -73,11 +73,15 @@ func (r *router) find(method, path string) (*route, map[string]string, []string)
 	return nil, nil, allow
 }
 
-// UIActions lists the session-only endpoints registered by the web interface.
-func (s *Server) UIActions(yield func(method, path string) bool) {
+// Actions lists all endpoints. Those of the interface start with /api/ui, the others with /api/v1.
+func (s *Server) Actions(yield func(method, path string) bool) {
 	for _, group := range s.routes.groups {
 		for _, rt := range group {
-			if rt.ui && !yield(rt.method, "/api/"+strings.Join(rt.parts, "/")) {
+			path := "/api/v1/"
+			if rt.ui {
+				path = "/api/"
+			}
+			if !yield(rt.method, path+strings.Join(rt.parts, "/")) {
 				return
 			}
 		}

@@ -110,7 +110,10 @@ func TestPagePermissions(t *testing.T) {
 			}
 		}
 	}
-	for method, path := range s.UIActions {
+	for method, path := range s.Actions {
+		if !strings.HasPrefix(path, "/api/ui/") {
+			continue
+		}
 		req := httptest.NewRequest(method, fill(path), nil)
 		req.AddCookie(owner)
 		rec := httptest.NewRecorder()

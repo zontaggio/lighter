@@ -30,7 +30,7 @@ func start(t *testing.T) *site {
 	a := apptest.New(t)
 	a.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 200, "" })
 	s := api.New(a)
-	w := New(a, s)
+	w := newServer(a, s, &pagePatterns{})
 	x := &site{T: t, app: a, web: w}
 	w.Mail = func(string, string, map[string]string) error { return nil }
 	mux := http.NewServeMux()
