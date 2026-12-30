@@ -3,6 +3,7 @@
 {"do":"GET /projects/missing/envs","status":404,"body":{"message":"Project not found."}}
 {"do":"GET /projects/$project/environments/nope/envs","status":404,"body":{"message":"Environment not found."}}
 {"do":"GET /servers/missing/envs","status":404,"body":{"message":"Server not found."}}
+{"do":"GET /servers/$localhost/envs","status":200,"body":[{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":true,"is_multiline":false,"is_shown_once":false,"key":"COOLIFY_SERVER_UUID","type":"server","updated_at":"\u003ctime\u003e","value":"$localhost"},{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":true,"is_multiline":false,"is_shown_once":false,"key":"COOLIFY_SERVER_NAME","type":"server","updated_at":"\u003ctime\u003e","value":"localhost"}]}
 {"do":"POST /team/envs","status":422,"body":{"errors":{"extra":["This field is not allowed."],"key":["The key field format is invalid."],"value":["The value field must be a string."]},"message":"Validation failed."}}
 {"do":"POST /team/envs","status":201,"body":{"id":"\u003cnumber\u003e"}}
 {"do":"POST /team/envs","status":409,"body":{"message":"Environment variable already exists. Use PATCH request to update it."}}
@@ -11,6 +12,16 @@
 {"do":"PATCH /team/envs/$item","status":200,"body":{"comment":"One","created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":false,"is_multiline":false,"is_shown_once":true,"key":"SAMPLE","type":"team","updated_at":"\u003ctime\u003e"}}
 {"do":"PATCH /team/envs/$item","status":200,"body":{"comment":"One","created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":false,"is_multiline":false,"is_shown_once":true,"key":"SAMPLE","type":"team","updated_at":"\u003ctime\u003e"}}
 {"do":"DELETE /team/envs/$item","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"GET /team/envs","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /team/envs","status":200,"body":[]}
+{"do":"POST /team/envs","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /team/envs/$item","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /team/envs/$item","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"PATCH /team/envs/999999","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"DELETE /team/envs/$item","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /team/envs/$item","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"DELETE /team/envs/999999","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"POST /team/envs","status":422,"body":{"errors":{"key":["The key field format is invalid."]},"message":"Validation failed."}}
 {"do":"DELETE /team/envs/$item","status":200,"body":{"message":"Environment variable deleted."}}
 {"do":"POST /projects/$project/envs","status":403,"body":{"message":"Missing required permissions: write"}}
 {"do":"POST /projects/$project/envs","status":201,"body":{"id":"\u003cnumber\u003e"}}
@@ -18,6 +29,17 @@
 {"do":"GET /projects/$project/envs","status":404,"body":{"message":"Project not found."}}
 {"do":"GET /projects/$project/envs","status":200,"body":[{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":false,"is_multiline":false,"is_shown_once":false,"key":"ITEM","type":"project","updated_at":"\u003ctime\u003e"}]}
 {"do":"PATCH /projects/$project/envs/$item","status":200,"body":{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":false,"is_multiline":false,"is_shown_once":false,"key":"TWO","type":"project","updated_at":"\u003ctime\u003e","value":"abc"}}
+{"do":"GET /projects/$project/envs","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /projects/$project/envs","status":404,"body":{"message":"Project not found."}}
+{"do":"POST /projects/$project/envs","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /projects/$project/envs","status":404,"body":{"message":"Project not found."}}
+{"do":"PATCH /projects/$project/envs/$item","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /projects/$project/envs/$item","status":404,"body":{"message":"Project not found."}}
+{"do":"PATCH /projects/$project/envs/999999","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"DELETE /projects/$project/envs/$item","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /projects/$project/envs/$item","status":404,"body":{"message":"Project not found."}}
+{"do":"DELETE /projects/$project/envs/999999","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"POST /projects/$project/envs","status":422,"body":{"errors":{"key":["The key field format is invalid."]},"message":"Validation failed."}}
 {"do":"DELETE /projects/$project/envs/$item","status":200,"body":{"message":"Environment variable deleted."}}
 {"do":"POST /projects/$project/environments/$environment/envs","status":403,"body":{"message":"Missing required permissions: write"}}
 {"do":"POST /projects/$project/environments/$environment/envs","status":201,"body":{"id":"\u003cnumber\u003e"}}
@@ -25,12 +47,35 @@
 {"do":"GET /projects/$project/environments/$environment/envs","status":404,"body":{"message":"Project not found."}}
 {"do":"GET /projects/$project/environments/$environment/envs","status":200,"body":[{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":false,"is_multiline":false,"is_shown_once":false,"key":"ITEM","type":"environment","updated_at":"\u003ctime\u003e"}]}
 {"do":"PATCH /projects/$project/environments/$environment/envs/$item","status":200,"body":{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":false,"is_multiline":false,"is_shown_once":false,"key":"TWO","type":"environment","updated_at":"\u003ctime\u003e","value":"abc"}}
+{"do":"GET /projects/$project/environments/$environment/envs","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /projects/$project/environments/$environment/envs","status":404,"body":{"message":"Project not found."}}
+{"do":"POST /projects/$project/environments/$environment/envs","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /projects/$project/environments/$environment/envs","status":404,"body":{"message":"Project not found."}}
+{"do":"PATCH /projects/$project/environments/$environment/envs/$item","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /projects/$project/environments/$environment/envs/$item","status":404,"body":{"message":"Project not found."}}
+{"do":"PATCH /projects/$project/environments/$environment/envs/999999","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"DELETE /projects/$project/environments/$environment/envs/$item","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /projects/$project/environments/$environment/envs/$item","status":404,"body":{"message":"Project not found."}}
+{"do":"DELETE /projects/$project/environments/$environment/envs/999999","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"POST /projects/$project/environments/$environment/envs","status":422,"body":{"errors":{"key":["The key field format is invalid."]},"message":"Validation failed."}}
 {"do":"DELETE /projects/$project/environments/$environment/envs/$item","status":200,"body":{"message":"Environment variable deleted."}}
-{"do":"POST /servers/missing/envs","status":403,"body":{"message":"Missing required permissions: write"}}
-{"do":"POST /servers/missing/envs","status":404,"body":{"message":"Server not found."}}
+{"do":"POST /servers/$localhost/envs","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /servers/$localhost/envs","status":201,"body":{"id":"\u003cnumber\u003e"}}
 {"do":"GET /servers/missing/envs","status":404,"body":{"message":"Server not found."}}
-{"do":"GET /servers/missing/envs","status":404,"body":{"message":"Server not found."}}
-{"do":"GET /servers/missing/envs","status":404,"body":{"message":"Server not found."}}
-{"do":"PATCH /servers/missing/envs/$item","status":404,"body":{"message":"Server not found."}}
-{"do":"DELETE /servers/missing/envs/$item","status":404,"body":{"message":"Server not found."}}
+{"do":"GET /servers/$localhost/envs","status":200,"body":[{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":true,"is_multiline":false,"is_shown_once":false,"key":"COOLIFY_SERVER_UUID","type":"server","updated_at":"\u003ctime\u003e","value":"$localhost"},{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":true,"is_multiline":false,"is_shown_once":false,"key":"COOLIFY_SERVER_NAME","type":"server","updated_at":"\u003ctime\u003e","value":"localhost"},{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":false,"is_multiline":false,"is_shown_once":false,"key":"ITEM","type":"server","updated_at":"\u003ctime\u003e","value":"abc"}]}
+{"do":"GET /servers/$localhost/envs","status":404,"body":{"message":"Server not found."}}
+{"do":"GET /servers/$localhost/envs","status":200,"body":[{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":true,"is_multiline":false,"is_shown_once":false,"key":"COOLIFY_SERVER_UUID","type":"server","updated_at":"\u003ctime\u003e"},{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":true,"is_multiline":false,"is_shown_once":false,"key":"COOLIFY_SERVER_NAME","type":"server","updated_at":"\u003ctime\u003e"},{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":false,"is_multiline":false,"is_shown_once":false,"key":"ITEM","type":"server","updated_at":"\u003ctime\u003e"}]}
+{"do":"PATCH /servers/$localhost/envs/$item","status":200,"body":{"comment":null,"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","is_literal":false,"is_multiline":false,"is_shown_once":false,"key":"TWO","type":"server","updated_at":"\u003ctime\u003e","value":"abc"}}
+{"do":"GET /servers/$localhost/envs","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /servers/$localhost/envs","status":404,"body":{"message":"Server not found."}}
+{"do":"POST /servers/$localhost/envs","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /servers/$localhost/envs","status":404,"body":{"message":"Server not found."}}
+{"do":"PATCH /servers/$localhost/envs/$item","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /servers/$localhost/envs/$item","status":404,"body":{"message":"Server not found."}}
+{"do":"PATCH /servers/$localhost/envs/999999","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"DELETE /servers/$localhost/envs/$item","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /servers/$localhost/envs/$item","status":404,"body":{"message":"Server not found."}}
+{"do":"DELETE /servers/$localhost/envs/999999","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"POST /servers/$localhost/envs","status":422,"body":{"errors":{"key":["The key field format is invalid."]},"message":"Validation failed."}}
+{"do":"DELETE /servers/$localhost/envs/$item","status":200,"body":{"message":"Environment variable deleted."}}
 {"do":"DELETE /projects/$project","status":200,"body":{"message":"Project deleted."}}

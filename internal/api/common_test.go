@@ -1,0 +1,315 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/env"
+	"jangada/internal/resource"
+	"jangada/internal/store"
+)
+
+type resourceFixture struct {
+	*Server
+	t     *testing.T
+	row   *store.Row
+	token string
+	path  string
+}
+
+func commonFixture(t *testing.T, table string) *resourceFixture {
+	a := apptest.New(t)
+	s := New(a)
+	a.Remote = &apptest.Remote{}
+	a.UpdateSettings(map[string]any{"is_api_enabled": true})
+	token, _ := CreateToken(a.DB, 0, 0, "test", []string{"root"}, nil)
+	p := a.DB.Create("projects", map[string]any{"team_id": 0, "name": "Project"})
+	e := a.DB.One("environments", "project_id = ?", p.ID())
+	data := map[string]any{"name": "Sample", "environment_id": e.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers")}
+	switch table {
+	case "applications":
+		data["build_pack"] = "dockerimage"
+		data["git_repository"], data["git_branch"] = "", ""
+	case "services":
+		data["server_id"] = 0
+		data["docker_compose_raw"] = "services: {}"
+	default:
+		data["postgres_password"] = "sample"
+	}
+	r := a.DB.Create(table, data)
+	return &resourceFixture{s, t, r, token, "/api/v1/" + resourceKind(r) + "s/" + r.UUID()}
+}
+
+func (f *resourceFixture) call(method, path, body string, status int) any {
+	f.t.Helper()
+	req := httptest.NewRequest(method, f.path+path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	w := httptest.NewRecorder()
+	f.ServeHTTP(w, req)
+	var out any
+	if w.Code != status || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+		f.t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+	}
+	return out
+}
+
+func TestResourceVariables(t *testing.T) {
+	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
+		t.Run(table, func(t *testing.T) {
+			f := commonFixture(t, table)
+			v := f.call("POST", "/envs", `{"key":"SERVICE_TEST","value":"hello","is_shown_once":true}`, 201).(map[string]any)
+			f.call("POST", "/envs", `{"key":"SERVICE_TEST"}`, 409)
+			f.call("PATCH", "/envs", `{"key":"SERVICE_TEST","is_shown_once":false}`, 201)
+			list := f.call("GET", "/envs", "", 200).([]any)
+			if (len(list) == 2) != (table == "applications") {
+				t.Fatal(list)
+			}
+			for _, item := range list {
+				m := item.(map[string]any)
+				if m["is_coolify"] != true || m["is_shown_once"] != true || m["value"] != nil || m["real_value"] != nil {
+					t.Fatal(m)
+				}
+			}
+			vars := f.call("PATCH", "/envs/bulk", `{"data":[{"key":"RAILPACK_SAMPLE","value":"abc"}]}`, 201).([]any)
+			if vars[0].(map[string]any)["is_buildpack_control"] != true {
+				t.Fatal(vars)
+			}
+			f.call("DELETE", "/envs/"+v["uuid"].(string), "", 200)
+			tags := f.call("POST", "/tags", `{"tag_names":["Test","test"]}`, 201).([]any)
+			if len(tags) != 1 {
+				t.Fatal(tags)
+			}
+			f.call("DELETE", "/tags/"+tags[0].(map[string]any)["uuid"].(string), "", 200)
+		})
+	}
+}
+
+func TestSecretSource(t *testing.T) {
+	f := commonFixture(t, "applications")
+	token := f.DB.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "vault", "name": "test", "token": "example", "capabilities": []any{"secrets"}})
+	old := env.FetchSecrets
+	defer func() { env.FetchSecrets = old }()
+	env.FetchSecrets = func(_ *store.DB, link *store.Row) (map[string]string, error) {
+		if link.Int("integration_token_id") != token.ID() {
+			t.Fatal("wrong token")
+		}
+		return map[string]string{"B": "sample", "A": "sample", "invalid-key": "sample"}, nil
+	}
+	f.call("PATCH", "/secret-manager", `{"integration_token_uuid":"`+token.UUID()+`"}`, 422)
+	f.call("PATCH", "/secret-manager", `{"integration_token_uuid":"`+token.UUID()+`","settings":{"mount":"kv","path":"demo"}}`, 200)
+	f.call("GET", "/secret-manager/keys", "", 200)
+	f.call("POST", "/secret-manager/references", `{"key":"B"}`, 201)
+	f.call("POST", "/secret-manager/references", `{"key":"B"}`, 422)
+	m := f.call("POST", "/secret-manager/import", "", 200).(map[string]any)
+	if m["imported"].([]any)[0] != "A" || m["skipped"].([]any)[0] != "invalid-key" {
+		t.Fatal(m)
+	}
+	f.call("DELETE", "/secret-manager", "", 200)
+	if f.DB.One("environment_variables", "key = 'A'").Str("value") != "{{vault.A}}" {
+		t.Fatal("reference lost")
+	}
+}
+
+func TestScheduledTask(t *testing.T) {
+	f := commonFixture(t, "services")
+	f.Jobs.Register("scheduled_task", app.Kind{Run: func(app.Job) error { return nil }})
+	f.call("POST", "/scheduled-tasks", `{"name":"job","frequency":"70 * * * *","command":"true"}`, 422)
+	task := f.call("POST", "/scheduled-tasks", `{"name":"job","frequency":"daily","command":"true","enabled":false}`, 201).(map[string]any)
+	path := "/scheduled-tasks/" + task["uuid"].(string)
+	f.call("PATCH", path, `{"enabled":true,"frequency":"*/10 * * * *"}`, 200)
+	f.call("GET", path+"/executions", "", 200)
+	f.call("POST", path+"/execute", "", 200)
+	if f.DB.Value("SELECT kind FROM jobs WHERE kind = 'scheduled_task'") == nil {
+		t.Fatal("no job")
+	}
+	f.call("DELETE", path, "", 200)
+}
+
+func TestCloneApplication(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.call("POST", "/envs", `{"key":"VAR","value":"one"}`, 201)
+	f.call("PATCH", "/envs", `{"key":"VAR","value":"two","is_preview":true}`, 201)
+	dest := f.DB.Find("standalone_dockers", 0)
+	out := f.call("POST", "/clone", `{"destination_uuid":"`+dest.UUID()+`"}`, 201).(map[string]any)
+	clone := f.DB.ByUUID("applications", out["uuid"])
+	if clone.Str("manual_webhook_secret_github") == f.row.Str("manual_webhook_secret_github") {
+		t.Fatal("shared webhook")
+	}
+	if n := f.DB.Count("environment_variables", variableScope, app.Class("applications"), clone.ID()); n != 2 {
+		t.Fatal(n)
+	}
+}
+
+func TestMigrationChain(t *testing.T) {
+	f := commonFixture(t, "standalone_postgresqls")
+	server := f.DB.Create("servers", map[string]any{"team_id": 0, "name": "target", "ip": "target.example.test", "private_key_id": 0})
+	dest := f.DB.One("standalone_dockers", "server_id = ?", server.ID())
+	for _, id := range []int64{0, server.ID()} {
+		f.DB.Update(f.DB.One("server_settings", "server_id = ?", id), map[string]any{"is_reachable": true, "is_usable": true})
+	}
+	var steps []string
+	for _, kind := range []string{"database_stop", "volume_clone"} {
+		f.Jobs.Register(kind, app.Kind{Run: func(j app.Job) error { steps = append(steps, kind); return nil }})
+	}
+	n, err := resource.Migrate(t.Context(), f.App, f.row, dest, true)
+	if n != 1 || err != nil {
+		t.Fatalf("%d %v", n, err)
+	}
+	if f.DB.Find(f.row.T.Name, f.row.ID()).Int("destination_id") != 0 {
+		t.Fatal("destination changed before copy")
+	}
+	f.Jobs.Drain()
+	if strings.Join(steps, ",") != "database_stop,volume_clone" || f.DB.Find(f.row.T.Name, f.row.ID()).Int("destination_id") != dest.ID() {
+		t.Fatal(steps)
+	}
+}
+
+func TestDeleteResource(t *testing.T) {
+	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
+		t.Run(table, func(t *testing.T) {
+			f := commonFixture(t, table)
+			if table == "services" {
+				f.DB.Create("service_applications", map[string]any{"name": "web", "service_id": f.row.ID()})
+			}
+			f.call("POST", "/envs", `{"key":"SAMPLE","value":"item"}`, 201)
+			f.DB.Delete(f.row)
+			f.Jobs.Push("delete_resource", map[string]any{"table": table, "id": f.row.ID(), "delete_from_coolify_only": true})
+			f.Jobs.Drain()
+			if resource.WithDeleted(f.DB, table, f.row.ID()) != nil || f.DB.Count("environment_variables", variableScope, app.Class(table), f.row.ID()) != 0 || f.DB.Count("service_applications", "") != 0 {
+				t.Fatal("records left after deletion")
+			}
+			if calls := f.Remote.(*apptest.Remote).Calls(); len(calls) != 0 {
+				t.Fatal(calls)
+			}
+		})
+	}
+}
+
+func TestDeletePreview(t *testing.T) {
+	for _, pr := range []int{0, 27} {
+		f := commonFixture(t, "applications")
+		f.DB.Update(f.DB.One("server_settings", "server_id = 0"), map[string]any{"is_reachable": true, "is_usable": true})
+		p := f.DB.Create("application_previews", map[string]any{"application_id": f.row.ID(), "pull_request_id": pr, "pull_request_html_url": "https://example.test"})
+		f.DB.Delete(p)
+		f.Jobs.Push("delete_resource", map[string]any{"table": "application_previews", "id": p.ID()})
+		f.Jobs.Drain()
+		calls := strings.Join(f.Remote.(*apptest.Remote).Calls(), "\n")
+		if pr == 0 && calls != "" || pr > 0 && !strings.Contains(calls, "-pr-27") || resource.WithDeleted(f.DB, "application_previews", p.ID()) != nil || f.DB.Find("applications", f.row.ID()) == nil {
+			t.Fatal(pr, calls)
+		}
+	}
+}
+
+func TestDeleteBackupFiles(t *testing.T) {
+	for _, remove := range []bool{true, false} {
+		f := commonFixture(t, "standalone_postgresqls")
+		f.DB.Update(f.DB.One("server_settings", "server_id = 0"), map[string]any{"is_reachable": true, "is_usable": true})
+		backup := f.DB.Create("scheduled_database_backups", map[string]any{"database_id": f.row.ID(), "database_type": app.Class(f.row.T.Name), "team_id": 0, "frequency": "daily"})
+		f.DB.Create("scheduled_database_backup_executions", map[string]any{"scheduled_database_backup_id": backup.ID(), "filename": "/data/coolify/backups/example.sql"})
+		f.DB.Delete(f.row)
+		f.Jobs.Push("delete_resource", map[string]any{"table": f.row.T.Name, "id": f.row.ID(), "delete_backups": remove})
+		f.Jobs.Drain()
+		calls := strings.Join(f.Remote.(*apptest.Remote).Calls(), "\n")
+		if strings.Contains(calls, "example.sql") != remove || f.DB.Find("scheduled_database_backups", backup.ID()) != nil || resource.WithDeleted(f.DB, f.row.T.Name, f.row.ID()) != nil {
+			t.Fatal(remove, calls)
+		}
+	}
+}
+
+func TestStuckCleanup(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.DB.Delete(f.row)
+	resource.CleanupStuckedResources(f.App)
+	resource.CleanupStuckedResources(f.App)
+	if f.DB.Value("SELECT COUNT(*) FROM jobs WHERE kind = 'delete_resource'") != int64(1) {
+		t.Fatal("duplicate job")
+	}
+	f.Jobs.Drain()
+	if resource.WithDeleted(f.DB, "applications", f.row.ID()) != nil {
+		t.Fatal("not removed")
+	}
+}
+
+func TestDevelopmentMigration(t *testing.T) {
+	t.Setenv("APP_ENV", "local")
+	f := commonFixture(t, "standalone_postgresqls")
+	f.call("POST", "/migrate", `{}`, 422)
+	f.call("POST", "/migrate", `{"destination_uuid":"missing"}`, 404)
+	server := f.DB.Create("servers", map[string]any{"team_id": 0, "name": "target", "ip": "target.example.test", "private_key_id": 0})
+	dest := f.DB.One("standalone_dockers", "server_id = ?", server.ID())
+	body := `{"destination_uuid":"` + dest.UUID() + `","migrate_volumes":false}`
+	f.call("POST", "/migrate", body, 422)
+	for _, id := range []int64{0, server.ID()} {
+		f.DB.Update(f.DB.One("server_settings", "server_id = ?", id), map[string]any{"is_reachable": true, "is_usable": true})
+	}
+	f.call("POST", "/migrate", body, 200)
+	if f.DB.Find(f.row.T.Name, f.row.ID()).Int("destination_id") != dest.ID() {
+		t.Fatal("wrong destination")
+	}
+}
+
+func TestCloneRecovery(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		f := commonFixture(t, "standalone_postgresqls")
+		if running {
+			f.DB.Update(f.row, map[string]any{"status": "running:healthy"})
+		}
+		var steps []string
+		for _, kind := range []string{"database_start", "database_stop", "volume_clone", "notify"} {
+			f.Jobs.Register(kind, app.Kind{Run: func(j app.Job) error {
+				steps = append(steps, kind)
+				if kind == "volume_clone" {
+					return errors.New("copy failed")
+				}
+				return nil
+			}})
+		}
+		err := f.Jobs.RunStep(t.Context(), "clone_volume_data_with_source_stopped", map[string]any{"id": f.row.ID(), "table": f.row.T.Name, "copies": []any{map[string]any{}}})
+		f.Jobs.Drain()
+		want := "volume_clone notify"
+		if running {
+			want = "database_stop volume_clone database_start notify"
+		}
+		if err == nil || strings.Join(steps, " ") != want {
+			t.Fatalf("%v %v", steps, err)
+		}
+	}
+}
+
+func TestReadOnlyComposeFiles(t *testing.T) {
+	f := commonFixture(t, "services")
+	part := f.DB.Create("service_applications", map[string]any{"name": "web", "service_id": f.row.ID()})
+	f.DB.Update(f.row, map[string]any{"docker_compose_raw": `services:
+  web:
+    image: nginx
+    volumes:
+      - ./site:/srv/site:ro,z
+      - type: bind
+        source: ./conf
+        target: /srv/conf
+        read_only: true
+      - ${FOLDER:-./assets}:/srv/assets:ro
+`})
+	base := resource.Directory(f.BasePath, f.DB, f.row)
+	for _, path := range []string{"site", "conf", "assets"} {
+		v := f.DB.Create(resource.Files, map[string]any{"resource_id": part.ID(), "resource_type": app.Class(part.T.Name), "fs_path": base + "/" + path, "mount_path": "/srv/" + path})
+		f.call("PATCH", "/storages", `{"uuid":"`+v.UUID()+`","type":"file","content":"test"}`, 422)
+		f.call("DELETE", "/storages/"+v.UUID(), "", 422)
+	}
+}
+
+func TestLockClearsRenderedCompose(t *testing.T) {
+	f := commonFixture(t, "services")
+	f.call("POST", "/envs", `{"key":"TOKEN","value":"secret"}`, 201)
+	f.DB.Update(f.row, map[string]any{"docker_compose": "previous value"})
+	f.call("PATCH", "/envs", `{"key":"TOKEN","is_shown_once":true}`, 201)
+	if !f.DB.Find("services", f.row.ID()).Null("docker_compose") {
+		t.Fatal("previous value still in generated compose")
+	}
+}

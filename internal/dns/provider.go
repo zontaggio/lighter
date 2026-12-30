@@ -1,0 +1,264 @@
+package dns
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+
+	"jangada/internal/app"
+	"jangada/internal/store"
+)
+
+const teamAccess = "You need write access on the whole team to change a DNS record that Coolify did not create or that other resources use."
+
+var unavailable = app.Fail(400, "Cloudflare DNS records could not be checked.")
+
+type Request struct {
+	Host, Token, Address, RecordID, Current string
+	Restricted, Automatic                   bool
+}
+type remoteRecord struct{ ID, Type, Name, Content, Comment string }
+
+func comment(id string) string {
+	instance := os.Getenv("APP_ID")
+	if instance == "" {
+		instance = "default"
+	}
+	return "managed-by: coolify " + instance[:min(40, len(instance))] + "/" + id
+}
+
+func (z Zone) call(ctx context.Context, a *app.App, method, path string, body, result any) (int, error) {
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			return 0, err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "https://api.cloudflare.com/client/v4/zones"+path, &buf)
+	if err != nil {
+		return 0, unavailable
+	}
+	req.Header.Set("Authorization", "Bearer "+z.Token.Str("token"))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := a.HTTP.Do(req)
+	if err != nil {
+		return 0, unavailable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 403 {
+		return 403, app.Fail(400, "The Cloudflare token needs the Zone → DNS → Edit permission.")
+	}
+	if resp.StatusCode/100 != 2 {
+		return resp.StatusCode, unavailable
+	}
+	if result != nil && json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(result) != nil {
+		return resp.StatusCode, unavailable
+	}
+	return resp.StatusCode, nil
+}
+func (z Zone) path() string {
+	return "/" + url.PathEscape(z.Zone.Str("provider_zone_id")) + "/dns_records"
+}
+func (z Zone) records(ctx context.Context, a *app.App, host, kind string) ([]remoteRecord, error) {
+	var response struct{ Result []remoteRecord }
+	query := url.Values{"name": {host}, "per_page": {"100"}}
+	if kind != "" {
+		query.Set("type", kind)
+	}
+	_, err := z.call(ctx, a, "GET", z.path()+"?"+query.Encode(), nil, &response)
+	if err != nil {
+		return nil, err
+	}
+	if response.Result == nil {
+		return nil, unavailable
+	}
+	return response.Result, nil
+}
+
+type lockKey struct {
+	team int64
+	host string
+}
+
+var locks sync.Map
+
+func lock(team int64, host string) (func(), error) {
+	key := lockKey{team, host}
+	if _, busy := locks.LoadOrStore(key, true); busy {
+		return nil, app.Fail(423, "Another DNS change for "+host+" is in progress. Try again in a few seconds.")
+	}
+	return func() { locks.Delete(key) }, nil
+}
+
+func Change(ctx context.Context, a *app.App, r *store.Row, team int64, req Request) (*store.Row, error) {
+	host := Normalize(req.Host)
+	unlock, err := lock(team, host)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	d := a.DB
+	users := Users(d, r)[host]
+	if len(users) == 0 {
+		return nil, app.Invalid("hostname", host+" is not a domain of this resource.")
+	}
+	if req.Restricted && len(otherUsers(d, host, users)) > 0 {
+		return nil, app.Fail(403, teamAccess)
+	}
+	addresses := Addresses(ctx, a, app.ServerOf(d, r))
+	if len(addresses) == 0 {
+		return nil, app.Invalid("address", "The server has no public IP address; add the DNS record manually.")
+	}
+	content := ""
+	for _, ip := range addresses {
+		if req.Address == "" || same(ip, req.Address) {
+			content = ip
+			break
+		}
+	}
+	if content == "" {
+		return nil, app.Invalid("address", "The address must be a public address of the server: "+strings.Join(addresses, ", ")+".")
+	}
+	var z Zone
+	var ids []string
+	for _, zone := range Zones(d, team, host) {
+		if req.Token == "" || zone.Token.UUID() == req.Token {
+			z = zone
+			ids = append(ids, z.Token.UUID())
+		}
+	}
+	if len(ids) == 0 {
+		return nil, app.Invalid("integration_token_uuid", "No connected DNS provider of the team manages "+host+".")
+	}
+	if len(ids) > 1 {
+		return nil, app.Invalid("integration_token_uuid", "Several DNS providers manage "+host+". Set integration_token_uuid to one of: "+strings.Join(ids, ", ")+".")
+	}
+	kind := "A"
+	if strings.Contains(content, ":") {
+		kind = "AAAA"
+	}
+	remote, err := z.records(ctx, a, host, kind)
+	if err != nil {
+		return nil, err
+	}
+	var current remoteRecord
+	for _, entry := range remote {
+		if entry.ID == "" || Normalize(entry.Name) != host || entry.Type != kind {
+			return nil, unavailable
+		}
+		current = entry
+		if req.RecordID == "" && same(entry.Content, content) {
+			break
+		}
+	}
+	match := same(current.Content, content)
+	if len(remote) > 1 && (!match || req.RecordID != "") {
+		return nil, app.Fail(400, "Several DNS records already exist for "+host+". Update them in Cloudflare.")
+	}
+	var record *store.Row
+	if current.ID != "" {
+		record = d.One("managed_dns_records", "dns_provider_zone_id = ? AND provider_record_id = ?", z.Zone.ID(), current.ID)
+	}
+	owned := record != nil && record.Bool("owned") && comment(record.UUID()) == current.Comment
+	uuid := store.NewID()
+	switch {
+	case req.RecordID != "" || req.Automatic && current.ID != "" && !match && owned:
+		if req.RecordID != "" && (current.ID != req.RecordID || !same(req.Current, current.Content)) {
+			return nil, app.Fail(400, "The DNS conflict is no longer available. Check the record again.")
+		}
+		if (req.Restricted || req.Automatic) && (!owned || len(otherUsers(d, host, users)) > 0 || hasOtherRefs(d, record, users)) {
+			return nil, app.Fail(403, teamAccess)
+		}
+		_, err = z.call(ctx, a, "PATCH", z.path()+"/"+url.PathEscape(current.ID), map[string]any{"content": content}, nil)
+		if err != nil {
+			return nil, err
+		}
+	case current.ID == "":
+		var reply struct{ Result remoteRecord }
+		body := map[string]any{"name": host, "type": kind, "content": content, "ttl": 1, "proxied": z.Proxied(), "comment": comment(uuid)}
+		_, err = z.call(ctx, a, "POST", z.path(), body, &reply)
+		if err != nil {
+			return nil, err
+		}
+		if reply.Result.ID == "" {
+			return nil, app.Fail(400, "Cloudflare could not create the DNS record.")
+		}
+		current.ID = reply.Result.ID
+		owned = true
+	case !match:
+		conflict := app.Fail(409, "DNS record already points to "+current.Content+".")
+		conflict.Body["conflict"] = map[string]any{"record_id": current.ID, "current": current.Content, "proposed": content}
+		return nil, conflict
+	}
+	values := map[string]any{"team_id": team, "integration_token_id": z.Token.ID(), "dns_provider_zone_id": z.Zone.ID(), "provider_record_id": current.ID, "type": kind, "name": host, "content": content, "owned": owned}
+	err = d.Tx(func(tx *store.DB) error {
+		if record == nil {
+			values["uuid"] = uuid
+			record = tx.Create("managed_dns_records", values)
+		} else {
+			tx.Update(record, values)
+		}
+		for _, u := range users {
+			reference(tx, record, u)
+		}
+		return nil
+	})
+	return record, err
+}
+
+func SyncZones(ctx context.Context, a *app.App, token *store.Row) (int, error) {
+	if token.Str("provider") != "cloudflare" {
+		return 0, errors.New("not a Cloudflare token")
+	}
+	type zone struct {
+		ID, Name string
+		Account  struct{ ID, Name string }
+	}
+	all := map[string]zone{}
+	for page := 1; ; page++ {
+		var reply struct {
+			Result []zone
+			Info   struct {
+				Pages int `json:"total_pages"`
+			} `json:"result_info"`
+		}
+		_, err := (Zone{Token: token}).call(ctx, a, "GET", fmt.Sprintf("?page=%d&per_page=50", page), nil, &reply)
+		if err != nil {
+			return 0, err
+		}
+		if reply.Result == nil {
+			return 0, unavailable
+		}
+		for _, v := range reply.Result {
+			if v.ID != "" && v.Name != "" {
+				all[v.ID] = v
+			}
+		}
+		if page >= reply.Info.Pages {
+			break
+		}
+	}
+	return len(all), a.DB.Tx(func(d *store.DB) error {
+		for _, old := range d.All("dns_provider_zones", "integration_token_id = ?", token.ID()) {
+			id := old.Str("provider_zone_id")
+			if v, ok := all[id]; ok {
+				d.Update(old, map[string]any{"name": Normalize(v.Name), "account_id": v.Account.ID, "account_name": v.Account.Name})
+				delete(all, id)
+			} else if !d.Exists("managed_dns_records", "dns_provider_zone_id = ?", old.ID()) {
+				d.Delete(old)
+			}
+		}
+		for id, v := range all {
+			d.Create("dns_provider_zones", map[string]any{"integration_token_id": token.ID(), "provider_zone_id": id, "name": Normalize(v.Name), "account_id": v.Account.ID, "account_name": v.Account.Name})
+		}
+		return nil
+	})
+}

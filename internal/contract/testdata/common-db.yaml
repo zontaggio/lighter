@@ -1,0 +1,272 @@
+- do: POST /projects
+  body: {name: Common}
+  save: {project: uuid}
+- do: POST /databases/postgresql
+  body: {name: Sample, project_uuid: $project, server_uuid: $localhost, environment_name: production}
+  save: {resource: uuid}
+- do: POST /databases/$resource/envs
+  body: {key: SAMPLE, value: abc}
+  save: {item: uuid}
+- do: POST /databases/$resource/envs
+  body: {key: SAMPLE}
+- do: POST /databases/$resource/envs
+  body: {key: bad-key, extra: true}
+- do: POST /databases/$resource/envs
+  as: read
+  body: {key: ONE}
+- GET /databases/$resource/envs
+- do: GET /databases/$resource/envs
+  as: read
+- do: GET /databases/$resource/envs
+  as: otherTeamRoot
+- do: PATCH /databases/$resource/envs
+  body: {key: SAMPLE, is_shown_once: true}
+- do: PATCH /databases/$resource/envs/bulk
+  body: {data: [{key: SAMPLE, value: changed}, {key: NIXPACKS_EXAMPLE, value: item}]}
+- do: PATCH /databases/$resource/envs
+  body: {key: MISSING}
+- DELETE /databases/$resource/envs/$item
+- DELETE /databases/$resource/envs/$item
+- do: POST /databases/$resource/tags
+  body: {tag_names: [Green, GREEN]}
+  save: {tag: 0.uuid}
+- GET /databases/$resource/tags
+- DELETE /databases/$resource/tags/$tag
+- DELETE /tags/$tag
+- GET /databases/$resource/storages
+- do: POST /databases/$resource/storages
+  body: {type: persistent, name: demo, mount_path: /demo}
+  save: {volume: uuid}
+- do: POST /databases/$resource/storages
+  body: {type: file, mount_path: /app/config, content: hello}
+  save: {file: uuid}
+- do: POST /databases/$resource/storages
+  body: {type: file, mount_path: /mnt/data, is_directory: true, fs_path: ./sub}
+  remote: {"base=$(resolve": OK}
+- do: POST /databases/$resource/storages
+  body: {type: file, mount_path: /etc/hosts, is_host_file: true, fs_path: /etc/hosts}
+- do: POST /databases/$resource/storages
+  body: {type: file, mount_path: /app/conf, content: hello}
+  as: write
+- do: POST /databases/$resource/storages
+  body: {type: persistent, name: new, mount_path: /../outside}
+- do: GET /databases/$resource/storages
+  as: read
+- GET /databases/$resource/storages
+- do: PATCH /databases/$resource/storages
+  body: {type: persistent, name: nope}
+- DELETE /databases/$resource/storages/missing
+- do: PATCH /databases/$resource/storages
+  body: {uuid: $volume, type: persistent, name: renamed}
+- do: PATCH /databases/$resource/storages
+  body: {uuid: $file, type: file, content: changed}
+  jobs: [server_storage_save]
+- DELETE /databases/$resource/storages/$volume
+- do: DELETE /databases/$resource/storages/$file
+  remote: {"base=$(resolve": OK}
+- GET /databases/$resource/secret-manager
+- do: PATCH /databases/$resource/secret-manager
+  body: {integration_token_uuid: nope}
+- GET /databases/$resource/secret-manager/keys
+- do: POST /databases/$resource/secret-manager/references
+  body: {key: NOPE}
+- POST /databases/$resource/secret-manager/import
+- DELETE /databases/$resource/secret-manager
+- do: GET /databases/$resource/secret-manager
+  as: otherTeamRoot
+- do: POST /databases/$resource/secret-manager/import
+  as: read
+- do: POST /projects/$project/environments
+  body: {name: staging}
+  save: {target: uuid}
+- do: POST /databases/$resource/move
+  body: {environment_uuid: nope}
+- do: POST /databases/$resource/move
+  body: {environment_uuid: $target}
+- do: POST /databases/$resource/move
+  body: {environment_uuid: $target}
+- do: POST /databases/$resource/move
+  body: {extra: true}
+- do: POST /databases/$resource/migrate
+  body: {destination_uuid: nope}
+- do: POST /databases/$resource/clone
+  body: {extra: true}
+- do: POST /databases/$resource/clone
+  body: {destination_uuid: nope}
+- do: POST /databases/$resource/clone
+  as: write
+  body: {destination_uuid: nope, clone_volumes: true}
+
+- do: GET /databases/$resource
+  as: read
+  ignore: [destination.server] # live disposable host
+  save: {destination: destination.uuid}
+- do: POST /databases/$resource/clone
+  body: {name: Copy, destination_uuid: $destination}
+  save: {copy: uuid}
+- GET /databases/$copy/envs
+- DELETE /databases/$copy
+- do: GET /databases/$resource/envs
+  as: otherTeamRoot
+- {do: GET /databases/$resource/envs, as: write}
+- do: GET /databases/$resource/envs
+  as: none
+- do: GET /databases/missing/envs
+- do: POST /databases/$resource/envs
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /databases/$resource/envs, as: read}
+- do: POST /databases/$resource/envs
+  as: none
+  body: {bad: true}
+- do: POST /databases/missing/envs
+  body: {bad: true}
+- do: PATCH /databases/$resource/envs
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: PATCH /databases/$resource/envs, as: read}
+- do: PATCH /databases/$resource/envs
+  as: none
+  body: {bad: true}
+- do: PATCH /databases/missing/envs
+  body: {bad: true}
+- do: PATCH /databases/$resource/envs/bulk
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: PATCH /databases/$resource/envs/bulk, as: read}
+- do: PATCH /databases/$resource/envs/bulk
+  as: none
+  body: {bad: true}
+- do: PATCH /databases/missing/envs/bulk
+  body: {bad: true}
+- do: DELETE /databases/$resource/envs/missing
+  as: otherTeamRoot
+- {do: DELETE /databases/$resource/envs/missing, as: read}
+- do: DELETE /databases/$resource/envs/missing
+  as: none
+- do: DELETE /databases/missing/envs/missing
+- do: GET /databases/$resource/tags
+  as: otherTeamRoot
+- {do: GET /databases/$resource/tags, as: write}
+- do: GET /databases/$resource/tags
+  as: none
+- do: GET /databases/missing/tags
+- do: POST /databases/$resource/tags
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /databases/$resource/tags, as: read}
+- do: POST /databases/$resource/tags
+  as: none
+  body: {bad: true}
+- do: POST /databases/missing/tags
+  body: {bad: true}
+- do: DELETE /databases/$resource/tags/missing
+  as: otherTeamRoot
+- {do: DELETE /databases/$resource/tags/missing, as: read}
+- do: DELETE /databases/$resource/tags/missing
+  as: none
+- do: DELETE /databases/missing/tags/missing
+- do: GET /databases/$resource/storages
+  as: otherTeamRoot
+- {do: GET /databases/$resource/storages, as: write}
+- do: GET /databases/$resource/storages
+  as: none
+- do: GET /databases/missing/storages
+- do: POST /databases/$resource/storages
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /databases/$resource/storages, as: read}
+- do: POST /databases/$resource/storages
+  as: none
+  body: {bad: true}
+- do: POST /databases/missing/storages
+  body: {bad: true}
+- do: PATCH /databases/$resource/storages
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: PATCH /databases/$resource/storages, as: read}
+- do: PATCH /databases/$resource/storages
+  as: none
+  body: {bad: true}
+- do: PATCH /databases/missing/storages
+  body: {bad: true}
+- do: DELETE /databases/$resource/storages/missing
+  as: otherTeamRoot
+- {do: DELETE /databases/$resource/storages/missing, as: read}
+- do: DELETE /databases/$resource/storages/missing
+  as: none
+- do: DELETE /databases/missing/storages/missing
+- do: POST /databases/$resource/move
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /databases/$resource/move, as: read}
+- do: POST /databases/$resource/move
+  as: none
+  body: {bad: true}
+- do: POST /databases/missing/move
+  body: {bad: true}
+- do: POST /databases/$resource/clone
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /databases/$resource/clone, as: read}
+- do: POST /databases/$resource/clone
+  as: none
+  body: {bad: true}
+- do: POST /databases/missing/clone
+  body: {bad: true}
+- do: POST /databases/$resource/migrate
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /databases/$resource/migrate, as: read}
+- do: POST /databases/$resource/migrate
+  as: none
+  body: {bad: true}
+- do: POST /databases/missing/migrate
+  body: {bad: true}
+- do: GET /databases/$resource/secret-manager
+  as: otherTeamRoot
+- {do: GET /databases/$resource/secret-manager, as: write}
+- do: GET /databases/$resource/secret-manager
+  as: none
+- do: GET /databases/missing/secret-manager
+- do: PATCH /databases/$resource/secret-manager
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: PATCH /databases/$resource/secret-manager, as: read}
+- do: PATCH /databases/$resource/secret-manager
+  as: none
+  body: {bad: true}
+- do: PATCH /databases/missing/secret-manager
+  body: {bad: true}
+- do: DELETE /databases/$resource/secret-manager
+  as: otherTeamRoot
+- {do: DELETE /databases/$resource/secret-manager, as: read}
+- do: DELETE /databases/$resource/secret-manager
+  as: none
+- do: DELETE /databases/missing/secret-manager
+- do: GET /databases/$resource/secret-manager/keys
+  as: otherTeamRoot
+- {do: GET /databases/$resource/secret-manager/keys, as: read}
+- do: GET /databases/$resource/secret-manager/keys
+  as: none
+- do: GET /databases/missing/secret-manager/keys
+- do: POST /databases/$resource/secret-manager/references
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /databases/$resource/secret-manager/references, as: read}
+- do: POST /databases/$resource/secret-manager/references
+  as: none
+  body: {bad: true}
+- do: POST /databases/missing/secret-manager/references
+  body: {bad: true}
+- do: POST /databases/$resource/secret-manager/import
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /databases/$resource/secret-manager/import, as: read}
+- do: POST /databases/$resource/secret-manager/import
+  as: none
+  body: {bad: true}
+- do: POST /databases/missing/secret-manager/import
+  body: {bad: true}
+- DELETE /databases/$resource
+- DELETE /projects/$project

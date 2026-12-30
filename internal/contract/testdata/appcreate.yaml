@@ -1,0 +1,27 @@
+- do: POST /projects
+  body: {name: Sources}
+  save: {project: uuid}
+- do: POST /applications/public
+  body: &base {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID, autogenerate_domain: false, name: Example, git_repository: 'https://github.com/org/demo.git', git_branch: main, build_pack: nixpacks}
+  save: {first: uuid}
+- {do: GET /applications/$first, as: read, ignore: [destination.server]}
+- {do: DELETE /applications/$first, jobs: [delete_resource]}
+- do: POST /applications/private-deploy-key
+  body: {<<: *base, private_key_uuid: $hostKeyUUID, git_repository: 'git@github.com:org/demo.git'}
+  save: {second: uuid}
+- {do: GET /applications/$second, as: read, ignore: [destination.server]}
+- DELETE /applications/$second
+- do: POST /applications/dockerfile
+  body: {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID, autogenerate_domain: false, name: Docker, dockerfile: 'RlJPTSBuZ2lueApFWFBPU0UgODA4MAo='}
+  save: {third: uuid}
+- {do: GET /applications/$third, ignore: [destination.server]}
+- DELETE /applications/$third
+- {do: POST /applications/private-github-app, body: {<<: *base, github_app_uuid: missing, git_repository: org/demo}}
+- {do: POST /applications/private-gitea-app, body: {<<: *base, gitea_app_uuid: missing, git_repository: org/demo}}
+- {do: POST /applications/private-deploy-key, body: {<<: *base, private_key_uuid: missing}}
+- {do: POST /applications/public, body: {<<: *base, git_repository: bad, git_branch: HEAD, build_pack: bad}}
+- {do: POST /applications/public, body: {<<: *base, environment_name: bad}}
+- {do: POST /applications/public, body: {<<: *base, server_uuid: bad}}
+- {do: POST /applications/public, body: {<<: *base, git_https_username: demo}}
+- {do: POST /applications/dockerfile, body: {<<: *base, dockerfile: plain}}
+- DELETE /projects/$project

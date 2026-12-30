@@ -1,0 +1,23 @@
+- do: POST /projects
+  body: {name: Preview}
+  save: {project: uuid}
+- do: POST /applications/dockerimage
+  body: {name: Preview, server_uuid: $localhostUUID, project_uuid: $project, environment_name: production, docker_registry_image_name: nginx, domains: 'https://demo.example.com:7777/path'}
+  save: {a: uuid}
+- GET /applications/$a/previews/0
+- {do: POST /applications/$a/previews, body: {pull_request_id: 1, git_type: github, commit: abc}}
+- {do: POST /applications/$a/previews, as: deploy, body: {pull_request_id: 1, docker_tag: test}}
+- do: POST /applications/$a/previews
+  body: {pull_request_id: 1, docker_tag: test, instant_deploy: false}
+- GET /applications/$a/previews
+- GET /applications/$a/previews/1
+- {do: GET /applications/$a/previews/1, as: otherTeamRoot}
+- {do: PATCH /applications/$a/previews/1, body: {domains: 'https://foo.example.com:1234'}}
+- {do: PATCH /applications/$a/previews/1, body: {docker_compose_domains: []}}
+- GET /applications/$a/previews/1/logs
+- {do: POST /applications/$a/previews, body: {pull_request_id: 1, docker_tag: edited, instant_deploy: false}}
+- {do: POST /applications/$a/previews, as: deploy, body: {pull_request_id: 1}, jobs: [application_deployment]}
+- DELETE /applications/$a/previews/1
+- GET /applications/$a/previews
+- DELETE /applications/$a
+- DELETE /projects/$project

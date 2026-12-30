@@ -6,6 +6,7 @@
 - GET /projects/missing/envs
 - GET /projects/$project/environments/nope/envs
 - GET /servers/missing/envs
+- GET /servers/$localhost/envs
 - do: POST /team/envs
   body: {key: bad-key, extra: true, value: 3}
 - do: POST /team/envs
@@ -22,6 +23,16 @@
   body: {is_shown_once: false, value: changed}
 - do: DELETE /team/envs/$item
   as: otherTeamRoot
+- {do: GET /team/envs, as: write}
+- {do: GET /team/envs, as: otherTeamRoot}
+- {do: POST /team/envs, as: read}
+- {do: PATCH /team/envs/$item, as: read}
+- {do: PATCH /team/envs/$item, as: otherTeamRoot}
+- {do: PATCH /team/envs/999999, body: {key: MISSING}}
+- {do: DELETE /team/envs/$item, as: read}
+- {do: DELETE /team/envs/$item, as: otherTeamRoot}
+- {do: DELETE /team/envs/999999, body: {key: MISSING}}
+- {do: POST /team/envs, body: {key: bad-key}}
 - DELETE /team/envs/$item
 - do: POST /projects/$project/envs
   as: read
@@ -36,6 +47,17 @@
   as: read
 - do: PATCH /projects/$project/envs/$item
   body: {key: TWO}
+- {do: GET /projects/$project/envs, as: write}
+- {do: GET /projects/$project/envs, as: otherTeamRoot}
+- {do: POST /projects/$project/envs, as: read}
+- {do: POST /projects/$project/envs, as: otherTeamRoot}
+- {do: PATCH /projects/$project/envs/$item, as: read}
+- {do: PATCH /projects/$project/envs/$item, as: otherTeamRoot}
+- {do: PATCH /projects/$project/envs/999999, body: {key: MISSING}}
+- {do: DELETE /projects/$project/envs/$item, as: read}
+- {do: DELETE /projects/$project/envs/$item, as: otherTeamRoot}
+- {do: DELETE /projects/$project/envs/999999, body: {key: MISSING}}
+- {do: POST /projects/$project/envs, body: {key: bad-key}}
 - DELETE /projects/$project/envs/$item
 - do: POST /projects/$project/environments/$environment/envs
   as: read
@@ -50,18 +72,42 @@
   as: read
 - do: PATCH /projects/$project/environments/$environment/envs/$item
   body: {key: TWO}
+- {do: GET /projects/$project/environments/$environment/envs, as: write}
+- {do: GET /projects/$project/environments/$environment/envs, as: otherTeamRoot}
+- {do: POST /projects/$project/environments/$environment/envs, as: read}
+- {do: POST /projects/$project/environments/$environment/envs, as: otherTeamRoot}
+- {do: PATCH /projects/$project/environments/$environment/envs/$item, as: read}
+- {do: PATCH /projects/$project/environments/$environment/envs/$item, as: otherTeamRoot}
+- {do: PATCH /projects/$project/environments/$environment/envs/999999, body: {key: MISSING}}
+- {do: DELETE /projects/$project/environments/$environment/envs/$item, as: read}
+- {do: DELETE /projects/$project/environments/$environment/envs/$item, as: otherTeamRoot}
+- {do: DELETE /projects/$project/environments/$environment/envs/999999, body: {key: MISSING}}
+- {do: POST /projects/$project/environments/$environment/envs, body: {key: bad-key}}
 - DELETE /projects/$project/environments/$environment/envs/$item
-- do: POST /servers/missing/envs
+- do: POST /servers/$localhost/envs
   as: read
   body: {key: ITEM}
-- do: POST /servers/missing/envs
+- do: POST /servers/$localhost/envs
   body: {key: ITEM, value: abc}
+  save: {item: id}
 - GET /servers/missing/envs
-- do: GET /servers/missing/envs
+- GET /servers/$localhost/envs
+- do: GET /servers/$localhost/envs
   as: otherTeamRoot
-- do: GET /servers/missing/envs
+- do: GET /servers/$localhost/envs
   as: read
-- do: PATCH /servers/missing/envs/$item
+- do: PATCH /servers/$localhost/envs/$item
   body: {key: TWO}
-- DELETE /servers/missing/envs/$item
+- {do: GET /servers/$localhost/envs, as: write}
+- {do: GET /servers/$localhost/envs, as: otherTeamRoot}
+- {do: POST /servers/$localhost/envs, as: read}
+- {do: POST /servers/$localhost/envs, as: otherTeamRoot}
+- {do: PATCH /servers/$localhost/envs/$item, as: read}
+- {do: PATCH /servers/$localhost/envs/$item, as: otherTeamRoot}
+- {do: PATCH /servers/$localhost/envs/999999, body: {key: MISSING}}
+- {do: DELETE /servers/$localhost/envs/$item, as: read}
+- {do: DELETE /servers/$localhost/envs/$item, as: otherTeamRoot}
+- {do: DELETE /servers/$localhost/envs/999999, body: {key: MISSING}}
+- {do: POST /servers/$localhost/envs, body: {key: bad-key}}
+- DELETE /servers/$localhost/envs/$item
 - DELETE /projects/$project

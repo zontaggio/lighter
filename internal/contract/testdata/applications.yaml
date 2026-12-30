@@ -1,0 +1,61 @@
+- GET /applications
+- {do: GET /applications, as: write}
+- GET /applications/missing
+- {do: PATCH /applications/missing, body: {name: test}}
+- DELETE /applications/missing
+- {do: POST /applications/public, body: {fqdn: wrong, extra: false}}
+- {do: POST /applications/public, as: read}
+- {do: POST /applications/public, as: write, body: {instant_deploy: true}}
+- {do: POST /applications/public, body: {project_uuid: bad, server_uuid: bad}}
+- {do: POST /applications/public, body: {project_uuid: bad, server_uuid: bad, environment_name: production}}
+- do: POST /projects
+  body: {name: AppTest}
+  save: {project: uuid}
+- do: POST /applications/dockerimage
+  body: &base {project_uuid: $project, environment_name: production, server_uuid: $localhostUUID, autogenerate_domain: false}
+- {do: POST /applications/dockerfile, body: *base}
+- {do: POST /applications/private-github-app, body: *base}
+- {do: POST /applications/private-gitea-app, body: *base}
+- {do: POST /applications/private-deploy-key, body: *base}
+- {do: POST /applications/public, body: *base}
+- do: POST /applications/dockerimage
+  body: {<<: *base, name: Example, docker_registry_image_name: nginx, ports_exposes: '80'}
+  save: {application: uuid}
+# The baseline Docker host reports its own live proxy, keys, versions and settings.
+- do: GET /applications/$application
+  ignore: [destination.server]
+- {do: GET /applications/$application, as: read, ignore: [destination.server]}
+- {do: GET /applications, as: read, ignore: ['*.destination.server']}
+- {do: GET /applications/$application, as: otherTeamRoot}
+- {do: GET /applications/$application, as: member, ignore: [destination.server]}
+- {do: PATCH /applications/$application, body: {name: Updated, description: Tiny, is_auto_deploy_enabled: false}}
+- {do: PATCH /applications/$application, body: {fqdn: test, extra: true}}
+- {do: PATCH /applications/$application, body: {name: x, ports_exposes: '90000', base_directory: invalid}}
+- GET /applications/$application/destinations
+- POST /applications/$application/destinations
+- {do: POST /applications/$application/destinations, body: {destination_uuid: missing}}
+- DELETE /applications/$application/destinations/missing
+- GET /applications/$application/rollback-images
+- POST /applications/$application/rollback
+- {do: POST /applications/$application/rollback, body: {image: nginx}}
+- GET /applications/$application/logs
+- GET /applications/$application/logs?lines=99999
+- {do: GET /applications/$application/logs, as: read}
+- GET /applications/$application/previews
+- GET /applications/$application/previews/1
+- GET /applications/$application/previews/1/logs
+- POST /applications/$application/previews
+- {do: POST /applications/$application/previews, body: {pull_request_id: 1}}
+- {do: PATCH /applications/$application/previews/1, body: {domains: 'https://test.example.com'}}
+- DELETE /applications/$application/previews/1
+- GET /applications/$application/start
+- GET /applications/$application/stop
+- GET /applications/$application/restart
+- {do: POST /applications/$application/start, as: read}
+- {do: POST /applications/$application/stop, jobs: [stop_application]}
+- {do: POST /applications/$application/start, jobs: [application_deployment]}
+- {do: POST /applications/$application/restart, jobs: []}
+- {do: DELETE /applications/$application, as: read}
+- {do: DELETE /applications/$application, jobs: [delete_resource]}
+- GET /applications/$application
+- DELETE /projects/$project

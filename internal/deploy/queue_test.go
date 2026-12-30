@@ -1,0 +1,102 @@
+package deploy
+
+import (
+	"jangada/internal/app"
+	"jangada/internal/apptest"
+	"jangada/internal/store"
+	"sync"
+	"testing"
+)
+
+func setup(t *testing.T) (*app.App, *store.Row) {
+	a := apptest.New(t)
+	for _, name := range []string{"application_deployment", "cancel_superseded_deployment"} {
+		a.Jobs.Register(name, app.Kind{})
+	}
+	d := a.DB
+	p := d.Create("projects", map[string]any{"name": "project", "team_id": 0})
+	e := d.One("environments", "project_id = ?", p.ID())
+	r := d.Create("applications", map[string]any{"name": "app", "destination_type": app.Class("standalone_dockers"), "destination_id": 0, "environment_id": e.ID(), "git_repository": "demo", "git_branch": "main", "build_pack": "dockerfile"})
+	return a, r
+}
+
+func TestQueue(t *testing.T) {
+	a, r := setup(t)
+	d := a.DB
+	d.Update(d.One("server_settings", "server_id = 0"), map[string]any{"deployment_queue_limit": 1})
+	for i, c := range []struct {
+		o       Options
+		status  string
+		running int64
+	}{
+		{Options{DeploymentUUID: "first"}, "queued", 1},
+		{Options{}, "skipped", 1},
+		{Options{PullRequestID: 1}, "queued", 2},
+		{Options{ForceRebuild: true}, "queued", 2},
+		{Options{}, "queue_full", 2},
+	} {
+		q := Queue(a, d, r, c.o)
+		if q.Status != c.status || d.Count(queues, "status = 'in_progress'") != c.running || i == 1 && q.DeploymentUUID != "first" {
+			t.Fatalf("%d: %+v", i, q)
+		}
+	}
+	next := d.One(queues, "status = 'queued'")
+	if StartQueued(a, next.ID(), false) || !StartQueued(a, next.ID(), true) || StartQueued(a, next.ID(), true) {
+		t.Fatal("force start must dispatch once")
+	}
+}
+
+func TestConcurrentAdmission(t *testing.T) {
+	a, r := setup(t)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { Queue(a, a.DB, a.DB.Find("applications", r.ID()), Options{}) })
+	}
+	wg.Wait()
+	if a.DB.Count(queues, "") != 1 || store.ToInt(a.DB.Value("SELECT count(*) FROM jobs")) != 1 {
+		t.Fatal("duplicate")
+	}
+}
+
+func TestSupersede(t *testing.T) {
+	for _, c := range []struct {
+		origin           Options
+		started, replace bool
+	}{
+		{Options{IsAPI: true}, false, true}, {Options{IsWebhook: true}, false, true}, {Options{IsMCP: true}, false, true}, {Options{IsAPI: true}, true, false}, {Options{}, false, false}, {Options{IsAPI: true, RestartOnly: true}, false, false}, {Options{IsAPI: true, Rollback: true}, false, false},
+	} {
+		a, r := setup(t)
+		d := a.DB
+		Queue(a, d, r, c.origin)
+		old := d.One(queues, "")
+		if c.started {
+			d.Update(old, map[string]any{"deploy_started_at": store.Now()})
+		}
+		Queue(a, d, r, Options{IsAPI: true, Commit: "new", CancelPrevious: "building"})
+		if (d.Find(queues, old.ID()).Str("status") == "cancelled-by-user") != c.replace || d.Count(queues, "status = 'queued'") != 1 {
+			t.Fatal(c)
+		}
+		if c.replace {
+			NextAfterCancel(a, nil, r)
+			if d.Count(queues, "status = 'in_progress'") != 1 {
+				t.Fatal("did not resume")
+			}
+		}
+	}
+}
+
+func TestBuildSlots(t *testing.T) {
+	a, r := setup(t)
+	d := a.DB
+	d.Update(d.One("application_settings", "application_id = ?", r.ID()), map[string]any{"is_build_server_enabled": true})
+	for _, name := range []string{"one", "two"} {
+		b := d.Create("servers", map[string]any{"team_id": 0, "name": name, "ip": name, "private_key_id": 0})
+		d.Update(app.SettingsOf(d, b), map[string]any{"server_role": "build", "is_reachable": true, "is_usable": true, "concurrent_builds": 1})
+	}
+	for i := range int64(3) {
+		Queue(a, d, r, Options{PullRequestID: i})
+	}
+	if len(d.Ints("SELECT DISTINCT build_server_id FROM application_deployment_queues WHERE status = 'in_progress'")) != 2 || d.Count(queues, "status = 'queued'") != 1 {
+		t.Fatal("slot reservation")
+	}
+}

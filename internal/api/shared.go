@@ -1,14 +1,19 @@
 package api
 
 import (
-	"jangada/internal/store"
-	"jangada/internal/valid"
 	"maps"
 	"slices"
+
+	"jangada/internal/app"
+	"jangada/internal/dns"
+	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 const variableExists = "Environment variable already exists. Use PATCH request to update it."
 const variableMissing = "Environment variable not found."
+
+var commonRequired = valid.Messages{"required": "This field is required."}
 
 var variableRules = valid.Rules{
 	"key": {"required|string|max:255", valid.EnvKeyPattern}, "value": {"nullable|string"},
@@ -16,6 +21,19 @@ var variableRules = valid.Rules{
 }
 
 func (s *Server) commonRoutes() {
+	s.resourceJobs()
+	s.DB.On("environment_variables", func(d *store.DB, event store.Event, v *store.Row) {
+		if event != store.Deleting && (event != store.Updated || !v.Dirty("key", "value", "is_shown_once")) {
+			return
+		}
+		if v.Bool("is_shown_once") {
+			if table := app.TableOf(v.Str("resourceable_type")); table == "applications" || table == "services" {
+				d.Exec("UPDATE "+table+" SET docker_compose = NULL WHERE id = ? AND docker_compose IS NOT NULL", v.Int("resourceable_id"))
+			}
+		}
+	})
+	dns.Register(s.App)
+	s.on("GET /dns/zones", "read", dnsZones)
 	for kind, path := range map[string]string{"team": "/team/envs", "project": "/projects/{uuid}/envs", "environment": "/projects/{uuid}/environments/{environment}/envs", "server": "/servers/{uuid}/envs"} {
 		h := func(c *Ctx) (int, any) { return c.sharedVariables(kind) }
 		s.on("GET "+path, "read", h)
@@ -32,6 +50,36 @@ func (s *Server) commonRoutes() {
 		on := func(method, sub, ability string, h func(*Ctx, *store.Row) (int, any)) {
 			s.on(method+" "+path+sub, ability, func(c *Ctx) (int, any) { return h(c, find(c, c.Param("uuid"))) })
 		}
+		on("POST", "move", "write", moveResource)
+		s.on("POST "+path+"clone", "write", func(c *Ctx) (int, any) { return cloneResource(c, find) })
+		on("POST", "migrate", "write", migrateResource)
+		on("GET", "storages", "read", storages)
+		on("POST", "storages", "write", storages)
+		on("PATCH", "storages", "write", storages)
+		on("DELETE", "storages/{storage}", "delete", storages)
+		on("GET", "secret-manager", "read", secretSource)
+		on("PATCH", "secret-manager", "write", secretSource)
+		on("DELETE", "secret-manager", "delete", secretSource)
+		on("GET", "secret-manager/keys", "write", secretSource)
+		on("POST", "secret-manager/references", "write", secretSource)
+		on("POST", "secret-manager/import", "write", secretSource)
+		if kind != "databases" {
+			on("GET", "dns", "read", resourceDNS)
+			on("POST", "dns", "write", resourceDNS)
+			on("POST", "dns/replace", "write", resourceDNS)
+			on("DELETE", "dns/{hostname}", "delete", resourceDNS)
+			on("GET", "scheduled-tasks", "read", scheduledTasks)
+			on("POST", "scheduled-tasks", "write", scheduledTasks)
+			on("PATCH", "scheduled-tasks/{task}", "write", scheduledTasks)
+			on("DELETE", "scheduled-tasks/{task}", "delete", scheduledTasks)
+			on("GET", "scheduled-tasks/{task}/executions", "read", scheduledTasks)
+			on("POST", "scheduled-tasks/{task}/execute", "deploy", scheduledTasks)
+		}
+		on("GET", "envs", "read", resourceVariables)
+		on("POST", "envs", "write", resourceVariables)
+		on("PATCH", "envs", "write", resourceVariables)
+		on("PATCH", "envs/bulk", "write", bulkVariables)
+		on("DELETE", "envs/{variable}", "delete", resourceVariables)
 		on("GET", "tags", "read", resourceTags)
 		on("POST", "tags", "write", resourceTags)
 		on("DELETE", "tags/{tag}", "delete", resourceTags)
@@ -90,7 +138,7 @@ func (c *Ctx) sharedVariables(kind string) (int, any) {
 		c.Authorize("update", parent)
 	}
 	c.NeedJSON()
-	c.Check(slices.Collect(maps.Keys(rules)), rules)
+	c.Check(slices.Collect(maps.Keys(rules)), rules, commonRequired)
 	if v == nil && (kind == "team" || kind == "server") {
 		c.AuthorizeCreate(table, nil)
 	}

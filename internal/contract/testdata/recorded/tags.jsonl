@@ -10,5 +10,10 @@
 {"do":"PATCH /tags/$tag","status":409,"body":{"message":"Tag with this name already exists."}}
 {"do":"PATCH /tags/$tag","status":200,"body":{"created_at":"\u003ctime\u003e","name":"beta","updated_at":"\u003ctime\u003e","uuid":"$tag"}}
 {"do":"DELETE /tags/missing","status":404,"body":{"message":"Tag not found."}}
+{"do":"GET /tags","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"PATCH /tags/$tag","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"DELETE /tags/$tag","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /tags/$tag","status":404,"body":{"message":"Tag not found."}}
+{"do":"PATCH /tags/missing","status":404,"body":{"message":"Tag not found."}}
 {"do":"DELETE /tags/$tag","status":200,"body":{"message":"Tag deleted."}}
 {"do":"DELETE /tags/$second","status":200,"body":{"message":"Tag deleted."}}

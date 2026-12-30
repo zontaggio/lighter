@@ -127,7 +127,7 @@ func run(t *testing.T, steps []step, do send) []answer {
 	vars := map[string]string{}
 	// The localhost server has a different generated UUID on every installation.
 	for _, stepIn := range steps {
-		if strings.Contains(fmt.Sprint(stepIn.Body), "$localhost") {
+		if slices.Contains(variable.FindAllString(fmt.Sprint(stepIn.Body)+stepIn.Do, -1), "$localhost") {
 			status, raw := do(step{}, "GET", "/api/v1/servers", "read", "")
 			var servers []struct{ UUID string }
 			if status != 200 || json.Unmarshal(raw, &servers) != nil || len(servers) == 0 {
@@ -306,7 +306,29 @@ func official(t *testing.T, base string) send {
 	if err := json.Unmarshal(raw, &tokens); err != nil {
 		t.Fatal(err)
 	}
-	return func(_ step, method, path, token, body string) (int, []byte) {
+	return func(st step, method, path, token, body string) (int, []byte) {
+		for k, endpoint := range map[string]string{"$localhostUUID": "/servers", "$hostKeyUUID": "/security/keys"} {
+			if strings.Contains(body, k) {
+				res, err := http.DefaultClient.Do(request("GET", base+"/api/v1"+endpoint, tokens["read"], ""))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var rows []struct {
+					ID   int64
+					UUID string
+				}
+				err = json.NewDecoder(res.Body).Decode(&rows)
+				res.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range rows {
+					if row.ID == 0 {
+						body = strings.ReplaceAll(body, k, row.UUID)
+					}
+				}
+			}
+		}
 		req := request(method, base+path, tokens[token], body)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -335,6 +357,10 @@ func request(method, url, token, body string) *http.Request {
 
 func ours(t *testing.T) send {
 	a := apptest.New(t)
+	// Contract requests only enqueue work. Some job implementations live in other packages.
+	for _, kind := range []string{"delete_resource", "application_deployment", "stop_application", "notify", "cancel_superseded_deployment", "scheduled_task"} {
+		a.Jobs.Register(kind, app.Kind{})
+	}
 	s := api.New(a)
 	// Jobs are inspected, never executed during replay.
 	a.Jobs.Register("delete_resource", app.Kind{})
@@ -374,6 +400,7 @@ func ours(t *testing.T) send {
 		})
 		a.DB.Exec("DELETE FROM jobs")
 		w := httptest.NewRecorder()
+		body = strings.NewReplacer("$localhostUUID", a.DB.Find("servers", 0).UUID(), "$hostKeyUUID", a.DB.Find("private_keys", 0).UUID()).Replace(body)
 		s.ServeHTTP(w, request(method, path, tokens[token], body))
 		if st.Jobs != nil {
 			var kinds []string

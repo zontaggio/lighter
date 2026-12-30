@@ -71,7 +71,7 @@ func (a *App) hooks() {
 			d.Create(kind+"_notification_settings", map[string]any{"team_id": r.ID()})
 		}
 	})
-	on(db, "teams", store.Deleting, deleteTeamRecords)
+	on(db, "teams", store.Deleting, DeleteTeamRecords)
 	on(db, "users", store.Saving, func(_ *store.DB, r *store.Row) { r.Set("email", strings.ToLower(r.Str("email"))) })
 	on(db, "users", store.Created, a.userCreated)
 	on(db, "projects", store.Created, func(d *store.DB, r *store.Row) {
@@ -163,7 +163,7 @@ func PersonalTeamName(user string) string {
 	return "Personal Team"
 }
 
-func deleteTeamRecords(d *store.DB, t *store.Row) {
+func DeleteTeamRecords(d *store.DB, t *store.Row) {
 	d.Exec("DELETE FROM personal_access_tokens WHERE team_id = ?", t.ID())
 	for _, table := range []string{"github_apps", "gitlab_apps", "gitea_apps"} {
 		for _, s := range d.All(table, "team_id = ?", t.ID()) {

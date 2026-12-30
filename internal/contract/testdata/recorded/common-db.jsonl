@@ -1,0 +1,140 @@
+{"do":"POST /projects","status":201,"body":{"uuid":"$project"}}
+{"do":"POST /databases/postgresql","status":201,"body":{"internal_db_url":"postgres://postgres:\u003csecret\u003e@$resource:5432/postgres","uuid":"$resource"}}
+{"do":"POST /databases/$resource/envs","status":201,"body":{"comment":null,"created_at":"\u003ctime\u003e","is_buildpack_control":false,"is_buildtime":true,"is_coolify":false,"is_literal":false,"is_multiline":false,"is_really_required":false,"is_runtime":true,"is_shared":false,"is_shown_once":false,"key":"SAMPLE","real_value":"abc","updated_at":"\u003ctime\u003e","uuid":"$item","value":"abc","version":"4.7.13"}}
+{"do":"POST /databases/$resource/envs","status":409,"body":{"message":"Environment variable already exists. Use PATCH request to update it."}}
+{"do":"POST /databases/$resource/envs","status":422,"body":{"errors":{"key":["The key field format is invalid."]},"message":"Validation failed."}}
+{"do":"POST /databases/$resource/envs","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"GET /databases/$resource/envs","status":200,"body":[{"comment":null,"created_at":"\u003ctime\u003e","is_buildpack_control":false,"is_buildtime":true,"is_coolify":false,"is_literal":false,"is_multiline":false,"is_preview":false,"is_really_required":false,"is_required":false,"is_runtime":true,"is_shared":false,"is_shown_once":false,"key":"SAMPLE","order":null,"preserve_compose_null":false,"real_value":"abc","updated_at":"\u003ctime\u003e","uuid":"$item","value":"abc","version":"4.7.13"}]}
+{"do":"GET /databases/$resource/envs","status":200,"body":[{"comment":null,"created_at":"\u003ctime\u003e","is_buildpack_control":false,"is_buildtime":true,"is_coolify":false,"is_literal":false,"is_multiline":false,"is_preview":false,"is_really_required":false,"is_required":false,"is_runtime":true,"is_shared":false,"is_shown_once":false,"key":"SAMPLE","order":null,"preserve_compose_null":false,"updated_at":"\u003ctime\u003e","uuid":"$item","version":"4.7.13"}]}
+{"do":"GET /databases/$resource/envs","status":404,"body":{"message":"Database not found."}}
+{"do":"PATCH /databases/$resource/envs","status":201,"body":{"comment":null,"created_at":"\u003ctime\u003e","is_buildpack_control":false,"is_buildtime":true,"is_coolify":false,"is_literal":false,"is_multiline":false,"is_preview":false,"is_really_required":false,"is_required":false,"is_runtime":true,"is_shared":false,"is_shown_once":true,"key":"SAMPLE","order":null,"preserve_compose_null":false,"updated_at":"\u003ctime\u003e","uuid":"$item","version":"4.7.13"}}
+{"do":"PATCH /databases/$resource/envs/bulk","status":201,"body":[{"comment":null,"created_at":"\u003ctime\u003e","is_buildpack_control":false,"is_buildtime":true,"is_coolify":false,"is_literal":false,"is_multiline":false,"is_preview":false,"is_really_required":false,"is_required":false,"is_runtime":true,"is_shared":false,"is_shown_once":true,"key":"SAMPLE","order":null,"preserve_compose_null":false,"updated_at":"\u003ctime\u003e","uuid":"$item","version":"4.7.13"},{"created_at":"\u003ctime\u003e","is_buildpack_control":true,"is_buildtime":true,"is_coolify":false,"is_really_required":false,"is_runtime":true,"is_shared":false,"key":"NIXPACKS_EXAMPLE","real_value":"item","updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e","value":"item","version":"4.7.13"}]}
+{"do":"PATCH /databases/$resource/envs","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"DELETE /databases/$resource/envs/$item","status":200,"body":{"message":"Environment variable deleted."}}
+{"do":"DELETE /databases/$resource/envs/$item","status":404,"body":{"message":"Environment variable not found."}}
+{"do":"POST /databases/$resource/tags","status":201,"body":[{"created_at":"\u003ctime\u003e","name":"green","updated_at":"\u003ctime\u003e","uuid":"$tag"}]}
+{"do":"GET /databases/$resource/tags","status":200,"body":[{"created_at":"\u003ctime\u003e","name":"green","updated_at":"\u003ctime\u003e","uuid":"$tag"}]}
+{"do":"DELETE /databases/$resource/tags/$tag","status":200,"body":{"message":"Tag removed."}}
+{"do":"DELETE /tags/$tag","status":200,"body":{"message":"Tag deleted."}}
+{"do":"GET /databases/$resource/storages","status":200,"body":{"file_storages":[],"persistent_storages":[{"container_id":null,"created_at":"\u003ctime\u003e","host_path":null,"id":"\u003cnumber\u003e","ignores_compose_driver_options":false,"is_preview_suffix_enabled":true,"mount_path":"/var/lib/postgresql","name":"postgres-data-$resource","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","standalone_sqlite_id":null,"updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e"}]}}
+{"do":"POST /databases/$resource/storages","status":201,"body":{"created_at":"\u003ctime\u003e","id":"\u003cnumber\u003e","mount_path":"/demo","name":"$resource-demo","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","updated_at":"\u003ctime\u003e","uuid":"$volume"}}
+{"do":"POST /databases/$resource/storages","status":201,"body":{"content":"hello","created_at":"\u003ctime\u003e","fs_path":"/data/coolify/databases/$resource/app/config","fs_path_hash":"\u003csecret\u003e","id":"\u003cnumber\u003e","is_binary":false,"is_directory":false,"is_too_large":false,"mount_path":"/app/config","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","updated_at":"\u003ctime\u003e","uuid":"$file"}}
+{"do":"POST /databases/$resource/storages","status":201,"body":{"created_at":"\u003ctime\u003e","fs_path":"/data/coolify/databases/$resource/sub","fs_path_hash":"\u003csecret\u003e","id":"\u003cnumber\u003e","is_binary":false,"is_directory":true,"is_too_large":false,"mount_path":"/mnt/data","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e"}}
+{"do":"POST /databases/$resource/storages","status":201,"body":{"content":null,"created_at":"\u003ctime\u003e","fs_path":"/etc/hosts","fs_path_hash":"\u003csecret\u003e","id":"\u003cnumber\u003e","is_binary":false,"is_directory":false,"is_host_file":true,"is_too_large":false,"mount_path":"/etc/hosts","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e"}}
+{"do":"POST /databases/$resource/storages","status":403,"body":{"message":"Missing required permissions: deploy. Coolify writes the file content on the server immediately, so it needs a token with the deploy permission."}}
+{"do":"POST /databases/$resource/storages","status":422,"body":{"errors":{"mount_path":["The mount path must not contain '..' segments."]},"message":"Validation failed."}}
+{"do":"GET /databases/$resource/storages","status":200,"body":{"file_storages":[{"chmod":null,"chown":null,"created_at":"\u003ctime\u003e","fs_path":"/data/coolify/databases/$resource/app/config","fs_path_hash":"\u003csecret\u003e","id":"\u003cnumber\u003e","is_based_on_git":false,"is_binary":false,"is_directory":false,"is_host_file":false,"is_preview_suffix_enabled":true,"is_too_large":false,"mount_path":"/app/config","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","updated_at":"\u003ctime\u003e","uuid":"$file","variable_fs_path":null},{"chmod":null,"chown":null,"created_at":"\u003ctime\u003e","fs_path":"/data/coolify/databases/$resource/sub","fs_path_hash":"\u003csecret\u003e","id":"\u003cnumber\u003e","is_based_on_git":false,"is_binary":false,"is_directory":true,"is_host_file":false,"is_preview_suffix_enabled":true,"is_too_large":false,"mount_path":"/mnt/data","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e","variable_fs_path":null},{"chmod":null,"chown":null,"created_at":"\u003ctime\u003e","fs_path":"/etc/hosts","fs_path_hash":"\u003csecret\u003e","id":"\u003cnumber\u003e","is_based_on_git":false,"is_binary":false,"is_directory":false,"is_host_file":true,"is_preview_suffix_enabled":true,"is_too_large":false,"mount_path":"/etc/hosts","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e","variable_fs_path":null}],"persistent_storages":[{"container_id":null,"created_at":"\u003ctime\u003e","host_path":null,"id":"\u003cnumber\u003e","ignores_compose_driver_options":false,"is_preview_suffix_enabled":true,"mount_path":"/var/lib/postgresql","name":"postgres-data-$resource","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","standalone_sqlite_id":null,"updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e"},{"container_id":null,"created_at":"\u003ctime\u003e","host_path":null,"id":"\u003cnumber\u003e","ignores_compose_driver_options":false,"is_preview_suffix_enabled":true,"mount_path":"/demo","name":"$resource-demo","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","standalone_sqlite_id":null,"updated_at":"\u003ctime\u003e","uuid":"$volume"}]}}
+{"do":"GET /databases/$resource/storages","status":200,"body":{"file_storages":[{"chmod":null,"chown":null,"content":"hello","created_at":"\u003ctime\u003e","fs_path":"/data/coolify/databases/$resource/app/config","fs_path_hash":"\u003csecret\u003e","id":"\u003cnumber\u003e","is_based_on_git":false,"is_binary":false,"is_directory":false,"is_host_file":false,"is_preview_suffix_enabled":true,"is_too_large":false,"mount_path":"/app/config","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","updated_at":"\u003ctime\u003e","uuid":"$file","variable_fs_path":null},{"chmod":null,"chown":null,"content":null,"created_at":"\u003ctime\u003e","fs_path":"/data/coolify/databases/$resource/sub","fs_path_hash":"\u003csecret\u003e","id":"\u003cnumber\u003e","is_based_on_git":false,"is_binary":false,"is_directory":true,"is_host_file":false,"is_preview_suffix_enabled":true,"is_too_large":false,"mount_path":"/mnt/data","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e","variable_fs_path":null},{"chmod":null,"chown":null,"content":null,"created_at":"\u003ctime\u003e","fs_path":"/etc/hosts","fs_path_hash":"\u003csecret\u003e","id":"\u003cnumber\u003e","is_based_on_git":false,"is_binary":false,"is_directory":false,"is_host_file":true,"is_preview_suffix_enabled":true,"is_too_large":false,"mount_path":"/etc/hosts","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e","variable_fs_path":null}],"persistent_storages":[{"container_id":null,"created_at":"\u003ctime\u003e","host_path":null,"id":"\u003cnumber\u003e","ignores_compose_driver_options":false,"is_preview_suffix_enabled":true,"mount_path":"/var/lib/postgresql","name":"postgres-data-$resource","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","standalone_sqlite_id":null,"updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e"},{"container_id":null,"created_at":"\u003ctime\u003e","host_path":null,"id":"\u003cnumber\u003e","ignores_compose_driver_options":false,"is_preview_suffix_enabled":true,"mount_path":"/demo","name":"$resource-demo","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","standalone_sqlite_id":null,"updated_at":"\u003ctime\u003e","uuid":"$volume"}]}}
+{"do":"PATCH /databases/$resource/storages","status":422,"body":{"errors":{"uuid":["Either uuid or id is required."]},"message":"Validation failed."}}
+{"do":"DELETE /databases/$resource/storages/missing","status":404,"body":{"message":"Storage not found."}}
+{"do":"PATCH /databases/$resource/storages","status":200,"body":{"container_id":null,"created_at":"\u003ctime\u003e","host_path":null,"id":"\u003cnumber\u003e","ignores_compose_driver_options":false,"is_preview_suffix_enabled":true,"mount_path":"/demo","name":"renamed","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","standalone_sqlite_id":null,"updated_at":"\u003ctime\u003e","uuid":"$volume"}}
+{"do":"PATCH /databases/$resource/storages","status":200,"body":{"chmod":null,"chown":null,"content":"changed","created_at":"\u003ctime\u003e","fs_path":"/data/coolify/databases/$resource/app/config","fs_path_hash":"\u003csecret\u003e","id":"\u003cnumber\u003e","is_based_on_git":false,"is_binary":false,"is_directory":false,"is_host_file":false,"is_preview_suffix_enabled":true,"is_too_large":false,"mount_path":"/app/config","resource_id":"\u003cnumber\u003e","resource_type":"App\\Models\\StandalonePostgresql","updated_at":"\u003ctime\u003e","uuid":"$file","variable_fs_path":null}}
+{"do":"DELETE /databases/$resource/storages/$volume","status":200,"body":{"message":"Storage deleted."}}
+{"do":"DELETE /databases/$resource/storages/$file","status":200,"body":{"message":"Storage deleted."}}
+{"do":"GET /databases/$resource/secret-manager","status":200,"body":{"available_tokens":[],"integration_token_uuid":null,"linked":false,"provider":null,"settings":null}}
+{"do":"PATCH /databases/$resource/secret-manager","status":404,"body":{"message":"Secret manager integration token not found."}}
+{"do":"GET /databases/$resource/secret-manager/keys","status":404,"body":{"message":"The resource has no secret manager source."}}
+{"do":"POST /databases/$resource/secret-manager/references","status":404,"body":{"message":"The resource has no secret manager source."}}
+{"do":"POST /databases/$resource/secret-manager/import","status":404,"body":{"message":"The resource has no secret manager source."}}
+{"do":"DELETE /databases/$resource/secret-manager","status":404,"body":{"message":"The resource has no secret manager source."}}
+{"do":"GET /databases/$resource/secret-manager","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/secret-manager/import","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /projects/$project/environments","status":201,"body":{"uuid":"$target"}}
+{"do":"POST /databases/$resource/move","status":404,"body":{"message":"Target environment not found or not owned by your team."}}
+{"do":"POST /databases/$resource/move","status":200,"body":{"environment_uuid":"$target","message":"Database moved successfully.","project_uuid":"$project","uuid":"$resource"}}
+{"do":"POST /databases/$resource/move","status":400,"body":{"message":"Database is already in this environment."}}
+{"do":"POST /databases/$resource/move","status":422,"body":{"errors":{"environment_uuid":["The environment uuid field is required."]},"message":"Validation failed."}}
+{"do":"POST /databases/$resource/migrate","status":404,"body":{"message":""}}
+{"do":"POST /databases/$resource/clone","status":422,"body":{"errors":{"destination_uuid":["This field is required."],"extra":["This field is not allowed."]},"message":"Validation failed."}}
+{"do":"POST /databases/$resource/clone","status":404,"body":{"message":"Destination not found."}}
+{"do":"POST /databases/$resource/clone","status":403,"body":{"message":"Missing required permissions: deploy. Cloning volume data stops and starts the source resource, so it needs a token with the deploy permission."}}
+{"do":"GET /databases/$resource","status":200,"body":{"config_hash":null,"created_at":"\u003ctime\u003e","database_type":"standalone-postgresql","deleted_at":null,"description":null,"destination":{"created_at":"\u003ctime\u003e","id":0,"name":"coolify","network":"coolify","server":"\u003cignored\u003e","server_id":0,"updated_at":"\u003ctime\u003e","uuid":"$destination"},"destination_id":0,"destination_type":"App\\Models\\StandaloneDocker","enable_ssl":false,"environment_id":"\u003cnumber\u003e","health_check_enabled":true,"health_check_interval":15,"health_check_retries":5,"health_check_start_period":5,"health_check_timeout":5,"image":"postgres:18-alpine","include_coolify_default_variables":true,"is_include_timestamps":false,"is_log_drain_enabled":false,"is_public":false,"last_online_at":"\u003ctime\u003e","last_restart_at":null,"last_restart_type":null,"limits_cpu_shares":1024,"limits_cpus":"0","limits_cpuset":null,"limits_memory":"0","limits_memory_reservation":"0","limits_memory_swap":"0","limits_memory_swappiness":60,"name":"Sample","ports_mappings":null,"postgres_db":"postgres","postgres_host_auth_method":null,"postgres_initdb_args":null,"postgres_user":"postgres","public_port":null,"public_port_timeout":3600,"redact_all_env_values_in_logs":true,"restart_count":0,"server_status":true,"ssl_mode":"require","started_at":null,"status":"exited:unhealthy","updated_at":"\u003ctime\u003e","uuid":"$resource"}}
+{"do":"POST /databases/$resource/clone","status":201,"body":{"message":"Database cloned.","uuid":"$copy"}}
+{"do":"GET /databases/$copy/envs","status":200,"body":[{"comment":null,"created_at":"\u003ctime\u003e","is_buildpack_control":true,"is_buildtime":true,"is_coolify":false,"is_literal":false,"is_multiline":false,"is_preview":false,"is_really_required":false,"is_required":false,"is_runtime":true,"is_shared":false,"is_shown_once":false,"key":"NIXPACKS_EXAMPLE","order":null,"preserve_compose_null":false,"real_value":"item","updated_at":"\u003ctime\u003e","uuid":"\u003cuuid\u003e","value":"item","version":"4.7.13"}]}
+{"do":"DELETE /databases/$copy","status":200,"body":{"message":"Database deletion request queued."}}
+{"do":"GET /databases/$resource/envs","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/$resource/envs","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /databases/$resource/envs","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"GET /databases/missing/envs","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/envs","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/envs","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /databases/$resource/envs","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"POST /databases/missing/envs","status":404,"body":{"message":"Database not found."}}
+{"do":"PATCH /databases/$resource/envs","status":404,"body":{"message":"Database not found."}}
+{"do":"PATCH /databases/$resource/envs","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /databases/$resource/envs","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"PATCH /databases/missing/envs","status":404,"body":{"message":"Database not found."}}
+{"do":"PATCH /databases/$resource/envs/bulk","status":404,"body":{"message":"Database not found."}}
+{"do":"PATCH /databases/$resource/envs/bulk","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /databases/$resource/envs/bulk","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"PATCH /databases/missing/envs/bulk","status":404,"body":{"message":"Database not found."}}
+{"do":"DELETE /databases/$resource/envs/missing","status":404,"body":{"message":"Database not found."}}
+{"do":"DELETE /databases/$resource/envs/missing","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /databases/$resource/envs/missing","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"DELETE /databases/missing/envs/missing","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/$resource/tags","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/$resource/tags","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /databases/$resource/tags","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"GET /databases/missing/tags","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/tags","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/tags","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /databases/$resource/tags","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"POST /databases/missing/tags","status":404,"body":{"message":"Database not found."}}
+{"do":"DELETE /databases/$resource/tags/missing","status":404,"body":{"message":"Database not found."}}
+{"do":"DELETE /databases/$resource/tags/missing","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /databases/$resource/tags/missing","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"DELETE /databases/missing/tags/missing","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/$resource/storages","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/$resource/storages","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /databases/$resource/storages","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"GET /databases/missing/storages","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/storages","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/storages","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /databases/$resource/storages","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"POST /databases/missing/storages","status":404,"body":{"message":"Database not found."}}
+{"do":"PATCH /databases/$resource/storages","status":404,"body":{"message":"Database not found."}}
+{"do":"PATCH /databases/$resource/storages","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /databases/$resource/storages","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"PATCH /databases/missing/storages","status":404,"body":{"message":"Database not found."}}
+{"do":"DELETE /databases/$resource/storages/missing","status":404,"body":{"message":"Database not found."}}
+{"do":"DELETE /databases/$resource/storages/missing","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /databases/$resource/storages/missing","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"DELETE /databases/missing/storages/missing","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/move","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/move","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /databases/$resource/move","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"POST /databases/missing/move","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/clone","status":422,"body":{"errors":{"bad":["This field is not allowed."],"destination_uuid":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /databases/$resource/clone","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /databases/$resource/clone","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"POST /databases/missing/clone","status":422,"body":{"errors":{"bad":["This field is not allowed."],"destination_uuid":["This field is required."]},"message":"Validation failed."}}
+{"do":"POST /databases/$resource/migrate","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/migrate","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /databases/$resource/migrate","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"POST /databases/missing/migrate","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/$resource/secret-manager","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/$resource/secret-manager","status":403,"body":{"message":"Missing required permissions: read"}}
+{"do":"GET /databases/$resource/secret-manager","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"GET /databases/missing/secret-manager","status":404,"body":{"message":"Database not found."}}
+{"do":"PATCH /databases/$resource/secret-manager","status":404,"body":{"message":"Database not found."}}
+{"do":"PATCH /databases/$resource/secret-manager","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"PATCH /databases/$resource/secret-manager","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"PATCH /databases/missing/secret-manager","status":404,"body":{"message":"Database not found."}}
+{"do":"DELETE /databases/$resource/secret-manager","status":404,"body":{"message":"Database not found."}}
+{"do":"DELETE /databases/$resource/secret-manager","status":403,"body":{"message":"Missing required permissions: delete"}}
+{"do":"DELETE /databases/$resource/secret-manager","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"DELETE /databases/missing/secret-manager","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/$resource/secret-manager/keys","status":404,"body":{"message":"Database not found."}}
+{"do":"GET /databases/$resource/secret-manager/keys","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"GET /databases/$resource/secret-manager/keys","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"GET /databases/missing/secret-manager/keys","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/secret-manager/references","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/secret-manager/references","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /databases/$resource/secret-manager/references","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"POST /databases/missing/secret-manager/references","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/secret-manager/import","status":404,"body":{"message":"Database not found."}}
+{"do":"POST /databases/$resource/secret-manager/import","status":403,"body":{"message":"Missing required permissions: write"}}
+{"do":"POST /databases/$resource/secret-manager/import","status":401,"body":{"message":"Unauthenticated."}}
+{"do":"POST /databases/missing/secret-manager/import","status":404,"body":{"message":"Database not found."}}
+{"do":"DELETE /databases/$resource","status":200,"body":{"message":"Database deletion request queued."}}
+{"do":"DELETE /projects/$project","status":200,"body":{"message":"Project deleted."}}

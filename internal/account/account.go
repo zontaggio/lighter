@@ -196,6 +196,9 @@ func TeamBlockers(db *store.DB, team int64) []string {
 // DeleteTeam deletes an empty team and signs its other members out.
 func DeleteTeam(a *app.App, db *store.DB, team *store.Row, user int64) {
 	must(db.Tx(func(d *store.DB) error {
+		if team.ID() == 0 {
+			return app.Fail(400, "The root team (id 0) is never deleted or purged.")
+		}
 		if Role(d, team.ID(), user) != "owner" {
 			return app.Fail(403, "Only team owners can delete a team.")
 		}
@@ -242,6 +245,9 @@ func AccountBlockers(db *store.DB, user *store.Row) []string {
 // DeleteUser deletes the user. Teams without another member go too, others get a new owner when they need one.
 func DeleteUser(a *app.App, db *store.DB, user *store.Row) {
 	must(db.Tx(func(d *store.DB) error {
+		if why := AccountBlockers(d, user); len(why) > 0 {
+			return app.Fail(400, why[0])
+		}
 		for _, team := range d.Ints("SELECT team_id FROM team_user WHERE user_id = ?", user.ID()) {
 			if members(d, team) == 1 {
 				if team == 0 {
@@ -269,6 +275,7 @@ func DeleteUser(a *app.App, db *store.DB, user *store.Row) {
 			d.Exec("DELETE FROM "+t+" WHERE user_id = ?", user.ID())
 		}
 		d.Exec("DELETE FROM password_reset_tokens WHERE email = ?", user.Str("email"))
+		d.Exec("DELETE FROM sessions WHERE user_id = ?", user.ID())
 		d.Delete(user)
 		anonymize(d, user)
 		return nil

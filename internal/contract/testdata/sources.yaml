@@ -1,0 +1,39 @@
+- GET /github-apps
+- {do: GET /github-apps, as: read}
+- {do: GET /github-apps, as: otherTeamRoot}
+- {do: GET /github-apps, as: write}
+- GET /gitlab-apps
+- GET /gitea-apps
+- {do: GET /gitea-apps, as: delete}
+- {do: POST /github-apps, body: {foo: true}}
+- {do: POST /gitlab-apps, body: {foo: true}}
+- {do: POST /github-apps, as: read}
+- {do: POST /gitlab-apps, as: read}
+- {do: POST /gitlab-apps, body: {html_url: 'ftp://example.com', custom_port: 70000}}
+- {do: POST /github-apps, body: {name: demo, html_url: 'https://github.com', organization: 'a/b'}}
+- GET /github-apps/999/repositories
+- GET /github-apps/999/repositories/test/main/branches
+- GET /github-apps/999/repositories/invalid!/main/branches
+- {do: GET /github-apps/999/repositories, as: member}
+- {do: PATCH /github-apps/999, body: {name: missing}}
+- DELETE /github-apps/999
+- {do: PATCH /gitlab-apps/999, body: {name: missing}}
+- DELETE /gitlab-apps/999
+- do: POST /gitlab-apps
+  body: {name: Lab, html_url: 'https://gitlab.com/', client_secret: fixture, webhook_token: fixture, is_system_wide: true}
+  save: {lab: id}
+- {do: GET /gitlab-apps, as: read}
+- {do: GET /gitlab-apps, as: otherTeamRoot}
+- {do: PATCH /gitlab-apps/$lab, body: {custom_port: 0}}
+- {do: PATCH /gitlab-apps/$lab, body: {group_name: foo, extra: bad}}
+- {do: DELETE /gitlab-apps/$lab, as: otherTeamRoot}
+- DELETE /gitlab-apps/$lab
+- do: POST /github-apps
+  body: {name: Hub, html_url: 'https://github.com', app_id: 12, installation_id: 34, client_id: demo, client_secret: fixture, webhook_secret: fixture, private_key_uuid: $hostKeyUUID}
+  save: {hub: id, hubuuid: uuid}
+- {do: GET /github-apps, as: read}
+- {do: GET /github-apps, as: 'read:sensitive'}
+- {do: PATCH /github-apps/$hub, body: {custom_port: 0}}
+- {do: PATCH /github-apps/$hub, body: {organization: /demo/}}
+- {do: DELETE /github-apps/$hub, as: otherTeamRoot}
+- DELETE /github-apps/$hub

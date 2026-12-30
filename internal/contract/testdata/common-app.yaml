@@ -1,0 +1,388 @@
+- do: POST /projects
+  body: {name: Common}
+  save: {project: uuid}
+- do: POST /applications/dockerimage
+  body: {name: Sample, project_uuid: $project, server_uuid: $localhost, environment_name: production, docker_registry_image_name: nginx, ports_exposes: "80", domains: https://sample.example.test}
+  save: {resource: uuid}
+- GET /dns/zones
+- do: GET /dns/zones
+  as: write
+- GET /applications/missing/dns
+- do: GET /applications/$resource/dns
+  ignore: [public_addresses, default_address]
+- do: GET /applications/$resource/dns
+  as: otherTeamRoot
+- do: POST /applications/$resource/dns
+  body: {extra: true}
+- do: POST /applications/$resource/dns
+  as: read
+  body: {hostname: sample.example.test}
+- do: POST /applications/$resource/dns
+  body: {hostname: missing.example.test}
+- do: POST /applications/$resource/dns/replace
+  body: {hostname: 42}
+- do: POST /applications/$resource/dns/replace
+  body: {hostname: missing.example.test, record_id: demo, current: demo}
+- DELETE /applications/$resource/dns/sample.example.test
+- DELETE /applications/$resource/dns/missing.example.test
+- do: POST /applications/$resource/envs
+  body: {key: SAMPLE, value: abc}
+  save: {item: uuid}
+- do: POST /applications/$resource/envs
+  body: {key: SAMPLE}
+- do: POST /applications/$resource/envs
+  body: {key: bad-key, extra: true}
+- do: POST /applications/$resource/envs
+  as: read
+  body: {key: ONE}
+- GET /applications/$resource/envs
+- do: GET /applications/$resource/envs
+  as: read
+- do: GET /applications/$resource/envs
+  as: otherTeamRoot
+- do: PATCH /applications/$resource/envs
+  body: {key: SAMPLE, is_shown_once: true}
+- do: PATCH /applications/$resource/envs/bulk
+  body: {data: [{key: SAMPLE, value: changed}, {key: NIXPACKS_EXAMPLE, value: item}]}
+- do: PATCH /applications/$resource/envs
+  body: {key: MISSING}
+- DELETE /applications/$resource/envs/$item
+- DELETE /applications/$resource/envs/$item
+- do: POST /applications/$resource/tags
+  body: {tag_names: [Green, GREEN]}
+  save: {tag: 0.uuid}
+- GET /applications/$resource/tags
+- DELETE /applications/$resource/tags/$tag
+- DELETE /tags/$tag
+- GET /applications/$resource/storages
+- do: POST /applications/$resource/storages
+  body: {type: persistent, name: demo, mount_path: /demo}
+  save: {volume: uuid}
+- do: POST /applications/$resource/storages
+  body: {type: file, mount_path: /app/config, content: hello}
+  save: {file: uuid}
+- do: POST /applications/$resource/storages
+  body: {type: file, mount_path: /mnt/data, is_directory: true, fs_path: ./sub}
+  remote: {"base=$(resolve": OK}
+- do: POST /applications/$resource/storages
+  body: {type: file, mount_path: /etc/hosts, is_host_file: true, fs_path: /etc/hosts}
+- do: POST /applications/$resource/storages
+  body: {type: file, mount_path: /app/conf, content: hello}
+  as: write
+- do: POST /applications/$resource/storages
+  body: {type: persistent, name: new, mount_path: /../outside}
+- do: GET /applications/$resource/storages
+  as: read
+- GET /applications/$resource/storages
+- do: PATCH /applications/$resource/storages
+  body: {type: persistent, name: nope}
+- DELETE /applications/$resource/storages/missing
+- do: PATCH /applications/$resource/storages
+  body: {uuid: $volume, type: persistent, name: renamed}
+- do: PATCH /applications/$resource/storages
+  body: {uuid: $file, type: file, content: changed}
+  jobs: [server_storage_save]
+- DELETE /applications/$resource/storages/$volume
+- do: DELETE /applications/$resource/storages/$file
+  remote: {"base=$(resolve": OK}
+- GET /applications/$resource/secret-manager
+- do: PATCH /applications/$resource/secret-manager
+  body: {integration_token_uuid: nope}
+- GET /applications/$resource/secret-manager/keys
+- do: POST /applications/$resource/secret-manager/references
+  body: {key: NOPE}
+- POST /applications/$resource/secret-manager/import
+- DELETE /applications/$resource/secret-manager
+- do: GET /applications/$resource/secret-manager
+  as: otherTeamRoot
+- do: POST /applications/$resource/secret-manager/import
+  as: read
+
+- do: POST /applications/$resource/scheduled-tasks
+  body: {name: Test, frequency: daily, command: 'true'}
+  as: write
+- do: POST /applications/$resource/scheduled-tasks
+  body: {frequency: nope, timeout: 0}
+- do: POST /applications/$resource/scheduled-tasks
+  body: {name: Test, frequency: daily, command: 'true', enabled: false}
+  save: {task: uuid}
+- GET /applications/$resource/scheduled-tasks
+- do: GET /applications/$resource/scheduled-tasks
+  as: read
+- do: GET /applications/$resource/scheduled-tasks
+  as: otherTeamRoot
+- do: PATCH /applications/$resource/scheduled-tasks/$task
+  body: {frequency: "*/10 * * * *", enabled: true}
+- GET /applications/$resource/scheduled-tasks/$task/executions
+- do: POST /applications/$resource/scheduled-tasks/$task/execute
+  jobs: [scheduled_task]
+- DELETE /applications/$resource/scheduled-tasks/$task
+- DELETE /applications/$resource/scheduled-tasks/$task
+- do: POST /projects/$project/environments
+  body: {name: staging}
+  save: {target: uuid}
+- do: POST /applications/$resource/move
+  body: {environment_uuid: nope}
+- do: POST /applications/$resource/move
+  body: {environment_uuid: $target}
+- do: POST /applications/$resource/move
+  body: {environment_uuid: $target}
+- do: POST /applications/$resource/move
+  body: {extra: true}
+- do: POST /applications/$resource/migrate
+  body: {destination_uuid: nope}
+- do: POST /applications/$resource/clone
+  body: {extra: true}
+- do: POST /applications/$resource/clone
+  body: {destination_uuid: nope}
+- do: POST /applications/$resource/clone
+  as: write
+  body: {destination_uuid: nope, clone_volumes: true}
+- do: GET /applications/$resource/envs
+  as: otherTeamRoot
+- {do: GET /applications/$resource/envs, as: write}
+- do: GET /applications/$resource/envs
+  as: none
+- do: GET /applications/missing/envs
+- do: POST /applications/$resource/envs
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /applications/$resource/envs, as: read}
+- do: POST /applications/$resource/envs
+  as: none
+  body: {bad: true}
+- do: POST /applications/missing/envs
+  body: {bad: true}
+- do: PATCH /applications/$resource/envs
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: PATCH /applications/$resource/envs, as: read}
+- do: PATCH /applications/$resource/envs
+  as: none
+  body: {bad: true}
+- do: PATCH /applications/missing/envs
+  body: {bad: true}
+- do: PATCH /applications/$resource/envs/bulk
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: PATCH /applications/$resource/envs/bulk, as: read}
+- do: PATCH /applications/$resource/envs/bulk
+  as: none
+  body: {bad: true}
+- do: PATCH /applications/missing/envs/bulk
+  body: {bad: true}
+- do: DELETE /applications/$resource/envs/missing
+  as: otherTeamRoot
+- {do: DELETE /applications/$resource/envs/missing, as: read}
+- do: DELETE /applications/$resource/envs/missing
+  as: none
+- do: DELETE /applications/missing/envs/missing
+- do: GET /applications/$resource/tags
+  as: otherTeamRoot
+- {do: GET /applications/$resource/tags, as: write}
+- do: GET /applications/$resource/tags
+  as: none
+- do: GET /applications/missing/tags
+- do: POST /applications/$resource/tags
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /applications/$resource/tags, as: read}
+- do: POST /applications/$resource/tags
+  as: none
+  body: {bad: true}
+- do: POST /applications/missing/tags
+  body: {bad: true}
+- do: DELETE /applications/$resource/tags/missing
+  as: otherTeamRoot
+- {do: DELETE /applications/$resource/tags/missing, as: read}
+- do: DELETE /applications/$resource/tags/missing
+  as: none
+- do: DELETE /applications/missing/tags/missing
+- do: GET /applications/$resource/storages
+  as: otherTeamRoot
+- {do: GET /applications/$resource/storages, as: write}
+- do: GET /applications/$resource/storages
+  as: none
+- do: GET /applications/missing/storages
+- do: POST /applications/$resource/storages
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /applications/$resource/storages, as: read}
+- do: POST /applications/$resource/storages
+  as: none
+  body: {bad: true}
+- do: POST /applications/missing/storages
+  body: {bad: true}
+- do: PATCH /applications/$resource/storages
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: PATCH /applications/$resource/storages, as: read}
+- do: PATCH /applications/$resource/storages
+  as: none
+  body: {bad: true}
+- do: PATCH /applications/missing/storages
+  body: {bad: true}
+- do: DELETE /applications/$resource/storages/missing
+  as: otherTeamRoot
+- {do: DELETE /applications/$resource/storages/missing, as: read}
+- do: DELETE /applications/$resource/storages/missing
+  as: none
+- do: DELETE /applications/missing/storages/missing
+- do: POST /applications/$resource/move
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /applications/$resource/move, as: read}
+- do: POST /applications/$resource/move
+  as: none
+  body: {bad: true}
+- do: POST /applications/missing/move
+  body: {bad: true}
+- do: POST /applications/$resource/clone
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /applications/$resource/clone, as: read}
+- do: POST /applications/$resource/clone
+  as: none
+  body: {bad: true}
+- do: POST /applications/missing/clone
+  body: {bad: true}
+- do: POST /applications/$resource/migrate
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /applications/$resource/migrate, as: read}
+- do: POST /applications/$resource/migrate
+  as: none
+  body: {bad: true}
+- do: POST /applications/missing/migrate
+  body: {bad: true}
+- do: GET /applications/$resource/secret-manager
+  as: otherTeamRoot
+- {do: GET /applications/$resource/secret-manager, as: write}
+- do: GET /applications/$resource/secret-manager
+  as: none
+- do: GET /applications/missing/secret-manager
+- do: PATCH /applications/$resource/secret-manager
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: PATCH /applications/$resource/secret-manager, as: read}
+- do: PATCH /applications/$resource/secret-manager
+  as: none
+  body: {bad: true}
+- do: PATCH /applications/missing/secret-manager
+  body: {bad: true}
+- do: DELETE /applications/$resource/secret-manager
+  as: otherTeamRoot
+- {do: DELETE /applications/$resource/secret-manager, as: read}
+- do: DELETE /applications/$resource/secret-manager
+  as: none
+- do: DELETE /applications/missing/secret-manager
+- do: GET /applications/$resource/secret-manager/keys
+  as: otherTeamRoot
+- {do: GET /applications/$resource/secret-manager/keys, as: read}
+- do: GET /applications/$resource/secret-manager/keys
+  as: none
+- do: GET /applications/missing/secret-manager/keys
+- do: POST /applications/$resource/secret-manager/references
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /applications/$resource/secret-manager/references, as: read}
+- do: POST /applications/$resource/secret-manager/references
+  as: none
+  body: {bad: true}
+- do: POST /applications/missing/secret-manager/references
+  body: {bad: true}
+- do: POST /applications/$resource/secret-manager/import
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /applications/$resource/secret-manager/import, as: read}
+- do: POST /applications/$resource/secret-manager/import
+  as: none
+  body: {bad: true}
+- do: POST /applications/missing/secret-manager/import
+  body: {bad: true}
+- do: GET /applications/$resource/dns
+  as: otherTeamRoot
+- {do: GET /applications/$resource/dns, as: write}
+- do: GET /applications/$resource/dns
+  as: none
+- do: GET /applications/missing/dns
+- do: POST /applications/$resource/dns
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /applications/$resource/dns, as: read}
+- do: POST /applications/$resource/dns
+  as: none
+  body: {bad: true}
+- do: POST /applications/missing/dns
+  body: {bad: true}
+- do: POST /applications/$resource/dns/replace
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /applications/$resource/dns/replace, as: read}
+- do: POST /applications/$resource/dns/replace
+  as: none
+  body: {bad: true}
+- do: POST /applications/missing/dns/replace
+  body: {bad: true}
+- do: DELETE /applications/$resource/dns/absent.test
+  as: otherTeamRoot
+- {do: DELETE /applications/$resource/dns/absent.test, as: read}
+- do: DELETE /applications/$resource/dns/absent.test
+  as: none
+- do: DELETE /applications/missing/dns/absent.test
+- do: GET /applications/$resource/scheduled-tasks
+  as: otherTeamRoot
+- {do: GET /applications/$resource/scheduled-tasks, as: write}
+- do: GET /applications/$resource/scheduled-tasks
+  as: none
+- do: GET /applications/missing/scheduled-tasks
+- do: POST /applications/$resource/scheduled-tasks
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /applications/$resource/scheduled-tasks, as: read}
+- do: POST /applications/$resource/scheduled-tasks
+  as: none
+  body: {bad: true}
+- do: POST /applications/missing/scheduled-tasks
+  body: {bad: true}
+- do: PATCH /applications/$resource/scheduled-tasks/missing
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: PATCH /applications/$resource/scheduled-tasks/missing, as: read}
+- do: PATCH /applications/$resource/scheduled-tasks/missing
+  as: none
+  body: {bad: true}
+- do: PATCH /applications/missing/scheduled-tasks/missing
+  body: {bad: true}
+- do: DELETE /applications/$resource/scheduled-tasks/missing
+  as: otherTeamRoot
+- {do: DELETE /applications/$resource/scheduled-tasks/missing, as: read}
+- do: DELETE /applications/$resource/scheduled-tasks/missing
+  as: none
+- do: DELETE /applications/missing/scheduled-tasks/missing
+- do: GET /applications/$resource/scheduled-tasks/missing/executions
+  as: otherTeamRoot
+- {do: GET /applications/$resource/scheduled-tasks/missing/executions, as: write}
+- do: GET /applications/$resource/scheduled-tasks/missing/executions
+  as: none
+- do: GET /applications/missing/scheduled-tasks/missing/executions
+- do: POST /applications/$resource/scheduled-tasks/missing/execute
+  as: otherTeamRoot
+  body: {bad: true}
+- {do: POST /applications/$resource/scheduled-tasks/missing/execute, as: read}
+- do: POST /applications/$resource/scheduled-tasks/missing/execute
+  as: none
+  body: {bad: true}
+- do: POST /applications/missing/scheduled-tasks/missing/execute
+  body: {bad: true}
+- do: GET /applications/$resource/destinations
+  save: {destination: 0.uuid}
+- do: POST /applications/$resource/clone
+  body: {name: Copy, destination_uuid: $destination}
+  save: {copy: uuid}
+- GET /applications/$copy/envs
+- DELETE /applications/$copy
+- do: GET /dns/zones
+  as: member
+- DELETE /applications/$resource
+- DELETE /projects/$project

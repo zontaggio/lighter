@@ -3,6 +3,7 @@ package api
 import (
 	"jangada/internal/database"
 	"jangada/internal/env"
+	"jangada/internal/resource"
 	"jangada/internal/service"
 )
 
@@ -10,6 +11,7 @@ import (
 // fixed paths come before {parameters}.
 func (s *Server) register() {
 	env.Register(s.App)
+	resource.Register(s.App)
 	database.Register(s.App)
 	service.Register(s.App)
 
@@ -18,5 +20,7 @@ func (s *Server) register() {
 	s.commonRoutes()
 	s.projectRoutes()
 	s.databaseRoutes()
+	s.sourceRoutes()
+	s.applicationRoutes()
 	s.serviceRoutes()
 }

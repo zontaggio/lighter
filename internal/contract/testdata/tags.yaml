@@ -24,5 +24,10 @@
 - do: PATCH /tags/$tag
   body: {name: Beta}
 - DELETE /tags/missing
+- {do: GET /tags, as: write}
+- {do: PATCH /tags/$tag, as: read}
+- {do: DELETE /tags/$tag, as: read}
+- {do: DELETE /tags/$tag, as: otherTeamRoot}
+- {do: PATCH /tags/missing, body: {name: Test}}
 - DELETE /tags/$tag
 - DELETE /tags/$second

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"jangada/internal/app"
+	"jangada/internal/doc"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 )
@@ -135,6 +136,7 @@ func CheckBackup(d *store.DB, v *store.Row) {
 }
 
 func Register(a *app.App) {
+	registerTransfers(a)
 	for _, table := range []string{Files, Volumes} {
 		a.DB.On(table, func(d *store.DB, e store.Event, v *store.Row) {
 			if e == store.Deleting {
@@ -186,7 +188,7 @@ func FileOperation(ctx context.Context, a *app.App, v, s *store.Row, operation s
 	}
 	if s == nil {
 		s = app.ServerOf(a.DB, owner)
-		if owner.T.Name == "applications" {
+		if operation != "load" && owner.T.Name == "applications" {
 			for _, extra := range a.DB.All("servers", "id IN (SELECT server_id FROM additional_destinations WHERE application_id = ?)", owner.ID()) {
 				if err := FileOperation(ctx, a, v, extra, operation); err != nil {
 					return err
@@ -216,6 +218,9 @@ func FileOperation(ctx context.Context, a *app.App, v, s *store.Row, operation s
 	state := remote.Try(ctx, a.Remote, s, "sh -c "+remote.Quote(fileStates)+" sh "+q)
 	switch state {
 	case "1:file":
+		if operation == "ensure" {
+			return nil
+		}
 		if operation == "load" || v.Bool("is_directory") {
 			encoded, err := remote.Run(ctx, a.Remote, s, "head -c 5242881 "+q+" | base64")
 			if err != nil {
@@ -228,10 +233,13 @@ func FileOperation(ctx context.Context, a *app.App, v, s *store.Row, operation s
 			content := string(raw)
 			if len(raw) > limit {
 				content = Large
-			} else if !utf8.Valid(raw) || strings.ContainsRune(content, 0) {
+			} else if !utf8.Valid(raw) || strings.IndexFunc(content, func(c rune) bool { return c < 32 && c != 9 && c != 10 && c != 13 }) >= 0 {
 				content = Binary
 			}
 			a.DB.Update(v, map[string]any{"content": content, "is_directory": false})
+			if operation != "load" {
+				return errors.New("The following file is a file on the server, but you are trying to mark it as a directory. Please delete the file on the server or mark it as directory.")
+			}
 			return nil
 		}
 	case "1:missing", "1:directory", "1:empty-directory":
@@ -242,7 +250,7 @@ func FileOperation(ctx context.Context, a *app.App, v, s *store.Row, operation s
 			_, err = remote.Run(ctx, a.Remote, s, "mkdir -p "+q)
 			return err
 		}
-		if state == "1:directory" {
+		if state == "1:directory" || state == "1:empty-directory" && !Inside(base, p) {
 			return errors.New("Cannot replace a nonempty directory with a file.")
 		}
 		if state == "1:empty-directory" {
@@ -259,14 +267,28 @@ func FileOperation(ctx context.Context, a *app.App, v, s *store.Row, operation s
 	if _, err = remote.Run(ctx, a.Remote, s, "mkdir -p "+remote.Quote(path.Dir(p))); err != nil {
 		return err
 	}
-	return remote.Write(ctx, a.Remote, s, p, v.Str("content"))
+	if v.Str("content") == "" {
+		if _, err := remote.Run(ctx, a.Remote, s, "touch -- "+q); err != nil {
+			return err
+		}
+	} else if err := remote.Write(ctx, a.Remote, s, p, v.Str("content")); err != nil {
+		return err
+	}
+	commands := []string{"chmod a+rx " + q}
+	for _, key := range []string{"chown", "chmod"} {
+		if !v.Blank(key) {
+			commands = append(commands, key+" -- "+remote.Quote(v.Str(key))+" "+q)
+		}
+	}
+	_, err = remote.Run(ctx, a.Remote, s, commands...)
+	return err
 }
 
 func EnsureContentFilesOnServer(ctx context.Context, a *app.App, s *store.Row, files []*store.Row, log func(string, string)) int {
 	var candidates []*store.Row
 	cmd := "sh -c " + remote.Quote(fileStates) + " sh"
 	for _, v := range files {
-		if v.Bool("is_host_file") || v.Bool("is_directory") || v.Str("content") == Binary || v.Str("content") == Large {
+		if v.Bool("is_host_file") || v.Bool("is_based_on_git") || v.Bool("is_directory") || v.Str("content") == Binary || v.Str("content") == Large {
 			continue
 		}
 		owner := app.Morph(a.DB, v, "resource")
@@ -299,7 +321,7 @@ func EnsureContentFilesOnServer(ctx context.Context, a *app.App, s *store.Row, f
 			log("Warning: Coolify did not write the configuration file for "+v.Str("mount_path")+".", "stderr")
 			continue
 		}
-		if err := FileOperation(ctx, a, v, s, "save"); err != nil {
+		if err := FileOperation(ctx, a, v, s, "ensure"); err != nil {
 			log("Warning: "+err.Error(), "stderr")
 		} else {
 			written++
@@ -345,3 +367,85 @@ for path in "$@"; do
     fi
     printf "%s:%s\n" "$i" "$state"
 done`
+
+var bindVariable = regexp.MustCompile(`\$\{(\w+)(?::?-([^}]*))?\}`)
+
+// ReadOnly checks the original Compose mount, including variable paths in previews.
+func ReadOnly(d *store.DB, base string, r, owner, v *store.Row) bool {
+	if v.T.Name == Volumes && (r.T.Name == "services" || r.T.Name == "applications" && r.Str("build_pack") == "dockercompose") {
+		return true
+	}
+	if !r.Has("docker_compose_raw") || r.Blank("docker_compose_raw") {
+		return false
+	}
+	root, err := doc.ParseMap(r.Str("docker_compose_raw"))
+	if err != nil {
+		return false
+	}
+	services := root.Map("services")
+	dir := Directory(base, d, r)
+	for _, name := range services.Keys() {
+		if r.T.Name == "services" && owner.Str("name") != name {
+			continue
+		}
+		for _, item := range services.Map(name).List("volumes") {
+			var source, target string
+			ro := false
+			switch m := item.(type) {
+			case string:
+				mode := ""
+				depth := 0
+				for i, c := range m {
+					if c == '{' {
+						depth++
+					}
+					if c == '}' {
+						depth--
+					}
+					if c == ':' && depth == 0 {
+						source = m[:i]
+						target, mode, _ = strings.Cut(m[i+1:], ":")
+						break
+					}
+				}
+				for _, flag := range strings.Split(mode, ",") {
+					if strings.TrimSpace(flag) == "ro" {
+						ro = true
+					}
+				}
+			case *doc.Map:
+				source, target, ro = m.Str("source"), m.Str("target"), store.ToBool(m.Get("read_only"))
+			}
+			if !ro || source == "" || strings.TrimLeft(target, "/") != strings.TrimLeft(v.Str("mount_path"), "/") {
+				continue
+			}
+			if v.T.Name == Volumes {
+				return true
+			}
+			matches := func(p string) bool {
+				resolved, err := Resolve(dir, p, "source")
+				return p == v.Str("fs_path") || err == nil && resolved == v.Str("fs_path")
+			}
+			if matches(source) {
+				return true
+			}
+			for _, preview := range []bool{false, true} {
+				if preview && r.T.Name != "applications" {
+					continue
+				}
+				candidate := bindVariable.ReplaceAllStringFunc(source, func(raw string) string {
+					parts := bindVariable.FindStringSubmatch(raw)
+					row := d.One("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND key = ? AND is_preview = ?", app.Class(r.T.Name), r.ID(), parts[1], preview)
+					if row != nil && !row.Blank("value") {
+						return row.Str("value")
+					}
+					return parts[2]
+				})
+				if matches(candidate) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
