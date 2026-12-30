@@ -32,6 +32,13 @@ func TestNewResource(t *testing.T) {
 	for kind, label := range map[string]string{"dockerimage": "Image name", "dockerfile": "Dockerfile", "public": "Repository", "compose": "Docker Compose", "service&template=wordpress-with-mysql": "Wordpress", "private-gitlab-app": "No credentials"} {
 		b.sees(path+"?type="+kind, label)
 	}
+	before := db.Count("standalone_postgresqls", "1")
+	for _, image := range []string{"postgres:18-alpine", "example.org/other:18"} {
+		b.sees(path+"?type=postgresql&database_image="+image, "Database image", image, "Create")
+	}
+	if db.Count("standalone_postgresqls", "1") != before {
+		t.Fatal("opening a create link provisioned a database")
+	}
 	b.sees(path+"?type=public", "/docker-compose.yaml", "build_pack=dockercompose")
 	for _, name := range databaseNames {
 		b.sees(path+"?type="+strings.ToLower(name), "/api/v1/databases/"+strings.ToLower(name))
@@ -95,7 +102,14 @@ func TestApplicationConfiguration(t *testing.T) {
 		if st.Bool("is_static") != enabled || st.Bool("is_spa") != enabled {
 			t.Fatal("site type")
 		}
-		b.sees(path, "is_static=true")
+		b.sees(path, "is_static=true", "Site type", "Single-page application")
+		want := "try_files $uri $uri.html $uri/ =404"
+		if enabled {
+			want = "try_files $uri $uri/ /index.html"
+		}
+		if !strings.Contains(db.Find("applications", r.ID()).Str("custom_nginx_configuration"), want) {
+			t.Fatal("nginx site type", enabled)
+		}
 	}
 	b.must("PATCH", apiPath, body{"domains": "https://sea.example.org:6789/path"})
 	b.sees(path+"/domains", "https://sea.example.org:6789/path,", "Generate Domain")
@@ -142,6 +156,10 @@ func TestApplicationConfiguration(t *testing.T) {
 	b.must("PATCH", apiPath, body{"preview_url_template": " pr-{{pr_id}}. {{domain}}"})
 	b.sees(path+"/preview-deployments", "pr-{{pr_id}}.{{domain}}")
 	b.must("POST", apiPath+"/previews", body{"pull_request_id": 17, "git_type": "github", "instant_deploy": false})
+	for _, key := range []string{"domainRows", "domainRows.0.needs_force_add", "forceAddSuggestedIndex", "dnsValidationEnabled"} {
+		b.refused(422, key, "PATCH", apiPath, body{key: false})
+	}
+	b.refused(422, "domainRows", "PATCH", apiPath+"/previews/17", body{"domainRows.0.dns_status": "ok", "domains": "https://invalid.example.org"})
 	b.must("PATCH", apiPath+"/previews/17", body{"domains": "https://pr.example.org:8000"})
 	b.sees(path+"/preview-deployments", "Preview #17", "https://pr.example.org:8000,")
 	preview := db.One("application_previews", "application_id=? AND pull_request_id=17", r.ID())

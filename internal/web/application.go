@@ -82,6 +82,11 @@ func appForm(x *place, title, names string) Form {
 				field.Value = nil
 			}
 			switch key {
+			case "is_static":
+				field = Field{Name: key, Label: "Site type", Type: "select", Value: strconv.FormatBool(row.Bool(key)), Options: []Option{{Value: "false", Label: "Dynamic"}, {Value: "true", Label: "Static"}, {Value: "spa", Label: "Single-page application (SPA)"}}}
+				if row.Bool(key) && row.Bool("is_spa") {
+					field.Value = "spa"
+				}
 			case "dockerfile_location":
 				if row.Blank(key) {
 					field.Value = "/Dockerfile"
@@ -118,7 +123,7 @@ func appForm(x *place, title, names string) Form {
 				field.Type = "select"
 			}
 			if x.Row.Str("build_pack") != "static" && (key == "custom_nginx_configuration" || key == "is_spa" || key == "static_image") {
-				field.When = "is_static=true"
+				field.When = "is_static=true|spa"
 			}
 			f.Fields = append(f.Fields, field)
 			break
@@ -151,7 +156,7 @@ func generalApp(x *place) []any {
 	}
 	switch r.Str("build_pack") {
 	case "nixpacks", "railpack":
-		names += " install_command build_command start_command is_static is_spa publish_directory static_image custom_nginx_configuration"
+		names += " install_command build_command start_command is_static publish_directory static_image custom_nginx_configuration"
 	case "static":
 		names += " is_spa publish_directory static_image custom_nginx_configuration"
 	case "dockerfile":

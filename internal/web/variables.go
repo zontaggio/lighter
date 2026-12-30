@@ -56,7 +56,7 @@ func (s *Server) variablePages() {
 		if v.read && x.Row.Has("docker_compose_raw") {
 			out = append(out, composeAssignments(x))
 			if !x.Row.Blank("docker_compose") {
-				out = append(out, Fold{Label: "Generated Docker Compose", Fields: []any{Field{Label: "Generated Docker Compose", Type: "area", ReadOnly: true, Value: env.New(x.DB, x.Row).DisplayCompose(x.Actor)}}})
+				out = append(out, Fold{Label: "Generated Docker Compose", Fields: []any{Field{Label: "Generated Docker Compose", Type: "code", ReadOnly: true, Value: env.New(x.DB, x.Row).DisplayCompose(x.Actor)}}})
 			}
 		}
 		return out

@@ -11,3 +11,9 @@ puts on servers, and recorded answers in the test data. What is different: all p
 of Postgres and Redis, and one process in place of several. docs/decisions.md explains why.
 
 internal/web/assets/xterm.js and xterm.css are xterm.js, with its MIT license in the files.
+
+The simplified country outlines and label positions in world.json come from Natural Earth,
+1:110m Admin 0 Countries, public domain (https://www.naturalearthdata.com/about/terms-of-use/).
+
+logos.webp contains reduced versions of the resource and service icons from Coolify 4.7.13 public/svgs.
+The marks belong to their respective owners.

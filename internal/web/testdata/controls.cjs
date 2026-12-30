@@ -7,14 +7,23 @@ const el = (_, props) => ({ ...props, setAttribute() {}, append() {}, remove() {
 const $ = sel => sel === '#toasts' ? box : sel === '.chips' ? { replaceChildren() {} } :
   sel === ':scope > button' || sel === '[data-list="ids"] > button' ? trigger : null
 const $$ = sel => sel === '[aria-selected=true]' ? options : []
-const ctx = { $, $$, el, CSS: { escape: s => s }, Event, document: { body: { append() {} } }, setTimeout: fn => timers.push(fn) }
-for (const name of ['buildPackDefaults', 'query', 'positionList', 'checkedActions', 'composePaths', 'clonePrompt', 'savedPalette', 'codeEditor', 'chips', 'explain', 'toast', 'shut']) {
+const ctx = { $, $$, el, CSS: { escape: s => s }, Event, document: { execCommand: () => false, body: { append() {} } }, setTimeout: fn => timers.push(fn) }
+for (const name of ['tokens', 'buildPackDefaults', 'query', 'positionList', 'checkedActions', 'composePaths', 'clonePrompt', 'savedPalette', 'codeEditor', 'sharedVariables', 'chips', 'explain', 'toast', 'shut']) {
   const start = source.indexOf('function ' + name + '(')
   assert(start >= 0)
   require('node:vm').runInNewContext(source.slice(start, source.indexOf('\n}', start) + 2), ctx)
 }
-const area = { value: '  x', selectionStart: 3, selectionEnd: 3, dispatchEvent(e) { assert.equal(e.type, 'input') },
+const area = { setSelectionRange() {}, value: '  x', selectionStart: 3, selectionEnd: 3, dispatchEvent(e) { assert.equal(e.type, 'input') },
   setRangeText(text, from, to) { this.value = this.value.slice(0, from) + text + this.value.slice(to); this.selectionEnd = this.selectionStart = from + text.length } }
+const variable = { ...area, value: 'prefix-{{team.S', focus() {} }
+variable.selectionStart = variable.selectionEnd = variable.value.length
+ctx.document.getElementById = () => variable
+const choices = { dataset: { insert: 'field' }, options: [{}, {value:'{{team.SAMPLE}}'}, {value:'{{server.SAMPLE}}'}] }
+ctx.sharedVariables(choices)
+variable.oninput()
+assert(choices.options[2].hidden)
+variable.onkeydown({ key: 'Tab', preventDefault() {} })
+assert.equal(variable.value, 'prefix-{{team.SAMPLE}}')
 ctx.codeEditor(area)
 for (const [key, expected] of [['Enter','  x\n  '], ['Tab','  x\n    '], ['Escape','  x\n    '], ['Tab','  x\n    ']]) {
   area.onkeydown({ key, preventDefault() {} })
@@ -121,3 +130,9 @@ assert.equal(listPanel.style.bottom, 'auto')
 Object.assign(ctx, { location: {}, URLSearchParams, values: () => ({ search: 'PORT', literal: false, runtime: true }) })
 ctx.query({})
 assert.equal(ctx.location.search.toString(), 'search=PORT&runtime=true')
+
+for (const line of ['name: "app"', 'FROM alpine', 'PORT=8000', '{"ok": true}', 'echo $HOST # test']) {
+  const result = ctx.tokens(line)
+  assert.ok(result.some(t => t.className))
+  assert.equal(result.map(t => t.textContent ?? t).join(''), line)
+}

@@ -316,7 +316,7 @@ func (s *Server) managedResources(x *place, d *store.Row) Table {
 			if p == nil {
 				continue
 			}
-			managed.Rows = append(managed.Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}, headline(t), marked(x.Ctx, r, s.resourceBadge(r), resourceURL(p, e, r))}})
+			managed.Rows = append(managed.Rows, Row{Cells: []any{[]any{resourceLogo(r), Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}}, headline(t), marked(x.Ctx, r, s.resourceBadge(r), resourceURL(p, e, r))}})
 		}
 	}
 	return managed
@@ -346,7 +346,7 @@ func (s *Server) serverResources(x *place) []any {
 		if !ok {
 			status = r.Cells[2].([]any)[0].(Badge)
 		}
-		values = append(values, []string{r.Cells[0].(Link).Label, r.Cells[1].(string), status.Label})
+		values = append(values, []string{r.Cells[0].([]any)[1].(Link).Label, r.Cells[1].(string), status.Label})
 	}
 	return append(out, inventory(q, managed, strings.Fields("name type status"), values)...)
 }

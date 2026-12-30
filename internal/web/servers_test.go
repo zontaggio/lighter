@@ -201,7 +201,7 @@ func TestDestinationActions(t *testing.T) {
 	}
 	x.app.DB.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", user.ID())
 	member.must("POST", "/ui/team/switch", body{"team": 0})
-	member.sees(path, dest.Str("name"))
+	member.sees(path, dest.Str("name"), "Back to Integrations")
 	d := b.must("POST", "/servers/"+id+"/destinations", body{"network": "testing", "name": "Example"})
 	url := "/destinations/" + d["uuid"].(string)
 	b.sees("/server/"+id+"/destinations", "testing", "Example")
@@ -472,6 +472,7 @@ func TestDockerImages(t *testing.T) {
 	if _, html := b.open(path + "?search=nginx"); strings.Contains(html, "bbbbbbbbbbbb") {
 		t.Error("image search")
 	}
+	b.refused(422, "images", "DELETE", "/ui"+path, body{"reference": "nginx:stable", "images": []any{}})
 	b.refused(422, "used by", "DELETE", "/ui"+path, body{"reference": "nginx:stable"})
 	b.refused(422, "Unknown image", "DELETE", "/ui"+path, body{"reference": "unlisted"})
 	if strings.Contains(strings.Join(fake.Calls(), " "), "docker image rm") {

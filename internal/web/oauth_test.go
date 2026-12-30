@@ -139,7 +139,7 @@ func TestOIDC(t *testing.T) {
 		case "/.well-known/openid-configuration":
 			return 200, `{"issuer":"https://id.example","authorization_endpoint":"https://id.example/auth","token_endpoint":"https://id.example/token","userinfo_endpoint":"https://id.example/me","jwks_uri":"https://id.example/keys"}`
 		case "/keys":
-			return 200, `{"keys":[{"kid":"a","kty":"EC","crv":"P-256","x":"` + enc(key.X.Bytes()) + `","y":"` + enc(key.Y.Bytes()) + `"}]}`
+			return 200, `{"keys":[{"kid":"a","kty":"EC","crv":"P-256","x":"` + enc(key.X.FillBytes(make([]byte, 32))) + `","y":"` + enc(key.Y.FillBytes(make([]byte, 32))) + `"}]}`
 		case "/token":
 			hash := sha256.Sum256([]byte(r.FormValue("code_verifier")))
 			if enc(hash[:]) != q.Get("code_challenge") {

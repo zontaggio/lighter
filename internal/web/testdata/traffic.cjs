@@ -16,7 +16,7 @@ const root = {
   '[data-country]': [el({ country: 'DE' })],
   '[data-traffic-setup]': [{ ...el({ trafficSetup: 'test' }), button: el() }]
 }
-const run = require('node:vm').runInNewContext(js.slice(js.indexOf('function trafficTables('), js.indexOf('function start(root')) + 'trafficTables', {
+const run = require('node:vm').runInNewContext(js.slice(js.indexOf('function trafficPoint('), js.indexOf('function start(root')) + 'Object.assign(trafficTables, { trafficPoint })', {
   $$: (key, parent) => parent[key], $: (key, parent) => parent[key],
   localStorage: { getItem: k => saved.get(k), setItem: (k, v) => saved.set(k, String(v)) }
 })
@@ -41,3 +41,7 @@ section['[data-tools]'].onclick()
 assert.equal(visible()[0], 'path1')
 section['[data-more]'].onclick()
 assert.equal(visible().length, 12)
+
+assert.deepEqual([...run.trafficPoint('52.52, 13.405')], [386.81, 74.96])
+assert.equal(run.trafficPoint(''), undefined)
+assert.equal(run.trafficPoint('100, 6'), undefined)

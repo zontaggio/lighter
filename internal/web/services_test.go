@@ -62,6 +62,9 @@ func TestServicePages(t *testing.T) {
 			t.Fatal("service settings", v)
 		}
 	}
+	for _, key := range []string{"domainRows", "dnsValidationEnabled"} {
+		b.refused(422, key, "PATCH", edit, body{key: false})
+	}
 	b.refused(422, "Required port", "PATCH", edit, body{"url": "https://blog.example.org"})
 	b.refused(409, "conflicts", "PATCH", edit, body{"url": "http://web.example.com:8080"})
 	b.must("PATCH", edit, body{"url": "https://blog.example.org:8080", "human_name": "Reader"})
@@ -255,6 +258,20 @@ func TestServiceChanges(t *testing.T) {
 }
 
 func TestDomainFavicon(t *testing.T) {
+	for _, host := range []string{"8.8.8.8", "app.1.2.3.4.sslip.io", "[2a01:4f8::1]:8080", "app.2a01-4f8-c016-bd23--1.sslip.io", "my-app.sslip.io"} {
+		if favicon("http://"+host, nil) != "http://"+host+"/favicon.ico" {
+			t.Error(host)
+		}
+	}
+	for _, host := range []string{"100.101.102.103", "[fd00::1]", "fe80--1.sslip.io", "0--1.sslip.io", "app.fd00-221-1--20.sslip.io"} {
+		if favicon("http://"+host, nil) != "" {
+			t.Error(host)
+		}
+	}
+	if favicon("https://app.example.org", body{"status": "failed", "expected_ip": "10.0.0.1"}) == "" {
+		t.Fatal("mismatched IP")
+	}
+
 	for _, host := range []string{"localhost", "app.local", "dev.test", "127.0.0.1", "192-168-1-1.sslip.io", "app.10.0.0.2.nip.io", "fd00--1.sslip.io", "[::1]"} {
 		if favicon("https://"+host, nil) != "" {
 			t.Error(host)
@@ -262,5 +279,38 @@ func TestDomainFavicon(t *testing.T) {
 	}
 	if favicon("https://app.example.org:8080/path", nil) != "https://app.example.org:8080/favicon.ico" || favicon("https://app.example.org", body{"status": "ok", "expected_ip": "10.0.0.1"}) != "" {
 		t.Fatal("public domain")
+	}
+}
+
+func TestResourceLogos(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	b := x.root()
+	db := x.app.DB
+	for _, kind := range []string{"application", "database", "server"} {
+		b.sees(pages[kind], "Back to the main menu")
+	}
+	if _, page := b.open("/projects"); strings.Contains(page, "Back to the main menu") {
+		t.Fatal("ordinary page has a resource menu")
+	}
+	for _, table := range []string{"standalone_postgresqls", "standalone_keydbs", "standalone_redis"} {
+		if resourceLogo(db.New(table, body{})) == "" {
+			t.Error(table)
+		}
+	}
+	for _, name := range []string{"n8n-demo", "custom-compose"} {
+		if (resourceLogo(db.New("services", body{"name": name})) != "") != (name == "n8n-demo") {
+			t.Error(name)
+		}
+	}
+	for pack, want := range map[string]string{"railpack": "public-repo", "dockerfile": "dockerfile", "dockerimage": "docker-image", "dockercompose": "docker-compose"} {
+		r := db.New("applications", body{"build_pack": pack, "fqdn": " https://app.example.org/a,https://other.example.org"})
+		if got := resourceLogo(r); got == "" || got != tile("svgs/resources/"+want+".svg", "https://app.example.org/favicon.ico") {
+			t.Error(pack, got)
+		}
+		r.Set("is_http_basic_auth_enabled", true)
+		if strings.Contains(string(resourceLogo(r)), "favicon") {
+			t.Fatal("protected domain fetched")
+		}
 	}
 }

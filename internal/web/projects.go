@@ -356,7 +356,7 @@ func (s *Server) environmentPage(c *api.Ctx) *Page {
 			if groups[g] == nil {
 				groups[g] = &Table{Head: []string{"Name", "Status", "Address", "Server"}}
 			}
-			groups[g].Rows = append(groups[g].Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}, marked(c, r, s.resourceBadge(r), resourceURL(p, e, r)), addresses(s.DB, r), serverName(s.DB, r)}})
+			groups[g].Rows = append(groups[g].Rows, Row{Cells: []any{[]any{resourceLogo(r), Link{Label: r.Str("name"), URL: resourceURL(p, e, r)}}, marked(c, r, s.resourceBadge(r), resourceURL(p, e, r)), addresses(s.DB, r), serverName(s.DB, r)}})
 		}
 	}
 	for _, g := range []string{"Applications", "Databases", "Services"} {
@@ -633,7 +633,7 @@ func (s *Server) starred(c *api.Ctx) Cards {
 		}
 		p := s.DB.One("projects", "id=? AND team_id=?", e.Int("project_id"), c.Team)
 		if p != nil {
-			cards.Items = append(cards.Items, Card{Title: r.Str("name"), URL: resourceURL(p, e, r), Note: p.Str("name") + " / " + e.Str("name"), Badges: []any{s.resourceBadge(r)}})
+			cards.Items = append(cards.Items, Card{Logo: resourceLogo(r), Title: r.Str("name"), URL: resourceURL(p, e, r), Note: p.Str("name") + " / " + e.Str("name"), Badges: []any{s.resourceBadge(r)}})
 		}
 	}
 	return cards

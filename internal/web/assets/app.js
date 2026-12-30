@@ -402,6 +402,10 @@ async function submit(form, approved = false) {
       body = Object.fromEntries(Object.entries(body).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k])))
       if (!Object.keys(body).length) return void (form.dataset.done && toast(form.dataset.done))
     }
+    if (typeof body.is_static === 'string') {
+      body.is_spa = body.is_static === 'spa'
+      body.is_static = body.is_static !== 'false'
+    }
     for (const key of Object.keys(body)) {
       if (!key.startsWith('metadata.')) continue
       body.metadata ??= {}
@@ -468,9 +472,10 @@ document.addEventListener('input', e => {
     field.timer = setTimeout(async () => {
       const res = await send('POST', field.dataset.check, { [field.name]: value })
       if (value !== field.value) return
-      const note = field.nextElementSibling?.matches('output') ? field.nextElementSibling : el('output')
+      const anchor = field.closest('.editor') || field
+      const note = anchor.nextElementSibling?.matches('output') ? anchor.nextElementSibling : el('output')
       note.textContent = res.data.message
-      field.after(note)
+      anchor.after(note)
     }, 350)
   }
   if ('projectFilter' in field.dataset) {
@@ -1026,6 +1031,51 @@ function follow(log) {
   source.addEventListener('end', () => { source.close(); log.removeAttribute('data-source'); if (!viewer) refresh() })
 }
 
+// Natural Earth's outlines and the markers use the same equirectangular projection.
+function trafficPoint(point) {
+  const [lat, lon] = point.split(',').map(Number)
+  if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) return [360 + lon * 2, 180 - lat * 2]
+}
+
+function trafficMap(svg, world, rows, input) {
+  const shape = (tag, attrs, parent = svg) => {
+    const node = document.createElementNS(svg.namespaceURI, tag)
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value)
+    parent.append(node)
+    return node
+  }
+  const land = {}
+  for (const [code, [d]] of Object.entries(world)) land[code] = shape('path', { d })
+  const details = svg.nextElementSibling
+  for (const row of rows) {
+    const cell = row.cells[0], code = $('[data-country]', cell)?.dataset.country
+    const country = world[code]
+    const city = svg.dataset.map === 'city'
+    const point = city ? trafficPoint($('[title]', cell)?.title || '') : country?.slice(1)
+    if (!point) continue
+    const [x, y] = point
+    const name = cell.textContent.trim(), requests = Number(row.cells[1].textContent)
+    const label = name + ' · ' + requests.toLocaleString() + ' requests · ' + row.cells[2].textContent + ' bytes'
+    const marker = shape('g', { role: 'button', tabindex: 0, 'aria-label': label })
+    shape('circle', { cx: x, cy: y, r: Math.min(12, 5 + Math.log10(requests + 1)) }, marker)
+    shape('title', {}, marker).textContent = label
+    marker.onfocus = marker.onmouseenter = () => { details.textContent = label }
+    marker.onclick = () => {
+      input.value = input.value === name ? '' : name
+      input.oninput()
+      details.textContent = input.value ? label : 'All locations'
+    }
+    marker.onkeydown = e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); marker.onclick() }
+    }
+    if (!city) {
+      land[code].classList.add('active')
+      land[code].onclick = marker.onclick
+      land[code].onmouseenter = marker.onmouseenter
+    }
+  }
+}
+
 function trafficTables(root) {
   const get = k => { try { return localStorage.getItem('traffic-' + k) } catch {} }
   const set = (k, v) => { try { localStorage.setItem('traffic-' + k, v) } catch {} }
@@ -1085,34 +1135,156 @@ function trafficTables(root) {
     more.onclick = () => { all = !all; show() }
     input.oninput = show
     sort()
+    const svg = $('svg[data-map]', section)
+    if (svg) fetch(svg.dataset.world).then(r => r.json()).then(world => {
+      trafficMap(svg, world, rows, input)
+    }).catch(() => svg.parentElement.hidden = true)
   }
+}
+
+// Render only the visible lines. User input stays in the textarea and text nodes.
+function tokens(line) {
+  const parts = []
+  const re = /("(?:\\.|[^"\\])*"|'[^']*'|#.*$|^\s*;.*$|^\s*(?:-\s+)?[\w.-]+(?=\s*[:=])|\$\{?\w+\}?|\b(?:FROM|RUN|CMD|ENTRYPOINT|ARG|WORKDIR|COPY|ADD|ENV|LABEL|EXPOSE|VOLUME|USER|SHELL|HEALTHCHECK|if|then|else|fi|do|done|for|in|export|echo|set|true|false|null|\d+)\b)/gi
+  let i = 0
+  for (const m of line.matchAll(re)) {
+    const word = m[0]
+    const kind = /^\s*[#;]/.test(word) ? 'comment' : /^\s*[:=]/.test(line.slice(m.index + word.length)) ? 'key' : /^["']/.test(word) ? 'string' : 'keyword'
+    parts.push(line.slice(i, m.index), el('span', { className: kind, textContent: word }))
+    i = m.index + word.length
+  }
+  return [...parts, line.slice(i)]
+}
+
+function editor(area) {
+  if (area.closest('.editor')) return
+  const wrap = el('div', { className: 'editor' })
+  const layer = el('div', { className: 'syntax', ariaHidden: 'true' })
+  const numbers = el('div', { className: 'numbers', ariaHidden: 'true' })
+  const search = el('input', { type: 'search', placeholder: 'Find in file', ariaLabel: 'Find in file' })
+  const count = el('small')
+  const action = (textContent, onclick) => el('button', { type: 'button', textContent, onclick })
+  const close = () => { bar.hidden = true; area.focus() }
+  const bar = el('div', { className: 'code-find', hidden: true }, search, count,
+    action('Prev', () => find(-1)), action('Next', () => find(1)), action('×', close))
+  const open = () => { bar.hidden = false; search.focus(); search.select() }
+  const toggle = action('Find', open)
+  area.before(wrap)
+  wrap.append(toggle, bar, el('div', { className: 'code-view' }, numbers, layer, area))
+  area.wrap = 'off'
+  let lines, frame, hits, current
+  function paint() {
+    frame = 0
+    const h = parseFloat(getComputedStyle(area).lineHeight)
+    const start = Math.max(0, Math.floor(area.scrollTop / h) - 1)
+    const visible = lines.slice(start, start + Math.ceil(area.clientHeight / h) + 2)
+    layer.style.transform = 'translate(' + -area.scrollLeft + 'px,' + (start*h-area.scrollTop) + 'px)'
+    numbers.style.transform = 'translateY(' + (start*h-area.scrollTop) + 'px)'
+    layer.replaceChildren(...visible.map(line => el('div', {}, ...tokens(line), '\n')))
+    numbers.textContent = visible.map((_, i) => start+i+1).join('\n')
+  }
+  const schedule = () => { if (!frame) frame = requestAnimationFrame(paint) }
+  function reset() {
+    lines = area.value.split('\n')
+    hits = null
+    count.textContent = ''
+    schedule()
+  }
+  function find(step) {
+    if (!search.value) return search.focus()
+    if (!hits) {
+      const pattern = new RegExp(RegExp.escape(search.value), 'gi')
+      hits = Array.from(area.value.matchAll(pattern), match => match.index)
+      current = step > 0 ? -1 : 0
+    }
+    if (!hits.length) { count.textContent = 'No match'; return }
+    current = (current + step + hits.length) % hits.length
+    count.textContent = (current + 1) + '/' + hits.length
+    const i = hits[current], prefix = area.value.slice(0, i)
+    area.setSelectionRange(i, i + search.value.length)
+    area.focus({ preventScroll: true })
+    requestAnimationFrame(() => {
+      const before = prefix.split('\n')
+      area.scrollTo({
+        behavior: 'instant',
+        top: (before.length - 1) * parseFloat(getComputedStyle(area).lineHeight) - area.clientHeight / 2,
+        left: before.at(-1).replaceAll('\t', '  ').length * numbers.offsetWidth / 6 - area.clientWidth / 2
+      })
+    })
+  }
+  search.oninput = () => { hits = null; count.textContent = '' }
+  wrap.onkeydown = e => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'f') open()
+    else if (e.key === 'Escape' && !bar.hidden) close()
+    else if (e.key === 'Enter' && e.target === search) find(e.shiftKey ? -1 : 1)
+    else return
+    e.preventDefault()
+    e.stopPropagation()
+  }
+  area.addEventListener('input', reset)
+  area.onscroll = schedule
+  new ResizeObserver(schedule).observe(area)
+  reset()
+  codeEditor(area)
 }
 
 function codeEditor(area) {
   if (area.disabled || area.readOnly) return
   area.title = 'Tab indents. Press Escape, then Tab to move focus.'
+  function replace(text, from, to, mode) {
+    area.setSelectionRange(from, to)
+    if (!document.execCommand('insertText', false, text)) {
+      area.setRangeText(text, from, to, mode)
+      area.dispatchEvent(new Event('input', { bubbles: true }))
+    } else if (mode === 'select') area.setSelectionRange(from, from + text.length)
+  }
   let leave = false
   area.onkeydown = e => {
     if (e.key === 'Escape') { leave = true; return }
     if (leave || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) { leave = false; return }
     const start = area.selectionStart, end = area.selectionEnd
-    const line = area.value.slice(0, start).split('\n').pop()
+    const line = area.value.slice(area.value.lastIndexOf('\n', start - 1) + 1, start)
     if (e.key === 'Enter') {
       const indent = line.match(/^[ \t]+/)?.[0]
       if (!indent) return
-      area.setRangeText('\n' + indent, start, end, 'end')
+      replace('\n' + indent, start, end, 'end')
     } else if (e.key === 'Tab') {
-      if (e.shiftKey && !line.startsWith(' ') && !line.startsWith('\t')) return
-      if (start === end && !e.shiftKey) area.setRangeText('  ', start, end, 'end')
+      if (start === end && e.shiftKey && !line.startsWith(' ') && !line.startsWith('\t')) return
+      if (start === end && !e.shiftKey) replace('  ', start, end, 'end')
       else {
         const from = start - line.length
         const lines = area.value.slice(from, end).replace(/^(?!$)/gm, '  ')
         const text = e.shiftKey ? area.value.slice(from, end).replace(/^(?: {1,2}|\t)/gm, '') : lines
-        area.setRangeText(text, from, end, 'select')
+        replace(text, from, end, 'select')
       }
     } else return
     e.preventDefault()
-    area.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+}
+
+function sharedVariables(select) {
+  const field = document.getElementById(select.dataset.insert)
+  const options = [...select.options].slice(1)
+  const prefix = () => field.value.slice(0, field.selectionStart).match(/\{\{[\w.]*$/)?.[0] || ''
+  field.oninput = () => {
+    const typed = prefix().toLowerCase()
+    for (const option of options) option.hidden = !option.value.toLowerCase().startsWith(typed)
+    const matches = options.filter(o => !o.hidden)
+    select.options[0].textContent = typed && matches.length === 1 ? 'Tab: ' + matches[0].value : 'Insert shared variable…'
+  }
+  function insert(value) {
+    if (!value || field.disabled || field.readOnly) return
+    const end = field.selectionEnd
+    field.setRangeText(value, field.selectionStart - prefix().length, end + (field.value.startsWith('}}', end) ? 2 : 0), 'end')
+    select.value = ''
+    field.focus()
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  select.onchange = () => insert(select.value)
+  field.onkeydown = e => {
+    if (e.key !== 'Tab' || e.shiftKey || !prefix()) return
+    const matches = options.filter(o => !o.hidden)
+    if (matches.length === 1) { e.preventDefault(); insert(matches[0].value) }
   }
 }
 
@@ -1121,13 +1293,7 @@ function start(root = document) {
     const nav = tab.parentElement
     if (nav.scrollWidth > nav.clientWidth) nav.scrollLeft += tab.getBoundingClientRect().left - nav.getBoundingClientRect().left - (nav.clientWidth - tab.offsetWidth) / 2
   }
-  $$('[data-insert]', root).forEach(select => select.onchange = () => {
-    const field = document.getElementById(select.dataset.insert)
-    field.setRangeText(select.value, field.selectionStart, field.selectionEnd, 'end')
-    select.value = ''
-    field.focus()
-    field.dispatchEvent(new Event('input', { bubbles: true }))
-  })
+  $$('[data-insert]', root).forEach(sharedVariables)
   $$('[data-browse]', root).forEach(button => button.onclick = async () => {
     const res = await send('GET', button.dataset.browse)
     if (!res.ok) return toast(res.data.message, true)
@@ -1140,7 +1306,7 @@ function start(root = document) {
     button.after(select)
     select.focus()
   })
-  $$('textarea.code', root).forEach(codeEditor)
+  $$('textarea.code', root).forEach(editor)
   trafficTables(root)
   $$('[data-poll]', root).forEach(el => {
     const timer = setInterval(() => {
@@ -1361,3 +1527,7 @@ async function graph(root) {
   draw()
   fit()
 }
+
+document.addEventListener('load', e => {
+  if (e.target.matches?.('.resource-logo img')) e.target.style.opacity = 1
+}, true)

@@ -2,6 +2,7 @@
 This server can start collecting traffic analytics. <a href="/server/{{.UUID}}/analytics">Set up on {{.Name}}</a></aside>{{end}}
 {{define "TrafficBreakdown"}}
 <section data-breakdown="{{.Dimension}}">
+{{if eq .Dimension "country" "city"}}<div class="geo"><svg data-map="{{.Dimension}}" data-world="{{asset "world.json"}}" viewBox="0 0 720 360" aria-label="Requests by {{.Dimension}}"></svg><output>Choose a location to filter requests</output></div>{{end}}
 {{if .Tooling}}<button type="button" class="plain" data-tools>Show {{.Tooling}} container tooling agents</button>{{end}}
 <div class="field"><input type="search" aria-label="Search {{.Label}}" placeholder="Search {{.Label}}"></div>
 <div class="scroll"><table><thead><tr><th scope="col"><button type="button" class="plain">{{.Label}}</button></th>

@@ -144,7 +144,9 @@ func (s *Server) serviceDomains(x *place) []any {
 			link := ServiceDomain{URL: d}
 			if !auth {
 				state, _ := p.Map("domain_dns_statuses")[d].(body)
-				link.Icon = favicon(d, state)
+				if strings.HasPrefix(d, "https://") {
+					link.Icon = favicon(d, state)
+				}
 			}
 			out = append(out, link)
 		}
@@ -306,7 +308,7 @@ var embeddedIP = regexp.MustCompile(`(?:^|\.)(\d{1,3}(?:[.-]\d{1,3}){3}|[0-9a-f]
 
 func favicon(raw string, state body) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
 		return ""
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
@@ -336,5 +338,5 @@ func favicon(raw string, state body) string {
 			}
 		}
 	}
-	return "https://" + u.Host + "/favicon.ico"
+	return u.Scheme + "://" + u.Host + "/favicon.ico"
 }

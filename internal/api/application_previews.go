@@ -55,6 +55,9 @@ func formatPreview(p *store.Row) map[string]any {
 	return out
 }
 func previewRules(c *Ctx, rules valid.Rules, missing ...string) {
+	if c.Session != nil {
+		c.Check(append(slices.Collect(maps.Keys(rules)), missing...), nil)
+	}
 	errs := valid.Check(c.In, rules)
 	for _, k := range missing {
 		if c.Has(k) {

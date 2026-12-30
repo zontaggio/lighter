@@ -120,6 +120,7 @@ func hostImages(x *place) []any {
 func (s *Server) deleteHostImage(c *api.Ctx) (int, any) {
 	h := s.placeOf(c, "server").Row
 	c.Authorize("update", h)
+	c.Check([]string{"reference"}, nil)
 	ref := c.Str("reference")
 	if err := server.DeleteDockerImage(c.R.Context(), c.App, h, ref); err != nil {
 		c.Fail(422, err.Error())

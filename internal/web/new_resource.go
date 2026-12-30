@@ -72,13 +72,15 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 			var updated any
 			if item.LastUpdated != "" {
 				day, _, _ := strings.Cut(item.LastUpdated, "T")
-				updated = HTML("<time>Updated " + day + "</time>")
+				updated = HTML(`<span class="day">Updated ` + day + "</span>")
 			}
+			logo := tile(item.Logo, "")
 			icon := ""
 			if key == "zammad" || key == "livekit" {
 				icon = asset(key + ".svg")
+				logo = ""
 			}
-			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Image: icon, Label: headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan, updated}})
+			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Logo: logo, Image: icon, Label: headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan, updated}})
 		}
 		options := []Option{{Label: "All categories"}}
 		for _, name := range slices.Sorted(maps.Keys(categories)) {
@@ -143,6 +145,9 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 		f.Action = "POST /databases/" + kind
 		f.Then = base + "/database/{uuid}"
 		f.Title = headline(kind)
+		if image := q.Get("database_image"); image != "" {
+			f.Fields = append(f.Fields, Field{Name: "image", Label: "Database image", Value: image, Required: true})
+		}
 	case kind == "dockerimage":
 		f.Fields = []any{Field{Name: "docker_registry_image_name", Label: "Image name", Required: true, Placeholder: "nginx:alpine"}, Field{Name: "docker_registry_image_tag", Label: "Tag / Digest"}, Field{Name: "ports_exposes", Label: "Ports Exposes", Value: "80"}}
 	case kind == "dockerfile":

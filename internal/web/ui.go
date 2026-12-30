@@ -113,6 +113,7 @@ type Fold struct {
 }
 
 type Button struct {
+	Logo    HTML
 	Image   string
 	Label   string
 	Name    string // for screen readers, when the label is not enough
@@ -192,6 +193,7 @@ func (p *Page) cards(cards Cards, scene string, action any) {
 }
 
 type Card struct {
+	Logo             HTML
 	Image            string
 	Title, URL, Name string
 	Note             any

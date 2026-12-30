@@ -492,6 +492,9 @@ func applicationForm(c *Ctx, kind string, scan bool) (int, any) {
 				panic(app.Invalid("gpu_count", "Set either GPU count or device IDs."))
 			}
 			s.Fill(settings)
+			if !create && c.Session != nil && s.Dirty("is_spa") && !c.Has("custom_nginx_configuration") && c.Actor.Allow("viewSensitive", r) {
+				d.Update(r, map[string]any{"custom_nginx_configuration": deploy.NginxConfig(s.Bool("is_spa"))})
+			}
 			for k := range settings {
 				if s.Dirty(k) {
 					changed = append(changed, k)

@@ -32,10 +32,18 @@ code, pre, .code, kbd { font-family: var(--mono); font-size: .88em }
 .skip:focus { left: 1rem; top: 1rem; z-index: 9; background: var(--panel); padding: .5rem }
 
 body > nav { background: var(--side); color: #dfe9e6; padding: 1rem .75rem; display: flex; flex-direction: column; gap: 1px; position: sticky; top: 0; height: 100vh; overflow: auto }
-body > nav > a { color: inherit; text-decoration: none; padding: .35rem .6rem; border-radius: 6px }
-body > nav > a:hover { background: #ffffff14 }
-body > nav > a[aria-current] { background: #ffffff1f; box-shadow: inset 3px 0 var(--accent) }
+body > nav :is(a, .context summary) { color: inherit; text-decoration: none; padding: .35rem .6rem; border-radius: 6px }
+body > nav :is(a, .context summary):hover { background: #ffffff14 }
+body > nav a[aria-current] { background: #ffffff1f; box-shadow: inset 3px 0 var(--accent) }
 body > nav .group { font-size: .75rem; color: #9fb8b7; padding: .9rem .6rem .2rem }
+.context { display: none }
+@media (min-width: 801px) {
+  .context, .context a { display: block }
+  .context summary { cursor: pointer; color: #b9d5d3 }
+  .context b { display: block; padding: .8rem .6rem; overflow-wrap: anywhere }
+  .context[open] ~ *, .context[open] summary span:last-child, .context:not([open]) summary span:first-child, .sided .side { display: none }
+  .sided:has(.side) { grid-template-columns: minmax(0,1fr) }
+}
 .brand { display: flex; align-items: center; gap: .55rem; font-weight: 650; font-size: 1.1rem }
 body > nav > .brand { margin-bottom: .75rem }
 body > nav > .team > button { width: 100%; text-align: left; background: #ffffff12; border-color: #ffffff26; color: inherit; overflow: hidden; text-overflow: ellipsis }
@@ -68,6 +76,7 @@ button:disabled { opacity: .55; cursor: not-allowed }
 [aria-busy=true] { opacity: .65; cursor: progress }
 
 .field { margin-bottom: .9rem; max-width: 46rem }
+.field:has(.editor) { max-width: none }
 .field > label, .field > span, legend { display: block; font-weight: 550; margin-bottom: .2rem }
 .field small { display: block; margin-top: .2rem }
 input:not([type=checkbox]), textarea, select { font: inherit; width: 100%; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: .4rem .6rem }
@@ -125,7 +134,7 @@ td .field { margin: 0; min-width: 9rem } td .field:not(.check) > label { positio
 .cards li > .row { margin-top: .5rem } .cards li > * > button { position: relative; z-index: 1 }
 section .cards li { background: var(--bg) }
 .empty { color: var(--muted) }
-time { white-space: nowrap }
+time, .day { white-space: nowrap }
 .badge { font-size: .8rem; border: 1px solid; border-radius: 99px; padding: 0 .5rem; color: var(--muted); white-space: nowrap }
 .badge.ok { color: var(--ok) } .badge.bad { color: var(--bad) } .badge.warn, .badge.busy { color: var(--warn) }
 dl { margin: 0 0 1rem }
@@ -195,7 +204,7 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 [data-nav-style=floating] .body > header { margin: .5rem; border: 1px solid var(--line); border-radius: .8rem; background: var(--panel) }
 [data-items="3d"] :is(button,.button,body > nav > a) { box-shadow: 0 2px 0 #0003 }
 [data-theme=custom] body > nav { color: var(--side-text) }
-[data-theme=custom] body > nav > a[aria-current] { background: var(--selected); color: var(--selected-text) }
+[data-theme=custom] body > nav a[aria-current] { background: var(--selected); color: var(--selected-text) }
 [data-theme=custom] :is(button,.button).primary { color: var(--main-text) }
 
 .logtools select { width: auto }
@@ -236,3 +245,36 @@ section .still, dialog .still { padding: 0 0 .5rem }
   .plain-page:has(.coast) { grid-template-columns: minmax(0, 34rem) 26rem; justify-content: center; gap: 5vw; padding: 0 5vw }
   .coast { display: block; width: 100% }
 }
+
+.editor, .code-view { position: relative; overflow: hidden; background: var(--bg); border-radius: 7px }
+.editor textarea.code, .syntax, .numbers { font: .88rem/1.5rem var(--mono); font-variant-ligatures: none; tab-size: 2; white-space: pre; padding: .5rem 6ch; border: 1px solid transparent }
+.editor textarea.code { position: relative; display: block; background: transparent; color: transparent; caret-color: var(--text); border-color: var(--line); resize: vertical }
+.editor:focus-within { outline: 2px solid var(--accent) }
+.editor textarea.code:focus { outline: none }
+.editor:has(.code-find:not([hidden])) > button { display: none }
+.editor textarea.code::selection { background: #5d9eed66; color: transparent }
+.syntax, .numbers { position: absolute; pointer-events: none }
+.numbers { left: 2px; z-index: 1; background: var(--bg); color: var(--muted); text-align: right; width: calc(6ch - 2px); padding-inline: 0 1ch }
+.syntax .key { color: var(--link) }
+.syntax .keyword { color: light-dark(#8c3a83,#e8a4dc) }
+.syntax .string { color: light-dark(#326925,#a4dc8e) }
+.syntax .comment { color: var(--muted) }
+.editor > button { position: absolute; z-index: 2; top: .25rem; right: .25rem; font-size: .8rem }
+.code-find { padding: .25rem; font-size: .8rem; display: flex; background: var(--panel); gap: .25rem; left: .25rem; align-items: center }
+.code-find input { min-width: 0 }
+.code-find button, .editor > button { padding: .2rem .4rem }
+.code-find small { white-space: nowrap }
+
+.geo svg { display: block; width: 100%; background: var(--bg); border-radius: 8px }
+.geo path { fill: var(--line); stroke: var(--bg); stroke-width: .55 }
+.geo path.active { fill: var(--main); cursor: pointer }
+.geo circle { fill: var(--accent); stroke: var(--text); stroke-width: 1; cursor: pointer }
+.geo g:is(:hover,:focus) circle { stroke-width: 4 }
+.geo output { display: block; margin: .5rem 0 1rem; overflow-wrap: anywhere }
+
+.resource-logo { display: inline-block; background-size: 480px; vertical-align: middle; margin-right: .45rem; border-radius: 4px; filter: drop-shadow(0 0 1px #777) }
+.resource-logo, .resource-logo img { width: 24px; height: 24px }
+td > .resource-logo + .row { display: inline-flex; vertical-align: middle }
+.resource-logo img { display: block; background: white; opacity: 0 }
+
+[data-locations] > [aria-pressed=true] { color: var(--text); border-bottom-color: var(--accent) }

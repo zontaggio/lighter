@@ -405,11 +405,7 @@ RUN sed -i 's/^worker_processes.*/worker_processes ` + strconv.Itoa(workers) + `
 	}
 	file := d.work + "/Dockerfile"
 	d.helper("rm -f " + file + " && " + write(file, raw))
-	cfg := nginx
-	if d.s.Bool("is_spa") {
-		cfg = strings.ReplaceAll(strings.ReplaceAll(cfg, "index.html index.htm", "index.html"), "$uri $uri.html $uri/ =404", "$uri $uri/ /index.html")
-	}
-	d.helper("rm -f " + d.work + "/nginx.conf && " + write(d.work+"/nginx.conf", cmp.Or(d.r.Str("custom_nginx_configuration"), cfg)))
+	d.helper("rm -f " + d.work + "/nginx.conf && " + write(d.work+"/nginx.conf", cmp.Or(d.r.Str("custom_nginx_configuration"), NginxConfig(d.s.Bool("is_spa")))))
 	return "DOCKER_BUILDKIT=1 docker build  " + d.hosts + "--network host -f " + file + " --progress plain -t " + d.image + " " + d.work
 }
 
@@ -434,6 +430,14 @@ func (d *deployment) push() {
 		target := remote.Quote(d.r.Str("docker_registry_image_name") + ":" + tag)
 		d.helper("docker tag " + remote.Quote(d.image) + " " + target + " && docker push " + target)
 	}
+}
+
+func NginxConfig(spa bool) string {
+	cfg := nginx
+	if spa {
+		cfg = strings.ReplaceAll(strings.ReplaceAll(cfg, "index.html index.htm", "index.html"), "$uri $uri.html $uri/ =404", "$uri $uri/ /index.html")
+	}
+	return cfg
 }
 
 const nginx = `server {

@@ -160,6 +160,11 @@ func TestVariableEditor(t *testing.T) {
 	b.must("PATCH", path+"/envs", body{"key": "NAME", "value": "changed", "comment": "helpful"})
 	b.sees(page, "changed", "helpful")
 	b.must("DELETE", path+"/envs/"+d.One("environment_variables", "key='NAME'").UUID(), body{})
+	b.must("POST", path+"/envs", body{"key": "ADDED_KEY", "value": "fresh", "comment": "new comment"})
+	b.sees(page, "ADDED_KEY", "new comment")
+	if _, html := b.open(page); strings.Contains(html, "helpful") || strings.Contains(html, "NAME=changed") {
+		t.Fatal("removed variable visible")
+	}
 	token := d.Create("integration_tokens", body{"team_id": 0, "name": "My vault", "provider": "vault", "capabilities": []string{"secrets"}, "token": "dummy"})
 	b.sees(page, "My vault")
 	b.must("PATCH", "/ui/variables/service/"+r.UUID()+"/secret-manager", body{"integration_token_uuid": token.UUID(), "mount": "secret", "path": "testing"})
