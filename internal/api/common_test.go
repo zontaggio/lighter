@@ -1410,3 +1410,34 @@ func TestStoredTeam(t *testing.T) {
 		}
 	}
 }
+
+func TestTeamTags(t *testing.T) {
+	f := commonFixture(t, "applications")
+	resource := f.path
+	f.path = "/api/v1/tags"
+	team := f.DB.Create("teams", card{"name": "other"})
+	other := f.DB.Create("tags", card{"team_id": team.ID(), "name": "blue"})
+	if len(f.call("GET", "", "", 200).([]any)) != 0 {
+		t.Fatal("foreign tag")
+	}
+	id := f.call("POST", "", `{"name":"blue"}`, 201).(map[string]any)["uuid"].(string)
+	f.call("POST", "", `{"name":"blue"}`, 409)
+	f.call("PATCH", "/"+other.UUID(), `{"name":"new"}`, 404)
+	f.call("DELETE", "/"+other.UUID(), "", 404)
+	f.call("PATCH", "/"+id, `{"name":"green"}`, 200)
+	f.path = resource + "/tags"
+	f.call("POST", "", `{"tag_name":"g"}`, 422)
+	f.call("POST", "", `{"tag_name":"green","tag_names":["green"]}`, 422)
+	for range 2 {
+		if len(f.call("POST", "", `{"tag_name":"green"}`, 201).([]any)) != 1 {
+			t.Fatal("duplicate tag")
+		}
+	}
+	f.call("DELETE", "/"+id, "", 200)
+	f.call("DELETE", "/"+id, "", 404)
+	f.path = "/api/v1/tags"
+	if len(f.call("GET", "", "", 200).([]any)) != 1 {
+		t.Fatal("tag deleted with attachment")
+	}
+	f.call("DELETE", "/"+id, "", 200)
+}

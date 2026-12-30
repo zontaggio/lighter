@@ -12,7 +12,7 @@
 
 {{define "Button"}}
 {{- if .URL}}<a class="button {{.Kind}}" href="{{.URL}}"{{with .Name}} aria-label="{{.}}"{{end}}>{{.Label}}</a>
-{{- else}}<button type="button" class="{{.Kind}}"{{template "act" .}}>{{.Label}}</button>{{end}}{{end}}
+{{- else}}<button type="button" class="{{.Kind}}"{{template "act" .}}>{{template "Picture" .Image}}{{.Label}}</button>{{end}}{{end}}
 
 {{define "act"}}{{with .Name}} aria-label="{{.}}"{{end}}{{with .Title}} title="{{.}}"{{end}}{{if .Off}} disabled title="{{.Off}}"{{end}}{{with .Opens}} data-opens="{{.}}"{{end}}
 {{- if .Action}} data-method="{{method .Action}}" data-action="{{path .Action}}"{{with .Body}} data-body="{{json .}}"{{end}}{{end}}
@@ -47,7 +47,7 @@
 
 {{define "attrs"}}{{if .Base64}} data-base64{{end}}{{with .Placeholder}} placeholder="{{.}}"{{end}}{{if .Required}} required{{end}}{{if .Disabled}} disabled{{end}}{{if .ReadOnly}} readonly{{end}}{{with .Complete}} autocomplete="{{.}}"{{end}}{{with .Max}} maxlength="{{.}}"{{end}}{{with .Mode}} inputmode="{{.}}"{{end}}{{with .Submits}} data-submits="{{.}}"{{end}}{{end}}
 
-{{define "listbox"}}{{$id := id}}{{$v := str .Value}}{{$shown := .Placeholder}}{{range .Options}}{{if eq .Value $v}}{{$shown = .Label}}{{end}}{{end}}<div class="field listbox"><span id="{{$id}}l">{{.Label}}</span><input type="hidden" name="{{.Name}}" value="{{$v}}"><button type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="{{$id}}l"{{if .Disabled}} disabled{{end}}>{{or $shown "Select…"}}</button><ul role="listbox" aria-labelledby="{{$id}}l" hidden>{{range .Options}}{{if .Header}}<li role="presentation" class="head">{{.Label}}</li>{{else}}<li role="option" tabindex="-1" data-value="{{.Value}}" aria-selected="{{eq .Value $v}}"{{if .Note}} aria-label="{{.Label}}"{{end}}>{{.Label}}{{with .Note}}<small>{{.}}</small>{{end}}</li>{{end}}{{end}}</ul>{{with .Help}}<small>{{.}}</small>{{end}}</div>{{end}}
+{{define "listbox"}}{{$id := id}}{{$v := str .Value}}{{$shown := .Placeholder}}{{range .Options}}{{if eq .Value $v}}{{$shown = .Label}}{{end}}{{end}}<div class="field listbox"><span id="{{$id}}l">{{.Label}}</span><input type="hidden" name="{{.Name}}" value="{{$v}}"{{if .Disabled}} disabled{{end}}><button type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="{{$id}}l"{{if .Disabled}} disabled{{end}}>{{or $shown "Select…"}}</button><ul role="listbox" aria-labelledby="{{$id}}l" hidden>{{range .Options}}{{if .Header}}<li role="presentation" class="head">{{.Label}}</li>{{else}}<li role="option" tabindex="-1" data-value="{{.Value}}" aria-selected="{{eq .Value $v}}"{{if .Note}} aria-label="{{.Label}}"{{end}}>{{.Label}}{{with .Note}}<small>{{.}}</small>{{end}}</li>{{end}}{{end}}</ul>{{with .Help}}<small>{{.}}</small>{{end}}</div>{{end}}
 
 {{define "Table"}}{{$id := id}}{{if .Search}}<div class="field search"><input type="search" id="{{$id}}" aria-label="{{.Search}}" placeholder="{{.Search}}" data-filter></div>{{end}}
 {{- if .Rows}}<div class="scroll"><table>{{if .Head}}<thead><tr>{{range .Head}}<th scope="col">{{.}}</th>{{end}}</tr></thead>{{end}}<tbody>{{range .Rows}}<tr{{with .Find}} data-find="{{.}}"{{end}}>{{range .Cells}}<td>{{render .}}</td>{{end}}</tr>{{end}}</tbody></table></div><p class="empty" hidden data-text="{{or .Empty "Nothing found"}}"></p>{{else}}<p class="empty">{{.Empty}}</p>{{end}}{{end}}

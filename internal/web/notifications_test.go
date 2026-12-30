@@ -113,6 +113,10 @@ func TestReleaseNotes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "2025-03.json"), []byte(`{"entries":[{"tag_name":"v2","title":"Second","content":"Two"},{"tag_name":"v1","title":"First","content":"One"}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
+	b.sees("/profile", `aria-haspopup="dialog">Changelog`)
+	if _, page := b.open("/profile"); strings.Contains(page, "Second</") {
+		t.Error("eager changelog")
+	}
 	b.sees("/changelog", "2 unread", "Second", "Mark all as read")
 	b.refused(404, "Release not found", "POST", "/ui/changelog/read", body{"tag": "other"})
 	b.must("POST", "/ui/changelog/read", body{"tag": "v1"})

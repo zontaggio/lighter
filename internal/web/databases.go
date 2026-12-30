@@ -85,7 +85,14 @@ func databaseGeneral(x *place) []any {
 		}
 		advanced = append(advanced, dbFields(r, "custom_docker_run_options")...)
 		if r.Has("enable_ssl") {
-			advanced = append(advanced, dbFields(r, "enable_ssl:check ssl_mode")...)
+			disabled := strings.HasPrefix(r.Str("status"), "running")
+			advanced = append(advanced, Field{Name: "enable_ssl", Type: "check", Label: "Enable SSL", Value: r.Bool("enable_ssl"), Disabled: disabled})
+			if r.Has("ssl_mode") {
+				mode := appSelect("ssl_mode", "SSL mode", r.Str("ssl_mode"), sslModes(r))
+				mode.Disabled = disabled
+				mode.When = "enable_ssl=true"
+				advanced = append(advanced, mode)
+			}
 		}
 
 	}
@@ -212,6 +219,13 @@ func dbScript(c *api.Ctx) (int, any) {
 	}
 	return 200, body{}
 }
+func sslModes(r *store.Row) string {
+	if r.T.Name == "standalone_mysqls" {
+		return "REQUIRED VERIFY_CA VERIFY_IDENTITY"
+	}
+	return "require verify-ca verify-full"
+}
+
 func dbSettings(c *api.Ctx) (int, any) {
 	r := c.Database(c.Param("uuid"))
 	c.Authorize("update", r)
@@ -227,7 +241,7 @@ func dbSettings(c *api.Ctx) (int, any) {
 		case key == "enable_ssl" && r.Has(key):
 			v[key] = c.Bool(key, false)
 		case key == "ssl_mode" && r.Has(key):
-			if !slices.Contains(strings.Fields("require verify-ca verify-full REQUIRED VERIFY_CA VERIFY_IDENTITY"), c.Str(key)) {
+			if !slices.Contains(strings.Fields(sslModes(r)), c.Str(key)) {
 				c.Fail(422, "Invalid SSL mode.")
 			}
 			v[key] = c.Str(key)

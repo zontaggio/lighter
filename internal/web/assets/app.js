@@ -7,6 +7,33 @@ const el = (tag, props = {}, ...children) => {
   return node
 }
 
+// Import a theme saved by earlier versions once, before a preference cookie exists.
+function savedPalette(storage) {
+  const colors = (storage.customTheme || '').split(/[\s,]+/).filter(Boolean)
+  const hex = /^#[a-f0-9]{6}$/i
+  if (colors.length === 4 && colors.every(v => hex.test(v))) return colors
+  const accent = storage.themeColor
+  if (!hex.test(accent)) return []
+  const mix = (base, weight) => '#' + [1, 3, 5].map(i => {
+    const channel = value => parseInt(value.slice(i, i + 2), 16)
+    return Math.round(channel(base) * (1 - weight) + channel(accent) * weight).toString(16).padStart(2, '0')
+  }).join('')
+  return storage.customMode === 'light'
+    ? [mix('#f4f4f5', .06), mix('#ffffff', .16), accent, mix('#fafafa', .03)]
+    : [mix('#0c0c0e', .1), mix('#1c1c1f', .3), accent, mix('#0f0f11', .12)]
+}
+
+try {
+  if (!/(^|; *)theme=/.test(document.cookie) && localStorage.theme === 'custom') {
+    const colors = savedPalette(localStorage)
+    if (colors.length) {
+      const fields = ['sidebar', 'selected', 'accent', 'background', 'theme']
+      colors.concat('custom').forEach((value, i) => { document.cookie = fields[i] + '=' + value + '; Path=/; Max-Age=31536000; SameSite=Lax' })
+      if (/(^|; *)theme=custom/.test(document.cookie)) location.reload()
+    }
+  }
+} catch { /* Storage may be unavailable in private browsing. */ }
+
 // ---- messages
 
 function toast(text, bad, persistent = false) {
@@ -216,6 +243,12 @@ function values(form) {
   return out
 }
 
+function clonePrompt(action) {
+  return action.startsWith('/api/ui/project/')
+    ? { Title: 'Clone with volume data?', Text: 'Running source resources are stopped while their volume data is copied.', Button: 'Clone' }
+    : { Title: 'Clone this resource with its volume data?', Text: 'If the resource is running, it is stopped while its volume data is copied.', Button: 'Clone' }
+}
+
 function smartScan(button) {
   const form = button.form, results = button.nextElementSibling
   const source = () => Object.fromEntries(Object.entries(values(form)).filter(([k]) => k.startsWith('git_') || k.endsWith('_uuid') || k === 'base_directory'))
@@ -248,8 +281,14 @@ function smartScan(button) {
         setPack('dockerfile')
         form.elements.ports_exposes.value = ports[file] || 3000
       })
-      const stack = files('Compose file', compose, () => setPack('dockercompose'))
+      const stack = files('Compose file', compose, file => {
+        setPack('dockercompose')
+        const input = form.elements.docker_compose_location
+        input.value = '/' + file
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
       if (build_pack) setPack(build_pack)
+      if (stack && pack.value === 'dockercompose') stack.onchange()
       if (docker && pack.value === 'dockerfile') form.elements.ports_exposes.value = ports[docker.value] || 3000
       const example = files('Environment example', Object.keys(examples), file => { editor.value = examples[file] || '' })
       const editor = el('textarea', { value: examples[example?.value] || '', disabled: true, hidden: true, name: 'env_example' })
@@ -259,19 +298,20 @@ function smartScan(button) {
         results.append(el('label', {}, check, ' Import environment variables on creation'), editor)
       }
       if (!results.childElementCount) results.textContent = 'No Dockerfiles, Compose files or environment examples found.'
-      form.scan = { docker, stack }
+      form.scan = { docker }
     } finally { button.disabled = false }
   }
 }
 
-async function submit(form) {
+async function submit(form, approved = false) {
   if (form.getAttribute('aria-busy')) return
   $$('.error', form).forEach(e => e.remove())
   $$('[aria-invalid]', form).forEach(e => e.removeAttribute('aria-invalid'))
   let body = values(form)
+  if (body.build_pack && body.build_pack !== 'dockercompose') delete body.docker_compose_location
+  if (body.clone_volumes === true && !approved) return showConfirm(form, clonePrompt(form.dataset.action), () => submit(form, true))
   const scan = form.scan
   if (scan?.docker && body.build_pack === 'dockerfile') body.dockerfile_location = '/' + scan.docker.value
-  if (scan?.stack && body.build_pack === 'dockercompose') body.docker_compose_location = '/' + scan.stack.value
   const files = $$('input[type=file]', form)
   if (form.dataset.upload) {
     const file = files[0].files[0]
@@ -341,7 +381,7 @@ async function submit(form) {
   form.setAttribute('aria-busy', 'true')
   const res = await send(form.dataset.method, form.dataset.action, body)
   form.removeAttribute('aria-busy')
-  if (res.status === 423) return showConfirm(form, { Title: 'Confirm changes', Password: true, Text: res.data.message }, () => submit(form))
+  if (res.status === 423) return showConfirm(form, { Title: 'Confirm changes', Password: true, Text: res.data.message }, () => submit(form, approved))
   const old = res.data.conflict
   if (old) return showConfirm(form, { Title: 'Replace the DNS record?', Password: true, Text: res.data.message, Points: [`${old.current} becomes ${old.proposed}.`], Button: 'Replace' }, async () => {
     const res = await send('POST', form.dataset.action + '/replace', { ...body, record_id: old.record_id, current: old.current })
@@ -430,6 +470,39 @@ function query(form) {
 }
 
 // conditions shows the fields that depend on the value of another one.
+function composePaths(base, file, fallback = 'docker-compose.yaml') {
+  const parts = value => value.split('/').filter(Boolean).join('/')
+  const dir = parts(base), path = parts(file) || fallback
+  return { full: '/' + (dir ? dir + '/' : '') + path, fix: dir && path.startsWith(dir + '/') ? path.slice(dir.length) : '' }
+}
+
+function repositoryPaths(form) {
+  const file = form.elements.docker_compose_location || form.elements.dockerfile_location
+  const base = form.elements.base_directory
+  const fallback = file === form.elements.dockerfile_location ? 'Dockerfile' : 'docker-compose.yaml'
+  if (!file || !base) return
+  const note = el('small', { className: 'repository-path' })
+  const field = file.closest('.field')
+  if ($('.repository-path', field)) return
+  field.append(note)
+  function update() {
+    const paths = composePaths(base.value, file.value, fallback)
+    note.textContent = paths.full
+    if (paths.fix) note.append(' · Base directory is repeated. ', el('button', {
+      type: 'button', textContent: 'Use ' + paths.fix, onclick() {
+        file.value = paths.fix
+        file.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+    }))
+  }
+  file.onblur = () => {
+    file.value = '/' + (file.value.replace(/^\/+/, '') || fallback)
+    update()
+  }
+  file.oninput = base.oninput = update
+  update()
+}
+
 function conditions(form) {
   const now = values(form)
   for (const box of $$('[data-when]', form)) {
@@ -520,6 +593,28 @@ function search(field) {
 
 // ---- menus and lists
 
+// A fixed list can extend outside a scrolling table or dialog.
+function positionList(button, height = innerHeight, width = innerWidth) {
+  const list = button.nextElementSibling
+  const r = button.getBoundingClientRect()
+  const above = height - r.bottom < Math.min(320, list.scrollHeight) && r.top > height - r.bottom
+  const size = Math.min(width - 16, Math.max(208, r.width))
+  Object.assign(list.style, {
+    position: 'fixed', minWidth: '0', width: size + 'px', margin: '0',
+    left: Math.max(8, Math.min(r.left, width - size - 8)) + 'px',
+    top: above ? 'auto' : r.bottom + 4 + 'px',
+    bottom: above ? height - r.top + 4 + 'px' : 'auto',
+    maxHeight: Math.max(0, Math.min(320, (above ? r.top : height - r.bottom) - 12)) + 'px',
+  })
+}
+
+function followList(event) {
+  const button = $('.listbox > [aria-expanded=true]')
+  if (button && event.target !== button.nextElementSibling) positionList(button)
+}
+addEventListener('scroll', followList, true)
+addEventListener('resize', followList)
+
 function shut(except) {
   for (const b of $$('.menu > [aria-expanded=true], .listbox > [aria-expanded=true]')) {
     if (b === except) continue
@@ -557,6 +652,25 @@ document.addEventListener('click', e => {
   if (!e.target.closest('[aria-expanded=true] + *')) shut(opener)
   if (!t) return
   const d = t.dataset
+  if (t.matches('a[href="/changelog"]') && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+    e.preventDefault()
+    shut()
+    const dialog = el('dialog', { ariaLabel: 'What’s new' })
+    const close = el('button', { textContent: 'Close', onclick: () => dialog.close() })
+    const contents = el('div', { textContent: 'Loading…' })
+    dialog.append(close, contents)
+    dialog.onclose = () => { document.body.append($('#toasts')); dialog.remove() }
+    document.body.append(dialog)
+    dialog.showModal()
+    fetch(t.href).then(r => r.text()).then(html => {
+      const page = new DOMParser().parseFromString(html, 'text/html')
+      const main = $('main#main', page)
+      if (!main) throw new Error()
+      contents.replaceChildren(...main.childNodes)
+      start(contents)
+    }).catch(() => { contents.textContent = 'Could not load release notes.' })
+    return
+  }
   if ('copy' in d) {
     const input = t.previousElementSibling
     input.select()
@@ -568,6 +682,7 @@ document.addEventListener('click', e => {
     list.hidden = t.getAttribute('aria-expanded') === 'true'
     t.setAttribute('aria-expanded', !list.hidden)
     if (!list.hidden) {
+      if (list.matches('[role=listbox]')) positionList(t)
       const filter = $('[data-project-filter]', list)
       if (filter) {
         filter.value = ''
@@ -660,6 +775,10 @@ document.addEventListener('keydown', e => {
 // ---- confirmation of actions that cannot be undone
 
 let confirmed = 0 // until when the password counts; the server decides, this only skips the question
+function checkedActions(checks) {
+  return Object.fromEntries(checks.map(([n, i]) => [n, i.checked]))
+}
+
 async function showConfirm(button, c, resume) {
   const field = (label, type, value = '') => {
     const id = 'c' + Math.random().toString(36).slice(2)
@@ -699,7 +818,7 @@ async function showConfirm(button, c, resume) {
   dialog.append(el('header', {}, el('h2', { id: 'confirm-title', textContent: c.Title }), close), step)
   const run = async () => {
     if (resume) { dialog.close(); return resume(edit?.value) }
-    if (await act(button, Object.fromEntries(checks.map(([n, i]) => [n, i.checked])))) dialog.close()
+    if (await act(button, checkedActions(checks))) dialog.close()
   }
   step.onsubmit = async e => {
     e.preventDefault()
@@ -1007,7 +1126,7 @@ function start(root = document) {
   $$('[data-scan]', root).forEach(smartScan)
   $$('[data-abilities]', root).forEach(summary)
   $$('.listbox.many', root).forEach(chips)
-  $$('form[data-action]', root).forEach(f => { initial.set(f, values(f)); conditions(f) })
+  $$('form[data-action]', root).forEach(f => { initial.set(f, values(f)); conditions(f); repositoryPaths(f) })
   $$('time', root).forEach(t => { t.textContent = new Date(t.dateTime).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) })
   $$('[data-source]', root).forEach(follow)
   $$('[data-canvas]', root).forEach(graph)

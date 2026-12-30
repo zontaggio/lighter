@@ -50,7 +50,7 @@ func (s *Server) reminders(c *api.Ctx) []any {
 		out = append(out, section)
 	}
 	if !s.DB.Exists("user_changelog_reads", "user_id=? AND release_tag=?", c.Actor.User.ID(), releaseNotice) {
-		add("release", "Safer database imports", "For a 5 GiB backup, allow 11 GiB of free space in both /tmp and the Docker data directory.", Link{})
+		add("release", "Safer database imports", "For a 5 GiB backup, allow 11 GiB of free space in both /tmp and the Docker data directory.", Link{Label: "What’s new", URL: "/changelog"})
 	}
 	if s.Settings().Bool("is_sponsorship_popup_enabled") {
 		add("sponsor", "Support Coolify", "Help fund development of the upstream project.", Link{Label: "Sponsor", URL: "https://github.com/sponsors/coollabsio"})
@@ -66,7 +66,9 @@ func dismissReminder(c *api.Ctx) (int, any) {
 	case "release":
 		c.DB.Exec("INSERT OR IGNORE INTO user_changelog_reads(user_id,release_tag,read_at) VALUES(?,?,?)", c.Actor.User.ID(), releaseNotice, store.Now())
 	case "sponsor", "notifications":
-		http.SetCookie(c.W, &http.Cookie{Name: "dismiss-" + key, Value: "1", Path: "/", MaxAge: 30 * 86400, SameSite: http.SameSiteLaxMode})
+		now := store.Now()
+		next := time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, now.Location())
+		http.SetCookie(c.W, &http.Cookie{Name: "dismiss-" + key, Value: "1", Path: "/", Expires: next, SameSite: http.SameSiteLaxMode})
 	default:
 		c.Fail(404, "Unknown reminder.")
 	}

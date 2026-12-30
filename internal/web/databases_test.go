@@ -33,6 +33,16 @@ func TestDatabasePages(t *testing.T) {
 	b.must("PATCH", "/ui/databases/"+r.UUID()+"/settings", body{"init_scripts": `[{"filename":"01_schema.sql","content":"SELECT 1;"},{"filename":"init-script.sh","content":"true"}]`})
 	b.must("PATCH", "/ui/databases/"+r.UUID()+"/settings", body{"postgres_conf": "work_mem = '8MB'", "init_scripts": `[{"filename":"init.sql","content":"SELECT 1;"}]`, "enable_ssl": true})
 	b.must("PATCH", "/ui/databases/"+r.UUID()+"/settings", body{"postgres_conf": "work_mem = '8MB'", "enable_ssl": true})
+	settings := "/ui/databases/" + r.UUID() + "/settings"
+	for _, mode := range []string{"verify-ca", "verify-full", "require"} {
+		b.must("PATCH", settings, body{"ssl_mode": mode})
+		b.sees(p, `data-value="`+mode+`" aria-selected="true"`)
+	}
+	b.must("PATCH", settings, body{"enable_ssl": false})
+	if saved := x.app.DB.Find(r.T.Name, r.ID()); saved.Bool("enable_ssl") || saved.Str("ssl_mode") != "require" {
+		t.Fatal("disabled SSL should remember the mode")
+	}
+	b.must("PATCH", settings, body{"enable_ssl": true})
 	scripts := "/ui/databases/" + r.UUID() + "/scripts"
 	b.must("POST", scripts, body{"original": "init.sql", "remove": true})
 	b.must("POST", scripts, body{"filename": "init.sql", "content": "SELECT 1;"})
@@ -48,6 +58,7 @@ func TestDatabasePages(t *testing.T) {
 	b.sees(p+"/backups", "New Backup")
 	id := b.must("POST", api+"/backups", body{"frequency": "daily", "enabled": true})["uuid"].(string)
 	x.app.DB.Update(r, body{"status": "running:healthy"})
+	b.sees(p, `name="ssl_mode" value="require" disabled`)
 	b.sees(p+"/backups", "daily", "Backup Now")
 	path := api + "/backups/" + id
 	b.must("PATCH", path, body{"frequency": "hourly", "backup_now": true})

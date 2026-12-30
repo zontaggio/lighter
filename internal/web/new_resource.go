@@ -74,7 +74,11 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 				day, _, _ := strings.Cut(item.LastUpdated, "T")
 				updated = "Updated " + day
 			}
-			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Label: headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan, updated}})
+			icon := ""
+			if key == "zammad" {
+				icon = asset("zammad.svg")
+			}
+			t.Rows = append(t.Rows, Row{Find: strings.Join(item.Tags, " "), Cells: []any{Button{Image: icon, Label: headline(key), Then: "?type=service&template=" + url.QueryEscape(key)}, item.Category, item.Slogan, updated}})
 		}
 		options := []Option{{Label: "All categories"}}
 		for _, name := range slices.Sorted(maps.Keys(categories)) {
@@ -174,7 +178,7 @@ func (s *Server) newResource(c *api.Ctx) *Page {
 				f.Action = "POST /ui/applications/" + kind
 			}
 		}
-		f.Fields = append(f.Fields, repo, branch, Field{Type: "scan", Value: kind}, Field{Name: "build_pack", Label: "Build Pack", Type: "select", Options: buildPacks, Value: "railpack"}, Field{Name: "base_directory", Label: "Base Directory", Value: "/"}, Field{Name: "publish_directory", Label: "Publish Directory", Placeholder: "/dist"}, Field{Name: "ports_exposes", Label: "Port", Value: "3000"})
+		f.Fields = append(f.Fields, repo, branch, Field{Type: "scan", Value: kind}, Field{Name: "build_pack", Label: "Build Pack", Type: "select", Options: buildPacks, Value: "railpack"}, Field{Name: "base_directory", Label: "Base Directory", Value: "/"}, Field{Name: "docker_compose_location", Label: "Compose file", When: "build_pack=dockercompose", Value: "/docker-compose.yaml", Placeholder: "/docker-compose.yaml"}, Field{Name: "publish_directory", Label: "Publish Directory", Placeholder: "/dist"}, Field{Name: "ports_exposes", Label: "Port", Value: "3000"})
 		if kind == "public" {
 			f.Fields = append(f.Fields, Fold{Label: "HTTPS credentials", Fields: []any{Field{Name: "git_https_username", Label: "Username"}, Field{Name: "git_https_password", Label: "Password", Type: "password"}}})
 		}

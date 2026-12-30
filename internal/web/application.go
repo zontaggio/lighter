@@ -117,6 +117,9 @@ func appForm(x *place, title, names string) Form {
 				field.Options = appSelect(key, "", "", opts[key]).Options
 				field.Type = "select"
 			}
+			if x.Row.Str("build_pack") != "static" && (key == "custom_nginx_configuration" || key == "is_spa" || key == "static_image") {
+				field.When = "is_static=true"
+			}
 			f.Fields = append(f.Fields, field)
 			break
 		}

@@ -25,7 +25,14 @@ func TestProjectActions(t *testing.T) {
 	b.sees(page, "Ocean", "staging")
 	e := x.app.DB.One("environments", "name='staging'")
 	at := page + "/environment/" + e.UUID()
-	b.sees(at, "Settings", "New resource")
+	b.must("POST", "/projects", body{"name": "alpha"})
+	b.sees(at, "Settings", "New resource", "Filter projects")
+	_, html := b.open(at)
+	_, crumbs, _ := strings.Cut(html, `data-project-filter`)
+	crumbs, _, _ = strings.Cut(crumbs, "</div>")
+	if !strings.Contains(crumbs, ">alpha<") || strings.Index(crumbs, ">alpha<") >= strings.Index(crumbs, ">Ocean<") || strings.Contains(crumbs, "Atlantic") {
+		t.Fatal(crumbs)
+	}
 	b.sees(at+"/edit", "staging", "Delete")
 	endpoint := path + "/environments/" + e.UUID()
 	b.refused(409, "already exists", "POST", path+"/environments", body{"name": "staging"})

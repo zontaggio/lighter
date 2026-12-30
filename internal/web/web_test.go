@@ -370,6 +370,7 @@ func TestInvitationOfNewUser(t *testing.T) {
 	root := x.root()
 	root.sees("/team/members", "Invite member")
 	show := root.must("POST", "/ui/team/invitations", body{"email": "New@example.com", "role": "admin", "via": "link"})["show"].(map[string]any)
+	root.sees("/team/members", "Invitation link", "data-copy")
 	root.refused(400, "Pending invitation already exists", "POST", "/ui/team/invitations", body{"email": "new@example.com", "role": "member"})
 	root.refused(400, "already a member", "POST", "/ui/team/invitations", body{"email": "root@example.com", "role": "member"})
 	link, _ := url.Parse(show["value"].(string))
@@ -686,6 +687,10 @@ func TestAppearance(t *testing.T) {
 	b.refused(422, "hex", "PATCH", "/ui/profile/appearance", body{"share": "red,blue,green,white"})
 	b.must("PATCH", "/ui/profile/appearance", body{"console": "nord", "scale": "90", "width": "full", "times": "utc", "share": "#123456,#234567,#345678,#456789"})
 	b.sees("/profile", `data-console="nord"`, `data-scale="90"`, `data-theme="custom"`, `data-width="full"`, `data-chart-times="utc"`, "--bg:#456789")
+	b.must("PATCH", "/ui/profile/appearance", body{"preset": presets[1].Value})
+	b.sees("/profile/appearance", presets[1].Value, `data-theme="custom"`)
+	b.must("PATCH", "/ui/profile/appearance", body{"theme": "dark"})
+	b.sees("/profile", `data-theme="dark"`)
 	x.root().sees("/profile", `data-scale="100"`)
 }
 

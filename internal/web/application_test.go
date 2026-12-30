@@ -25,10 +25,14 @@ func TestNewResource(t *testing.T) {
 	db := x.app.DB
 	db.Exec("UPDATE server_settings SET is_usable=1,is_reachable=1")
 	db.Exec("UPDATE servers SET ip='10.1.1.1'")
-	b.sees(path, "Configure Docker Image", "Search services", "Updated 2026-11-16", "template=wordpress-with-mysql", "Configure PostgreSQL", "Configure SQLite")
+	if svg, err := files.ReadFile("assets/zammad.svg"); err != nil || !strings.Contains(string(svg), `viewBox="0 0 42 38"`) {
+		t.Fatal("missing Zammad icon")
+	}
+	b.sees(path, "Configure Docker Image", "Search services", "/assets/zammad.svg", "Updated 2026-11-16", "template=wordpress-with-mysql", "Configure PostgreSQL", "Configure SQLite")
 	for kind, label := range map[string]string{"dockerimage": "Image name", "dockerfile": "Dockerfile", "public": "Repository", "compose": "Docker Compose", "service&template=wordpress-with-mysql": "Wordpress", "private-gitlab-app": "No credentials"} {
 		b.sees(path+"?type="+kind, label)
 	}
+	b.sees(path+"?type=public", "/docker-compose.yaml", "build_pack=dockercompose")
 	for _, name := range databaseNames {
 		b.sees(path+"?type="+strings.ToLower(name), "/api/v1/databases/"+strings.ToLower(name))
 	}
@@ -85,6 +89,14 @@ func TestApplicationConfiguration(t *testing.T) {
 	b.must("PATCH", apiPath, body{"docker_compose_domains": []any{body{"name": "api.test", "domain": "https://app.example.org", "redirect": "www"}}})
 	b.sees(path+"/domains", "https://app.example.org")
 	b.must("PATCH", apiPath, body{"build_pack": "railpack"})
+	for _, enabled := range []bool{true, false} {
+		b.must("PATCH", apiPath, body{"is_static": enabled, "is_spa": enabled})
+		st := db.One("application_settings", "application_id=?", r.ID())
+		if st.Bool("is_static") != enabled || st.Bool("is_spa") != enabled {
+			t.Fatal("site type")
+		}
+		b.sees(path, "is_static=true")
+	}
 	b.must("PATCH", apiPath, body{"domains": "https://sea.example.org:6789/path"})
 	b.sees(path+"/domains", "https://sea.example.org:6789/path,", "Generate Domain")
 	b.must("PATCH", apiPath, body{"domains": "https://sea.example.org/path"})
@@ -318,6 +330,15 @@ func TestCreateFromNewResource(t *testing.T) {
 		if strings.Contains(tc.endpoint, "applications") {
 			r := d.ByUUID("applications", out["uuid"].(string))
 			b.sees(base+"/application/"+r.UUID(), "General")
+			if tc.kind == "private-gitea-app" {
+				source := base + "/application/" + r.UUID() + "/source"
+				b.sees(source, hub.UUID())
+				b.must("PATCH", "/v1/applications/"+r.UUID(), body{"github_app_uuid": hub.UUID()})
+				b.sees(source, tea.UUID())
+				if _, page := b.open(source); strings.Contains(page, `data-value="`+hub.UUID()+`"`) {
+					t.Fatal("current source offered again")
+				}
+			}
 			if tc.kind == "private-github-app" {
 				url := "/v1/applications/" + r.UUID()
 				other := d.Create("teams", body{"name": "other"})
@@ -335,6 +356,15 @@ func TestCreateFromNewResource(t *testing.T) {
 				}
 			}
 			if tc.kind == "public" {
+				compose := body{"build_pack": "dockercompose", "base_directory": "/apps/api", "docker_compose_location": "/compose.yaml"}
+				for _, k := range []string{"project_uuid", "environment_uuid", "server_uuid", "git_repository", "git_branch", "ports_exposes"} {
+					compose[k] = tc.input[k]
+				}
+				created := b.must("POST", tc.endpoint, compose)
+				row := d.ByUUID("applications", created["uuid"].(string))
+				if row.Str("base_directory") != "/apps/api" || row.Str("docker_compose_location") != "/compose.yaml" {
+					t.Fatal("compose file path")
+				}
 				path := "/v1/applications/" + r.UUID()
 				b.refused(422, "static_image", "PATCH", path, body{"static_image": "nginx:other"})
 				if d.Find("applications", r.ID()).Str("static_image") != "nginx:alpine" {

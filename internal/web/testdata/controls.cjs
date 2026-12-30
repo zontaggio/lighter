@@ -8,7 +8,7 @@ const $ = sel => sel === '#toasts' ? box : sel === '.chips' ? { replaceChildren(
   sel === ':scope > button' || sel === '[data-list="ids"] > button' ? trigger : null
 const $$ = sel => sel === '[aria-selected=true]' ? options : []
 const ctx = { $, $$, el, CSS: { escape: s => s }, Event, document: { body: { append() {} } }, setTimeout: fn => timers.push(fn) }
-for (const name of ['codeEditor', 'chips', 'explain', 'toast', 'shut']) {
+for (const name of ['positionList', 'checkedActions', 'composePaths', 'clonePrompt', 'savedPalette', 'codeEditor', 'chips', 'explain', 'toast', 'shut']) {
   const start = source.indexOf('function ' + name + '(')
   assert(start >= 0)
   require('node:vm').runInNewContext(source.slice(start, source.indexOf('\n}', start) + 2), ctx)
@@ -71,3 +71,31 @@ page.submit(form).then(async () => {
   assert.equal(sent[1][0], '/dns/replace')
   assert.equal(finished.length, 1)
 }).catch(e => { console.error(e); process.exit(1) })
+
+assert.equal(ctx.savedPalette({themeColor:'#16a34a',customMode:'light'}).join(','), '#e7efeb,#daf0e2,#16a34a,#f3f7f5')
+assert.equal(ctx.savedPalette({customTheme:'#123,#456'}).length, 0)
+
+assert.match(ctx.clonePrompt('/api/ui/project/p/environment/e/clone').Text, /source resources are stopped/)
+assert.match(ctx.clonePrompt('/api/v1/applications/a/clone').Title, /this resource/)
+
+assert.equal(ctx.composePaths('/', '').full, '/docker-compose.yaml')
+assert.equal(ctx.composePaths('/apps/api/', 'apps/api/compose.yaml').fix, '/compose.yaml')
+assert.equal(ctx.composePaths('/app', '/apps/compose.yaml').fix, '')
+
+const cleanup = { checked: false }
+const actions = [['cleanup', cleanup]]
+assert.equal(ctx.checkedActions(actions).cleanup, false)
+cleanup.checked = true
+assert.equal(ctx.checkedActions(actions).cleanup, true)
+
+const listPanel = { style: {}, scrollHeight: 400 }
+const anchor = { left: 400, width: 150, top: 480, bottom: 520 }
+const listButton = { nextElementSibling: listPanel, getBoundingClientRect: () => anchor }
+ctx.positionList(listButton, 550, 500)
+assert.equal(listPanel.style.bottom, '74px')
+assert.equal(listPanel.style.left, '284px')
+anchor.top = 60
+anchor.bottom = 100
+ctx.positionList(listButton, 550, 500)
+assert.equal(listPanel.style.top, '104px')
+assert.equal(listPanel.style.bottom, 'auto')

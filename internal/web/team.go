@@ -197,7 +197,7 @@ func (s *Server) membersPage(c *api.Ctx) *Page {
 		}
 	}
 	for _, i := range s.DB.All("team_invitations", "team_id = ? ORDER BY "+order, c.Team) {
-		state := any(HTML(`<input readonly aria-label="Invitation link" value="` + template.HTMLEscapeString(i.Str("link")) + `">`))
+		state := any(HTML(`<input readonly aria-label="Invitation link" value="` + template.HTMLEscapeString(i.Str("link")) + `"><button type="button" data-copy>Copy</button>`))
 		if account.Expired(i) {
 			state = Badge{"Expired", "warn"}
 		}
@@ -400,6 +400,7 @@ func (s *Server) teamDangerPage(c *api.Ctx) *Page {
 	section := Section{Title: "Delete team", Kind: "danger"}
 	if why := account.TeamBlockers(s.DB, c.Team); len(why) > 0 {
 		section.Note = Text(strings.Join(why, " "))
+		section.Body = []any{Button{Label: "Refresh", URL: "/team/danger"}}
 	} else {
 		section.Body = []any{Button{Label: "Delete team", Kind: "danger", Action: "DELETE /ui/team", Then: "/", Confirm: &Confirm{Title: "Confirm Team Deletion?", Text: "This cannot be undone.",
 			Points: []string{"The team with its keys, sources, storages, and variables will be deleted.", "The other members lose access."}, Label: "Team Name", Value: t.Str("name"), Password: true, Button: "Permanently Delete", PasswordOK: "Permanently Delete"}}}

@@ -400,6 +400,8 @@ func TestWebhookRouting(t *testing.T) {
 		status                         int
 		deploy                         bool
 	}{
+		{"github", "github", strings.Replace(push, `"abc1234"`, `["abc1234"]`, 1), "", 200, false},
+		{"github", "github", strings.Replace(push, `"refs/heads/main"`, `42`, 1), "", 200, false},
 		{"github", "github", push, "", 200, true},
 		{"github", "github2", push, "", 200, false},
 		{"github", "github2", strings.Replace(push, "id\":2", "id\":3", 1), "", 200, true},
@@ -637,5 +639,18 @@ func TestSourceDeleteRollback(t *testing.T) {
 	d.Delete(d.Find("github_apps", src.ID()))
 	if d.Find("private_keys", private.ID()) != nil {
 		t.Fatal("unused key retained")
+	}
+}
+
+func TestRepositoryURLs(t *testing.T) {
+	for _, value := range []string{"https://github.com/org/demo.git", "https://tangled.sh/@user/demo", "https://git.sr.ht/~user/demo", "git@github.com:org/demo.git", "ssh://git@gitlab.example:2222/org/demo", "git://example.org/project"} {
+		if len(repositoryErrors(value)) != 0 {
+			t.Error(value)
+		}
+	}
+	for _, value := range []string{"file:///tmp/repo", "https://host/org/repo?private=yes", "https://host/a%0ab", "https://host/a#branch", "git@host:repo;other"} {
+		if len(repositoryErrors(value)) == 0 {
+			t.Error(value)
+		}
 	}
 }
