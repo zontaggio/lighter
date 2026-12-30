@@ -54,7 +54,15 @@ All of Coolify's API, pages, notifications, MCP tools, and scheduled work, with 
 - The program does not look for its own updates unless `VERSIONS_URL`, `UPDATE_URL`, and `CHANGELOG_URL` are set, and the one-click services
   are those of its release unless `TEMPLATES_URL` is. Run `install.sh` again instead.
 - The import leaves out the history of old database imports.
-- Validation of IP addresses is stricter, and an account that still owns resources cannot be deleted.
+
+A few things differ from Coolify on purpose:
+
+- The nightly cleanup of images waits while a deployment or a start may be downloading one.
+- An address that is not a valid IP is refused in more places, and so is a compose service with a space in its name.
+- An account that still owns resources cannot be deleted in the browser. `jangada admin:delete-user --delete-resources` does it.
+- A resource is added with a form below the canvas, not with a chain of cards.
+- The analytics page loads no flags or site icons from other servers.
+- WebDAV and S3 go through rclone.
 
 ## Develop
 

@@ -4,7 +4,6 @@ package web
 
 import (
 	"bytes"
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -289,25 +288,7 @@ func (s *Server) write(c *api.Ctx, status int, p *Page) {
 	h := c.W.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "private, no-cache, no-store, no-transform")
-	send(c.W, c.R, status, b.Bytes())
-}
-
-var packers = sync.Pool{New: func() any { w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed); return w }}
-
-func send(w http.ResponseWriter, r *http.Request, status int, body []byte) {
-	if len(body) < 1400 || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-		w.WriteHeader(status)
-		w.Write(body)
-		return
-	}
-	w.Header().Set("Content-Encoding", "gzip")
-	w.Header().Add("Vary", "Accept-Encoding")
-	w.WriteHeader(status)
-	z := packers.Get().(*gzip.Writer)
-	z.Reset(w)
-	z.Write(body)
-	z.Close()
-	packers.Put(z)
+	api.Send(c.W, c.R, status, b.Bytes())
 }
 
 type nav struct {
@@ -401,7 +382,7 @@ func serveAsset(w http.ResponseWriter, r *http.Request) {
 	if name == "site.webmanifest" {
 		w.Header().Set("Content-Type", "application/manifest+json")
 	}
-	send(w, r, 200, raw)
+	api.Send(w, r, 200, raw)
 }
 
 // ---- live messages

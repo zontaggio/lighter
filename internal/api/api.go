@@ -2,6 +2,7 @@
 package api
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -305,9 +306,27 @@ func (c *Ctx) write(status int, body any) {
 	}
 	raw := store.AppendJSON(make([]byte, 0, 1024), body)
 	h.Set("Content-Type", "application/json")
-	h.Set("Content-Length", strconv.Itoa(len(raw)))
-	c.W.WriteHeader(status)
-	c.W.Write(raw)
+	Send(c.W, c.R, status, raw)
+}
+
+var packers = sync.Pool{New: func() any { w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed); return w }}
+
+// Send writes an answer, compressed when it is longer than a packet and the client can read that.
+func Send(w http.ResponseWriter, r *http.Request, status int, body []byte) {
+	if len(body) < 1400 || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		w.WriteHeader(status)
+		w.Write(body)
+		return
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Add("Vary", "Accept-Encoding")
+	w.WriteHeader(status)
+	z := packers.Get().(*gzip.Writer)
+	z.Reset(w)
+	z.Write(body)
+	z.Close()
+	packers.Put(z)
 }
 
 // answer runs the request through the limits, the token checks, and the handler.

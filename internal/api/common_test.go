@@ -1,10 +1,12 @@
 package api
 
 import (
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -1969,6 +1971,30 @@ func TestSQLiteVolumeRemoval(t *testing.T) {
 		commands := strings.Join(f.Remote.(*apptest.Remote).Calls(), "\n")
 		if strings.Contains(commands, "docker volume rm -f '"+name+"'") != (tc == "free" || tc == "internal") {
 			t.Fatal(tc, commands)
+		}
+	}
+}
+
+func TestCompressedAnswer(t *testing.T) {
+	f := commonFixture(t, "applications")
+	for _, tc := range []struct{ path, accept, encoding string }{
+		{"/api/v1/applications", "gzip, br", "gzip"}, {"/api/v1/applications", "", ""}, {"/api/v1/projects", "gzip", ""},
+	} {
+		req := httptest.NewRequest("GET", tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+f.token)
+		req.Header.Set("Accept-Encoding", tc.accept)
+		w := httptest.NewRecorder()
+		f.ServeHTTP(w, req)
+		body, length := w.Body.Bytes(), w.Header().Get("Content-Length")
+		if tc.encoding == "gzip" {
+			z, err := gzip.NewReader(w.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ = io.ReadAll(z)
+		}
+		if w.Header().Get("Content-Encoding") != tc.encoding || (length != "") != (tc.encoding == "") || !strings.Contains(string(body), "Sample") && tc.path != "/api/v1/projects" {
+			t.Error(tc, w.Header(), len(body))
 		}
 	}
 }

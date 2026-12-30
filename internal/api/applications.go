@@ -49,14 +49,34 @@ func listApplications(c *Ctx) (int, any) {
 		where += " AND id IN (SELECT taggable_id FROM taggables JOIN tags ON tag_id=tags.id WHERE taggable_type=? AND tags.name=? AND tags.team_id=?)"
 		args = append(args, app.Class("applications"), c.Str("tag"), c.Team)
 	}
-	out := []store.Show{}
+	out, homes := []store.Show{}, map[string]home{}
 	for _, r := range c.DB.All("applications", where+" ORDER BY name", args...) {
-		out = append(out, showApplication(c, r, false))
+		out = append(out, showApplicationAt(c, r, false, homes))
 	}
 	return 200, out
 }
 
 func showApplication(c *Ctx, r *store.Row, detail bool) store.Show {
+	return showApplicationAt(c, r, detail, map[string]home{})
+}
+
+// home is the destination that applications share, with its server.
+type home struct {
+	destination *store.Row
+	healthy     bool
+}
+
+func homeOf(c *Ctx, r *store.Row) home {
+	server, d := app.ServerOf(c.DB, r), app.Morph(c.DB, r, "destination")
+	if d != nil && server != nil {
+		d.With("server", c.nestedServer(server, true))
+	} else {
+		d = nil
+	}
+	return home{d, server != nil && app.Functional(c.DB, server)}
+}
+
+func showApplicationAt(c *Ctx, r *store.Row, detail bool, homes map[string]home) store.Show {
 	secrets := c.CanReadSecrets(r)
 	out := c.Show(r, "id", "domain_port_overrides", "domain_dns_statuses")
 	out.Secrets = secrets
@@ -70,14 +90,18 @@ func showApplication(c *Ctx, r *store.Row, detail bool) store.Show {
 	if detail {
 		r.With("settings", c.Show(c.DB.One("application_settings", "application_id = ?", r.ID()), "id", "application_id", "created_at", "updated_at"))
 	}
-	server := app.ServerOf(c.DB, r)
-	if d := app.Morph(c.DB, r, "destination"); d != nil && server != nil {
-		shown := c.nestedServer(server, true)
-		r.With("destination", d.With("server", shown))
+	key := r.Str("destination_type") + r.Str("destination_id")
+	at, known := homes[key]
+	if !known {
+		at = homeOf(c, r)
+		homes[key] = at
 	}
-	extra := []store.Show{}
-	healthy := server != nil && app.Functional(c.DB, server)
-	for _, pivot := range c.DB.All("additional_destinations", "application_id=?", r.ID()) {
+	if at.destination != nil {
+		r.With("destination", at.destination)
+	}
+	extra, healthy := []store.Show{}, at.healthy
+	pivots := c.DB.All("additional_destinations", "application_id=?", r.ID())
+	for _, pivot := range pivots {
 		host := c.DB.One("servers", "id=? AND team_id=?", pivot.Get("server_id"), c.Team)
 		if host == nil {
 			continue
@@ -87,7 +111,7 @@ func showApplication(c *Ctx, r *store.Row, detail bool) store.Show {
 		extra = append(extra, c.nestedServer(host, false))
 	}
 	r.With("additional_servers", extra).With("additional_servers_count", len(extra)).With("additional_networks_count", len(extra)).With("server_status", healthy)
-	r.With("status", applicationStatus(c.DB, r))
+	r.With("status", statusOn(r, pivots))
 	return out
 }
 
@@ -753,8 +777,12 @@ func GeneratedDomain(c *Ctx, server *store.Row, prefix string) string {
 }
 
 func applicationStatus(db *store.DB, r *store.Row) string {
+	return statusOn(r, db.All("additional_destinations", "application_id=?", r.ID()))
+}
+
+// statusOn joins the status of an application on its server with those on the additional ones.
+func statusOn(r *store.Row, rows []*store.Row) string {
 	state, health, ok := strings.Cut(r.Str("status"), ":")
-	rows := db.All("additional_destinations", "application_id=?", r.ID())
 	if !ok {
 		health = "unhealthy"
 		if len(rows) > 0 {
