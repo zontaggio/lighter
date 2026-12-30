@@ -137,8 +137,10 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 	page.Crumbs = append(projectCrumbs(x.P, x.E), Link{Label: page.Heading, URL: x.URL})
 	note := []any{statusBadge(s.status(x.Row)), HTML(" "), addresses(s.DB, x.Row)}
 	if kind == "application" {
-		if host := app.ServerOf(x.DB, x.Row); host != nil {
-			note = append(note, serverBadge(x.DB, host))
+		if host := app.ServerOf(x.DB, x.Row); host != nil && !app.Functional(x.DB, host) {
+			badge := serverBadge(x.DB, host)
+			badge.Label = "Server " + strings.ToLower(badge.Label)
+			note = append(note, badge)
 		}
 		if x.DB.Exists(deploymentTable, "application_id=? AND status IN ('queued','in_progress')", x.Row.ID()) {
 			note = append(note, Link{Label: "Deploying", URL: x.URL + "/deployment"})
@@ -262,7 +264,6 @@ func (s *Server) resourceContainers(x *place, logs bool) (out []container, probl
 	if x.Kind == "application" {
 		servers = append(servers, s.DB.All("servers", "id IN (SELECT server_id FROM additional_destinations WHERE application_id = ?)", x.Row.ID())...)
 	}
-	label := map[string]string{"application": "coolify.applicationId=" + x.Row.Str("id"), "service": "coolify.serviceId=" + x.Row.Str("id"), "database": "coolify.databaseUuid=" + x.Row.UUID()}[x.Kind]
 	for _, server := range servers {
 		if server == nil || !app.Functional(s.DB, server) {
 			problems = append(problems, Alert{"warn", "The server is not reachable, so its containers are not in the list."})
@@ -272,7 +273,11 @@ func (s *Server) resourceContainers(x *place, logs bool) (out []container, probl
 		if logs {
 			ps += " -a"
 		}
-		list, err := remote.Run(x.R.Context(), s.Remote, server, ps+" --filter "+remote.Quote("label="+label)+` --format '{{.Names}} {{.Label "coolify.pullRequestId"}}|{{.Label "com.docker.compose.service"}}|{{.Label "coolify.name"}}|{{.State}}'`)
+		if logs && app.SettingsOf(s.DB, server).Bool("is_swarm_manager") {
+			out = append(out, container{Server: server, Name: x.Row.UUID() + "_" + x.Row.UUID(), Preview: "0", State: "running"})
+			continue
+		}
+		list, err := remote.Run(x.R.Context(), s.Remote, server, containerLists(x, ps, `'{{.Names}} {{.Label "coolify.pullRequestId"}}|{{.Label "com.docker.compose.service"}}|{{.Label "coolify.name"}}|{{.State}}'`)...)
 		if err != nil {
 			problems = append(problems, Alert{"bad", server.Str("name") + ": " + err.Error()})
 			continue
@@ -280,7 +285,7 @@ func (s *Server) resourceContainers(x *place, logs bool) (out []container, probl
 		for line := range strings.Lines(list) {
 			fields := strings.Split(strings.TrimSpace(line), "|")
 			name, preview, _ := strings.Cut(fields[0], " ")
-			if !valid.ContainerPattern.MatchString(name) {
+			if !valid.ContainerPattern.MatchString(name) || slices.ContainsFunc(out, func(c container) bool { return c.Server == server && c.Name == name }) {
 				continue
 			}
 			c := container{Server: server, Name: name, Preview: preview, State: "running"}
@@ -298,6 +303,20 @@ func (s *Server) resourceContainers(x *place, logs bool) (out []container, probl
 	}
 	slices.SortFunc(out, func(a, b container) int { return strings.Compare(a.Name, b.Name) })
 	return out, problems
+}
+
+// containerLists are the commands that list the containers of a resource, also those that older versions made.
+func containerLists(x *place, ps, format string) []string {
+	key, id := "label=coolify."+x.Kind, x.Row.UUID()
+	var out []string
+	for _, filters := range [][]string{{key + "Uuid=" + id}, {key + "Id", "label=com.docker.compose.project=" + id}, {key + "Id", "name=" + id}} {
+		command := ps
+		for _, filter := range filters {
+			command += " --filter " + remote.Quote(filter)
+		}
+		out = append(out, command+" --format "+format)
+	}
+	return out
 }
 
 func (s *Server) terminalTab(x *place) []any {
@@ -386,7 +405,7 @@ func (s *Server) resourceDetails(x *place) []any {
 	if x.Kind == "application" {
 		hostname := "No deployed container found"
 		if host != nil && app.Functional(x.DB, host) {
-			rows := remote.Try(x.R.Context(), x.Remote, host, "docker ps -a --filter "+remote.Quote("label=coolify.applicationId="+x.Row.Str("id"))+" --filter 'label=coolify.pullRequestId=0' --format '{{.Names}} {{.State}}'")
+			rows := remote.Try(x.R.Context(), x.Remote, host, containerLists(x, "docker ps -a --filter 'label=coolify.pullRequestId=0'", "'{{.Names}} {{.State}}'")...)
 			for line := range strings.Lines(rows) {
 				name, state, _ := strings.Cut(strings.TrimSpace(line), " ")
 				if !valid.ContainerPattern.MatchString(name) {

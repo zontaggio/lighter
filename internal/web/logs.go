@@ -3,6 +3,7 @@ package web
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/env"
 	"jangada/internal/remote"
+	"jangada/internal/server"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -231,6 +233,9 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 			wg.Go(func() {
 				defer app.Recover("runtime log")
 				cmd := command + " " + remote.Quote(target.Name)
+				if app.SettingsOf(s.DB, target.Server).Bool("is_swarm_manager") {
+					cmd = strings.Replace(cmd, "docker logs", "docker service logs", 1)
+				}
 				if target.Server.Str("user") != "root" {
 					cmd = "sudo " + cmd
 				}
@@ -342,53 +347,42 @@ func (s *Server) followCommand(ctx context.Context, server *store.Row, command s
 	}
 }
 
-var ownerLabels = map[string]string{"coolify.applicationId": "applications", "coolify.serviceId": "services", "coolify.databaseUuid": ""}
-
 // ownerOf returns the resource that the labels of a container name.
-func (s *Server) ownerOf(ctx context.Context, server *store.Row, name string) *store.Row {
-	// Database proxies carry a config version instead of a resource label.
-	if uuid, ok := strings.CutSuffix(name, "-proxy"); ok && uuid != "" {
+func (s *Server) ownerOf(ctx context.Context, host *store.Row, name string) *store.Row {
+	database := func(uuid string) *store.Row {
 		for _, table := range access.DatabaseTables {
 			if r := s.DB.ByUUID(table, uuid); r != nil {
-				host := app.ServerOf(s.DB, r)
-				if host == nil || host.ID() != server.ID() || !r.Bool("is_public") {
-					return nil
-				}
-				version := remote.Try(ctx, s.Remote, server, `docker inspect --format '{{index .Config.Labels "coolify.databaseProxyConfigVersion"}}' `+remote.Quote(name))
-				if store.ToInt(version) > 0 {
+				if h := app.ServerOf(s.DB, r); h != nil && h.ID() == host.ID() {
 					return r
 				}
-				return nil
 			}
-		}
-	}
-	onHost := func(r *store.Row) *store.Row {
-		if r == nil {
-			return nil
-		}
-		if h := app.ServerOf(s.DB, r); h != nil && h.ID() == server.ID() {
-			return r
-		}
-		if r.T.Name == "applications" && s.DB.Exists("additional_destinations", "server_id=? AND application_id=?", server.ID(), r.ID()) {
-			return r
 		}
 		return nil
 	}
-	for label, table := range ownerLabels {
-		id := remote.Try(ctx, s.Remote, server, `docker inspect --format '{{index .Config.Labels "`+label+`"}}' `+remote.Quote(name))
-		if id == "" || id == "<no value>" {
-			continue
-		}
-		if table != "" {
-			return onHost(s.DB.Find(table, id))
-		}
-		for _, table := range access.DatabaseTables {
-			if r := s.DB.ByUUID(table, id); r != nil {
-				return onHost(r)
+	// Database proxies carry a config version instead of a resource label.
+	if uuid, ok := strings.CutSuffix(name, "-proxy"); ok && uuid != "" {
+		if r := database(uuid); r != nil {
+			version := remote.Try(ctx, s.Remote, host, `docker inspect --format '{{index .Config.Labels "coolify.databaseProxyConfigVersion"}}' `+remote.Quote(name))
+			if r.Bool("is_public") && store.ToInt(version) > 0 {
+				return r
 			}
+			return nil
 		}
 	}
-	return nil
+	labels := map[string]string{}
+	if uuid, _, ok := strings.Cut(name, "_"); ok && app.SettingsOf(s.DB, host).Bool("is_swarm_manager") {
+		labels["coolify.applicationUuid"] = uuid
+	} else if raw := remote.Try(ctx, s.Remote, host, "docker inspect --format '{{json .Config.Labels}}' "+remote.Quote(name)); json.Unmarshal([]byte(raw), &labels) != nil {
+		return nil
+	}
+	apps := append(server.Resources(s.DB, host, "applications"), s.DB.All("applications", "id IN (SELECT application_id FROM additional_destinations WHERE server_id=?)", host.ID())...)
+	if r := server.Owner(labels, "application", apps); r != nil {
+		return r
+	}
+	if r := server.Owner(labels, "service", server.Resources(s.DB, host, "services")); r != nil {
+		return r
+	}
+	return database(labels["coolify.databaseUuid"])
 }
 
 // within reads a number of a query.

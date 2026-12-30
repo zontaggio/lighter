@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"encoding/json"
 
 	"strings"
@@ -58,7 +59,7 @@ func deploymentList(x *place) []any {
 			args = append(args, "%"+v+"%")
 		}
 	}
-	filters.Fields = append(filters.Fields, appSelect("source", "Source", q.Get("source"), "all webhook api mcp manual restart rollback"), appSelect("sort", "Sort", q.Get("sort"), "newest oldest"), appSelect("take", "Per page", q.Get("take"), "10 25 50 100"))
+	filters.Fields = append(filters.Fields, appSelect("source", "Source", cmp.Or(q.Get("source"), "all"), "all webhook api mcp manual restart rollback"), appSelect("sort", "Sort", cmp.Or(q.Get("sort"), "newest"), "newest oldest"), appSelect("take", "Per page", cmp.Or(q.Get("take"), "10"), "10 25 50 100"))
 	if clause := map[string]string{"webhook": "is_webhook", "api": "is_api", "mcp": "is_mcp", "manual": "NOT (is_api OR is_mcp OR is_webhook)", "restart": "restart_only", "rollback": "rollback"}[q.Get("source")]; clause != "" {
 		where += " AND " + clause
 	}
@@ -70,7 +71,8 @@ func deploymentList(x *place) []any {
 	rows := x.DB.All(deploymentTable, where+" ORDER BY id"+order+" LIMIT ? OFFSET ?", append(args, size+1, (page-1)*size)...)
 	t := Table{Head: []string{"Deployment", "Status", "Server", "Commit", "Message", "PR", ""}, Empty: "No deployments found."}
 	for _, r := range rows[:min(size, len(rows))] {
-		t.Rows = append(t.Rows, Row{Cells: []any{Link{Label: r.Str("created_at"), URL: x.URL + "/deployment/" + r.Str("deployment_uuid")}, statusBadge(r.Str("status")), r.Str("server_name"), commitLink(x, r), r.Str("commit_message"), r.Str("pull_request_id"), cancelButton(x, r)}})
+		pull := strings.TrimPrefix(r.Str("pull_request_id"), "0")
+		t.Rows = append(t.Rows, Row{Cells: []any{Link{Label: r.Str("created_at"), URL: x.URL + "/deployment/" + r.Str("deployment_uuid")}, statusBadge(r.Str("status")), r.Str("server_name"), commitLink(x, r), r.Str("commit_message"), pull, cancelButton(x, r)}})
 	}
 	return []any{filters, t, pager(x.Ctx, page, len(rows) > size)}
 }

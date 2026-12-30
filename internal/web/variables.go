@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"regexp"
@@ -680,7 +681,7 @@ func secretPanel(x *place) Section {
 
 func (v variableSet) filters() Query {
 	q := v.R.URL.Query()
-	fields := []any{Field{Name: "search", Label: "Search variables", Value: q.Get("search")}, appSelect("sort", "Order", q.Get("sort"), "default asc desc"), Field{Name: "per_page", Type: "number", Label: "Per page", Value: within(q.Get("per_page"), 1, 100, 10)}}
+	fields := []any{Field{Name: "search", Label: "Search variables", Value: q.Get("search")}, appSelect("sort", "Order", cmp.Or(q.Get("sort"), "default"), "default asc desc"), Field{Name: "per_page", Type: "number", Label: "Per page", Value: within(q.Get("per_page"), 1, 100, 10)}}
 	if v.kind == "application" {
 		fields = append(fields, appSelect("environment", "Environment", q.Get("environment"), "all production preview"))
 	}

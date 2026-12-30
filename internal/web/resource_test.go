@@ -59,13 +59,13 @@ func TestLogs(t *testing.T) {
 	pages := x.resources()
 	x.app.DB.Exec("UPDATE server_settings SET is_reachable = 1, is_usable = 1")
 	x.app.DB.Exec("UPDATE servers SET ip = '10.0.0.9', user = 'deploy'")
-	id := x.app.DB.One("applications", "1").Str("id")
+	id := x.app.DB.One("applications", "1").UUID()
 	fake := &apptest.Remote{Reply: func(text string) remote.Result {
 		switch {
-		case strings.Contains(text, "docker ps") && strings.Contains(text, "coolify.applicationId="+id):
+		case strings.Contains(text, "docker ps") && strings.Contains(text, "coolify.applicationUuid="+id):
 			return remote.Result{Stdout: "web-1 0\nweb-2 7\n"}
-		case strings.Contains(text, "coolify.applicationId"):
-			return remote.Result{Stdout: id}
+		case strings.Contains(text, "json .Config.Labels"):
+			return remote.Result{Stdout: `{"coolify.applicationUuid":"` + id + `"}`}
 		case strings.HasPrefix(text, "sudo docker logs"):
 			return remote.Result{Stdout: "one\n\x1b[31mtwo\x1b[0m\nthree"}
 		}
@@ -125,18 +125,15 @@ func TestLogSecrets(t *testing.T) {
 	x.resources()
 	d := x.app.DB
 	b := x.root()
-	for _, tc := range []struct{ table, label string }{{"applications", "applicationId"}, {"services", "serviceId"}, {"standalone_postgresqls", "databaseUuid"}} {
+	for _, tc := range []struct{ table, label string }{{"applications", "applicationUuid"}, {"services", "serviceUuid"}, {"standalone_postgresqls", "databaseUuid"}} {
 		r := d.One(tc.table, "")
 		d.Create("environment_variables", body{"key": "EXPORT_CANARY", "value": "private-log-value", "resourceable_type": app.Class(tc.table), "resourceable_id": r.ID(), "is_preview": false, "is_runtime": true})
 		x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
 			if strings.Contains(cmd, "docker logs") {
 				return remote.Result{Stdout: "started private-log-value secret-word\njob \xc3( processed\ndone"}
 			}
-			if strings.Contains(cmd, tc.label) {
-				if tc.label == "databaseUuid" {
-					return remote.Result{Stdout: r.UUID()}
-				}
-				return remote.Result{Stdout: r.Str("id")}
+			if strings.Contains(cmd, "json .Config.Labels") {
+				return remote.Result{Stdout: `{"coolify.` + tc.label + `":"` + r.UUID() + `"}`}
 			}
 			return remote.Result{}
 		}}
@@ -161,9 +158,9 @@ func TestLogTargets(t *testing.T) {
 		switch {
 		case strings.Contains(text, "docker ps"):
 			return remote.Result{Stdout: list}
-		case strings.Contains(text, "coolify.applicationId"):
-			return remote.Result{Stdout: r.Str("id")}
-		case strings.Contains(text, "docker logs"):
+		case strings.Contains(text, "json .Config.Labels"):
+			return remote.Result{Stdout: `{"coolify.applicationId":"9","com.docker.compose.project":"` + r.UUID() + `"}`}
+		case strings.Contains(text, " logs "):
 			return remote.Result{Stdout: "normal line\nhidden-value\n"}
 		}
 		return remote.Result{}
@@ -202,6 +199,14 @@ func TestLogTargets(t *testing.T) {
 	if status, _ := b.open("/logs?server=" + server + "&container=web-1&also=missing:web-2"); status != 404 {
 		t.Error(status)
 	}
+	d.Exec("UPDATE server_settings SET is_swarm_manager=1 WHERE server_id=0")
+	d.Exec("DELETE FROM additional_destinations")
+	task := r.UUID() + "_" + r.UUID()
+	b.sees(page, "container="+task)
+	fake.Calls()
+	if status, log := b.open("/logs?server=" + server + "&container=" + task); status != 200 || !strings.Contains(log, "normal line") || !strings.Contains(strings.Join(fake.Calls(), "\n"), "docker service logs --follow") {
+		t.Error("swarm log", status)
+	}
 }
 
 func TestResourceDetails(t *testing.T) {
@@ -219,9 +224,9 @@ func TestResourceDetails(t *testing.T) {
 	}}
 	r := d.One("applications", "1")
 	d.Update(r, body{"custom_network_aliases": "web.local"})
-	b.sees(pages["application"]+"/details", r.UUID(), host.UUID(), "Reachable", "Running", "Internal hostname", "current", "web.local", "Exposed ports", "sea", "production")
+	b.sees(pages["application"]+"/details", r.UUID(), host.UUID(), "Running", "Internal hostname", "current", "web.local", "Exposed ports", "sea", "production")
 	d.Exec("UPDATE server_settings SET is_reachable=0")
-	b.sees(pages["application"]+"/details", "Not reachable", "No deployed container found")
+	b.sees(pages["application"]+"/details", "Server not reachable", "No deployed container found")
 	service := d.One("services", "1")
 	b.sees(pages["database"]+"/details", "Configuration changed since the last deployment.")
 	part := d.Create("service_applications", body{"name": "frontend", "service_id": service.ID(), "status": "running:healthy"})

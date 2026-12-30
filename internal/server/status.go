@@ -252,7 +252,10 @@ func inspect(ctx context.Context, a *app.App, s *store.Row) ([]Container, error)
 	}
 	return cs, nil
 }
-func owner(labels map[string]string, kind string, rows []*store.Row) *store.Row {
+
+// Owner finds the resource of a container. The numeric labels of old containers are not enough: another instance
+// that manages the same server can have a resource with the same number.
+func Owner(labels map[string]string, kind string, rows []*store.Row) *store.Row {
 	uuid := labels["coolify."+kind+"Uuid"]
 	legacy := uuid == "" && labels["coolify."+kind+"Id"] != ""
 	if legacy {
@@ -353,12 +356,12 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 			continue
 		}
 		var row *store.Row
-		if r := owner(l, "application", apps); r != nil {
+		if r := Owner(l, "application", apps); r != nil {
 			row = r
 			if pr := store.ToInt(l["coolify.pullRequestId"]); pr != 0 {
 				row = previews[r.ID()][pr]
 			}
-		} else if service := owner(l, "service", services); service != nil {
+		} else if service := Owner(l, "service", services); service != nil {
 			row = servicePart(parts[service.ID()], l)
 		} else {
 			row = databases[l["com.docker.compose.service"]]
@@ -383,7 +386,7 @@ func applyContainers(ctx context.Context, a *app.App, s *store.Row, cs []Contain
 					var found []Container
 					for _, c := range list {
 						l := c.Config.Labels
-						if owner(l, "application", apps) == r && store.ToInt(l["coolify.pullRequestId"]) == 0 && !store.ToBool(l["com.docker.compose.oneoff"]) {
+						if Owner(l, "application", apps) == r && store.ToInt(l["coolify.pullRequestId"]) == 0 && !store.ToBool(l["com.docker.compose.oneoff"]) {
 							found = append(found, c)
 						}
 					}
