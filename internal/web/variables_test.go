@@ -1,11 +1,12 @@
 package web
 
 import (
-	"jangada/internal/app"
-	"jangada/internal/resource"
-
 	"strings"
 	"testing"
+
+	"jangada/internal/app"
+	"jangada/internal/env"
+	"jangada/internal/resource"
 )
 
 func TestDeveloperVariables(t *testing.T) {
@@ -130,6 +131,81 @@ func TestDeveloperDirectives(t *testing.T) {
 		t.Error("partial save")
 	}
 	b.refused(422, "", "POST", "/ui/variables/team/current", body{"variables": "# coolify: buildtime=false\nA=x"})
+}
+
+func TestLockedEditor(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	d := x.app.DB
+	b := x.root()
+	r := d.One("applications", "1")
+	path := "/applications/" + r.UUID() + "/envs"
+	b.must("POST", path, body{"key": "KEY", "value": "initial-secret", "is_shown_once": true})
+	page := pages["application"] + "/environment-variables"
+	b.sees(page, "Replace locked value")
+	v := d.One("environment_variables", "key='KEY' AND is_preview=0")
+	d.Update(v, body{"is_required": true})
+	b.must("PATCH", path, body{"key": "KEY", "is_shown_once": false, "value": "ignored", "is_runtime": true})
+	v = d.Find("environment_variables", v.ID())
+	if !v.Bool("is_shown_once") || !v.Bool("is_runtime") || v.Str("value") != "initial-secret" {
+		t.Fatal("changed locked value")
+	}
+	b.refused(422, "", "PATCH", path, body{"key": "KEY", "comment": strings.Repeat("a", 257)})
+	d.Update(v, body{"value": nil})
+	b.refused(422, "Required environment", "PATCH", path, body{"key": "KEY", "is_runtime": true})
+	b.must("PATCH", path, body{"key": "KEY", "new_locked_value": "rotated-secret"})
+	if d.Find("environment_variables", v.ID()).Str("value") != "rotated-secret" {
+		t.Fatal("rotation")
+	}
+	shared := d.Create("shared_environment_variables", body{"team_id": 0, "type": "team", "key": "TOKEN", "value": "shared-secret", "is_shown_once": true})
+	b.must("PATCH", "/team/envs/"+shared.Str("id"), body{"comment": "rotated monthly"})
+	if d.Find("shared_environment_variables", shared.ID()).Str("value") != "shared-secret" {
+		t.Fatal("shared value lost")
+	}
+	d.Create("shared_environment_variables", body{"team_id": 0, "type": "team", "key": "PUBLIC", "value": "visible-reference"})
+	b.must("POST", path, body{"key": "REF", "value": "prefix-{{team.TOKEN}}-{{team.PUBLIC}}"})
+	copy := b.must("POST", "/ui/variables/application/"+r.UUID()+"/copy/"+d.One("environment_variables", "key='REF'").UUID(), nil)
+	if copy["show"].(body)["value"] != "prefix-{{team.TOKEN}}-visible-reference" {
+		t.Error("copy value")
+	}
+	b.refused(404, "", "POST", "/ui/variables/application/"+r.UUID()+"/copy/"+v.UUID(), nil)
+	_, html := b.open(page)
+	if strings.Contains(html, "rotated-secret") || strings.Contains(html, "shared-secret") || !strings.Contains(html, "prefix-{{team.TOKEN}}-visible-reference") {
+		t.Fatal("resolved value")
+	}
+}
+
+func TestSharedReferenceDisplay(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	b := x.root()
+	d := x.app.DB
+	for _, table := range []string{"applications", "services"} {
+		r := d.One(table, "1")
+		e := env.New(d, r)
+		for kind, id := range e.IDs() {
+			key := strings.ToUpper(kind) + "_TOKEN"
+			if !d.Exists("shared_environment_variables", "key=?", key) {
+				values := body{"type": kind, "team_id": 0, "key": key, "value": "never-show", "is_shown_once": true}
+				values[kind+"_id"] = id
+				d.Create("shared_environment_variables", values)
+			}
+			ref := "prefix-{{" + kind + "." + key + "}}"
+			v := d.Create("environment_variables", body{"resourceable_type": app.Class(table), "resourceable_id": r.ID(), "key": key, "value": ref})
+			copy := b.must("POST", "/ui/variables/"+strings.TrimSuffix(table, "s")+"/"+r.UUID()+"/copy/"+v.UUID(), nil)
+			if copy["show"].(body)["value"] != ref {
+				t.Fatal("copy", kind)
+			}
+			if e.Real(v, true, nil) != "prefix-never-show" {
+				t.Fatal("unresolved deployment", kind)
+			}
+		}
+		d.Update(r, body{"docker_compose": "services:\n  web:\n    image: nginx\n    environment: [KEY=never-show, PLAIN=visible]"})
+		_, html := b.open(pages[strings.TrimSuffix(table, "s")] + "/environment-variables")
+		if strings.Contains(html, "never-show") || !strings.Contains(html, "PLAIN=visible") || !strings.Contains(html, "prefix-{{team.TEAM_TOKEN}}") {
+			t.Error(table)
+		}
+	}
 }
 
 func TestEnvironmentCommentsAndQuotes(t *testing.T) {

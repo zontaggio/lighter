@@ -4,6 +4,7 @@ for (const box of $$('[data-terminal]')) {
   const style = getComputedStyle(document.documentElement)
   const term = new Terminal({ cursorBlink: true, fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace', fontSize: 14, scrollback: 10000, theme: { background: style.getPropertyValue('--console-bg').trim(), foreground: style.getPropertyValue('--console-fg').trim(), cursor: '#ff7a4d' } })
   const fit = new FitAddon.FitAddon()
+  let generation = 0
   let open // { id, source }
 
   const say = (text, bad) => { message.textContent = text; message.className = 'state' + (bad ? ' bad' : ''); message.setAttribute('role', bad ? 'alert' : 'status') }
@@ -14,6 +15,7 @@ for (const box of $$('[data-terminal]')) {
   new ResizeObserver(() => fit.fit()).observe($('.screen', box))
 
   function close() {
+    generation++
     if (!open) return
     open.source.close()
     send('DELETE', '/api/ui/terminal/' + open.id)
@@ -22,15 +24,20 @@ for (const box of $$('[data-terminal]')) {
 
   async function connect(mode) {
     close()
+    const attempt = generation
     const [server, container] = field.value.split(':')
     if (!server) return
     term.reset()
     say('Connecting…')
     modes.hidden = true
     const res = await send('POST', '/api/ui/terminal', { server, container, mode, columns: term.cols, rows: term.rows })
+    if (generation !== attempt) {
+      if (res.ok) send('DELETE', '/api/ui/terminal/' + res.data.id)
+      return
+    }
     if (!res.ok) return say(res.data.message || 'Could not start the terminal session.', true)
     const now = open = { id: res.data.id, source: new EventSource('/terminal/' + res.data.id) }
-    say('Connected')
+    now.source.onopen = () => { if (open === now) say('Connected') }
     modes.hidden = !res.data.can_attach
     for (const b of $$('button', modes)) b.setAttribute('aria-pressed', b.value === res.data.mode)
     now.source.onmessage = e => term.write(Uint8Array.from(atob(JSON.parse(e.data)), c => c.charCodeAt(0)))
@@ -41,7 +48,11 @@ for (const box of $$('[data-terminal]')) {
       const { notice } = JSON.parse(e.data)
       say('Terminal session ended' + (notice ? ': ' + notice : '.'), !!notice)
     })
-    now.source.onerror = () => { if (now.source.readyState === EventSource.CLOSED && open === now) { open = undefined; say('The connection was lost.', true) } }
+    now.source.onerror = () => {
+      if (open !== now) return
+      close()
+      say('The connection was lost.', true)
+    }
     term.focus()
   }
 

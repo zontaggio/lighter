@@ -179,7 +179,11 @@ func TestDestinationActions(t *testing.T) {
 	d := b.must("POST", "/servers/"+id+"/destinations", body{"network": "testing", "name": "Example"})
 	url := "/destinations/" + d["uuid"].(string)
 	b.sees("/server/"+id+"/destinations", "testing", "Example")
+	b.refused(422, "", "PATCH", url, body{"name": "Updated", "network": "changed", "server_id": 123})
 	b.must("PATCH", url, body{"name": "Updated"})
+	if !x.app.DB.Exists("standalone_dockers", "network='testing' AND name='Updated' AND server_id=0") {
+		t.Fatal("network changed")
+	}
 	b.sees("/destinations", "Updated")
 	b.must("DELETE", url, body{})
 	if x.app.DB.Exists("standalone_dockers", "network='testing'") {
@@ -286,7 +290,12 @@ func TestTrafficSettings(t *testing.T) {
 	db := x.app.DB
 	h := db.ByUUID("servers", id)
 	action := "/ui/server/" + id + "/traffic"
-	b.refused(422, "traffic_topn", "PATCH", action, body{"traffic_topn": 1001})
+	for _, path := range []string{action, "/servers/" + id + "/sentinel"} {
+		for column, limit := range map[string]int{"traffic_topn": 1000, "traffic_retention_1h_days": 365, "traffic_retention_1d_days": 3650} {
+			b.refused(422, column, "PATCH", path, body{column: limit + 1})
+			b.must("PATCH", path, body{column: limit})
+		}
+	}
 	for _, kind := range []string{"TRAEFIK", "CADDY"} {
 		config := "services:\n  traefik:\n    container_name: coolify-proxy\n    command: [--accesslog.format=common, --api.insecure=false]\n"
 		if kind == "CADDY" {

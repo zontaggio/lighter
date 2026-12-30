@@ -191,6 +191,12 @@ dt { color: var(--muted) } dd { margin: 0; overflow-wrap: anywhere }
 [data-theme=custom] body > nav { color: var(--side-text) }
 [data-theme=custom] body > nav > a[aria-current] { background: var(--selected); color: var(--selected-text) }
 [data-theme=custom] :is(button,.button).primary { color: var(--main-text) }
+.logtools { flex-wrap: wrap; align-items: center }
+.logtools select { width: auto }
+.log.runtime-log { height: 65vh; padding: 0; white-space: pre; text-align: left; overflow-anchor: none }
+.log-line { display: block; height: 22px; line-height: 22px; width: max-content; min-width: 100% }
+.log-line b { cursor: pointer; color: inherit; opacity: .75 }
+.log-detail { white-space: pre-wrap; overflow-wrap: anywhere }
 
 /* Graphs */
 .graph-tools, .graph-links { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem }

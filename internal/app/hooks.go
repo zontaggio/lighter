@@ -280,7 +280,7 @@ func SentinelURL(s *store.Row) any {
 	case !s.Blank("public_ipv4"):
 		return "http://" + s.Str("public_ipv4") + ":8000"
 	case !s.Blank("public_ipv6"):
-		return "http://[" + s.Str("public_ipv6") + "]:8000"
+		return "http://" + URLHost(s.Str("public_ipv6")) + ":8000"
 	}
 	return nil
 }

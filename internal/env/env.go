@@ -47,6 +47,7 @@ type Env struct {
 	// Fetch asks the secret manager of the resource for its values.
 	Fetch func(link *store.Row) (map[string]string, error)
 
+	shared  map[string]*store.Row
 	ids     map[string]int64
 	link    *store.Row
 	linked  bool
@@ -84,6 +85,9 @@ func (e *Env) IDs() map[string]int64 {
 
 // Shared returns the shared variable of the reference, or nil.
 func (e *Env) Shared(r Ref) *store.Row {
+	if e.shared != nil {
+		return e.shared[r.Type+"."+r.Key]
+	}
 	ids := e.IDs()
 	id, ok := ids[r.Type]
 	if !ok {
@@ -141,19 +145,27 @@ func (e *Env) Value(v *store.Row) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	var missing []string
-	value = secret.ReplaceAllStringFunc(value, func(m string) string {
-		key := secret.FindStringSubmatch(m)[1]
-		s, ok := secrets[key]
-		if !ok && !slices.Contains(missing, key) {
-			missing = append(missing, key)
-		}
-		return s
-	})
+	value, missing := resolveSecrets(value, secrets)
 	if missing != nil {
 		return "", false, fmt.Errorf("Missing secret keys: %s (referenced by %s).", strings.Join(missing, ", "), v.Str("key"))
 	}
 	return value, true, nil
+}
+
+func resolveSecrets(value string, secrets map[string]string) (string, []string) {
+	var missing []string
+	value = secret.ReplaceAllStringFunc(value, func(m string) string {
+		key := secret.FindStringSubmatch(m)[1]
+		s, ok := secrets[key]
+		if !ok {
+			if !slices.Contains(missing, key) {
+				missing = append(missing, key)
+			}
+			return m
+		}
+		return s
+	})
+	return value, missing
 }
 
 // HasSecretRef tells whether the text has a reference such as {{vault.KEY}}.
@@ -343,6 +355,8 @@ func (e *Env) Command(v *store.Row, value string) string {
 
 // Register checks references when a user saves a variable.
 func Register(a *app.App) {
+	a.DB.On("environment_variables", forgetCompose)
+	a.DB.On("shared_environment_variables", forgetCompose)
 	a.DB.On("environment_variables", func(d *store.DB, e store.Event, r *store.Row) {
 		if e == store.Saving && r.Dirty("value") {
 			Authorize(d, app.Morph(d, r, "resourceable"), store.String(r.Original("value")), r.Str("value"), "value")
@@ -381,4 +395,45 @@ func (e *Env) deny(actor *access.Actor, r Ref) string {
 		return "This API token is limited to selected projects, environments, or resources, so it cannot reference the " + r.Type + " shared variable " + name + ". Use a token for the whole team."
 	}
 	return "You cannot reference the shared variable " + name + ", because you cannot read its value."
+}
+
+// A rendered Compose file may contain the old value, which redaction can no longer recognize.
+// Save services through their model so legacy routing ports survive the next parse.
+func forgetCompose(d *store.DB, event store.Event, v *store.Row) {
+	if !v.Bool("is_shown_once") || event != store.Deleting && (event != store.Updated || !v.Dirty("key", "value", "is_shown_once")) {
+		return
+	}
+	clear := func(table, where string, args ...any) {
+		where = "docker_compose IS NOT NULL AND (" + where + ")"
+		switch table {
+		case "applications":
+			d.Exec("UPDATE applications SET docker_compose=NULL WHERE "+where, args...)
+		case "services":
+			for _, r := range d.All(table, where, args...) {
+				d.Update(r, map[string]any{"docker_compose": nil})
+			}
+		}
+	}
+	if v.T.Name == "environment_variables" {
+		clear(app.TableOf(v.Str("resourceable_type")), "id=?", v.Int("resourceable_id"))
+		return
+	}
+	for _, table := range []string{"applications", "services"} {
+		switch v.Str("type") {
+		case "server":
+			if table == "services" {
+				clear(table, "server_id=?", v.Get("server_id"))
+				continue
+			}
+			for _, kind := range []string{"standalone_dockers", "swarm_dockers"} {
+				clear(table, "destination_type=? AND destination_id IN (SELECT id FROM "+kind+" WHERE server_id=?)", app.Class(kind), v.Get("server_id"))
+			}
+		case "environment":
+			clear(table, "environment_id=?", v.Get("environment_id"))
+		case "project":
+			clear(table, "environment_id IN (SELECT id FROM environments WHERE project_id=?)", v.Get("project_id"))
+		case "team":
+			clear(table, "environment_id IN (SELECT e.id FROM environments e JOIN projects p ON p.id=e.project_id WHERE p.team_id=?)", v.Get("team_id"))
+		}
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/store"
 )
@@ -93,6 +94,17 @@ func (e *Env) Locked(v *store.Row) bool {
 // Secrets to hide in the logs of the resource. Known are the values of variables that the team can read, which only
 // matter for longer texts; locked values are always hidden. With fetch, the secret manager is asked too.
 func (e *Env) LogSecrets(vars []*store.Row, fetch bool) (known, locked []string) {
+	// Collect all references before expanding variants so each scope costs one query at most.
+	for _, v := range vars {
+		if len(Refs(v.Str("value"))) > 0 {
+			e.shared = map[string]*store.Row{}
+			defer func() { e.shared = nil }()
+			for _, item := range e.scopedVariables() {
+				e.shared[item.Str("type")+"."+item.Str("key")] = item
+			}
+			break
+		}
+	}
 	r := e.Resource
 	all := true
 	switch r.T.Name {
@@ -135,4 +147,60 @@ func (e *Env) LogSecrets(vars []*store.Row, fetch bool) (known, locked []string)
 		}
 	}
 	return distinct(known), distinct(locked)
+}
+
+// DisplayCompose masks the generated copy only. Shared values may have been substituted directly
+// in the Compose file, with no corresponding resource variable.
+func (e *Env) DisplayCompose(actor *access.Actor) string {
+	text := e.Resource.Str("docker_compose")
+	var values []string
+	for _, v := range e.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_shown_once=1", app.Class(e.Resource.T.Name), e.Resource.ID()) {
+		values = append(values, e.valueForms(v)...)
+	}
+	for _, v := range e.scopedVariables() {
+		if v.Bool("is_shown_once") || actor == nil || !actor.Allow("viewSensitive", v) {
+			values = append(values, SecretForms(v.Str("value"))...)
+		}
+	}
+	// Mask the union of matches. Replacing in sequence exposes suffixes of overlapping values.
+	var hidden []bool
+	for _, value := range distinct(values) {
+		for start := 0; start < len(text); {
+			i := strings.Index(text[start:], value)
+			if i < 0 {
+				break
+			}
+			if hidden == nil {
+				hidden = make([]bool, len(text))
+			}
+			start += i
+			for j := start; j < start+len(value); j++ {
+				hidden[j] = true
+			}
+			start++
+		}
+	}
+	if hidden == nil {
+		return text
+	}
+	var out strings.Builder
+	for i, hide := range hidden {
+		if !hide {
+			out.WriteByte(text[i])
+		} else if i == 0 || !hidden[i-1] {
+			out.WriteString("<locked>")
+		}
+	}
+	return out.String()
+}
+
+func (e *Env) scopedVariables() []*store.Row {
+	ids := e.IDs()
+	var out []*store.Row
+	for _, kind := range types {
+		if id, ok := ids[kind]; ok {
+			out = append(out, e.DB.All("shared_environment_variables", "type=? AND team_id=? AND "+kind+"_id=?", kind, ids["team"], id)...)
+		}
+	}
+	return out
 }

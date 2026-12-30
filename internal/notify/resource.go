@@ -247,7 +247,11 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 		}
 		n.schedule = b
 		frequency = b.Str("frequency")
-		r = app.Morph(a.DB, b, relation)
+		if !volume && b.Str("database_type") == "instance" && b.Int("team_id") == 0 {
+			name, dbName, url = "Instance Backup", "SQLite", base+"/settings/backup"
+		} else {
+			r = app.Morph(a.DB, b, relation)
+		}
 		if volume && r != nil {
 			if r.T.Name == "local_file_volumes" {
 				storage = "Directory " + r.Str("fs_path")

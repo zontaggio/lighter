@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"strings"
 	"unicode/utf8"
 
@@ -103,7 +104,9 @@ func resourceTags(c *Ctx, r *store.Row) (int, any) {
 }
 
 func (c *Ctx) AttachTags(r *store.Row, names []any, field string) {
-	c.DB.Tx(func(d *store.DB) error {
+	denial := c.Actor.DenyCreate("tags", c.Team, nil)
+	// Auditing a denial needs the SQLite writer. Roll back the batch before reporting it.
+	err := c.DB.Tx(func(d *store.DB) error {
 		for _, value := range names {
 			name := tagName(store.String(value))
 			if utf8.RuneCountInString(name) < 2 {
@@ -111,11 +114,16 @@ func (c *Ctx) AttachTags(r *store.Row, names []any, field string) {
 			}
 			t := d.One("tags", "team_id = ? AND name = ?", c.Team, name)
 			if t == nil {
-				c.AuthorizeCreate("tags", nil)
+				if denial != "" {
+					return errors.New(denial)
+				}
 				t = d.Create("tags", map[string]any{"name": name, "team_id": c.Team})
 			}
 			d.Exec("INSERT OR IGNORE INTO taggables (tag_id,taggable_type,taggable_id) VALUES (?,?,?)", t.ID(), app.Class(r.T.Name), r.ID())
 		}
 		return nil
 	})
+	if err != nil {
+		c.deny(err.Error())
+	}
 }

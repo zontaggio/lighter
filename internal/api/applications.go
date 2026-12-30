@@ -246,6 +246,7 @@ func saveApplication(c *Ctx, kind string) (int, any) {
 			}
 			return repositoryErrors(v)
 		}}
+		rules["name"] = valid.OptionalName[1:]
 		// Settings forms can send unchanged commands saved before stricter validation.
 		if c.Session != nil {
 			for _, k := range []string{"install_command", "build_command", "start_command"} {

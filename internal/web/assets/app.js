@@ -9,7 +9,7 @@ const el = (tag, props = {}, ...children) => {
 
 // ---- messages
 
-function toast(text, bad) {
+function toast(text, bad, persistent = false) {
   const box = $('#toasts')
   // An open dialog hides everything behind it from screen readers, so the message goes into the dialog.
   const top = $$('dialog[open]').pop() || document.body
@@ -18,7 +18,15 @@ function toast(text, bad) {
   node.setAttribute('role', bad ? 'alert' : 'status')
   box.append(node)
   node.onclick = () => node.remove()
-  setTimeout(() => node.remove(), bad ? 9000 : 4500)
+  if (persistent) {
+    const dismiss = el('button', { type: 'button', className: 'plain', textContent: 'Dismiss' })
+    node.append(dismiss)
+    return
+  }
+  let timer
+  node.onmouseenter = () => clearTimeout(timer)
+  node.onmouseleave = () => { timer = setTimeout(() => node.remove(), bad ? 9000 : 4500) }
+  node.onmouseleave()
 }
 const later = sessionStorage.getItem('toast')
 if (later) { sessionStorage.removeItem('toast'); addEventListener('DOMContentLoaded', () => toast(later)) }
@@ -60,7 +68,8 @@ function explain(data, form) {
   for (const [name, list] of Object.entries(errors)) {
     const text = [].concat(list).join(' ')
     texts.push(text)
-    const field = form && $(`[name="${CSS.escape(name)}"]`, form)
+    const field = form && ($(`[name="${CSS.escape(name)}"]`, form) ||
+      $(`[data-list="${CSS.escape(name.replace(/\.\d+$/, ''))}"] > button`, form))
     if (!field) continue
     field.setAttribute('aria-invalid', 'true')
     field.closest('.field')?.append(el('small', { className: 'error', textContent: text }))
@@ -77,7 +86,7 @@ async function after(at, data) {
     field.value = data.knownHosts
     field.dispatchEvent(new Event('input', { bubbles: true }))
     field.focus()
-    return toast(data.toast)
+    return toast(data.toast, false, data.persistent)
   }
   if (data.postFields && data.action) {
     const url = new URL(data.action)
@@ -103,7 +112,7 @@ async function after(at, data) {
     else location.href = url
     return
   } else await refresh(true)
-  if (done) toast(done)
+  if (done) toast(done, false, data.persistent)
   document.dispatchEvent(new CustomEvent('done', { detail: { at, data } }))
 }
 
@@ -125,6 +134,22 @@ async function act(button, extra) {
   const d = button.dataset
   button.setAttribute('aria-busy', 'true')
   const body = { ...(d.body ? JSON.parse(d.body) : {}), ...extra }
+  if (d.action === '/api/ui/settings/email/test') {
+    const form = $('form[data-action="/api/v1/settings/email"]')
+    if (form) {
+      const fields = values(form)
+      const changed = Object.fromEntries(Object.entries(fields).filter(([k, v]) => initial.get(form)?.[k] !== v))
+      if (Object.keys(changed).length) {
+        const saved = await send('PATCH', form.dataset.action, changed)
+        if (!saved.ok) {
+          button.removeAttribute('aria-busy')
+          toast(explain(saved.data, form), true)
+          return false
+        }
+        initial.set(form, fields)
+      }
+    }
+  }
   const res = await send(d.method, d.action, d.method === 'DELETE' && !Object.keys(body).length ? undefined : body)
   button.removeAttribute('aria-busy')
   if (!res.ok) toast(explain(res.data), true)
@@ -357,7 +382,12 @@ function summary(box) {
 
 // chips show the chosen options of a list, each with a button that takes it out.
 function chips(box) {
-  $('.chips', box).replaceChildren(...$$('[aria-selected=true]', box).map(o => {
+  const selected = $$('[aria-selected=true]', box)
+  const trigger = $(':scope > button', box)
+  trigger.dataset.placeholder ??= trigger.textContent
+  trigger.textContent = selected.length > 2 ? selected.length + ' selected' :
+    selected.map(o => o.textContent).join(', ') || trigger.dataset.placeholder
+  $('.chips', box).replaceChildren(...selected.map(o => {
     const button = el('button', { type: 'button', textContent: o.textContent + ' ×', onclick: () => toggle(o) })
     button.setAttribute('aria-label', 'Remove ' + o.textContent)
     return button
@@ -477,6 +507,10 @@ document.addEventListener('click', e => {
   else if (d.action && t.type === 'button') act(t)
 })
 document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'f' && !e.target.matches('[data-logfilter]')) {
+    const filter = $('[data-logfilter]')
+    if (filter) { e.preventDefault(); filter.focus(); filter.select(); return }
+  }
   if (e.key === 'Escape') {
     shut()
     if (document.body.classList.contains('nav-open')) {
@@ -608,48 +642,234 @@ function live() {
   }
 }
 
-// follow adds new lines to a log until the source ends.
+// Keep the searchable buffer separate from the small set of visible rows.
+function logViewer(log, tools) {
+  const rows = [], height = 22
+  let bytes = 0
+  const encoder = new TextEncoder()
+  const search = $('input', tools)
+  const detail = el('pre', { className: 'log-detail', hidden: true })
+  log.after(detail)
+  log.classList.add('runtime-log')
+  const levels = ['debug', 'info', 'warn', 'error', 'other']
+  const load = key => { try { return localStorage.getItem(key) } catch { return null } }
+  const save = (key, val) => { try { localStorage.setItem(key, val) } catch {} }
+  const level = el('select', { 'ariaLabel': 'Log level' }, el('option', { value: '', textContent: 'All levels' }))
+  for (const key of levels) level.append(el('option', { value: key, textContent: key }))
+  if (levels.includes(load('log-level'))) level.value = load('log-level')
+  const view = el('button', { type: 'button' })
+  const count = el('small')
+  tools.append(level, view, count)
+  let textView = load('log-text') !== 'false', following = true, filtered = [], frame, dirty = false
+  const paint = () => {
+    frame = 0
+    const needle = search.value.toLowerCase()
+    if (dirty) {
+      if (rows.some(row => row.stamp)) rows.sort((a, b) => a.stamp.localeCompare(b.stamp))
+      let remove = 0
+      while (rows.length - remove > 50000 || bytes > 5 * 1024 * 1024) bytes -= rows[remove++].size
+      if (remove) rows.splice(0, remove)
+      filtered = rows.filter(r => (!level.value || level.value === r.level) && (!needle || r.text.toLowerCase().includes(needle)))
+      count.textContent = filtered.length + ' lines'
+      dirty = false
+    }
+    const max = filtered.length
+    const from = Math.max(0, Math.floor(log.scrollTop / height) - 6)
+    const to = Math.min(max, from + Math.ceil(log.clientHeight / height) + 14)
+    const pad = n => { const block = el('div'); block.style.height = n * height + 'px'; return block }
+    const nodes = [pad(from)]
+    for (const row of filtered.slice(from, to)) {
+      const line = el('span', { className: 'log-line' + (row.err ? ' err' : '') })
+      if (!textView) {
+        line.append(el('b', { textContent: row.level.padEnd(7) }))
+        line.onclick = () => { detail.textContent = row.text; detail.hidden = false }
+      }
+      const lower = row.text.toLowerCase()
+      let start = 0, index
+      while (needle && (index = lower.indexOf(needle, start)) !== -1) {
+        line.append(row.text.slice(start, index), el('mark', { textContent: row.text.slice(index, index + needle.length) }))
+        start = index + needle.length
+      }
+      line.append(row.text.slice(start) + '\n')
+      nodes.push(line)
+    }
+    nodes.push(pad(max - to))
+    log.replaceChildren(...nodes)
+    view.textContent = textView ? 'Grid view' : 'Text view'
+  }
+  const schedule = () => { frame ||= requestAnimationFrame(paint) }
+  log.onscroll = schedule
+  const reset = () => { log.scrollTop = 0; dirty = true; detail.hidden = true; schedule() }
+  search.placeholder = 'Search logs (Ctrl+F)'
+  search.oninput = reset
+  level.onchange = () => { save('log-level', level.value); reset() }
+  view.onclick = () => { textView = !textView; save('log-text', textView); reset() }
+  $('[data-logstop]', tools).onclick = e => {
+    following = !following
+    e.target.setAttribute('aria-pressed', following)
+    if (following) log.scrollTop = log.scrollHeight
+  }
+  const contents = () => rows.map(r => r.text).join('\n')
+  $('[data-logcopy]', tools).onclick = async () => {
+    try {
+      if (navigator.clipboard) await navigator.clipboard.writeText(contents())
+      else {
+        const area = el('textarea', { value: contents() })
+        tools.append(area)
+        area.select()
+        const copied = document.execCommand('copy')
+        area.remove()
+        if (!copied) throw new Error()
+      }
+      toast('Log copied.')
+    } catch { toast('Could not copy the log. Use Download to save it.', true) }
+  }
+  $('[data-logsave]', tools).onclick = () => {
+    const link = el('a', { href: URL.createObjectURL(new Blob([contents()])), download: log.getAttribute('aria-label').replace(/\W+/g, '-') + '.txt' })
+    link.click()
+    URL.revokeObjectURL(link.href)
+  }
+  const url = new URL(log.dataset.source, location.href)
+  const times = url.searchParams.has('times')
+  if (url.pathname === '/logs') {
+    url.searchParams.set('download', '1')
+    tools.append(el('a', { textContent: 'Download all logs', href: url.href, download: 'logs.txt' }))
+  }
+  const resize = new ResizeObserver(schedule)
+  resize.observe(log)
+  paint()
+  return ({ text, err, origin }) => {
+    const scroll = rows.length > 0 && following && !search.value && log.scrollTop + log.clientHeight >= log.scrollHeight - 40
+    for (let part of text.split('\n')) {
+      const stamp = origin && part.match(/^\d{4}-\d\d-\d\dT\S+ /)?.[0] || ''
+      if (origin) part = (times ? stamp : '') + '[' + origin + '] ' + part.slice(stamp.length)
+      const key = part.match(/\b(debug|info|warn|error)\b/i)?.[1].toLowerCase() || (err ? 'error' : 'other')
+      const size = encoder.encode(part).length + 1
+      bytes += size
+      rows.push({ text: part, stamp, err, level: key, size })
+    }
+    dirty = true
+    schedule()
+    if (scroll) requestAnimationFrame(() => { log.scrollTop = log.scrollHeight })
+  }
+}
+
 function follow(log) {
   const source = new EventSource(log.dataset.source)
   const tools = log.previousElementSibling?.matches('.logtools') ? log.previousElementSibling : null
-  let following = true
-  const matches = line => { line.hidden = !line.textContent.toLowerCase().includes($('input', tools).value.toLowerCase()) }
-  if (tools) {
-    $('input', tools).oninput = () => [...log.children].forEach(matches)
-    $('[data-logstop]', tools).onclick = e => { following = !following; e.target.setAttribute('aria-pressed', following); if (following) log.scrollTop = log.scrollHeight }
-    $('[data-logcopy]', tools).onclick = async () => {
-      try {
-        if (navigator.clipboard) await navigator.clipboard.writeText(log.textContent)
-        else {
-          window.getSelection().selectAllChildren(log)
-          if (!document.execCommand('copy')) throw new Error()
-        }
-        toast('Log copied.')
-      } catch { toast('Select and copy the log manually.', true) }
-    }
-    $('[data-logsave]', tools).onclick = () => {
-      const link = el('a', { href: URL.createObjectURL(new Blob([log.textContent])), download: log.getAttribute('aria-label').replace(/\W+/g, '-') + '.txt' })
-      link.click()
-      URL.revokeObjectURL(link.href)
-    }
-  }
+  const viewer = tools && logViewer(log, tools)
   log.scrollTop = log.scrollHeight
   source.onmessage = e => {
-    const atEnd = following && (tools || log.scrollTop + log.clientHeight > log.scrollHeight - 40)
-    const { text, err } = JSON.parse(e.data)
-    for (const part of text.split('\n')) {
-      const line = el('span', { textContent: part + '\n', className: err ? 'err' : '' })
-      if (tools) matches(line)
-      log.append(line)
-    }
+    const data = JSON.parse(e.data)
+    if (viewer) return viewer(data)
+    const atEnd = log.scrollTop + log.clientHeight > log.scrollHeight - 40
+    for (const part of data.text.split('\n')) log.append(el('span', { textContent: part + '\n', className: data.err ? 'err' : '' }))
     while (log.childElementCount > 50000) log.firstChild.remove()
     if (atEnd) log.scrollTop = log.scrollHeight
   }
   source.addEventListener('complete', () => { source.close(); log.removeAttribute('data-source') })
-  source.addEventListener('end', () => { source.close(); log.removeAttribute('data-source'); refresh() })
+  source.addEventListener('end', () => { source.close(); log.removeAttribute('data-source'); if (!viewer) refresh() })
+}
+
+function trafficTables(root) {
+  const get = k => { try { return localStorage.getItem('traffic-' + k) } catch {} }
+  const set = (k, v) => { try { localStorage.setItem('traffic-' + k, v) } catch {} }
+  for (const setup of $$('[data-traffic-setup]', root)) {
+    const key = 'dismiss-' + setup.dataset.trafficSetup
+    setup.hidden = get(key) === '1'
+    $('button', setup).onclick = () => { setup.hidden = true; set(key, '1') }
+  }
+  for (const label of $$('[data-country]', root)) {
+    try { label.textContent = new Intl.DisplayNames(['en'], { type: 'region' }).of(label.dataset.country) } catch {}
+  }
+  for (const places of $$('[data-locations]', root)) {
+    const tables = $$('[data-breakdown]', places)
+    if (tables.length !== 2) continue
+    const buttons = $$(':scope > button', places)
+    const select = n => tables.forEach((table, i) => {
+      table.hidden = i !== n
+      buttons[i].setAttribute('aria-pressed', i === n)
+    })
+    buttons.forEach((button, n) => { button.onclick = () => { select(n); set('locations', n) } })
+    select(get('locations') === '1' ? 1 : 0)
+  }
+  for (const section of $$('[data-breakdown]', root)) {
+    const body = $('tbody', section), rows = [...body.rows], headers = $$('th', section)
+    const tools = $('[data-tools]', section), more = $('[data-more]', section), input = $('input', section)
+    const key = 'order-' + section.dataset.breakdown
+    const label = tools?.textContent
+    let showTools = false, all = false, order = Number(get(key)) || -2
+    if (![1, 2, 3, -1, -2, -3].includes(order)) order = -2
+    function show() {
+      let count = 0
+      for (const row of rows) {
+        const match = (showTools || !('tool' in row.dataset)) && row.textContent.toLowerCase().includes(input.value.toLowerCase())
+        row.hidden = !match || (++count > 10 && !all)
+      }
+      more.hidden = count <= 10
+      more.textContent = all ? 'Show fewer' : 'Show all'
+    }
+    function sort() {
+      const i = Math.abs(order) - 1
+      rows.sort((a, b) => {
+        const x = a.cells[i].textContent.trim(), y = b.cells[i].textContent.trim()
+        return Math.sign(order) * (i ? Number(x) - Number(y) : x.localeCompare(y))
+      })
+      body.append(...rows)
+      headers.forEach((th, n) => th.setAttribute('aria-sort', i === n ? (order > 0 ? 'ascending' : 'descending') : 'none'))
+      show()
+    }
+    headers.forEach((th, n) => {
+      $('button', th).onclick = () => {
+        order = (n + 1) * (order === n + 1 ? -1 : 1)
+        set(key, order)
+        sort()
+      }
+    })
+    if (tools) tools.onclick = () => { showTools = !showTools; tools.textContent = showTools ? 'Hide container tooling' : label; show() }
+    more.onclick = () => { all = !all; show() }
+    input.oninput = show
+    sort()
+  }
+}
+
+function codeEditor(area) {
+  if (area.disabled || area.readOnly) return
+  area.title = 'Tab indents. Press Escape, then Tab to move focus.'
+  let leave = false
+  area.onkeydown = e => {
+    if (e.key === 'Escape') { leave = true; return }
+    if (leave || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) { leave = false; return }
+    const start = area.selectionStart, end = area.selectionEnd
+    const line = area.value.slice(0, start).split('\n').pop()
+    if (e.key === 'Enter') {
+      const indent = line.match(/^[ \t]+/)?.[0]
+      if (!indent) return
+      area.setRangeText('\n' + indent, start, end, 'end')
+    } else if (e.key === 'Tab') {
+      if (e.shiftKey && !line.startsWith(' ') && !line.startsWith('\t')) return
+      if (start === end && !e.shiftKey) area.setRangeText('  ', start, end, 'end')
+      else {
+        const from = start - line.length
+        const lines = area.value.slice(from, end).replace(/^(?!$)/gm, '  ')
+        const text = e.shiftKey ? area.value.slice(from, end).replace(/^(?: {1,2}|\t)/gm, '') : lines
+        area.setRangeText(text, from, end, 'select')
+      }
+    } else return
+    e.preventDefault()
+    area.dispatchEvent(new Event('input', { bubbles: true }))
+  }
 }
 
 function start(root = document) {
+  $$('textarea.code', root).forEach(codeEditor)
+  trafficTables(root)
+  $$('[data-poll]', root).forEach(el => {
+    const timer = setInterval(() => {
+      if (!el.isConnected) clearInterval(timer)
+      else if (!document.hidden) refresh()
+    }, Number(el.dataset.poll) * 1000)
+  })
   $$('[data-abilities]', root).forEach(summary)
   $$('.listbox.many', root).forEach(chips)
   $$('form[data-action]', root).forEach(f => { initial.set(f, values(f)); conditions(f) })

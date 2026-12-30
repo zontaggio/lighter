@@ -3,6 +3,8 @@ package web
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -175,5 +177,154 @@ func TestDatabaseProxyOwner(t *testing.T) {
 	version = "<no value>"
 	if owner() != nil {
 		t.Fatal("trusted an unlabeled container")
+	}
+}
+
+func TestGeneralPersistence(t *testing.T) {
+	x := start(t)
+	paths := x.resources()
+	d := x.app.DB
+	b := x.root()
+	for kind, table := range map[string]string{"database": "standalone_postgresqls", "application": "applications"} {
+		r := d.One(table, "1")
+		opts := "--hostname=persist-" + kind + " --read-only"
+		b.must("PATCH", "/v1/"+kind+"s/"+r.UUID(), body{"name": "saved-" + kind, "description": "Updated description", "custom_docker_run_options": opts})
+		b.sees(paths[kind], "saved-"+kind, "Updated description", opts)
+	}
+	r := d.One("standalone_postgresqls", "1")
+	for engine, key := range map[string]string{"keydb": "keydb_password", "dragonfly": "dragonfly_password", "clickhouse": "clickhouse_admin_password"} {
+		table := strings.Replace("standalone_"+engine+"s", "dragonflys", "dragonflies", 1)
+		db := d.Create(table, body{"name": engine, "environment_id": r.Int("environment_id"), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), key: "test-value"})
+		path := "/v1/databases/" + db.UUID()
+		b.must("PATCH", path, body{key: "initial-value"})
+		d.Update(db, body{"started_at": store.Now()})
+		b.must("PATCH", path, body{key: "unwanted-value", "description": "Updated"})
+		if saved := d.Find(table, db.ID()); saved.Str(key) != "initial-value" || saved.Str("description") != "Updated" {
+			t.Error(table)
+		}
+	}
+}
+
+func TestActivityMonitor(t *testing.T) {
+	x := start(t)
+	path := x.resources()["database"]
+	b := x.root()
+	d := x.app.DB
+	r := d.One("standalone_postgresqls", "1")
+	p := body{"operation": "database-start", "type_uuid": r.UUID(), "status": "queued", "team_id": 0}
+	a := d.Create("activity_log", body{"description": "[]", "subject_type": app.Class(r.T.Name), "subject_id": r.ID(), "properties": p, "event": "inline"})
+	b.sees(path, "Waiting for output.", `data-poll="2"`)
+	p["status"] = "in_progress"
+	d.Update(a, body{"properties": p, "description": `[{"output":"activity-marker"},{"output":"<script>alert(1)</script>"}]`})
+	b.sees(path, "activity-marker", "&lt;script&gt;")
+	p["status"], p["exitCode"] = "finished", 0
+	d.Update(a, body{"properties": p})
+	if _, html := b.open(path); strings.Contains(html, `data-poll="2"`) || !strings.Contains(html, "activity-marker") {
+		t.Error("polling after completion")
+	}
+	for _, team := range []any{nil, 1, "invalid"} {
+		p["team_id"] = team
+		d.Update(a, body{"properties": p})
+		if _, html := b.open(path); strings.Contains(html, "activity-marker") {
+			t.Error("orphan activity shown", team)
+		}
+	}
+}
+
+func TestBackupDestinations(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	b := x.root()
+	makeStorage := func(team int64, name string) *store.Row {
+		return d.Create("s3_storages", body{"name": name, "team_id": team, "endpoint": "https://s3.amazonaws.com", "key": "test", "secret": "sample", "bucket": "backup", "is_usable": true})
+	}
+	one, two := makeStorage(0, "First target"), makeStorage(0, "Second target")
+	foreign := makeStorage(d.Create("teams", body{"name": "Other"}).ID(), "Other target")
+	b.sees("/settings/backup", "First target", "Second target")
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
+	const action = "/ui/settings/backup"
+	b.must("PATCH", action, body{"frequency": "daily", "s3_storage_uuids": []string{one.UUID(), foreign.UUID(), two.UUID(), two.UUID()}})
+	schedule := d.One("scheduled_database_backups", "database_type='instance'")
+	if !schedule.Bool("save_s3") || d.Count("scheduled_database_backup_s3_storage", "scheduled_database_backup_id=?", schedule.ID()) != 2 || d.Exists("scheduled_database_backup_s3_storage", "s3_storage_id=?", foreign.ID()) {
+		t.Fatal("wrong destinations")
+	}
+	b.sees("/storages/"+two.UUID(), "/settings/backup", "Instance Backup")
+	file := filepath.Join(x.app.DataDir, "backups", "jangada-20260301T000000Z-abc12345.tar.gz")
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	e := d.Create("scheduled_database_backup_executions", body{"scheduled_database_backup_id": schedule.ID(), "status": "success", "filename": file, "size": 7})
+	path := "/settings/backup/" + e.UUID()
+	b.sees("/settings/backup", path)
+	b.sees(path, "archive")
+	u := x.user("member@example.test")
+	membership := d.Create("team_user", body{"team_id": 0, "user_id": u.ID(), "role": "member"})
+	member := x.login(u.Str("email"), rootPassword)
+	member.must("POST", "/ui/team/switch", body{"team": 0})
+	if status, _ := member.open(path); status != 403 {
+		t.Fatal(status)
+	}
+	member.refused(403, "admins", "PATCH", action, body{"frequency": "daily", "s3_storage_uuids": []string{one.UUID()}})
+	d.Update(membership, body{"role": "admin"})
+	member.sees(path, "archive")
+	d.Update(e, body{"filename": filepath.Join(x.app.DataDir, "jangada.db")})
+	if status, _ := b.open(path); status != 404 {
+		t.Fatal(status)
+	}
+	b.refused(422, "HTTPS", "PATCH", action, body{"frequency": "daily", "s3_storage_uuids": []string{foreign.UUID()}})
+	b.must("PATCH", action, body{"frequency": "daily", "s3_storage_uuids": []string{}})
+	if d.Find(schedule.T.Name, schedule.ID()).Bool("save_s3") || d.Count("scheduled_database_backup_s3_storage", "scheduled_database_backup_id=?", schedule.ID()) != 0 {
+		t.Fatal("destinations retained")
+	}
+}
+
+func TestStorageSchedules(t *testing.T) {
+	x := start(t)
+	x.resources()
+	d, b := x.app.DB, x.root()
+	team := d.Create("teams", body{"name": "other"})
+	makeStorage := func(name string, team int64) *store.Row {
+		return d.Create("s3_storages", body{"team_id": team, "name": name, "endpoint": "https://s3.amazonaws.com", "key": "test", "secret": "test", "bucket": "backup", "is_usable": true})
+	}
+	first, second, outside := makeStorage("First", 0), makeStorage("Second", 0), makeStorage("Foreign", team.ID())
+	r := d.One("standalone_postgresqls", "1")
+	vol := d.Create("local_persistent_volumes", body{"resource_type": app.Class(r.T.Name), "resource_id": r.ID(), "name": "data", "mount_path": "/data"})
+	for _, kind := range []string{"database", "volume"} {
+		table := "scheduled_" + kind + "_backups"
+		values := body{"team_id": 0, "frequency": "daily", "s3_storage_id": first.ID(), "save_s3": true, "disable_local_backup": true}
+		if kind == "database" {
+			values["database_type"], values["database_id"] = app.Class(r.T.Name), r.ID()
+		} else {
+			values["backupable_type"], values["backupable_id"] = app.Class(vol.T.Name), vol.ID()
+		}
+		schedule := d.Create(table, values)
+		path := "/storages/" + first.UUID()
+		b.sees(path, "Move to Second", schedule.UUID())
+		if kind == "volume" {
+			b.sees(path, "Volume data")
+		}
+		action := "/ui" + path + "/backups"
+		changes := body{"kind": kind, "schedule": schedule.UUID(), "destination": outside.UUID()}
+		b.refused(404, "Storage", "PATCH", action, changes)
+		d.Update(schedule, body{"team_id": team.ID()})
+		for _, to := range []string{"remove", second.UUID()} {
+			changes["destination"] = to
+			b.refused(404, "Backup", "PATCH", action, changes)
+		}
+		if d.Find(table, schedule.ID()).Int("s3_storage_id") != first.ID() {
+			t.Fatal("changed another team's backup")
+		}
+		d.Update(schedule, body{"team_id": 0})
+		b.must("PATCH", action, changes)
+		changes["destination"] = "remove"
+		b.refused(404, "Backup", "PATCH", action, changes)
+		b.must("PATCH", "/ui/storages/"+second.UUID()+"/backups", changes)
+		got := d.Find(table, schedule.ID())
+		if !got.Null("s3_storage_id") || got.Bool("save_s3") || got.Bool("disable_local_backup") {
+			t.Fatal("last storage removed without local fallback")
+		}
 	}
 }

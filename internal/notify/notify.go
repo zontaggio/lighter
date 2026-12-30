@@ -2,6 +2,7 @@ package notify
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -292,6 +293,7 @@ func (n notice) post(a *app.App, j app.Job, r *store.Row, ch string) error {
 		if k := "telegram_notifications_" + n.event + "_thread_id"; r.Has(k) && !r.Blank(k) {
 			body["message_thread_id"] = r.Str(k)
 		}
+
 	case "pushover":
 		endpoint = "https://api.pushover.net/1/messages.json"
 		icon := map[string]string{"success": "✅ ", "error": "❌", "warning": "⚠️", "info": "ℹ️"}[n.severity(ch)]
@@ -439,4 +441,60 @@ func (n notice) claim(d *store.DB, j app.Job, now time.Time) bool {
 	return d.Exec(`INSERT INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at)
  VALUES(?,?,?,?) ON CONFLICT(notifiable_type,notifiable_id,notification)
  DO UPDATE SET sent_at=excluded.sent_at WHERE sent_at<=?`, app.Class(subject.T.Name), subject.ID(), key, now, now.Add(-interval)) > 0
+}
+
+// TryTelegram reports the test result to the person editing the channel.
+func TryTelegram(ctx context.Context, a *app.App, r *store.Row) error {
+	n, err := render(a, app.Job{Context: ctx, Args: data{"event": "test", "team": r.Int("team_id")}})
+	if err != nil {
+		return err
+	}
+	return n.telegramPost(ctx, a, r)
+}
+
+func (n notice) telegramPost(ctx context.Context, a *app.App, r *store.Row) error {
+	token := strings.TrimSpace(r.Str("telegram_token"))
+	if token == "" || strings.ContainsAny(token, "/?#\\") {
+		return errors.New("The Bot API token is not valid. Copy it again from @BotFather.")
+	}
+	body := data{"chat_id": strings.TrimSpace(r.Str("telegram_chat_id")), "text": n.telegram}
+	keyboard, _ := json.Marshal(data{"inline_keyboard": [][]data{append([]data{}, n.telegramButtons()...)}})
+	body["reply_markup"] = string(keyboard)
+	if k := "telegram_notifications_" + n.event + "_thread_id"; r.Has(k) && !r.Blank(k) {
+		body["message_thread_id"] = r.Str(k)
+	}
+	for {
+		raw, _ := json.Marshal(body)
+		req, err := http.NewRequestWithContext(ctx, "POST", "https://api.telegram.org/bot"+token+"/sendMessage", bytes.NewReader(raw))
+		if err != nil {
+			return errors.New("Invalid Telegram bot token.")
+		}
+		req.Header.Set("Content-Type", "application/json")
+
+		res, err := Do(a, req)
+		if err != nil {
+			return errors.New("Could not reach Telegram.")
+		}
+		var reply struct {
+			OK          bool
+			Description string
+		}
+		_ = json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&reply)
+		res.Body.Close()
+		if res.StatusCode == 200 && reply.OK {
+			return nil
+		}
+		if res.StatusCode == 404 || res.StatusCode == 401 {
+			return errors.New("The Bot API token is not valid. Copy it again from @BotFather.")
+		}
+		if res.StatusCode == 400 && body["reply_markup"] != nil && strings.Contains(reply.Description, "BUTTON_URL_INVALID") {
+			delete(body, "reply_markup")
+			body["text"] = n.telegram + "\n\nGo to your dashboard: " + store.String(n.buttons[0]["url"])
+			continue
+		}
+		if reply.Description == "" {
+			return status(res.StatusCode)
+		}
+		return errors.New(strings.ReplaceAll(reply.Description, token, "[hidden]"))
+	}
 }

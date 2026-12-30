@@ -41,6 +41,9 @@ func instanceBackup(ctx context.Context, a *app.App, b *store.Row) (err error) {
 		}
 		a.DB.Update(x, map[string]any{"status": status, "message": message})
 		a.DB.Update(b, map[string]any{"last_execution_at": store.Now()})
+		if a.Jobs.Has("notify") {
+			a.Jobs.Push("notify", map[string]any{"team": 0, "event": "backup_" + status, "backup_id": b.ID(), "execution_id": x.ID()})
+		}
 		a.Events.Send(app.Message{Team: 0, Type: x.T.Name, UUID: x.UUID()})
 	}()
 	source, err := sql.Open("sqlite", "file:"+a.Database()+"?mode=ro&_pragma=busy_timeout(10000)")
@@ -66,33 +69,53 @@ func instanceBackup(ctx context.Context, a *app.App, b *store.Row) (err error) {
 	}
 	a.DB.Update(x, map[string]any{"size": info.Size()})
 	if b.Bool("save_s3") {
-		s := a.DB.One("s3_storages", "team_id=0 AND id=? AND is_usable=1 AND type='s3'", b.Get("s3_storage_id"))
-		if s == nil || !strings.HasPrefix(s.Str("endpoint"), "https://") {
+		targets := Destinations(a.DB, b)
+		if len(targets) == 0 {
 			return errors.New("Choose a usable S3 storage with HTTPS.")
 		}
-		link, e := temporaryURL(s, "PUT", "jangada/"+name, "", 3600)
-		if e != nil {
-			return e
+		var failures []error
+		for _, dest := range targets {
+			replica := a.DB.Create(replicaTable(b), map[string]any{"execution_id": x.ID(), "s3_storage_id": dest.ID()})
+			e := uploadInstance(ctx, a, dest, file, name, info.Size())
+			changes := map[string]any{"s3_uploaded": e == nil}
+			if e != nil {
+				changes["message"] = e.Error()
+				failures = append(failures, e)
+			}
+			a.DB.Update(replica, changes)
 		}
-		f, e := os.Open(file)
-		if e != nil {
-			return e
-		}
-		defer f.Close()
-		req, e := http.NewRequestWithContext(ctx, "PUT", link, f)
-		if e != nil {
-			return errors.New("Invalid S3 endpoint.")
-		}
-		req.ContentLength = info.Size()
-		res, e := notify.Do(a, req)
-		if e != nil {
-			return errors.New("Cannot reach backup storage.")
-		}
-		defer res.Body.Close()
-		if res.StatusCode/100 != 2 {
-			return errors.New("S3 backup upload failed.")
+		if len(failures) > 0 {
+			return errors.Join(failures...)
 		}
 		a.DB.Update(x, map[string]any{"s3_uploaded": true})
+	}
+	return nil
+}
+func uploadInstance(ctx context.Context, a *app.App, s *store.Row, file, name string, size int64) error {
+	if s.Int("team_id") != 0 || !s.Bool("is_usable") || s.Str("type") != "s3" || !strings.HasPrefix(s.Str("endpoint"), "https://") {
+		return errors.New("Choose a usable S3 storage with HTTPS.")
+	}
+	link, e := temporaryURL(s, "PUT", "jangada/"+name, "", 3600)
+	if e != nil {
+		return e
+	}
+	f, e := os.Open(file)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	req, e := http.NewRequestWithContext(ctx, "PUT", link, f)
+	if e != nil {
+		return errors.New("Invalid S3 endpoint.")
+	}
+	req.ContentLength = size
+	res, e := notify.Do(a, req)
+	if e != nil {
+		return errors.New("Cannot reach backup storage.")
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return errors.New("S3 backup upload failed.")
 	}
 	return nil
 }

@@ -323,6 +323,19 @@ func TestRevalidationCursor(t *testing.T) {
 	if err := revalidate(t.Context(), a, time.Now().Add(time.Minute)); err != nil || calls != 1 || exists(file) || !a.DB.One("s3_storages", "name='second'").Bool("is_usable") {
 		t.Fatal("did not resume")
 	}
+	a.DB.Exec("UPDATE s3_storages SET id=0 WHERE name='first'")
+	a.DB.Create("s3_storages", map[string]any{"name": "third", "key": "example", "secret": "sample", "endpoint": "https://s3.amazonaws.com", "bucket": "third", "team_id": 0, "is_usable": false})
+	calls = 0
+	a.HTTP = apptest.HTTP(func(r *http.Request) (int, string) {
+		calls++
+		if strings.Contains(r.URL.String(), "first") {
+			return 403, "denied"
+		}
+		return 200, "<ListBucketResult/>"
+	})
+	if err := revalidate(t.Context(), a, time.Now().Add(time.Minute)); err != nil || calls != 2 || a.DB.Find("s3_storages", 0).Bool("is_usable") || !a.DB.One("s3_storages", "name='third'").Bool("is_usable") {
+		t.Fatal("zero id, failure or usable storage", calls, err)
+	}
 }
 
 func TestStorageFailureMail(t *testing.T) {
@@ -356,5 +369,27 @@ func TestBackupCompression(t *testing.T) {
 		if cmd := compressor(a.DB, s); !strings.Contains(cmd, "* "+store.String(v)+" + 99") || !strings.Contains(cmd, "gzip -3") {
 			t.Fatal(cmd)
 		}
+	}
+}
+
+func TestRevalidationRestart(t *testing.T) {
+	a := apptest.New(t)
+	const kind = "revalidate_unusable_s3_storages"
+	const key = "kernel:" + kind
+	q := app.NewJobs(a)
+	run := app.Kind{Run: func(j app.Job) error { return revalidate(j.Context, a, time.Now().Add(time.Minute)) }}
+	q.Register(kind, run)
+	q.PushOnce(key, kind, nil)
+	q.Stop()
+	q = app.NewJobs(a)
+	defer q.Stop()
+	q.Register(kind, run)
+	q.PushOnce(key, kind, nil)
+	if a.DB.Value("SELECT count(*) FROM jobs WHERE key=?", key) != int64(1) {
+		t.Fatal("duplicate dispatch after restart")
+	}
+	q.Drain()
+	if a.DB.Value("SELECT count(*) FROM jobs WHERE key=?", key) != int64(0) {
+		t.Fatal("abandoned lock")
 	}
 }

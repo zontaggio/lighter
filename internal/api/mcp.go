@@ -241,8 +241,13 @@ type mcpResponse struct {
 }
 
 func (t *mcpTool) call(c *Ctx, args card) (any, string) {
+	// The 4.7.13 image omits this action from the published tool list.
+	actions := t.Actions
+	if t.Name == "manage_server" && args["action"] == "restore_previous_ip" {
+		actions = []mcpAction{{Name: "restore_previous_ip", Ability: "write", Method: "POST", Path: "servers/{uuid}/previous-ip/restore"}}
+	}
 	var names []string
-	for _, a := range t.Actions {
+	for _, a := range actions {
 		if c.mcpCan(a.Ability) {
 			names = append(names, a.Name)
 		}

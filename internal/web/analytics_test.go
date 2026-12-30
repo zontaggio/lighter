@@ -8,19 +8,25 @@ import (
 )
 
 func TestTrafficAnalytics(t *testing.T) {
+	runScript(t, "traffic")
 	x := start(t)
 	pages := x.resources()
 	b := x.root()
-	b.sees("/analytics", "No traffic data")
+	b.sees("/analytics", "No traffic data", "Set up on localhost", "Dismiss")
+	b.sees(pages["application"]+"/analytics", "Traffic analytics is not enabled", "Enable Sentinel traffic analytics")
+	x.app.DB.Exec("UPDATE server_settings SET is_build_server=1")
+	if _, page := b.open("/analytics"); strings.Contains(page, "can start collecting traffic analytics") {
+		t.Fatal("build server")
+	}
+	x.app.DB.Exec("UPDATE server_settings SET is_build_server=0")
 	x.app.DB.Exec("UPDATE server_settings SET is_reachable=1,is_traffic_analytics_enabled=1,traffic_ip_mode='off'")
 	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
-		return remote.Result{Stdout: `{"overview":{"requests":100,"status":{"s4xx":2,"s5xx":1},"bytes_in":8,"bytes_out":22,"latency":{"p95":0.23}},"paths":[{"path":"/docs","requests":40}],"breakdowns":{"referer":[{"value":"https://www.example.com/one","requests":7,"bytesOut":700},{"value":"http://example.com/two","requests":3,"bytesOut":300}],"country":[{"value":"BR","requests":20}],"ip":[{"value":"hidden-address"}]},"series":[{"bucket":10000,"requests":50}]}`}
+		return remote.Result{Stdout: `{"overview":{"requests":100,"status":{"s4xx":2,"s5xx":1},"bytes_in":8,"bytes_out":22,"latency":{"p95":0.23}},"paths":[{"path":"/docs","requests":40}],"breakdowns":{"country":[{"value":"BR","requests":20}],"city":[{"value":"DE|BE|Berlin","requests":5,"lat":52.52,"lon":13.405},{"value":"bad","requests":3}],"useragent":[{"value":"docker/22","requests":4},{"value":"podman/6","requests":2},{"value":"Firefox","requests":1}],"ip":[{"value":"hidden-address"}]},"series":[{"bucket":10000,"requests":50}]}`}
 	}}
 	x.app.Remote = fake
 	b.sees("/?range=7d", `data-refresh="60"`, "30 bytes", "3.00%", "View analytics")
 	for _, path := range []string{"", pages["server"], pages["application"], pages["service"]} {
-		b.sees(path+"/analytics?range=30d", `data-refresh="60"`, "0.23 ms", "/docs", "Traffic over time", "🇧🇷 BR", "1000")
-		b.sees(path+"/analytics?range=30d", "0.23 ms", "/docs", "Traffic over time", "🇧🇷 BR", "1000")
+		b.sees(path+"/analytics?range=30d", `data-refresh="60"`, "0.23 ms", "/docs", "Traffic over time", "BR", "Cities", "Berlin", "52.52, 13.405", "Other", "Show 2 container tooling agents", "Firefox")
 	}
 	_, page := b.open("/analytics")
 	if strings.Contains(page, "hidden-address") {
@@ -34,7 +40,58 @@ func TestTrafficAnalytics(t *testing.T) {
 	}
 }
 
+func TestTrafficData(t *testing.T) {
+	var totals trafficTotals
+	for _, latlon := range [][2]any{{nil, nil}, {1, nil}, {"x", 1}, {"Inf", 1}, {91, 0}, {0, -181}} {
+		totals.add(body{"lat": latlon[0], "lon": latlon[1]})
+		if totals.point != "" {
+			t.Fatal(latlon)
+		}
+	}
+	totals.add(body{"lat": 52.52, "lon": 13.405, "requests": 10, "unique_visitors": 4, "s4xx": 1, "bytes_out": 4, "latency": body{"p95": 50}})
+	totals.add(body{"lat": 1, "lon": 2, "requests": 20, "unique_visitors": 6, "status": body{"s4xx": 2, "s5xx": 1}, "bytes_out": 2, "p95": 40})
+	if totals.point != "52.52, 13.405" || totals.requests != 30 || totals.visitors != 10 || totals.out != 6 || totals.errors != 4 || totals.latency != 50 {
+		t.Fatal(totals)
+	}
+	for _, tc := range []struct{ input, name, region, code string }{
+		{"de|BE|Berlin", "Berlin", "BE, ", "DE"}, {"FR|IDF|Paris", "Paris", "IDF, ", "FR"}, {"AT|3|Neunkirchen", "Neunkirchen", "", "AT"}, {"SE|O|Lidköping", "Lidköping", "", "SE"}, {"DE|Land Berlin|Berlin", "Berlin", "", "DE"}, {"US|MO|O'Fallon <b>", "O'Fallon <b>", "MO, ", "US"}, {"DE||", "Unknown", "", "DE"}, {"__other__", "Other", "", ""},
+	} {
+		got := trafficLocation("city", tc.input, "1, 2")
+		if got.Name != tc.name || got.Region != tc.region || got.Country != tc.code || (got.Point == "") != (tc.name == "Other" || tc.name == "Unknown") {
+			t.Error(got)
+		}
+	}
+	for _, prefix := range []string{"Docker", "DOCKER-client", "buildkit", "containerd", "podman", "skopeo", "cri-o"} {
+		if !containerAgent.MatchString(prefix+"/1") || containerAgent.MatchString("Mozilla "+prefix+"/1") {
+			t.Error(prefix)
+		}
+	}
+}
+
 func TestTrafficAccess(t *testing.T) {
+	x := start(t)
+	p := x.resources()
+	d := x.app.DB
+	d.Exec("UPDATE server_settings SET is_traffic_analytics_enabled=1")
+	x.app.Remote = &apptest.Remote{Reply: func(command string) remote.Result { return remote.Result{Stdout: `{"overview":{"requests":876543}}`} }}
+	u := x.user("reader@example.test")
+	d.Exec("INSERT INTO team_user(team_id,user_id,role,access) VALUES(0,?,'member',NULL)", u.ID())
+	b := x.login(u.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	b.sees("/analytics", "876543")
+	d.Exec(`UPDATE team_user SET access='[{"scope":"project","uuid":"other","levels":["read"]}]' WHERE user_id=? AND team_id=0`, u.ID())
+	for _, path := range []string{"/analytics", p["server"] + "/analytics", p["application"] + "/analytics"} {
+		if code, html := b.open(path); code == 200 || strings.Contains(html, "876543") {
+			t.Error(path, code)
+		}
+	}
+	d.Exec("DELETE FROM team_user WHERE user_id=? AND team_id=0", u.ID())
+	if _, html := b.open("/analytics"); strings.Contains(html, "876543") {
+		t.Error("removed member")
+	}
+}
+
+func TestTrafficMembership(t *testing.T) {
 	x := start(t)
 	u := x.user("limited@example.test")
 	d := x.app.DB

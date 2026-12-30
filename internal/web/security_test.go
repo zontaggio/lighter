@@ -185,6 +185,40 @@ func TestCurrentPasswordThrottle(t *testing.T) {
 	b.refused(429, "Too many attempts", "POST", path, body{"password": rootPassword})
 }
 
+func TestRevokedSettings(t *testing.T) {
+	x := start(t)
+	paths := x.resources()
+	d := x.app.DB
+	u := x.user("restricted@example.test")
+	role := d.Create("team_user", body{"team_id": 0, "user_id": u.ID(), "role": "admin"})
+	b := x.login(u.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	b.sees(integrationPath, "Vault")
+	b.sees(paths["server"]+"/terminal-access", "Allow the terminal")
+	b.sees("/team/audit", "Audit log")
+	settings := "/ui" + paths["server"] + "/settings"
+	b.must("PATCH", settings, body{"is_terminal_enabled": false})
+	d.Update(role, body{"role": "member"})
+	b.refused(403, "", "PATCH", settings, body{"is_terminal_enabled": true})
+	b.refused(403, "", "POST", "/v1"+integrationPath, body{"name": "Token", "provider": "vault", "token": "test", "metadata": body{"base_url": "https://example.test"}})
+	d.Update(d.One("server_settings", "server_id=0"), body{"sentinel_token": "hidden-marker", "logdrain_axiom_api_key": "hidden-marker"})
+	d.Update(d.One("applications", "1"), body{"http_basic_auth_password": "hidden-marker"})
+	if _, page := b.open(paths["application"]); strings.Contains(page, "hidden-marker") {
+		t.Fatal("basic auth password")
+	}
+	for _, path := range []string{paths["server"], paths["server"] + "/sentinel", paths["server"] + "/log-drains", "/team/audit", integrationPath} {
+		status, page := b.open(path)
+		if strings.Contains(page, "hidden-marker") || status == 200 && path != paths["server"] {
+			t.Error(path, status)
+		}
+	}
+	d.Exec("DELETE FROM team_user WHERE user_id=? AND team_id!=0", u.ID())
+	d.Delete(role)
+	if _, page := b.open("/team/audit"); strings.Contains(page, "Audit log") {
+		t.Fatal("removed member")
+	}
+}
+
 func TestKeyAudit(t *testing.T) {
 	x := start(t)
 	b := x.root()

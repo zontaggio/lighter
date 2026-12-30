@@ -13,6 +13,7 @@ import (
 	"jangada/internal/apptest"
 	"jangada/internal/compose"
 	"jangada/internal/deploy"
+	"jangada/internal/env"
 	"jangada/internal/remote"
 	"jangada/internal/resource"
 	"jangada/internal/sshkey"
@@ -49,6 +50,9 @@ func commonFixture(t *testing.T, table string) *resourceFixture {
 		data["postgres_password"] = "sample"
 	}
 	r := a.DB.Create(table, data)
+	if r.Int("environment_id") != e.ID() || r.Int("destination_id") != 0 || r.Str("destination_type") != app.Class("standalone_dockers") || table == "services" && r.Int("server_id") != 0 || table == "applications" && !a.DB.Exists("application_settings", "application_id=?", r.ID()) {
+		t.Fatal("resource links or settings missing")
+	}
 	return &resourceFixture{s, t, r, token, "/api/v1/" + resourceKind(r) + "s/" + r.UUID()}
 }
 
@@ -320,8 +324,27 @@ func TestReadOnlyComposeFiles(t *testing.T) {
         target: /srv/conf
         read_only: true
       - ${FOLDER:-./assets}:/srv/assets:ro
+      - ./writable:/srv/writable
+      - {type: bind, source: ./rw, target: /srv/rw, read_only: false}
+      - {type: bind, source: ./auto, target: /srv/auto}
+      - {type: volume, source: cache, target: /srv/cache, read_only: true}
+  worker:
+    image: nginx
+    volumes: [./site:/srv/site]
+  empty:
+    image: nginx
 `})
 	base := resource.Directory(f.BasePath, f.DB, f.row)
+	for _, tc := range []struct {
+		owner, path string
+		ro          bool
+	}{{"web", "rw", false}, {"web", "writable", false}, {"web", "auto", false}, {"worker", "site", false}, {"empty", "site", false}, {"missing", "site", false}, {"web", "other", false}, {"web", "cache", true}} {
+		owner := f.DB.New("service_applications", card{"name": tc.owner})
+		v := f.DB.New(resource.Files, card{"fs_path": tc.path, "mount_path": "/srv/" + tc.path})
+		if resource.ReadOnly(f.DB, f.BasePath, f.row, owner, v) != tc.ro {
+			t.Error(tc)
+		}
+	}
 	for _, path := range []string{"site", "conf", "assets"} {
 		v := f.DB.Create(resource.Files, map[string]any{"resource_id": part.ID(), "resource_type": app.Class(part.T.Name), "fs_path": base + "/" + path, "mount_path": "/srv/" + path})
 		f.call("PATCH", "/storages", `{"uuid":"`+v.UUID()+`","type":"file","content":"test"}`, 422)
@@ -583,6 +606,123 @@ func TestCloneNames(t *testing.T) {
 	}
 }
 
+func TestResourceSecrets(t *testing.T) {
+	db := commonFixture(t, "standalone_postgresqls")
+	if _, ok := db.call("GET", "", "", 200).(map[string]any)["legacy_password_quoting"]; ok {
+		t.Fatal("internal quoting flag returned")
+	}
+	f := commonFixture(t, "applications")
+	for key, want := range map[string]string{"LOCKED": "{{team.LOCKED}}", "PLAIN": "sample"} {
+		f.DB.Create("shared_environment_variables", map[string]any{"team_id": 0, "type": "team", "key": key, "value": "sample", "is_shown_once": key == "LOCKED"})
+		f.call("POST", "/envs", `{"key":"`+key+`","value":"{{team.`+key+`}}"}`, 201)
+		found := false
+		for _, row := range f.call("GET", "/envs", "", 200).([]any) {
+			v := row.(map[string]any)
+			if v["key"] == key {
+				found = true
+				if v["real_value"] != want {
+					t.Fatal(key, "resolution")
+				}
+			}
+		}
+		if !found {
+			t.Fatal(key)
+		}
+	}
+}
+
+func TestTokenTeam(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.path = "/api/v1"
+	d := f.DB
+	u := d.Create("users", map[string]any{"email": "member@example.test", "name": "member", "password": "x", "two_factor_confirmed_at": store.Now()})
+	other := d.One("team_user", "user_id=?", u.ID()).Str("team_id")
+	m := d.Create("team_user", map[string]any{"team_id": 0, "user_id": u.ID(), "role": "member"})
+	if len(f.call("GET", "/teams", "", 200).([]any)) != 1 {
+		t.Fatal("other team listed")
+	}
+	for _, suffix := range []string{"", "/members"} {
+		f.call("GET", "/teams/"+other+suffix, "", 404)
+	}
+	for _, path := range []string{"/teams/current", "/team", "/teams/0"} {
+		if f.call("GET", path, "", 200).(map[string]any)["id"] != float64(0) {
+			t.Fatal(path)
+		}
+	}
+	for key, payload := range map[string]string{"name": `{"name":"other"}`, "is_build_server_fallback_enabled": `{"is_build_server_fallback_enabled":"invalid"}`} {
+		v := f.call("PATCH", "/team", payload, 422).(map[string]any)
+		if v["message"] != "Validation failed." || v["errors"].(map[string]any)[key] == nil {
+			t.Error(v)
+		}
+	}
+	const change = `{"is_build_server_fallback_enabled":false}`
+	f.call("PATCH", "/team", change, 200)
+	if !d.Exists("audit_events", "event='api.team.updated' AND team_id=0 AND json_extract(metadata,'$.changed_fields[0]')='is_build_server_fallback_enabled'") {
+		t.Error("missing update audit")
+	}
+	for _, role := range []string{"member", "admin", "owner"} {
+		d.Update(m, map[string]any{"role": role})
+		f.token, _ = CreateToken(d, u.ID(), 0, "read", []string{"read"}, nil)
+		f.call("PATCH", "/team", change, 403)
+		for _, path := range []string{"/teams/current/members", "/team/members", "/teams/0/members"} {
+			rows := f.call("GET", path, "", 200).([]any)
+			if len(rows) != 2 {
+				t.Fatal(path)
+			}
+			for _, row := range rows {
+				v := row.(map[string]any)
+				_, security := v["two_factor_confirmed_at"]
+				if security != (role != "member") || len(v) != map[bool]int{true: 9, false: 7}[security] {
+					t.Fatal(role, path)
+				}
+			}
+		}
+		if role == "member" {
+			f.token, _ = CreateToken(d, u.ID(), 0, "writer", []string{"read", "write"}, nil)
+			f.call("PATCH", "/team", change, 403)
+		}
+	}
+}
+
+func TestSharedComposeInvalidation(t *testing.T) {
+	for _, table := range []string{"applications", "services"} {
+		f := commonFixture(t, table)
+		d := f.DB
+		r := f.row
+		ids := env.New(d, r).IDs()
+		const saved = "services:\n  web:\n    image: nginx\n    labels: [traefik.http.services.web.loadbalancer.server.port=3000]\n"
+		d.Update(r, map[string]any{"docker_compose_raw": "services:\n  web:\n    image: nginx\n    environment: [SERVICE_URL_WEB]\n"})
+		if table == "services" {
+			d.Create("service_applications", map[string]any{"service_id": r.ID(), "name": "web", "fqdn": "https://legacy.example.com", "image": "nginx"})
+		}
+		for _, scope := range []string{"team", "project", "environment", "server"} {
+			values := map[string]any{"team_id": 0, "type": scope, "key": "KEY", "value": "first"}
+			values[scope+"_id"] = ids[scope]
+			v := d.Create("shared_environment_variables", values)
+			for i, change := range []map[string]any{{"value": "plain"}, {"is_shown_once": true}, {"value": "changed"}, {"key": "NEW"}, nil} {
+				d.Update(d.Find(table, r.ID()), map[string]any{"docker_compose": saved})
+				if change == nil {
+					d.Delete(v)
+				} else {
+					d.Update(v, change)
+				}
+				if d.Find(table, r.ID()).Null("docker_compose") != (i != 0) {
+					t.Fatal(table, scope, i)
+				}
+			}
+		}
+		if table == "services" && store.ToInt(d.One("service_applications", "name='web'").Map("domain_port_overrides")["https://legacy.example.com"]) != 3000 {
+			t.Fatal("lost legacy port")
+		}
+		p := d.Create("projects", map[string]any{"team_id": 0, "name": "other"})
+		d.Update(d.Find(table, r.ID()), map[string]any{"docker_compose": saved})
+		d.Update(d.Find(table, r.ID()), map[string]any{"environment_id": d.One("environments", "project_id=?", p.ID()).ID()})
+		if !d.Find(table, r.ID()).Null("docker_compose") {
+			t.Fatal("old environment persisted")
+		}
+	}
+}
+
 func TestTaskAccessAndAudit(t *testing.T) {
 	for _, table := range []string{"applications", "services"} {
 		f := commonFixture(t, table)
@@ -597,6 +737,218 @@ func TestTaskAccessAndAudit(t *testing.T) {
 		f.call("DELETE", path, "", 200)
 		if f.DB.Count("audit_events", "event LIKE 'api.scheduled_task.%'") != 3 || f.DB.Exists("audit_events", "metadata LIKE '%sample command%'") {
 			t.Fatal("schedule audit")
+		}
+	}
+}
+
+func TestComposeDisplay(t *testing.T) {
+	for _, table := range []string{"applications", "services"} {
+		f := commonFixture(t, table)
+		d := f.DB
+		const source = "services:\n  web:\n    image: nginx\n"
+		const saved = "TEAM: shared-value\nsecret-value\nvisible-value"
+		d.Update(f.row, map[string]any{"docker_compose_raw": source, "docker_compose": saved})
+		d.Create("shared_environment_variables", map[string]any{"type": "team", "team_id": 0, "key": "TEAM", "value": "shared-value", "is_shown_once": true})
+		for key, val := range map[string]string{"TOKEN": "secret-value", "PREFIX": "TEAM: shared"} {
+			d.Create("environment_variables", map[string]any{"resourceable_type": app.Class(table), "resourceable_id": f.row.ID(), "key": key, "value": val, "is_shown_once": true})
+		}
+		e := d.Find("environments", f.row.Get("environment_id"))
+		p := d.Find("projects", e.Get("project_id"))
+		for _, path := range []string{f.path, "/api/v1/resources", "/api/v1/projects/" + p.UUID() + "/" + e.UUID()} {
+			f.path = path
+			out := f.call("GET", "", "", 200)
+			if strings.HasPrefix(path, "/api/v1/projects/") {
+				out = out.(map[string]any)[table]
+			}
+			if rows, ok := out.([]any); ok {
+				out = rows[0]
+			}
+			row := out.(map[string]any)
+			if row["docker_compose"] != "<locked>\n<locked>\nvisible-value" || row["docker_compose_raw"] != source {
+				t.Fatalf("incorrect Compose display on %s", path)
+			}
+		}
+		if d.Find(table, f.row.ID()).Str("docker_compose") != saved {
+			t.Fatal("changed deployment copy")
+		}
+	}
+}
+
+func TestMigrationOwnership(t *testing.T) {
+	f := commonFixture(t, "standalone_postgresqls")
+	d := f.DB
+	target := d.Create("servers", card{"name": "target", "team_id": 0, "private_key_id": 0, "ip": "target.example.test"})
+	dest := d.One("standalone_dockers", "server_id=?", target.ID())
+	args := card{"table": f.row.T.Name, "id": f.row.ID(), "source_destination_type": f.row.Str("destination_type"), "source_destination_id": 0, "destination_table": dest.T.Name, "destination_id": dest.ID(), "source_server_id": 0, "target_server_id": target.ID(), "team_id": 0}
+	other := d.Create("teams", card{"name": "other"})
+	d.Update(target, card{"team_id": other.ID()})
+	for _, step := range []string{"clone_volume_data_with_source_stopped", "finalize_resource_migration"} {
+		if f.Jobs.RunStep(t.Context(), step, args) == nil || d.Find(f.row.T.Name, f.row.ID()).Int("destination_id") != 0 {
+			t.Fatal(step)
+		}
+	}
+}
+
+func TestResourceValues(t *testing.T) {
+	db := commonFixture(t, "standalone_postgresqls")
+	for _, cpu := range []string{"abc", "1.5.2", "-1", "2 cpus", "0", "0.5", "2"} {
+		status := 422
+		if cpu == "0" || cpu == "0.5" || cpu == "2" {
+			status = 200
+		}
+		db.call("PATCH", "", `{"limits_cpus":"`+cpu+`"}`, status)
+	}
+	v := db.DB.One(resource.Volumes, "resource_id=?", db.row.ID())
+	db.call("PATCH", "/storages", `{"uuid":"`+v.UUID()+`","type":"persistent","mount_path":"/data/../etc"}`, 422)
+	f := commonFixture(t, "applications")
+	for _, mount := range []string{"relative/path", "/data/../etc", "..", "/data/..", "/var/lib/app..data"} {
+		code := 422
+		if mount == "/var/lib/app..data" {
+			code = 201
+		}
+		f.call("POST", "/storages", `{"type":"persistent","name":"data","mount_path":"`+mount+`"}`, code)
+	}
+	f.call("PATCH", "", `{"ports_exposes":"3000,70000"}`, 422)
+	f.path = "/api/v1/applications/dockerimage"
+	for _, ports := range []string{"99999", "0", "80,65536"} {
+		payload, _ := json.Marshal(card{"project_uuid": f.DB.One("projects", "1").UUID(), "environment_uuid": f.DB.One("environments", "1").UUID(), "server_uuid": f.DB.Find("servers", 0).UUID(), "docker_registry_image_name": "nginx", "ports_exposes": ports})
+		if f.call("POST", "", string(payload), 422).(map[string]any)["errors"].(map[string]any)["ports_exposes"] == nil {
+			t.Error(ports)
+		}
+	}
+}
+
+func TestResourceNames(t *testing.T) {
+	const invalid = "{[ > : < ]}"
+	for _, table := range []string{"applications", "services", "standalone_postgresqls", "servers", "private_keys"} {
+		t.Run(table, func(t *testing.T) {
+			kind := table
+			if table == "servers" || table == "private_keys" {
+				kind = "applications"
+			}
+			f := commonFixture(t, kind)
+			status := 200
+			if kind != table {
+				status = 201
+				f.row = f.DB.Find(table, 0)
+				f.path = "/api/v1/" + map[string]string{"servers": "servers", "private_keys": "security/keys"}[table] + "/" + f.row.UUID()
+			}
+			for _, bad := range []card{{"description": invalid}, {"name": nil}, {"name": "ab"}, {"name": "{[ > < ]}"}} {
+				payload, _ := json.Marshal(bad)
+				f.call("PATCH", "", string(payload), 422)
+			}
+			good := card{"name": "owner/repo:main (prod) #2 & co, ünï @ v1.0+", "description": `Main API (prod) - v2.0, owner "ops" & admin@example.com! Ünïcode 日本`}
+			data, _ := json.Marshal(good)
+			f.call("PATCH", "", string(data), status)
+			row := f.DB.Find(table, f.row.ID())
+			for k, v := range good {
+				if row.Str(k) != v {
+					t.Error(k)
+				}
+			}
+			if table == "standalone_postgresqls" || table == "private_keys" {
+				f.path = "/api/v1/" + map[string]string{"standalone_postgresqls": "databases/postgresql", "private_keys": "security/keys"}[table]
+				payload, _ := json.Marshal(card{"server_uuid": f.DB.Find("servers", 0).UUID(), "project_uuid": f.DB.One("projects", "1").UUID(), "environment_uuid": f.DB.One("environments", "1").UUID(), "name": "example", "description": invalid})
+				if f.call("POST", "", string(payload), 422).(map[string]any)["errors"].(map[string]any)["description"] == nil {
+					t.Error("missing validation")
+				}
+			}
+		})
+	}
+}
+
+func TestLogRedactionPermissions(t *testing.T) {
+	for _, table := range []string{"applications", "services", "standalone_postgresqls"} {
+		t.Run(table, func(t *testing.T) {
+			f := commonFixture(t, table)
+			db := f.DB
+			other := db.Create("teams", card{"name": "Other"})
+			setting := func() bool {
+				r := db.Find(table, f.row.ID())
+				if table == "applications" {
+					r = db.One("application_settings", "application_id=?", r.ID())
+				}
+				return r.Bool("redact_all_env_values_in_logs")
+			}
+			for _, tc := range []struct {
+				role, ability string
+				team          int64
+				status        int
+			}{{"admin", "read", 0, 403}, {"member", "write", 0, 403}, {"admin", "write", other.ID(), 404}, {"admin", "write", 0, 200}} {
+				name := tc.role + tc.ability + store.String(tc.team)
+				u := db.Create("users", card{"name": name, "email": name + "@example.test", "password": "x"})
+				db.Create("team_user", card{"team_id": tc.team, "user_id": u.ID(), "role": tc.role})
+				f.token, _ = CreateToken(db, u.ID(), tc.team, name, []string{tc.ability}, nil)
+				if tc.status == 200 {
+					f.call("PATCH", "", `{"redact_all_env_values_in_logs":"nope"}`, 422)
+				}
+				if !setting() {
+					t.Fatal("default redaction disabled")
+				}
+				f.call("PATCH", "", `{"redact_all_env_values_in_logs":false}`, tc.status)
+				if setting() != (tc.status != 200) {
+					t.Error(tc)
+				}
+			}
+		})
+	}
+}
+
+func TestTaskVisibility(t *testing.T) {
+	for _, table := range []string{"applications", "services"} {
+		f := commonFixture(t, table)
+		f.call("POST", "/scheduled-tasks", `{"name":"job","frequency":"daily","command":"private-command"}`, 201)
+		task := f.DB.One("scheduled_tasks", "name='job'")
+		f.DB.Create("scheduled_task_executions", card{"scheduled_task_id": task.ID(), "message": "private-message", "status": "success"})
+		for _, sensitive := range []bool{false, true} {
+			abilities := []string{"read"}
+			if sensitive {
+				abilities = append(abilities, "read:sensitive")
+			}
+			f.token, _ = CreateToken(f.DB, 0, 0, "reader", abilities, nil)
+			for _, path := range []string{"/scheduled-tasks", "/scheduled-tasks/" + task.UUID() + "/executions"} {
+				data := f.call("GET", path, "", 200)
+				if strings.Contains(string(store.AppendJSON(nil, data)), "private-") != sensitive {
+					t.Error(table, path, sensitive)
+				}
+			}
+			if !sensitive {
+				f.call("GET", "/logs", "", 403)
+			}
+		}
+	}
+}
+
+func TestInstanceEmail(t *testing.T) {
+	f := commonFixture(t, "applications")
+	f.path = "/api/v1/settings/email"
+	d := f.DB
+	other := d.Create("teams", card{"name": "other"})
+	d.Create("team_user", card{"user_id": 0, "team_id": other.ID(), "role": "owner"})
+	user := func(role string) int64 {
+		u := d.Create("users", card{"name": role, "email": role + "@example.test", "password": "x"})
+		d.Create("team_user", card{"user_id": u.ID(), "team_id": 0, "role": role})
+		return u.ID()
+	}
+	admin := user("admin")
+	for _, tc := range []struct {
+		uid, team   int64
+		level       string
+		read, write int
+	}{
+		{admin, 0, "read read:sensitive write:sensitive", 200, 200},
+		{0, 0, "read write", 200, 403},
+		{user("member"), 0, "read", 403, 403},
+		{0, other.ID(), "root", 403, 403},
+	} {
+		f.token, _ = CreateToken(d, tc.uid, tc.team, "email", strings.Fields(tc.level), nil)
+		if tc.write == 200 {
+			f.call("PATCH", "", `{"smtp_ehlo_domain":"not a hostname"}`, 422)
+		}
+		f.call("PATCH", "", `{"smtp_ehlo_domain":"mx.example.test","smtp_password":"masked-sample","notification_from_name":"Example Sender"}`, tc.write)
+		settings := f.call("GET", "", "", tc.read).(map[string]any)
+		if tc.read == 200 && (settings["smtp_ehlo_domain"] != "mx.example.test" || (settings["smtp_password"] == "masked-sample") != strings.Contains(tc.level, "read:sensitive")) {
+			t.Error(tc)
 		}
 	}
 }

@@ -3,9 +3,12 @@ package web
 import (
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/compose"
 	"jangada/internal/resource"
 	"jangada/internal/service"
 	"jangada/internal/store"
+	"maps"
+	"slices"
 )
 
 func storageOwners(d *store.DB, r *store.Row) []*store.Row {
@@ -19,6 +22,10 @@ func storageTab(x *place) []any {
 	var out []any
 	for _, owner := range storageOwners(x.DB, x.Row) {
 		s := Section{Title: owner.Str("name")}
+		external := compose.ExternalMounts(x.DB, x.Row, owner)
+		for _, mount := range slices.Sorted(maps.Keys(external)) {
+			s.Body = append(s.Body, Section{Title: mount, Note: "External Docker volume: " + external[mount]})
+		}
 		for _, table := range []string{resource.Volumes, resource.Files} {
 			for _, v := range x.DB.All(table, resource.Scope+" ORDER BY id", app.Class(owner.T.Name), owner.ID()) {
 				s.Body = append(s.Body, mountPanel(x, owner, v))

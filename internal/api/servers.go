@@ -79,7 +79,7 @@ func getServer(c *Ctx) (int, any) {
 	if c.Filled("resources") && c.Str("resources") != "0" {
 		r.With("resources", serverResources(c, r))
 	}
-	r.With("settings", serverSettings(c, r)).With("is_coolify_host", r.ID() == 0).With("unreachable_notification_sent", c.DB.Exists("notification_throttles", "notifiable_type=? AND notifiable_id=? AND notification=?", app.Class("servers"), r.ID(), `App\Notifications\Server\Unreachable`))
+	r.With("settings", serverSettings(c, r)).With("is_coolify_host", r.ID() == 0).With("unreachable_notification_sent", server.UnreachableSent(c.DB, r))
 	return 200, c.Show(r, "id", "proxy_error_page")
 }
 func defaultProxy(r *store.Row) {
@@ -156,7 +156,7 @@ var hostLabel = regexp.MustCompile("^[A-Za-z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?
 
 func validHost(v any) []string {
 	host := store.String(v)
-	if ip, e := netip.ParseAddr(strings.Trim(host, "[]")); e == nil && ip.Zone() == "" && (host[0] != '[' || ip.Is6()) {
+	if ip, e := netip.ParseAddr(app.NormalizeHost(host)); e == nil && ip.Zone() == "" && (host[0] != '[' || ip.Is6()) {
 		return nil
 	}
 	if len(host) <= 253 && !slices.ContainsFunc(strings.Split(host, "."), func(label string) bool { return !hostLabel.MatchString(label) }) {
@@ -295,10 +295,7 @@ func saveServer(c *Ctx) (int, any) {
 		k := c.need(c.DB.One("private_keys", "team_id=? AND uuid=?", c.Team, c.Str("private_key_uuid")), "Private key not found.")
 		values["private_key_id"] = k.ID()
 	}
-	ip = strings.Trim(ip, "[]")
-	if addr, e := netip.ParseAddr(ip); e == nil {
-		ip = addr.String()
-	}
+	ip = app.NormalizeHost(ip)
 	if existing := c.DB.One("servers", "ip=? AND port=?", ip, port); existing != nil && (create || r.ID() != existing.ID()) {
 		c.Fail(400, "A server with this IP/Domain and SSH port is already in use.")
 	}

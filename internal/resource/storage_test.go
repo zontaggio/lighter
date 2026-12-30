@@ -2,6 +2,9 @@ package resource
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -59,7 +62,7 @@ func TestFileJobs(t *testing.T) {
 	Register(a)
 	p := a.DB.Create("projects", map[string]any{"name": "project", "team_id": 0})
 	r := a.DB.Create("services", map[string]any{"server_id": 0, "environment_id": a.DB.One("environments", "project_id = ?", p.ID()).ID(), "docker_compose_raw": "services: {}"})
-	file := a.DB.Create(Files, map[string]any{"resource_type": app.Class("services"), "resource_id": r.ID(), "fs_path": "settings", "content": "local-content"})
+	file := a.DB.Create(Files, map[string]any{"resource_type": app.Class("services"), "resource_id": r.ID(), "fs_path": "settings", "content": "local-content", "chown": "1000:1000", "chmod": "0644"})
 	fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
 		switch {
 		case strings.Contains(cmd, "base=$(resolve"):
@@ -73,7 +76,7 @@ func TestFileJobs(t *testing.T) {
 	}}
 	a.Remote = fake
 	a.Jobs.Drain()
-	if calls := strings.Join(fake.Calls(), "\n"); !strings.Contains(calls, "local-content") {
+	if calls := strings.Join(fake.Calls(), "\n"); !strings.Contains(calls, "local-content") || !strings.Contains(calls, "chmod a+rx ") || !strings.Contains(calls, "chown -- '1000:1000' ") || !strings.Contains(calls, "chmod -- '0644' ") {
 		t.Fatal(calls)
 	}
 	if err := a.Jobs.RunStep(t.Context(), "server_files_from_server", map[string]any{"table": "services", "id": r.ID()}); err != nil {
@@ -81,5 +84,92 @@ func TestFileJobs(t *testing.T) {
 	}
 	if got := a.DB.Find(Files, file.ID()).Str("content"); got != "remote" {
 		t.Fatal(got)
+	}
+}
+
+func TestStorageScripts(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"base/full", "base/empty", "outside"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"base/full/file", "outside/file", "base/with space"} {
+		if err := os.WriteFile(filepath.Join(root, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, target := range map[string]string{"link": "base", "base/inner": "full", "base/file": "full/file", "base/escape": "../outside", "base/other": "../outside/file", "base/dangling": "missing"} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(script string, paths ...string) string {
+		args := []string{"-c", script, "sh"}
+		for _, p := range paths {
+			args = append(args, root+"/"+p)
+		}
+		cmd := exec.Command("sh", args...)
+		cmd.Dir = root
+		out, _ := cmd.CombinedOutput()
+		return strings.TrimSpace(string(out))
+	}
+	for _, p := range []string{"base", "base/full/file", "base/inner/file", "base/new/dir/app", "base/with space", "link/file", "new/dir/file"} {
+		if run(confine, strings.Split(p, "/")[0], p) != "OK" {
+			t.Error("rejected", p)
+		}
+	}
+	for _, p := range []string{"base/escape/file", "base/other", "base/escape/missing", "base/dangling", "base/new/../../outside/file", "outside/file", "base-other/file"} {
+		if run(confine, "base", p) == "OK" {
+			t.Error("accepted", p)
+		}
+	}
+	for range 2 {
+		if got := run(fileStates, "base/full/file", "base/missing", "base/empty", "base/full", "base/file", "base/inner", "base/dangling", "base/with space", "$(touch marker)"); got != "1:file\n2:missing\n3:empty-directory\n4:directory\n5:file\n6:other\n7:other\n8:file\n9:missing" {
+			t.Error(got)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "marker")); !os.IsNotExist(err) {
+		t.Error("interpreted file name")
+	}
+	for _, script := range []string{confine, fileStates} {
+		cmd := "sh -c " + remote.Quote(script) + " sh '/base' '/base/file'"
+		if remote.Sudo([]string{cmd}, "deploy")[0] != "sudo bash -c "+remote.Quote(cmd) {
+			t.Error("unexpected privilege handling")
+		}
+	}
+}
+
+func TestFilePaths(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	p := d.Create("projects", map[string]any{"name": "p", "team_id": 0})
+	r := d.Create("services", map[string]any{"server_id": 0, "environment_id": d.One("environments", "project_id=?", p.ID()).ID(), "docker_compose_raw": "services: {}"})
+	base := Directory(a.BasePath, d, r)
+	for _, tc := range []struct {
+		file, content, op, command string
+		dir                        bool
+	}{
+		{"folder", "", "save", "mkdir -p '" + base + "/folder'", true},
+		{"/absolute", "", "save", "mkdir -p '/absolute'", true},
+		{"conf/a", "", "save", "touch -- '" + base + "/conf/a'", false},
+		{"conf/b", "hello", "save", base + "/conf/b", false},
+		{"conf/c", "", "delete", "rm -rf -- '" + base + "/conf/c'", false},
+	} {
+		fake := &apptest.Remote{Reply: func(cmd string) remote.Result {
+			if strings.Contains(cmd, "state=missing") {
+				return remote.Result{Stdout: "1:missing"}
+			}
+			return remote.Result{Stdout: "OK"}
+		}}
+		a.Remote = fake
+		v := d.New(Files, map[string]any{"resource_type": app.Class("services"), "resource_id": r.ID(), "fs_path": tc.file, "content": tc.content, "is_directory": tc.dir})
+		if err := FileOperation(t.Context(), a, v, nil, tc.op); err != nil {
+			t.Fatal(err)
+		}
+		calls := strings.Join(fake.Calls(), "\n")
+		if !strings.Contains(calls, tc.command) {
+			t.Error(tc.file, calls)
+		}
 	}
 }

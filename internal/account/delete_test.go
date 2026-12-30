@@ -65,6 +65,60 @@ func TestPurgeTeam(t *testing.T) {
 	}
 }
 
+func TestInvitationCleanup(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	for _, scenario := range []string{"alone", "pending", "joined", "sole", "expired", "expired-joined"} {
+		team := d.Create("teams", map[string]any{"name": scenario, "personal_team": false})
+		email := scenario + "@example.test"
+		i := Invite(a, d, d.Find("teams", 0), email, "member", "link", nil)
+		u := d.One("users", "email=?", email)
+		switch scenario {
+		case "pending":
+			Invite(a, d, team, email, "member", "link", nil)
+		case "joined", "sole", "expired-joined":
+			if scenario != "sole" {
+				d.Create("team_user", map[string]any{"team_id": team.ID(), "user_id": 0, "role": "owner"})
+			}
+			d.Create("team_user", map[string]any{"team_id": team.ID(), "user_id": u.ID(), "role": "member"})
+		}
+		if scenario == "expired" || scenario == "expired-joined" {
+			d.Exec("UPDATE team_invitations SET created_at=? WHERE id=?", store.Now().AddDate(0, 0, -4), i.ID())
+			i = d.Find("team_invitations", i.ID())
+			if !Expired(i) {
+				t.Fatal(scenario)
+			}
+		}
+		Withdraw(a, d, i)
+		if (d.Find("users", u.ID()) == nil) != (scenario == "alone" || scenario == "expired") {
+			t.Fatal(scenario)
+		}
+	}
+}
+
+func TestSystemGitSources(t *testing.T) {
+	for _, removeUser := range []bool{false, true} {
+		a := apptest.New(t)
+		d := a.DB
+		user := d.Create("users", map[string]any{"name": "owner", "email": "owner@example.test", "password": "x"})
+		team := d.Find("teams", d.One("team_user", "user_id=?", user.ID()).Int("team_id"))
+		git := func(id int64) *store.Row {
+			return d.Create("github_apps", map[string]any{"name": "source", "team_id": id, "is_system_wide": true, "html_url": "https://example.test", "api_url": "https://example.test"})
+		}
+		own, unrelated := git(team.ID()), git(0)
+		if removeUser {
+			DeleteUser(a, d, user)
+		} else {
+			DeleteTeam(a, d, team, user.ID())
+		}
+		for _, g := range []*store.Row{own, unrelated} {
+			if got := d.Find("github_apps", g.ID()); got == nil || got.Int("team_id") != 0 {
+				t.Error("lost global git source")
+			}
+		}
+	}
+}
+
 func TestInstanceCleanup(t *testing.T) {
 	a := apptest.New(t)
 	d := a.DB
@@ -82,5 +136,18 @@ func TestInstanceCleanup(t *testing.T) {
 	}
 	if d.Count("team_invitations", "1") != 1 || d.Exists("team_invitations", "email='old@example.test'") || d.Exists("users", "pending_email IS NOT NULL") || d.Count("notification_throttles", "1") != 1 || d.Exists("notification_throttles", "notifiable_id=99") {
 		t.Fatal("incorrect cleanup")
+	}
+}
+
+func TestAccountBaseURL(t *testing.T) {
+	a := apptest.New(t)
+	a.URL = "http://control.example/"
+	for _, tc := range []struct{ domain, v4, v6, want string }{
+		{"https://example.test/", "192.0.2.4", "::1", "https://example.test"}, {"", "192.0.2.4", "::1", "http://192.0.2.4:8000"}, {"", "", "[2a01:4f8::1]", "http://[2a01:4f8::1]:8000"}, {"", "", "", "http://control.example"},
+	} {
+		a.UpdateSettings(map[string]any{"fqdn": tc.domain, "public_ipv4": tc.v4, "public_ipv6": tc.v6})
+		if got := BaseURL(a); got != tc.want {
+			t.Error(got)
+		}
 	}
 }

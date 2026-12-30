@@ -68,6 +68,32 @@ func TestNormalizeDomains(t *testing.T) {
 	}
 }
 
+func TestDomainURLs(t *testing.T) {
+	for _, u := range []string{"https://myapp_service.example.com", "http://my_app.example.com", "https://a_b_c.example.com/path", "https://example.com", "http://sub.example.com:8080/path?q=1", "https://example.com/a_b"} {
+		if errs := DomainErrors(u); len(errs) != 0 {
+			t.Error(errs)
+		}
+	}
+	for _, u := range []string{"not a url", "example.com", "ht_tp://example.com", "", "ftp://example.com", "javascript://example.com", "data://example.com"} {
+		if len(DomainList(u)) != 0 && len(DomainErrors(u)) == 0 {
+			t.Error(u)
+		}
+	}
+}
+
+func TestContainerID(t *testing.T) {
+	for _, v := range []string{"x; id", "x | cat", "x`id`", "x$(id)", "x & id", "x && id", "x\nid", "x id", "x > y", "x < y", "-x"} {
+		if ContainerPattern.MatchString(v) {
+			t.Error(v)
+		}
+	}
+	for _, v := range []string{"abc123def456", "my-container", "my.container_name", "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"} {
+		if !ContainerPattern.MatchString(v) {
+			t.Error(v)
+		}
+	}
+}
+
 func TestVolumeNamesAndPaths(t *testing.T) {
 	for _, name := range []string{"app", "app-1", "data_2", "cache.v1"} {
 		if !VolumeNamePattern.MatchString(name) || !DirectoryPattern.MatchString("/data/"+name) {

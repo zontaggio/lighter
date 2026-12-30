@@ -45,7 +45,7 @@ func (s *Server) databaseRoutes() {
 	s.on("GET /databases/{uuid}", "read", func(c *Ctx) (int, any) {
 		r := c.Database(c.Param("uuid"))
 		c.Authorize("view", r)
-		return 200, c.showDatabase(r)
+		return 200, c.showDatabase(r, database.LoadURLVariables(c.DB, []*store.Row{r}))
 	})
 	s.on("PATCH /databases/{uuid}", "write", updateDatabase)
 	s.on("DELETE /databases/{uuid}", "delete", deleteDatabase)
@@ -84,7 +84,7 @@ func (c *Ctx) queueDatabase(r *store.Row, action string) {
 		panic(err)
 	}
 }
-func (c *Ctx) databaseResource(r, server *store.Row) store.Show {
+func (c *Ctx) databaseResource(r, server *store.Row, vars database.URLVariables) store.Show {
 	r.With("database_type", "standalone-"+database.Type(r))
 	if !strings.Contains(r.Str("status"), ":") {
 		r.With("status", r.Str("status")+":unhealthy")
@@ -92,12 +92,12 @@ func (c *Ctx) databaseResource(r, server *store.Row) store.Show {
 	show := c.Show(r, "legacy_password_quoting")
 	show.Secrets = c.CanReadSecrets(r)
 	if show.Secrets && database.Type(r) != "sqlite" {
-		internal, external := database.URLs(c.DB, r, server)
+		internal, external := vars.URLs(c.DB, r, server)
 		r.With("internal_db_url", internal).With("external_db_url", external)
 	}
 	return show
 }
-func (c *Ctx) showDatabase(r *store.Row) store.Show {
+func (c *Ctx) showDatabase(r *store.Row, vars database.URLVariables) store.Show {
 	server := app.ServerOf(c.DB, r)
 	r.With("server_status", server != nil && app.Functional(c.DB, server))
 	if dest := app.Morph(c.DB, r, "destination"); dest != nil && server != nil {
@@ -105,7 +105,7 @@ func (c *Ctx) showDatabase(r *store.Row) store.Show {
 		dest.With("server", shown)
 		r.With("destination", dest)
 	}
-	shown := c.databaseResource(r, server)
+	shown := c.databaseResource(r, server, vars)
 	shown.Except["id"] = true
 	return shown
 }
@@ -114,9 +114,11 @@ func listDatabases(c *Ctx) (int, any) {
 	for _, project := range c.DB.All("projects", "team_id = ?", c.Team) {
 		for _, table := range access.DatabaseTables {
 			where, args := c.Actor.Visible(table, c.Team)
-			for _, r := range c.DB.All(table, "environment_id IN (SELECT id FROM environments WHERE project_id = ?) AND "+where, append([]any{project.ID()}, args...)...) {
+			rows := c.DB.All(table, "environment_id IN (SELECT id FROM environments WHERE project_id = ?) AND "+where, append([]any{project.ID()}, args...)...)
+			vars := database.LoadURLVariables(c.DB, rows)
+			for _, r := range rows {
 				r.With("backup_configs", c.backupConfigs(r, true))
-				out = append(out, c.showDatabase(r))
+				out = append(out, c.showDatabase(r, vars))
 			}
 		}
 	}
@@ -142,6 +144,10 @@ func databaseInput(c *Ctx, k string, create bool) map[string]any {
 			}
 		}
 	} else {
+		if c.Session != nil && c.Has("custom_docker_run_options") {
+			allowed = append(allowed, "custom_docker_run_options")
+			rules["custom_docker_run_options"] = []any{"nullable|string|max:2000", valid.ShellSafePattern}
+		}
 		rules["public_port"] = append(rules["public_port"], "between:1024,65535")
 		for _, key := range strings.Fields("health_check_interval health_check_timeout health_check_retries health_check_start_period") {
 			allowed = append(allowed, key)
@@ -323,11 +329,29 @@ func (c *Ctx) requireDatabaseDeploy() {
 		c.Fail(403, "Missing required permissions: deploy")
 	}
 }
+
+// Initial credentials on these engines are set only on the first start.
+func DatabaseReadOnly(r *store.Row, key string) bool {
+	return r.Has("started_at") && !r.Null("started_at") && slices.Contains([]string{"keydb_password", "dragonfly_password", "clickhouse_admin_user", "clickhouse_admin_password"}, key)
+}
 func updateDatabase(c *Ctx) (int, any) {
 	c.NeedJSON()
 	r := c.Database(c.Param("uuid"))
 	c.Authorize("update", r)
 	k := database.Type(r)
+	if c.Session != nil {
+		for key := range c.In {
+			if DatabaseReadOnly(r, key) {
+				delete(c.In, key)
+			}
+		}
+		if c.Has("custom_docker_run_options") {
+			if !r.Has("custom_docker_run_options") {
+				c.Fail(422, "This database does not support custom options.")
+			}
+			c.Authorize("viewSensitive", r)
+		}
+	}
 	v := databaseInput(c, k, false)
 	if c.Bool("instant_deploy", false) {
 		c.requireDatabaseDeploy()

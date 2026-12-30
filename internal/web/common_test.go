@@ -4,9 +4,11 @@ import (
 	"strings"
 	"testing"
 
+	"jangada/internal/account"
 	"jangada/internal/app"
 	"jangada/internal/apptest"
 	"jangada/internal/remote"
+	"jangada/internal/store"
 )
 
 func TestProjectActions(t *testing.T) {
@@ -233,6 +235,117 @@ func TestReadOnlyCommonTabs(t *testing.T) {
 	viewer.refused(403, "", "POST", base+"/tags", body{"tag_name": "foreign"})
 }
 
+func TestVariableFiltersAndExternalMounts(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	b := x.root()
+	d := x.app.DB
+	r := d.One("applications", "1")
+	b.must("POST", "/ui/variables/application/"+r.UUID(), body{"variables": "ONE=first\n# coolify: literal\nTWO=second"})
+	path := pages["application"] + "/environment-variables?environment=production&per_page=1"
+	b.sees(path, "Page 1 of 2", "Next", "ONE=first", "TWO=second")
+	b.sees(path+"&page=2", "Page 2 of 2", "Previous")
+	for _, filter := range []string{"literal=true", "search=TWO"} {
+		status, page := b.open(path + "&" + filter)
+		if status != 200 || strings.Contains(page, "Page 1 of 2") || !strings.Contains(page, "TWO=second") {
+			t.Error(filter)
+		}
+	}
+	d.Update(r, body{"build_pack": "dockercompose", "compose_parsing_version": 3, "docker_compose_raw": "services:\n  web:\n    image: nginx\n    volumes: [data:/data]\nvolumes:\n  data:\n    external: true\n    name: shared-data"})
+	b.sees(pages["application"]+"/persistent-storage", "shared-data", "web /data")
+}
+
+func TestChallengeRevocation(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	u := d.Find("users", 0)
+	account.StartTwoFactor(d, u)
+	d.Update(u, body{"two_factor_confirmed_at": store.Now()})
+	codes := account.RecoveryCodes(d, u)
+	for _, changed := range []bool{false, true} {
+		b := x.browser()
+		b.must("POST", "/ui/login", body{"email": u.Str("email"), "password": rootPassword})
+		b.refused(422, "invalid", "POST", "/ui/two-factor", body{"code": "invalid"})
+		if !d.Exists("audit_events", "event='auth.user.two_factor_failed' AND actor_id=0") {
+			t.Fatal("missing actor")
+		}
+		if changed {
+			d.Update(u, body{"password": app.HashPassword("New!password42")})
+		}
+		out := b.must("POST", "/ui/two-factor", body{"recovery_code": codes[0]})
+		if (out["redirect"] == "/login") != changed {
+			t.Fatal(out)
+		}
+		next := account.RecoveryCodes(d, d.Find("users", 0))
+		if (next[0] == codes[0]) != changed {
+			t.Fatal("unexpected recovery code consumption")
+		}
+		codes = next
+	}
+}
+
+func TestMemberSecurity(t *testing.T) {
+	x := start(t)
+	d := x.app.DB
+	root := d.Find("users", 0)
+	d.Exec("DELETE FROM team_user WHERE user_id=0")
+	for range 2 {
+		if app.PersonalTeam(d, root) != 0 || account.Role(d, 0, 0) != "owner" {
+			t.Fatal("root membership")
+		}
+		d.Exec("UPDATE team_user SET role='member' WHERE user_id=0")
+	}
+	app.PersonalTeam(d, root)
+	u := x.user("second@example.test")
+	m := d.Create("team_user", body{"team_id": 0, "user_id": u.ID(), "role": "owner"})
+	b := x.login(u.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	b.refused(400, "root user", "DELETE", "/ui/team/members/0", nil)
+	b.refused(400, "root user", "PATCH", "/ui/team/members/0", body{"role": "admin"})
+	d.Update(root, body{"two_factor_confirmed_at": store.Now()})
+	path := "/team/members"
+	for _, role := range []string{"owner", "admin", "member"} {
+		d.Update(m, body{"role": role})
+		if role == "member" {
+			status, page := b.open(path)
+			if status != 200 || strings.Contains(page, "2FA") || strings.Contains(page, "Two-factor authentication is") {
+				t.Error("member can see status", status)
+			}
+			continue
+		}
+		b.sees(path, "2FA", "1 of 2 members does not have", "Two-factor authentication is disabled", "Two-factor authentication is enabled", "(You)")
+	}
+	d.Update(m, body{"role": "admin"})
+	d.Update(u, body{"two_factor_confirmed_at": store.Now()})
+	b.sees(path, "All members have two-factor authentication enabled")
+}
+
+func TestQuickAddTag(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	d := x.app.DB
+	r := d.One("applications", "1")
+	u := x.user("writer@example.test")
+	other := d.One("team_user", "user_id=?", u.ID()).Int("team_id")
+	d.Create("team_user", body{"team_id": 0, "user_id": u.ID(), "role": "member", "access": []any{body{"scope": "resource", "uuid": r.UUID(), "levels": []any{"read", "write"}}}})
+	foreign := d.Create("tags", body{"team_id": other, "name": "other"})
+	tag := d.Create("tags", body{"team_id": 0, "name": "writer's"})
+	b := x.login(u.Str("email"), rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	path := "/ui/tags/application/" + r.UUID() + "/"
+	api := "/applications/" + r.UUID() + "/tags"
+	b.sees(pages["application"]+"/tags", path+tag.UUID())
+	b.refused(404, "Tag not found", "POST", path+foreign.UUID(), nil)
+	b.must("POST", path+tag.UUID(), nil)
+	b.sees(pages["application"]+"/tags", "Detach")
+	b.must("DELETE", api+"/"+tag.UUID(), nil)
+	b.must("POST", api, body{"tag_name": tag.Str("name")})
+	b.refused(403, "", "POST", api, body{"tag_name": "unknown"})
+	if d.Count("taggables", "tag_id=?", tag.ID()) != 1 || d.Exists("tags", "name='unknown'") {
+		t.Fatal("tags")
+	}
+}
+
 func TestEnvironmentOrder(t *testing.T) {
 	x := start(t)
 	b := x.root()
@@ -260,4 +373,36 @@ func TestEnvironmentOrder(t *testing.T) {
 			t.Error(route, cache)
 		}
 	}
+}
+
+func TestTagOverview(t *testing.T) {
+	x := start(t)
+	x.resources()
+	b := x.root()
+	b.redirects("/tags/missing", "/tags")
+	d := x.app.DB
+	r := d.One("applications", "1")
+	id := b.must("POST", "/tags", body{"name": "review"})["uuid"].(string)
+	path := "/tags/review"
+	connect := path + "?connect=1"
+	action := "/ui/tags/application/" + r.UUID() + "/" + id
+	b.sees(path, "Connect resources", "No resources.")
+	b.sees(connect, "sea / production", action)
+	b.must("POST", action, body{})
+	b.sees(connect, "Disconnect")
+	for _, row := range [][3]string{{"zeta-app", "B", "queued"}, {"mid-app", "A", "in_progress"}, {"alpha-app", "C", "queued"}} {
+		d.Create(deploymentTable, body{"application_id": r.ID(), "application_name": row[0], "server_name": row[1], "status": row[2], "deployment_uuid": store.NewID()})
+	}
+	for sort, want := range map[string]string{"": "zeta-app mid-app alpha-app", "resource-asc": "alpha-app mid-app zeta-app", "server-desc": "alpha-app zeta-app mid-app", "status-desc": "zeta-app alpha-app mid-app", "deployment_url-asc": "zeta-app mid-app alpha-app"} {
+		_, page := b.open(path + "?sort=" + sort)
+		for _, label := range append([]string{"Active deployments"}, strings.Fields(want)...) {
+			_, rest, ok := strings.Cut(page, label)
+			if !ok {
+				t.Fatal(sort, label)
+			}
+			page = rest
+		}
+	}
+	b.must("DELETE", "/applications/"+r.UUID()+"/tags/"+id, body{})
+	b.sees(path, "No resources.")
 }

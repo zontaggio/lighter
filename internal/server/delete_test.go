@@ -82,3 +82,11 @@ func TestWaitForCloudIP(t *testing.T) {
 		t.Fatal("missing IPv6 address")
 	}
 }
+
+func TestHetznerAddress(t *testing.T) {
+	for network, want := range map[string]string{"2a01:4f8::/64": "2a01:4f8::1", "2a01:4f8::1": "2a01:4f8::1", "192.0.2.5": "", "": ""} {
+		if got := hetznerIPv6(network); got != want {
+			t.Error(network, got)
+		}
+	}
+}

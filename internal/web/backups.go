@@ -97,21 +97,52 @@ func storagePage(c *api.Ctx) *Page {
 		p.Body = append(p.Body, storageForm(c, r, false))
 		p.Actions = []any{Button{Label: "Validate", Action: "POST " + path + "/validate"}}
 	}
-	table := Table{Head: []string{"Resource", "Frequency"}, Empty: "No scheduled backups use this storage."}
+	targets := []Option{{Label: "Choose a change"}, {Label: "Remove this storage", Value: "remove"}}
+	if c.Actor.Allow("update", r) {
+		for _, dest := range c.DB.All("s3_storages", "team_id=? AND id<>? AND is_usable=1 ORDER BY name", c.Team, r.ID()) {
+			if c.Actor.Allow("update", dest) {
+				targets = append(targets, Option{Label: "Move to " + dest.Str("name"), Value: dest.UUID()})
+			}
+		}
+	}
+	table := Table{Head: []string{"Resource", "Frequency", "Destination"}, Empty: "No scheduled backups use this storage."}
 	for _, name := range []string{"scheduled_database_backups", "scheduled_volume_backups"} {
-		for _, b := range c.DB.All(name, "team_id=?", c.Team) {
+		for _, b := range c.DB.All(name, "team_id=? AND save_s3=1", c.Team) {
 			for _, d := range database.Destinations(c.DB, b) {
 				if d.ID() != r.ID() {
 					continue
 				}
+				if name == "scheduled_database_backups" && b.Str("database_type") == "instance" {
+					if c.Team == 0 && c.Actor.InstanceAdmin() {
+						table.Rows = append(table.Rows, Row{Cells: []any{Link{Label: "Instance Backup", URL: "/settings/backup"}, b.Str("frequency"), nil}})
+					}
+					continue
+				}
 				var res *store.Row
 				if name == "scheduled_volume_backups" {
-					res = app.Morph(c.DB, app.Morph(c.DB, b, "backupable"), "resource")
+					if volume := app.Morph(c.DB, b, "backupable"); volume != nil {
+						res = app.Morph(c.DB, volume, "resource")
+					}
 				} else {
 					res = app.Morph(c.DB, b, "database")
 				}
 				if res != nil && c.Actor.Allow("view", res) {
-					table.Rows = append(table.Rows, Row{Cells: []any{res.Str("name"), b.Str("frequency")}})
+					label := res.Str("name")
+					kind := "database"
+					if name == "scheduled_volume_backups" {
+						kind = "volume"
+						volume := app.Morph(c.DB, b, "backupable")
+						if volume.Has("name") {
+							label += " / Volume " + volume.Str("name")
+						} else {
+							label += " / Directory " + volume.Str("fs_path")
+						}
+					}
+					var action any
+					if c.Actor.Allow("update", r) {
+						action = Form{Action: "PATCH /ui/storages/" + r.UUID() + "/backups", All: true, Fields: []any{Field{Name: "kind", Type: "hidden", Value: kind}, Field{Name: "schedule", Type: "hidden", Value: b.UUID()}, Field{Name: "destination", Label: "Destination", Type: "select", Options: targets, Required: true}}, Submit: "Apply"}
+					}
+					table.Rows = append(table.Rows, Row{Cells: []any{label, b.Str("frequency"), action}})
 				}
 			}
 		}
@@ -287,4 +318,66 @@ func serviceBackupTab(x *place) []any {
 		return []any{Text("No supported database found.")}
 	}
 	return parts
+}
+
+func replaceBackupStorage(c *api.Ctx) (int, any) {
+	wholeTeam(c)
+	lookup := func(uuid string) *store.Row {
+		r := c.DB.One("s3_storages", "team_id=? AND uuid=?", c.Team, uuid)
+		if r == nil {
+			c.Fail(404, "Storage not found.")
+		}
+		c.Authorize("update", r)
+		return r
+	}
+	source := lookup(c.Param("uuid"))
+	table, event := "scheduled_database_backups", "ui.database.backup_schedule_updated"
+	if c.Str("kind") == "volume" {
+		table, event = "scheduled_volume_backups", "ui.volume_backup.schedule_set"
+	} else if c.Str("kind") != "database" {
+		c.Fail(422, "Invalid backup kind.")
+	}
+	b := c.DB.One(table, "team_id=? AND uuid=? AND save_s3=1", c.Team, c.Str("schedule"))
+	if b == nil || b.Has("database_type") && b.Str("database_type") == "instance" {
+		c.Fail(404, "Backup not found.")
+	}
+	var dest *store.Row
+	if c.Str("destination") != "remove" {
+		dest = lookup(c.Str("destination"))
+		if !dest.Bool("is_usable") || dest.ID() == source.ID() {
+			c.Fail(422, "Choose another usable storage.")
+		}
+	}
+	var targets []*store.Row
+	found := false
+	seen := map[int64]bool{}
+	for _, item := range database.Destinations(c.DB, b) {
+		if item.ID() == source.ID() {
+			found = true
+			item = dest
+		}
+		if item != nil && !seen[item.ID()] {
+			targets = append(targets, item)
+			seen[item.ID()] = true
+		}
+	}
+	if !found {
+		c.Fail(404, "Backup not found.")
+	}
+	fields := []string{"s3_storages"}
+	v := body{}
+	if len(targets) == 0 || targets[0].ID() != b.Int("s3_storage_id") {
+		fields = append(fields, "s3_storage_id")
+	}
+	if len(targets) == 0 {
+		fields = append(fields, "save_s3")
+		v["save_s3"] = false
+		if b.Bool("disable_local_backup") {
+			v["disable_local_backup"] = false
+			fields = append(fields, "disable_local_backup")
+		}
+	}
+	c.SyncBackup(b, v, targets, true)
+	c.Audit(event, body{"backup_uuid": b.UUID(), "changed_fields": fields})
+	return 200, body{}
 }

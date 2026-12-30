@@ -130,6 +130,21 @@ func TestApplicationReaders(t *testing.T) {
 	id := text(job["deployment_uuid"])
 	q := db.One(deploymentTable, "deployment_uuid=?", id)
 	reader.refused(403, "", "POST", "/v1/deployments/"+id+"/cancel", nil)
+	db.Update(q, body{"status": "queued"})
+	detail := path + "/deployment/" + id
+	action := ui + "/deployment/" + id
+	root.sees(detail, "Force start", "Cancel", "Deploying", "Enable debug logging")
+	for _, suffix := range []string{"/debug", "/start"} {
+		reader.refused(403, "", "POST", action+suffix, nil)
+	}
+	root.must("POST", action+"/debug", nil)
+	root.sees(detail, "Disable debug logging", "debug=true")
+	root.must("POST", action+"/debug", nil)
+	root.must("POST", action+"/start", nil)
+	root.refused(409, "no longer queued", "POST", action+"/start", nil)
+	if db.Find(deploymentTable, q.ID()).Str("status") != "in_progress" {
+		t.Fatal("not started")
+	}
 	db.Update(q, body{"status": "finished", "logs": `[{"output":"ordinary line"},{"output":"secret-value","hidden":true}]`, "configuration_diff": body{"changes": []any{body{"label": "secret-value"}}}, "scan_gate_result": body{"blocked": true}})
 	stream := "/deployment-log/" + r.UUID() + "/" + id
 	if status, page := reader.open(stream); status != 403 || strings.Contains(page, "secret-value") {
@@ -478,7 +493,7 @@ func TestApplicationRefresh(t *testing.T) {
 	db.Update(r, body{"status": "running", "ports_exposes": "3000"})
 	b.sees(page, "data-live", "Running", `value="3000"`)
 	db.Update(r, body{"status": "exited", "ports_exposes": "8080"})
-	b.sees(page, "Exited", `value="8080"`)
+	b.sees(page, "Stopped", `value="8080"`)
 	if _, html := b.open(page); strings.Contains(html, `value="3000"`) || strings.Contains(html, ">Running<") {
 		t.Error("stale status or port")
 	}

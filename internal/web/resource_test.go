@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"jangada/internal/app"
 	"jangada/internal/apptest"
@@ -37,6 +36,7 @@ func TestTabs(t *testing.T) {
 	x.shells("running false")
 	pages := x.resources()
 	b := x.root()
+	b.sees(strings.Split(pages["application"], "/application/")[0], "Applications", "Databases", "Services", "web", "pg", "blog")
 	other := x.login(x.user("other@example.com").Str("email"), rootPassword)
 	for _, tab := range x.web.tabs {
 		for _, kind := range tab.Kinds {
@@ -120,50 +120,6 @@ func TestDeleteResource(t *testing.T) {
 	}
 }
 
-func TestMergedLogs(t *testing.T) {
-	x := start(t)
-	b := x.root()
-	host := x.app.DB.Find("servers", 0)
-	other := x.app.DB.New("servers", body{"name": "Remote", "user": "deploy"})
-	sources := []logSource{{host: host, name: "worker-1"}, {host: other, name: "worker-2"}}
-	first := "2026-09-28T10:00:03Z later\n2026-09-28T10:00:01Z job \xc3( processed"
-	second := "2026-09-28T10:00:02.123456789Z next"
-	f := &apptest.Remote{Reply: func(cmd string) remote.Result {
-		if strings.Contains(cmd, "worker-1") {
-			return remote.Result{Stdout: first}
-		}
-		return remote.Result{Stdout: second}
-	}}
-	x.app.Remote = f
-	path := "/logs?server=" + host.UUID() + "&container=worker-1&server="
-	for _, suffix := range []string{"unknown&container=worker-2", host.UUID() + "&container=a%0Ab", host.UUID() + "&container=%60cmd%60", host.UUID() + "&container=a%3Bb", host.UUID() + "&container=a%7Cb", host.UUID() + "&container=%24%28x%29"} {
-		if status, _ := b.open(path + suffix); status != 404 || len(f.Calls()) != 0 {
-			t.Fatal(suffix, status)
-		}
-	}
-	got, err := x.web.mergedLogs(t.Context(), sources, logCount("-1"), false)
-	lines := strings.Split(got, "\n")
-	if err != nil || !utf8.ValidString(got) || len(lines) != 3 || !strings.Contains(lines[0], "job �( processed") || lines[1] != "Remote / worker-2 | next" || !strings.HasSuffix(lines[2], " | later") {
-		t.Fatal(got, err)
-	}
-	if calls := f.Calls(); len(calls) != 2 || !strings.Contains(calls[1], "sudo docker logs --tail all --timestamps") {
-		t.Fatal(calls)
-	}
-	second += "\n2026-09-28T10:00:04Z last"
-	got, err = x.web.mergedLogs(t.Context(), sources, 100, true)
-	if calls := f.Calls(); len(calls) != 2 || err != nil || got != "Remote / worker-2 | 2026-09-28T10:00:04Z last" || !strings.Contains(calls[0], "--since '2026-09-28T10:00:03Z'") || !strings.Contains(calls[1], "--since '2026-09-28T10:00:02.123456789Z'") {
-		t.Fatal(got, err, calls)
-	}
-	for padding := range 3 {
-		first = "2026-09-28T10:00:05Z " + strings.Repeat("x", padding) + strings.Repeat("€", 1800000)
-		sources[0].since = ""
-		got, err = x.web.mergedLogs(t.Context(), sources, 100, false)
-		if err != nil || !utf8.ValidString(got) || !strings.HasSuffix(got, "[... Output truncated at 5MB limit ...]") {
-			t.Fatal(padding, len(got), err)
-		}
-	}
-}
-
 func TestLogSecrets(t *testing.T) {
 	x := start(t)
 	x.resources()
@@ -189,4 +145,124 @@ func TestLogSecrets(t *testing.T) {
 			t.Error(tc, status, log)
 		}
 	}
+}
+
+func TestLogTargets(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	d := x.app.DB
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	b := x.root()
+	r := d.One("applications", "1")
+	server := d.Find("servers", 0).UUID()
+	d.Create("environment_variables", body{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "key": "TOKEN", "value": "hidden-value", "is_shown_once": true})
+	list := ""
+	x.app.Remote = &apptest.Remote{Reply: func(text string) remote.Result {
+		switch {
+		case strings.Contains(text, "docker ps"):
+			return remote.Result{Stdout: list}
+		case strings.Contains(text, "coolify.applicationId"):
+			return remote.Result{Stdout: r.Str("id")}
+		case strings.Contains(text, "docker logs"):
+			return remote.Result{Stdout: "normal line\nhidden-value\n"}
+		}
+		return remote.Result{}
+	}}
+	page := pages["application"] + "/logs"
+	b.sees(page, "No container is running")
+	list = "plain-container-1 |||running\nsecond 0||worker|running"
+	b.sees(page, "Plain Container", "worker")
+	list = "preview-12 12|api||running\npreview-7 7|api||running"
+	b.sees(page, "Preview #12", "container=preview-12")
+	list += "\napi-1 0|api||exited\nweb-2 0|web||exited\nweb-1 ||web|running\nworker-1 0|worker||starting\ninvalid/name 0|injected||running"
+	b.sees(page, "Production", "web · Degraded · 2 containers", "api · Stopped", "worker · Starting", "also=", "container=web-1")
+	b.sees(page+"?pull_request_id=7", "container=preview-7")
+	b.sees(page+"?pull_request_id=55&service=api", "container=api-1")
+	b.sees(page+"?stream=false&all=true", "Stream logs", "stream=false", "all=1")
+	other := d.Create("servers", body{"team_id": 0, "name": "second", "ip": "10.0.0.2", "private_key_id": 0})
+	d.Update(app.SettingsOf(d, other), body{"is_reachable": true, "is_usable": true})
+	d.Create("additional_destinations", body{"server_id": other.ID(), "application_id": r.ID(), "standalone_docker_id": d.One("standalone_dockers", "server_id=?", other.ID()).ID()})
+	b.sees(page, "web · Degraded · 4 containers", other.UUID())
+	fake := x.app.Remote.(*apptest.Remote)
+	fake.Calls()
+	for _, query := range []string{"download=1", "stream=false"} {
+		status, log := b.open("/logs?server=" + server + "&container=web-1&" + query)
+		if status != 200 || !strings.Contains(log, "normal line") || strings.Contains(log, "hidden-value") {
+			t.Error(status, query)
+		}
+		calls := fake.Calls()
+		if cmd := calls[len(calls)-1]; strings.Contains(cmd, "--follow") || strings.Contains(cmd, "--tail") != (query == "stream=false") {
+			t.Error(cmd)
+		}
+	}
+	status, log := b.open("/logs?server=" + server + "&container=web-1&also=" + server + ":web-2")
+	if status != 200 || strings.Count(log, "normal line") != 2 || !strings.Contains(log, "web-1") || !strings.Contains(log, "web-2") || strings.Contains(log, "hidden-value") {
+		t.Error("merged log or redaction", status)
+	}
+	if status, _ := b.open("/logs?server=" + server + "&container=web-1&also=missing:web-2"); status != 404 {
+		t.Error(status)
+	}
+}
+
+func TestResourceDetails(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	d := x.app.DB
+	b := x.root()
+	host := d.Find("servers", 0)
+	d.Exec("UPDATE server_settings SET is_reachable=1,is_usable=1")
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "docker ps") {
+			return remote.Result{Stdout: "old exited\ncurrent running"}
+		}
+		return remote.Result{}
+	}}
+	r := d.One("applications", "1")
+	d.Update(r, body{"custom_network_aliases": "web.local"})
+	b.sees(pages["application"]+"/details", r.UUID(), host.UUID(), "Reachable", "Running", "Internal hostname", "current", "web.local", "Exposed ports", "sea", "production")
+	d.Exec("UPDATE server_settings SET is_reachable=0")
+	b.sees(pages["application"]+"/details", "Not reachable", "No deployed container found")
+	service := d.One("services", "1")
+	b.sees(pages["database"]+"/details", "Configuration changed since the last deployment.")
+	part := d.Create("service_applications", body{"name": "frontend", "service_id": service.ID(), "status": "running:healthy"})
+	d.Create("environment_variables", body{"resourceable_type": app.Class("services"), "resourceable_id": service.ID(), "key": "MISSING", "is_required": true})
+	b.sees(pages["service"]+"/details", "Missing required variables", "MISSING", part.UUID())
+	for kind, row := range map[string]*store.Row{"database": d.One("standalone_postgresqls", "1"), "service": part, "application": r} {
+		path := pages[kind] + "/details"
+		b.sees(path, "Running")
+		d.Update(row, body{"status": "exited"})
+		b.sees(path, "Stopped")
+	}
+}
+
+func TestLogRendering(t *testing.T) {
+	runScript(t, "logs")
+	js, err := files.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, viewer, ok := strings.Cut(string(js), "function logViewer(")
+	viewer, _, _ = strings.Cut(viewer, "function start(")
+	if !ok || strings.Contains(viewer, "innerHTML") || strings.Contains(viewer, "insertAdjacentHTML") {
+		t.Fatal("log text must never become markup")
+	}
+	for _, part := range []string{"el('mark', { textContent:", "detail.textContent = row.text", "line.append(row.text.slice("} {
+		if !strings.Contains(viewer, part) {
+			t.Error(part)
+		}
+	}
+}
+
+func TestResourceMetrics(t *testing.T) {
+	x := start(t)
+	path := x.resources()["application"] + "/metrics"
+	b := x.root()
+	b.sees(path, "Enable Sentinel metrics")
+	db := x.app.DB
+	db.Update(app.SettingsOf(db, db.Find("servers", 0)), body{"is_metrics_enabled": true})
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		return remote.Result{Stdout: "[{\"time\":5,\"percent\":45}]\x1e[{\"time\":1,\"used\":1048576}]"}
+	}}
+	b.sees(path, "45.00 %", "1.00 MB", `data-poll="5"`)
+	b.sees(path+"?span=12h", `data-poll="60"`)
 }

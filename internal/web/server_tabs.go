@@ -365,8 +365,16 @@ func (s *Server) metrics(x *place) []any {
 	minutes := map[string]int{"5m": 5, "1h": 60, "12h": 720, "24h": 1440, "7d": 10080, "30d": 43200}[span]
 	if minutes == 0 {
 		span, minutes = "24h", 1440
+		if uuid != "" {
+			span, minutes = "5m", 5
+		}
 	}
 	out := []any{Query{Fields: []any{Field{Name: "span", Label: "Time range", Type: "select", Value: span, Options: []Option{{Label: "5 minutes", Value: "5m"}, {Label: "1 hour", Value: "1h"}, {Label: "12 hours", Value: "12h"}, {Label: "24 hours", Value: "24h"}, {Label: "7 days", Value: "7d"}, {Label: "30 days", Value: "30d"}}}}}}
+	every := 60
+	if minutes <= 60 {
+		every = 5
+	}
+	out = append(out, HTML(fmt.Sprintf(`<span data-poll="%d" hidden></span>`, every)))
 	client := server.SentinelClient{App: x.App, Server: host}
 	series, err := client.Charts(x.R.Context(), uuid, minutes)
 	if err != nil {

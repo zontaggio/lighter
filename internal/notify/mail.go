@@ -55,8 +55,9 @@ func Mail(a *app.App, to, event string, data map[string]string) error {
 		}
 		m = email("Coolify: Verify Your New Email Address", "You have requested to change your email address to: "+to+"\n\nPlease use the following verification code to confirm this change:\n\nVerification Code: "+data["code"]+"\n\nThis code is valid for "+minutes+" minutes.\n\nIf you did not request this change, please ignore this email and your email address will remain unchanged.")
 	case "invitation_link", "magic_link":
-		m = email("Coolify: Invitation for "+data["team"], "You have been invited to \""+data["team"]+"\" on \"Coolify\".\n\nPlease [click here]("+link+") to accept the invitation.\n\nIf you have any questions, please contact the team owner.\n\nIf it was not you who requested this invitation, please ignore this email.")
-		m.html = strings.Replace(m.html, mailText("\""+data["team"]+"\" on \"Coolify\""), "&quot;"+html.EscapeString(data["team"])+"&quot; on &quot;Coolify&quot;", 1)
+		team := strings.Join(strings.Fields(data["team"]), " ")
+		m = email("Coolify: Invitation for "+team, "You have been invited to \""+team+"\" on \"Coolify\".\n\nPlease [click here]("+link+") to accept the invitation.\n\nIf you have any questions, please contact the team owner.\n\nIf it was not you who requested this invitation, please ignore this email.")
+		m.html = strings.Replace(m.html, mailText("\""+team+"\" on \"Coolify\""), "&quot;"+html.EscapeString(team)+"&quot; on &quot;Coolify&quot;", 1)
 		m.html = strings.Replace(m.html, "team owner.</p>", "team owner.<br><br></p>", 1)
 	case "email_verification":
 		m = email("Coolify: Verify your email.", "Verify your email [here]("+link+").")
@@ -70,7 +71,10 @@ func Mail(a *app.App, to, event string, data map[string]string) error {
 	if u, err := url.Parse(link); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
 		for _, label := range []string{"here", "click here"} {
 			escaped := html.EscapeString(link)
-			m.html = strings.ReplaceAll(m.html, "["+label+"]("+mailText(link)+")", "<a href=\""+escaped+"\">"+label+"</a>")
+			needle := "[" + label + "](" + mailText(link) + ")"
+			if offset := strings.LastIndex(m.html, needle); offset >= 0 {
+				m.html = m.html[:offset] + "<a href=\"" + escaped + "\">" + label + "</a>" + m.html[offset+len(needle):]
+			}
 		}
 	}
 	return sendMail(context.Background(), a, a.Settings(), []string{to}, m, false)

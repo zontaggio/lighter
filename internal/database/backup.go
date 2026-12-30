@@ -75,7 +75,10 @@ func revalidate(ctx context.Context, a *app.App, deadline time.Time) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	cursor := store.ToInt(string(raw))
+	cursor := int64(-1)
+	if len(raw) > 0 {
+		cursor = store.ToInt(string(raw))
+	}
 	for {
 		rows := a.DB.All("s3_storages", "is_usable=0 AND id>? ORDER BY id LIMIT 100", cursor)
 		for _, s := range rows {

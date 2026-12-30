@@ -217,3 +217,84 @@ func TestComposerAuth(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestLogSecretSources(t *testing.T) {
+	a, db := setup(t)
+	d := a.DB
+	token := d.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "vault", "name": "vault", "token": "sample", "capabilities": []string{"secrets"}})
+	for _, table := range []string{"applications", "services"} {
+		fields := map[string]any{"environment_id": db.Get("environment_id"), "name": "resource", "destination_type": app.Class("standalone_dockers"), "destination_id": 0}
+		if table == "applications" {
+			fields["git_branch"] = ""
+			fields["git_repository"] = ""
+			fields["build_pack"] = "dockerimage"
+		} else {
+			fields["docker_compose_raw"] = "services: {}"
+			fields["server_id"] = 0
+		}
+		r := d.Create(table, fields)
+		d.Create("secret_manager_links", map[string]any{"resourceable_type": app.Class(table), "resourceable_id": r.ID(), "integration_token_id": token.ID()})
+		vars := []*store.Row{variable(a, r, "A", "{{vault.ONE}}"), variable(a, r, "B", "{{vault.TWO}}", "is_preview")}
+		plain := variable(a, r, "C", "plain-text-value")
+		for _, mode := range []string{"normal", "off", "unused", "failed"} {
+			e := New(d, r)
+			calls := 0
+			e.Fetch = func(*store.Row) (map[string]string, error) {
+				calls++
+				if mode == "failed" {
+					return nil, fmt.Errorf("offline")
+				}
+				return map[string]string{"ONE": "first-value", "TWO": "second-value"}, nil
+			}
+			list := vars
+			if mode == "unused" {
+				list = []*store.Row{plain}
+			}
+			_, locked := e.LogSecrets(list, mode != "off")
+			if calls > 1 || (calls == 1) != (mode == "normal" || mode == "failed") {
+				t.Fatal(mode, calls)
+			}
+			if mode == "normal" && strings.Contains(RedactText("first-value second-value", nil, locked), "value") {
+				t.Error(table, mode)
+			}
+		}
+	}
+}
+
+func TestVaultReferences(t *testing.T) {
+	for _, v := range []string{"", "plain", "{{secret.KEY}}", "{{infisical.KEY}}", "{{team.KEY}}", "{{project.KEY}}", "$OTHER_VAR"} {
+		if HasSecretRef(v) {
+			t.Error(v)
+		}
+	}
+	for _, tc := range []struct{ input, want, missing string }{
+		{"{{ vault.A }}:{{vault.A}}", "a:a", ""},
+		{"{{ vault.A }} {{ vault.B }}", "a {{ vault.B }}", "B"},
+		{"{{vault.C}} {{vault.B}} {{vault.C}}", "{{vault.C}} {{vault.B}} {{vault.C}}", "C,B"},
+		{"pre-{{vault.A}}-post", "pre-a-post", ""},
+	} {
+		got, keys := resolveSecrets(tc.input, map[string]string{"A": "a"})
+		if !HasSecretRef(tc.input) || got != tc.want || strings.Join(keys, ",") != tc.missing {
+			t.Error(tc, got, keys)
+		}
+	}
+}
+
+func TestLogSecretBatch(t *testing.T) {
+	a, r := setup(t)
+	d := a.DB
+	e := New(d, r)
+	var vars []*store.Row
+	for i := range 30 {
+		for k, v := range map[string]string{"NORMAL": "plain-sensitive", "SHARED": "{{team.KEY}}", "LOCKED": "{{team.LOCKED}}"} {
+			vars = append(vars, variable(a, r, k+store.String(i), v))
+		}
+	}
+	known, locked := e.LogSecrets(vars, false)
+	if !strings.Contains(strings.Join(known, " "), "from team") || !strings.Contains(strings.Join(known, " "), "plain-sensitive") || !strings.Contains(strings.Join(locked, " "), "hidden") || e.shared != nil {
+		t.Fatal("wrong scope or leaked cache")
+	}
+	if len(d.Rows("SELECT 1 FROM pragma_index_list('application_settings') l JOIN pragma_index_info(l.name) i WHERE i.name='application_id'")) == 0 {
+		t.Error("application settings are not indexed")
+	}
+}

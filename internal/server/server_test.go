@@ -6,6 +6,10 @@ import (
 	"jangada/internal/apptest"
 	"jangada/internal/doc"
 	"jangada/internal/remote"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -88,7 +92,7 @@ func TestAggregate(t *testing.T) {
 		generation        bool
 		count             int64
 		hit               bool
-	}{{5, 2, 4, false, 5, false}, {5, 0, 4, true, 0, false}, {1, 2, 2, false, 2, true}, {4, 4, 0, false, 4, false}} {
+	}{{5, 2, 4, false, 5, false}, {11, 0, 2, true, 0, false}, {11, 3, 2, true, 3, true}, {11, 0, 2, false, 11, false}, {11, 3, 20, false, 11, false}, {17, 17, 2, false, 17, true}, {1, 2, 2, false, 2, true}, {4, 4, 0, false, 4, false}} {
 		if n, hit := RestartCount(tc.prev, tc.seen, tc.limit, tc.generation); n != tc.count || hit != tc.hit {
 			t.Error(tc, n, hit)
 		}
@@ -207,6 +211,48 @@ func TestLegacyDashboard(t *testing.T) {
 	}
 }
 
+func TestAccessLogRotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access.log")
+	run := func() {
+		cmd := exec.Command("sh", "-c", `stat() { wc -c < "$TRAEFIK_ACCESS_LOG"; }
+sleep() { exit 0; }
+`+rotate)
+		cmd.Env = append(os.Environ(), "TRAEFIK_ACCESS_LOG="+path, "TRAEFIK_ACCESS_LOG_MAX_BYTES=10")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
+	run()
+	if err := os.WriteFile(path, []byte("small"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	info, _ := os.Stat(path)
+	if info.Size() != 5 {
+		t.Fatal("small log changed")
+	}
+	for i := range 7 {
+		if err := os.WriteFile(path, []byte(strings.Repeat(strconv.Itoa(i), 11)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		run()
+		after, err := os.Stat(path)
+		if err != nil || !os.SameFile(info, after) || after.Size() != 0 {
+			t.Fatal("log was replaced")
+		}
+	}
+	files, _ := filepath.Glob(path + ".*.gz")
+	if len(files) != 5 {
+		t.Fatal(files)
+	}
+	for i, f := range files {
+		out, err := exec.Command("gzip", "-dc", f).Output()
+		if err != nil || string(out) != strings.Repeat(strconv.Itoa(6-i), 11) {
+			t.Error(f, err)
+		}
+	}
+}
+
 func TestSentinelResourceOwnership(t *testing.T) {
 	a := apptest.New(t)
 	a.Remote = &apptest.Remote{}
@@ -267,6 +313,28 @@ func TestSentinelResourceOwnership(t *testing.T) {
 		}
 		if (d.Find(db.T.Name, db.ID()).Str("status") == "exited") != complete {
 			t.Error(complete)
+		}
+	}
+}
+
+func TestInspectionTimeouts(t *testing.T) {
+	a := apptest.New(t)
+	h := a.DB.Find("servers", 0)
+	h.Set("user", "deployer")
+	for _, kind := range []string{"container", "service"} {
+		a.DB.Update(app.SettingsOf(a.DB, h), payload{"is_swarm_manager": kind == "service"})
+		a.Remote = &apptest.Remote{Reply: func(command string) remote.Result {
+			if strings.HasPrefix(command, "sudo timeout -k 5s 10s docker service ls --format") {
+				return remote.Result{}
+			}
+			if !strings.Contains(command, "sudo timeout -k 5s 10s docker "+kind+" ls") || !strings.Contains(command, "sudo timeout -k 5s 15s docker "+kind+" inspect") {
+				t.Fatal(command)
+			}
+			return remote.Result{Stdout: "{\"RestartCount\":5}\n{}"}
+		}}
+		group, err := inspect(t.Context(), a, h)
+		if err != nil || len(group) != 2 || group[0].RestartCount != 5 || group[1].RestartCount != 0 {
+			t.Fatal(group, err)
 		}
 	}
 }

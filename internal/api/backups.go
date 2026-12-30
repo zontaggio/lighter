@@ -366,7 +366,7 @@ func (c *Ctx) destinations(volume bool) []*store.Row {
 	}
 	return out
 }
-func (c *Ctx) syncBackup(b *store.Row, v map[string]any, targets []*store.Row, replace bool) {
+func (c *Ctx) SyncBackup(b *store.Row, v map[string]any, targets []*store.Row, replace bool) {
 	key := strings.TrimSuffix(b.T.Name, "s")
 	if replace {
 		v["s3_storage_id"] = nil
@@ -444,7 +444,7 @@ func saveBackup(c *Ctx) (int, any) {
 			}
 		}
 	}
-	c.syncBackup(b, v, targets, replace)
+	c.SyncBackup(b, v, targets, replace)
 	if c.Bool("backup_now", false) {
 		c.Jobs.Push("database_backup", map[string]any{"id": b.ID()})
 	}
@@ -539,7 +539,7 @@ func (c *Ctx) volumeBackup(area string) (int, any) {
 				}
 			}
 		}
-		c.syncBackup(b, v, targets, true)
+		c.SyncBackup(b, v, targets, true)
 		delete(v, "s3_storage_id")
 		v["uuid"], v["message"], v["storage_type"], v["storage_uuid"] = b.UUID(), message, kind, storage.UUID()
 		v["timeout"], v["missing_backup_notification_days"] = b.Int("timeout"), b.Int("missing_backup_notification_days")

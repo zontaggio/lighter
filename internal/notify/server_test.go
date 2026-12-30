@@ -19,6 +19,13 @@ func TestServerNotifications(t *testing.T) {
 	a.URL = "https://example.com"
 	a.DB.Update(a.DB.Find("servers", 0), data{"name": "example", "uuid": "server-id"})
 	d := a.DB
+	instance := d.Create("scheduled_database_backups", data{"team_id": 0, "database_type": "instance", "database_id": 0, "frequency": "daily"})
+	for _, event := range []string{"backup_success", "backup_failed"} {
+		n, err := render(a, app.Job{Args: data{"team": 0, "event": event, "backup_id": instance.ID()}})
+		if err != nil || n.webhook["url"] != "https://example.com/settings/backup" {
+			t.Fatal(event, err, n.webhook)
+		}
+	}
 	project := d.Create("projects", data{"name": "example", "team_id": 0, "uuid": "project-id"})
 	e := d.One("environments", "project_id=?", project.ID())
 	d.Update(e, data{"uuid": "env-id"})

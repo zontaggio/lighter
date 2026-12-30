@@ -18,8 +18,15 @@ func TestInstanceBackup(t *testing.T) {
 	a := apptest.New(t)
 	s := a.DB.Create("s3_storages", map[string]any{"name": "Backup", "team_id": 0, "endpoint": "https://s3.amazonaws.com", "key": "test", "secret": "sample", "bucket": "backup", "is_usable": true})
 	b := a.DB.Create(schedules, map[string]any{"database_type": "instance", "database_id": 0, "team_id": 0, "frequency": "daily", "s3_storage_id": s.ID(), "save_s3": true})
+	second := a.DB.Create("s3_storages", map[string]any{"name": "Additional", "team_id": 0, "endpoint": "https://s3.amazonaws.com", "key": "test", "secret": "sample", "bucket": "additional", "is_usable": true})
+	a.DB.Create("scheduled_database_backup_s3_storage", map[string]any{"scheduled_database_backup_id": b.ID(), "s3_storage_id": second.ID()})
+	uploads := map[string]bool{}
 	var uploaded int64
-	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) { uploaded, _ = io.Copy(io.Discard, req.Body); return 200, "" })
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+		uploads[req.URL.Path] = true
+		uploaded, _ = io.Copy(io.Discard, req.Body)
+		return 200, ""
+	})
 	var writes atomic.Int64
 	done := make(chan struct{})
 	stop := make(chan struct{})
@@ -42,7 +49,7 @@ func TestInstanceBackup(t *testing.T) {
 		t.Fatal(err, writes.Load())
 	}
 	x := a.DB.One(executionTable(b), "status='success'")
-	if uploaded == 0 || x.Int("size") != uploaded {
+	if len(uploads) != 2 || a.DB.Count(replicaTable(b), "execution_id=? AND s3_uploaded=1", x.ID()) != 2 || uploaded == 0 || x.Int("size") != uploaded {
 		t.Fatal("archive not uploaded")
 	}
 	f, err := os.Open(x.Str("filename"))

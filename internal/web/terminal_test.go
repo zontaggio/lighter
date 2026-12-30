@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -220,4 +221,53 @@ func TestTerminalRevoked(t *testing.T) {
 	}
 	x.app.DB.Exec("UPDATE server_settings SET is_terminal_enabled = 0")
 	b.refused(403, "Terminal access is disabled on this server.", "POST", "/ui/terminal", body{"server": server, "columns": 80, "rows": 24})
+}
+
+func TestTerminalTargets(t *testing.T) {
+	x := start(t)
+	pages := x.resources()
+	d := x.app.DB
+	other := d.Create("servers", body{"team_id": 0, "name": "second", "ip": "10.0.0.2", "private_key_id": 0})
+	server, shell := x.shells("running true")
+	d.Exec("UPDATE servers SET user='deploy' WHERE id=0")
+	b := x.root()
+	got := b.must("GET", "/ui/terminal/targets", nil)["targets"].([]any)
+	targets := map[string]bool{}
+	for _, v := range got {
+		targets[v.(map[string]any)["value"].(string)] = true
+	}
+	if !targets[server+":web-1"] || !targets[other.UUID()+":web-1"] {
+		t.Fatal(got)
+	}
+	for _, mode := range []string{"attach", "shell"} {
+		fake := x.app.Remote.(*apptest.Remote)
+		fake.Calls()
+		out := b.must("POST", "/ui/terminal", body{"server": server, "container": "web-1", "columns": 80, "rows": 24, "mode": mode})
+		calls := strings.Join(fake.Calls(), "\n")
+		if !strings.Contains(calls, "sudo docker inspect") || strings.Contains(calls, "sudo sudo") || !strings.HasPrefix(shell().command, "sudo docker ") || out["mode"] != mode {
+			t.Error(calls, shell().command)
+		}
+		b.must("DELETE", "/ui/terminal/"+out["id"].(string), nil)
+	}
+	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
+		if strings.Contains(cmd, "docker ps") {
+			return remote.Result{Stdout: "web-1 0\nweb-2 0"}
+		}
+		return remote.Result{Stdout: "exited false"}
+	}}
+	b.sees(pages["application"]+"/terminal", server+":web-1", server+":web-2")
+	b.refused(422, "not running", "POST", "/ui/terminal", body{"server": server, "container": "web-1", "columns": 80, "rows": 24})
+}
+
+func TestTerminalStartup(t *testing.T) { runScript(t, "terminal") }
+
+func runScript(t *testing.T, name string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	if out, err := exec.Command(node, "testdata/"+name+".cjs").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
 }

@@ -99,6 +99,9 @@ func (c *Ctx) saveVariable(r *store.Row, input map[string]any, bulk bool) any {
 			rules[k] = []any{"boolean"}
 		}
 	}
+	if c.Session != nil && !bulk && c.R.Method == "PATCH" {
+		rules["new_locked_value"] = []any{"nullable|string"}
+	}
 	if application && !bulk {
 		c.Check(slices.Collect(maps.Keys(rules)), rules, commonRequired)
 	} else if errs := valid.Check(input, rules, commonRequired); errs != nil {
@@ -125,6 +128,9 @@ func (c *Ctx) saveVariable(r *store.Row, input map[string]any, bulk bool) any {
 		} else {
 			if !bulk && c.R.Method == "POST" {
 				c.Fail(409, variableExists)
+			}
+			if c.Session != nil && !bulk {
+				lockedInput(v, data)
 			}
 			d.Update(v, data)
 		}
@@ -158,4 +164,20 @@ func (c *Ctx) saveVariable(r *store.Row, input map[string]any, bulk bool) any {
 		}
 	}
 	return out
+}
+
+// Browser forms never load the existing locked value. A blank replacement preserves it.
+func lockedInput(v *store.Row, data map[string]any) {
+	replacement := store.String(data["new_locked_value"])
+	delete(data, "new_locked_value")
+	if !v.Bool("is_shown_once") {
+		return
+	}
+	delete(data, "value")
+	delete(data, "is_shown_once")
+	if replacement != "" {
+		data["value"] = replacement
+	} else if v.Has("is_required") && v.Bool("is_required") && v.Blank("value") {
+		panic(app.Invalid("new_locked_value", "Required environment variables cannot be empty."))
+	}
 }

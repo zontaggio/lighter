@@ -186,3 +186,39 @@ func release(ctx context.Context, a *app.App, rec *store.Row, users []*store.Row
 	}
 	return "deleted", nil
 }
+
+// Park keeps an archived server from deleting records now used on another instance.
+func Park(d *store.DB, server *store.Row) []any {
+	var ids []any
+	for _, rec := range d.All("managed_dns_records", "team_id = ?", server.Int("team_id")) {
+		refs := d.All("managed_dns_record_references", "managed_dns_record_id = ?", rec.ID())
+		var local []*store.Row
+		for _, ref := range refs {
+			table := app.TableOf(ref.Str("resource_type"))
+			switch table {
+			case "applications", "application_previews", "service_applications", "servers":
+			default:
+				continue
+			}
+			if owner := d.Find(table, ref.Int("resource_id")); owner != nil {
+				if host := app.ServerOf(d, owner); host != nil && host.ID() == server.ID() {
+					local = append(local, ref)
+				}
+			}
+		}
+		if len(local) == 0 {
+			continue
+		}
+		if len(local) != len(refs) {
+			for _, ref := range local {
+				d.Delete(ref)
+			}
+			continue
+		}
+		if rec.Bool("owned") {
+			d.Update(rec, map[string]any{"owned": false})
+			ids = append(ids, rec.ID())
+		}
+	}
+	return ids
+}

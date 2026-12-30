@@ -262,6 +262,10 @@ func TestIsolation(t *testing.T) {
 	}
 	refused := func(c client, what, method, path, url string) {
 		status, text := call(c, method, url, input(method, path))
+		// A missing tag and a tag from another team both return to the list.
+		if path == "/tags/{name}" && method == "GET" && status == 302 && strings.TrimSpace(text) == `<a href="/tags">Found</a>.` {
+			return
+		}
 		// The legacy URL is an unconditional redirect, even for nonexistent keys.
 		if path == "/security/private-key/{uuid}" && method == "GET" && status == 302 && strings.TrimSpace(text) == `<a href="/security/private-key">Found</a>.` {
 			return
@@ -274,7 +278,7 @@ func TestIsolation(t *testing.T) {
 	absent := strings.Fields(`
 		/api/v1/applications/{uuid}/secret-manager/keys /api/v1/services/{uuid}/secret-manager/keys /api/v1/databases/{uuid}/secret-manager/keys
 		/api/v1/services/{uuid}/logs /team/{team_id}/avatar /team/members/{user_id}/avatar /project/{project}/icon /team/members/{id}/access
-		/files/database/{uuid}/download /files/application/{uuid}/download /files/service/{uuid}/download /backups/{kind}/{uuid}/{schedule}/{execution}
+		/settings/backup/{execution} /files/database/{uuid}/download /files/application/{uuid}/download /files/service/{uuid}/download /backups/{kind}/{uuid}/{schedule}/{execution}
 		/server/{uuid}/cloud /server/{uuid}/delete /project/{project}/environment/{environment}/application/{uuid}/swarm
 		/project/{project}/environment/{environment}/database/{uuid}/connections`)
 	before := dump(db)

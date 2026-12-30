@@ -59,3 +59,24 @@ func TestImport(t *testing.T) {
 	refuse(open(t), "COPY public.pets (id) FROM stdin;\n", "must come from Coolify")
 	refuse(open(t), strings.Replace(dump, "0\tRoot Team", "5\tRoot Team", 1), "is not in the dump")
 }
+
+func TestImportedVariables(t *testing.T) {
+	d := open(t)
+	for _, tc := range []struct {
+		id      int
+		preview bool
+		value   string
+		keep    bool
+	}{
+		{1, false, "old", false}, {1, false, "current", true}, {1, false, " ", false}, {1, true, "preview", true}, {2, false, "other", true}, {3, false, "", false}, {3, false, "", true},
+	} {
+		v := d.Create("environment_variables", map[string]any{"resourceable_type": "App\\Models\\StandaloneRedis", "resourceable_id": tc.id, "is_preview": tc.preview, "key": "REDIS_USERNAME", "value": tc.value, "uuid": NewID()})
+		if tc.keep {
+			d.Exec("UPDATE environment_variables SET comment='keep' WHERE id=?", v.ID())
+		}
+	}
+	d.deduplicateVariables()
+	if d.Count("environment_variables", "1") != 4 || d.Count("environment_variables", "comment='keep'") != 4 {
+		t.Fatal("wrong copies retained")
+	}
+}

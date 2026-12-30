@@ -36,6 +36,7 @@ type startOutput struct {
 	row           *store.Row
 	known, locked []string
 	pending       [2]string
+	keys          [2]env.PrivateKeyFilter
 	entries       []map[string]any
 	progress      func(string)
 }
@@ -63,6 +64,7 @@ func (o *startOutput) write(stderr bool, text string) {
 	o.pending[i] = o.pending[i][end:]
 }
 func (o *startOutput) append(i int, text string) {
+	text = o.keys[i].Filter(text)
 	if text == "" {
 		return
 	}
@@ -140,4 +142,11 @@ func checkReservation(d *store.DB, x *store.Row) error {
 	p["status"], p["exitCode"], p["output"] = "error", 1, msg
 	d.Update(x, map[string]any{"properties": p})
 	return errors.New(msg)
+}
+
+// ActivityOf rejects an orphan or an activity stored before ownership was
+// recorded. Missing team IDs must never resolve to the root team.
+func ActivityOf(x, r *store.Row, team int64) bool {
+	p := x.Map("properties")
+	return x.Str("subject_type") == app.Class(r.T.Name) && x.Int("subject_id") == r.ID() && p["type_uuid"] == r.UUID() && store.String(p["team_id"]) == store.String(team)
 }

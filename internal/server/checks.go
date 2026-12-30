@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"hash/crc32"
+	"jangada/internal/access"
 	"jangada/internal/app"
 	"jangada/internal/remote"
 	"jangada/internal/schedule"
@@ -247,13 +248,19 @@ func probe(ctx context.Context, a *app.App, s *store.Row) error {
 		a.Jobs.Push("notify", payload{"event": "host_key_changed", "server": s.ID(), "team": s.Int("team_id")})
 	}
 	if e != nil {
-		n := s.Int("unreachable_count") + 1
-		a.DB.Update(s, map[string]any{"unreachable_count": n})
-		if n >= 3 {
-			a.DB.Update(st, map[string]any{"is_reachable": false, "is_usable": false})
-			if !a.DB.Exists("notification_throttles", "notifiable_type=? AND notifiable_id=? AND notification=?", app.Class("servers"), s.ID(), `App\Notifications\Server\Unreachable`) {
-				a.Jobs.PushOnce("notify-unreachable:"+s.UUID(), "notify", map[string]any{"team": s.Int("team_id"), "event": "unreachable", "server": s.ID()})
+		if err := a.DB.Tx(func(d *store.DB) error {
+			n := store.ToInt(d.Value("SELECT unreachable_count FROM servers WHERE id=?", s.ID())) + 1
+			d.Update(s, payload{"unreachable_count": n})
+			if n >= 2 {
+				d.Update(st, payload{"is_reachable": false, "is_usable": false})
+				markOffline(d, s)
+				if a.Jobs.Has("notify") && d.Exec("INSERT OR IGNORE INTO notification_throttles(notifiable_type,notifiable_id,notification,sent_at) VALUES(?,?,?,?)", app.Class("servers"), s.ID(), unreachableNotice, store.Now()) > 0 {
+					a.Jobs.Enqueue(d, time.Now(), "", "notify", payload{"team": s.Int("team_id"), "server": s.ID(), "event": "unreachable"})
+				}
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
 		return e
 	}
@@ -271,13 +278,40 @@ func probe(ctx context.Context, a *app.App, s *store.Row) error {
 			values["compose_version_checked_at"] = store.Now()
 		}
 	}
-	sent := a.DB.Exec("DELETE FROM notification_throttles WHERE notifiable_type=? AND notifiable_id=? AND notification=?", app.Class("servers"), s.ID(), `App\Notifications\Server\Unreachable`)
-	if sent > 0 || s.Int("unreachable_count") >= 3 {
-		a.Jobs.Push("notify", map[string]any{"team": s.Int("team_id"), "event": "reachable", "server": s.ID()})
+	return a.DB.Tx(func(d *store.DB) error {
+		if d.Exec("DELETE FROM notification_throttles WHERE notifiable_type=? AND notifiable_id=? AND notification=?", app.Class("servers"), s.ID(), unreachableNotice) > 0 && a.Jobs.Has("notify") {
+			a.Jobs.Enqueue(d, time.Now(), "", "notify", payload{"team": s.Int("team_id"), "server": s.ID(), "event": "reachable"})
+		}
+		d.Update(st, values)
+		if s.Int("unreachable_count") != 0 {
+			d.Update(s, payload{"unreachable_count": 0})
+		}
+		return nil
+	})
+}
+
+const unreachableNotice = `App\Notifications\Server\Unreachable`
+
+func UnreachableSent(d *store.DB, s *store.Row) bool {
+	return d.Exists("notification_throttles", "notifiable_type=? AND notifiable_id=? AND notification=?", app.Class("servers"), s.ID(), unreachableNotice)
+}
+
+func markOffline(d *store.DB, s *store.Row) {
+	d.Exec("UPDATE additional_destinations SET status='exited' WHERE server_id=?", s.ID())
+	for _, table := range access.ResourceTables {
+		for _, r := range Resources(d, s, table) {
+			switch table {
+			case "applications":
+				d.Exec("UPDATE application_previews SET status='exited' WHERE application_id=?", r.ID())
+			case "services":
+				for _, part := range []string{"service_applications", "service_databases"} {
+					d.Exec("UPDATE "+part+" SET status='exited' WHERE service_id=?", r.ID())
+				}
+				continue
+			}
+			if r.Str("status") != "exited" {
+				d.Update(r, payload{"status": "exited"})
+			}
+		}
 	}
-	a.DB.Update(st, values)
-	if s.Int("unreachable_count") != 0 {
-		a.DB.Update(s, map[string]any{"unreachable_count": 0})
-	}
-	return nil
 }

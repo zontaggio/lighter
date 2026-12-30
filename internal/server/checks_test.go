@@ -110,9 +110,12 @@ func TestServerJobs(t *testing.T) {
 		}
 		return remote.Result{}
 	}}
-	for range 4 {
+	for attempt := range 4 {
 		if probe(t.Context(), a, h) == nil {
 			t.Fatal("connection should have failed")
+		}
+		if UnreachableSent(db, h) != (attempt >= 1) {
+			t.Fatal("notification threshold", attempt)
 		}
 	}
 	if app.Functional(db, h) {
@@ -124,7 +127,7 @@ func TestServerJobs(t *testing.T) {
 		a.Jobs.Push(kind, payload{"server": 0, "percentage": 96})
 		a.Jobs.Drain()
 	}
-	if !app.Functional(db, h) || db.Find("servers", 0).Map("proxy")["status"] != "running" {
+	if UnreachableSent(db, h) || !app.Functional(db, h) || db.Find("servers", 0).Map("proxy")["status"] != "running" {
 		t.Fatal("server did not recover")
 	}
 	for _, event := range []string{"unreachable", "reachable", "server_patch_check", "high_disk_usage", "docker_cleanup_success"} {
@@ -174,7 +177,9 @@ func TestUnreachableCleanup(t *testing.T) {
 	}
 	for _, id := range []int64{0, h.ID()} {
 		db.Exec("UPDATE servers SET unreachable_count=4,updated_at=? WHERE id=?", store.Now().AddDate(0, 0, -8), id)
-		db.Create("notification_throttles", payload{"notifiable_type": app.Class("servers"), "notifiable_id": id, "notification": `App\Notifications\Server\Unreachable`, "sent_at": store.Now()})
+		if id == 0 {
+			db.Create("notification_throttles", payload{"notifiable_type": app.Class("servers"), "notifiable_id": id, "notification": unreachableNotice, "sent_at": store.Now()})
+		}
 	}
 	for i, tc := range []struct {
 		count, days int
@@ -227,5 +232,40 @@ func TestKeyServers(t *testing.T) {
 	db.Delete(peers[1])
 	if KeyInUse(db, k) {
 		t.Error("only deleted servers remain")
+	}
+}
+
+func TestOfflineDestinations(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	h := d.Create("servers", payload{"team_id": 0, "name": "other", "ip": "192.0.2.5", "private_key_id": 0})
+	dest := d.One("standalone_dockers", "server_id=?", h.ID())
+	if dest == nil {
+		dest = d.Create("standalone_dockers", payload{"server_id": h.ID(), "name": "test", "network": "coolify"})
+	}
+	p := d.Create("projects", payload{"team_id": 0, "name": "test"})
+	env := d.One("environments", "project_id=?", p.ID())
+	create := func(id int64) *store.Row {
+		return d.Create("applications", payload{"name": "web", "environment_id": env.ID(), "destination_id": id, "destination_type": app.Class("standalone_dockers"), "git_repository": "a/b", "git_branch": "main", "build_pack": "dockerimage", "status": "running:healthy"})
+	}
+	multi, local := create(0), create(dest.ID())
+	replica := d.Create("additional_destinations", payload{"application_id": multi.ID(), "server_id": h.ID(), "standalone_docker_id": dest.ID(), "status": "running:healthy"})
+	preview := d.Create("application_previews", payload{"application_id": local.ID(), "pull_request_id": 7, "pull_request_html_url": "https://example.test/7", "status": "running:healthy"})
+	markOffline(d, h)
+	for r, want := range map[*store.Row]string{multi: "running:healthy", local: "exited", replica: "exited", preview: "exited"} {
+		if got := d.Find(r.T.Name, r.ID()).Str("status"); got != want {
+			t.Error(r.T.Name, got)
+		}
+	}
+	d.Update(h, payload{"server_metadata": payload{"transfer": payload{"status": "transferred"}}})
+	d.Update(app.SettingsOf(d, h), payload{"force_disabled": true})
+	if Validate(t.Context(), a, h, true, 0) == nil {
+		t.Fatal("validated transferred host")
+	}
+	a.Jobs.Push("validate_and_install_server", payload{"server": h.ID()})
+	a.Jobs.Drain()
+	if !app.SettingsOf(d, h).Bool("force_disabled") || !Transferred(d.Find("servers", h.ID())) {
+		t.Fatal("re-enabled transferred server")
 	}
 }

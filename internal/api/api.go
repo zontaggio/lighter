@@ -17,6 +17,7 @@ import (
 
 	"jangada/internal/access"
 	"jangada/internal/app"
+	"jangada/internal/env"
 	"jangada/internal/session"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -217,6 +218,9 @@ func (c *Ctx) Show(r *store.Row, except ...string) store.Show {
 		for _, e := range except {
 			s.Except[e] = true
 		}
+	}
+	if r != nil && (r.T.Name == "applications" || r.T.Name == "services") && !r.Blank("docker_compose") && c.CanReadSecrets(r) {
+		s.Redacted = map[string]string{"docker_compose": env.New(c.DB, r).DisplayCompose(c.Actor)}
 	}
 	if r != nil && r.T.Name == "applications" { // write-only
 		if s.Except == nil {

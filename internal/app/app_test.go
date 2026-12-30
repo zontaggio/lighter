@@ -409,3 +409,14 @@ func TestKeyStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHostFormatting(t *testing.T) {
+	for _, tc := range []struct{ raw, stored, url, label string }{
+		{" 192.0.2.5 ", "192.0.2.5", "192.0.2.5", "192.0.2.5"}, {"server.example", "server.example", "server.example", ""}, {"[not-an-ip]", "[not-an-ip]", "[not-an-ip]", ""},
+		{"[2A01:04F8:0:0:0:0:0:1]", "2a01:4f8::1", "[2a01:4f8::1]", "2a01-4f8--1"}, {"::1", "::1", "[::1]", "0--1"}, {"2a01:4f8::", "2a01:4f8::", "[2a01:4f8::]", "2a01-4f8--0"},
+	} {
+		if NormalizeHost(tc.raw) != tc.stored || URLHost(tc.raw) != tc.url || tc.label != "" && SSLip(tc.raw, "") != "http://"+tc.label+".sslip.io" {
+			t.Error(tc)
+		}
+	}
+}

@@ -533,3 +533,43 @@ func TestInvitationMarkdown(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestInvitationText(t *testing.T) {
+	a := apptest.New(t)
+	a.UpdateSettings(data{"resend_enabled": true, "smtp_from_address": "sender@example.test", "smtp_from_name": "Example Sender"})
+	for _, name := range []string{"[Alert](https://invalid.test)", "![Image](https://invalid.test)", "Ops\n\n# Fake", "**Ops**", "Zoë O'Brien", "[click here](https://example.test/invite)"} {
+		a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+			var m data
+			if err := json.NewDecoder(req.Body).Decode(&m); err != nil {
+				t.Fatal(err)
+			}
+			html := m["html"].(string)
+			if !strings.Contains(m["from"].(string), "Example Sender") || !strings.Contains(html, "&quot;"+strings.ReplaceAll(strings.Join(strings.Fields(name), " "), "'", "&#39;")+"&quot;") || strings.Count(html, "<a href=") != 2 {
+				t.Error(name, html)
+			}
+			return 200, "{}"
+		})
+		if err := Mail(a, "guest@example.test", "invitation_link", map[string]string{"team": name, "url": "https://example.test/invite"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTeamChannels(t *testing.T) {
+	a := apptest.New(t)
+	for _, ch := range Channels {
+		r := a.DB.One(ch+"_notification_settings", "team_id=0")
+		key := ch + "_enabled"
+		if ch == "email" {
+			key = "smtp_enabled"
+		}
+		if Enabled(a.DB, 0, "test") {
+			t.Fatal("enabled by default")
+		}
+		a.DB.Update(r, data{key: true})
+		if !Enabled(a.DB, 0, "test") {
+			t.Error(ch)
+		}
+		a.DB.Update(r, data{key: false})
+	}
+}

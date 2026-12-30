@@ -103,8 +103,9 @@ func deploymentDetail(x *place) []any {
 		facts = append(facts, Fact{"Scan gate", label})
 	}
 	out := []any{facts}
+	action := "POST /ui" + x.API + "/deployment/" + q.Str("deployment_uuid")
 	if q.Str("status") == "queued" && x.can("deploy") {
-		out = append(out, Button{Label: "Force start", Action: "POST /ui" + x.API + "/deployment/" + q.Str("deployment_uuid") + "/start"})
+		out = append(out, Button{Label: "Force start", Action: action + "/start", Confirm: &Confirm{Title: "Start deployment now?", Text: "This skips the queue.", Button: "Force start"}})
 	}
 	if b := cancelButton(x, q); b != nil {
 		out = append(out, b)
@@ -119,19 +120,24 @@ func deploymentDetail(x *place) []any {
 		out = append(out, Alert{"warn", reason})
 	}
 	debug := x.R.URL.Query().Get("debug") == "true"
+	if x.can("update") {
+		settings := x.DB.One("application_settings", "application_id=?", x.Row.ID())
+		if !x.R.URL.Query().Has("debug") {
+			debug = settings.Bool("is_debug_enabled")
+		}
+		label := "Enable debug logging"
+		if settings.Bool("is_debug_enabled") {
+			label = "Disable debug logging"
+		}
+		out = append(out, Button{Label: label, Action: action + "/debug"})
+	}
 	path := "/deployment-log/" + x.Row.UUID() + "/" + q.Str("deployment_uuid")
 	if debug {
 		path += "?debug=true"
 	}
 	out = append(out, Query{Fields: []any{Field{Name: "debug", Label: "Show hidden lines", Type: "check", Value: debug}}}, logOf("Deployment log", path))
 	if diff := q.Map("configuration_diff"); diff != nil {
-		t := Table{Head: []string{"Section", "Setting", "Before", "After", "Impact"}, Empty: "No configuration changes."}
-		changes, _ := diff["changes"].([]any)
-		for _, change := range changes {
-			m, _ := change.(body)
-			t.Rows = append(t.Rows, Row{Cells: []any{m["section_label"], m["label"], m["old_display_value"], m["new_display_value"], m["impact"]}})
-		}
-		out = append(out, Section{Title: "Configuration changes", Body: []any{t}})
+		out = append(out, configurationChanges(diff, true))
 	}
 	return out
 }
@@ -212,12 +218,35 @@ func retryBlocked(c *api.Ctx) (int, any) {
 	return 200, body{"deployment_uuid": result.DeploymentUUID}
 }
 
-// startNow does not wait for the other deployments of the server.
-func startNow(c *api.Ctx) (int, any) {
+func configurationChanges(diff body, read bool) Section {
+	t := Table{Head: []string{"Section", "Setting", "Before", "After", "Impact"}, Empty: "No configuration changes."}
+	changes, _ := diff["changes"].([]any)
+	for _, change := range changes {
+		m, _ := change.(body)
+		before, after := m["old_display_value"], m["new_display_value"]
+		if !read {
+			before, after = "Hidden", "Hidden"
+		}
+		t.Rows = append(t.Rows, Row{Cells: []any{m["section_label"], m["label"], before, after, m["impact"]}})
+	}
+	return Section{Title: "Configuration changes", Body: []any{t}}
+}
+
+func forceDeployment(c *api.Ctx) (int, any) {
 	r := c.Application(c.Param("uuid"))
 	c.Authorize("deploy", r)
-	if !deploy.StartQueued(c.App, queueRow(c, r).ID(), true) {
-		return 200, body{"toast": "This deployment is no longer queued, so it was not started again."}
+	q := queueRow(c, r)
+	if !deploy.StartQueued(c.App, q.ID(), true) {
+		c.Fail(409, "This deployment is no longer queued.")
 	}
-	return 200, body{"toast": "Deployment started."}
+	return 200, body{}
+}
+
+func toggleDeploymentDebug(c *api.Ctx) (int, any) {
+	r := c.Application(c.Param("uuid"))
+	c.Authorize("update", r)
+	queueRow(c, r)
+	settings := c.DB.One("application_settings", "application_id=?", r.ID())
+	c.DB.Update(settings, body{"is_debug_enabled": !settings.Bool("is_debug_enabled")})
+	return 200, body{}
 }

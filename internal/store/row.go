@@ -293,10 +293,11 @@ func (r *Row) With(key string, value any) *Row {
 
 // Show is a row in a JSON response. Hidden columns need Secrets; Except names columns to leave out.
 type Show struct {
-	Row     *Row
-	Secrets bool
-	Except  map[string]bool
-	Only    map[string]bool
+	Row      *Row
+	Secrets  bool
+	Except   map[string]bool
+	Only     map[string]bool
+	Redacted map[string]string // replacements for visible columns only
 }
 
 // ToMap returns the shown values, for responses that change them before they are sent.
@@ -304,7 +305,11 @@ func (s Show) ToMap() map[string]any {
 	out := make(map[string]any, len(s.Row.v)+len(s.Row.Extra))
 	for i, c := range s.Row.T.Cols {
 		if (!c.Hidden || s.Secrets) && !s.Except[c.Name] && (s.Only == nil || s.Only[c.Name]) {
-			out[c.Name] = s.Row.shown(i)
+			if value, ok := s.Redacted[c.Name]; ok {
+				out[c.Name] = value
+			} else {
+				out[c.Name] = s.Row.shown(i)
+			}
 		}
 	}
 	for k, v := range s.Row.Extra {
@@ -414,6 +419,10 @@ func (s Show) appendJSON(b []byte) []byte {
 			continue
 		}
 		if _, replaced := s.Row.Extra[c.Name]; replaced {
+			continue
+		}
+		if value, ok := s.Redacted[c.Name]; ok {
+			field(c.Name, value)
 			continue
 		}
 		if raw, ok := s.Row.v[i].(json.RawMessage); ok { // JSON that nobody read goes out as it is

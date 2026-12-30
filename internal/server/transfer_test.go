@@ -89,6 +89,28 @@ func TestMigrateHost(t *testing.T) {
 	}
 }
 
+func TestParkDNS(t *testing.T) {
+	a := apptest.New(t)
+	a.Remote = &apptest.Remote{}
+	a.URL = "https://example.test"
+	d := a.DB
+	h := d.Create("servers", map[string]any{"name": "server", "team_id": 0, "ip": "192.0.2.10", "private_key_id": 0})
+	token := d.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "cloudflare", "name": "test", "token": "dummy", "capabilities": []string{"dns"}})
+	zone := d.Create("dns_provider_zones", map[string]any{"integration_token_id": token.ID(), "provider_zone_id": "zone", "name": "example.test"})
+	r := d.Create("managed_dns_records", map[string]any{"team_id": 0, "name": "host.example.test", "type": "A", "content": "8.8.8.8", "owned": true, "integration_token_id": token.ID(), "dns_provider_zone_id": zone.ID(), "provider_record_id": "record"})
+	d.Create("managed_dns_record_references", map[string]any{"resource_type": app.Class("servers"), "resource_id": h.ID(), "managed_dns_record_id": r.ID()})
+	MarkTransferred(a, h, "https://other.test", "id", false)
+	if d.Find("managed_dns_records", r.ID()).Bool("owned") {
+		t.Fatal("still owned")
+	}
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+		return 200, `{"result":{"type":"A","name":"host.example.test","content":"8.8.8.8","comment":"managed-by: coolify other/` + r.UUID() + `"}}`
+	})
+	if _, err := Claim(t.Context(), a, d.Find("servers", h.ID())); err != nil || !d.Find("managed_dns_records", r.ID()).Bool("owned") {
+		t.Fatal("take back", err)
+	}
+}
+
 func TestTransferWorkloads(t *testing.T) {
 	src, dst := apptest.New(t), apptest.New(t)
 	Register(dst)

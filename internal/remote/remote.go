@@ -123,7 +123,8 @@ func retry(ctx context.Context, r Runner, c Call) (Result, error) {
 			return res, err
 		}
 		var lost *Lost
-		if errors.As(err, &lost) {
+		var failure *Error
+		if errors.As(err, &lost) || errors.As(err, &failure) {
 			return res, err
 		}
 		r.Sleep(time.Duration(2<<(try-1)) * time.Second)

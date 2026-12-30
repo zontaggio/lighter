@@ -33,6 +33,19 @@ func TestServicePages(t *testing.T) {
 	b.must("PATCH", path+"/databases/"+data.UUID(), body{"public_port": 23456, "public_port_timeout": 1})
 	b.sees(url+"/container/"+data.UUID(), "23456")
 	edit := path + "/applications/" + site.UUID()
+	db.Update(site, body{"restart_count": 5, "restart_limit_reached": true})
+	for _, v := range []any{-1, 1.5, "unlimited"} {
+		b.refused(422, "max_restart_count", "PATCH", edit, body{"max_restart_count": v})
+	}
+	b.must("PATCH", edit, body{"max_restart_count": 0})
+	if row := db.Find("service_applications", site.ID()); row.Int("restart_count") != 0 || row.Int("max_restart_count") != 0 || row.Bool("restart_limit_reached") {
+		t.Fatal("restart limit not reset")
+	}
+	u := x.user("limit@example.test")
+	db.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'member')", u.ID())
+	reader := x.login(u.Str("email"), rootPassword)
+	reader.must("POST", "/ui/team/switch", body{"team": 0})
+	reader.refused(403, "", "PATCH", edit, body{"max_restart_count": 10})
 	b.refused(422, "Required port", "PATCH", edit, body{"url": "https://blog.example.org"})
 	b.refused(409, "conflicts", "PATCH", edit, body{"url": "http://web.example.com:8080"})
 	b.must("PATCH", edit, body{"url": "https://blog.example.org:8080", "human_name": "Reader"})

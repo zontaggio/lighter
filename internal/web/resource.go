@@ -6,8 +6,11 @@ import (
 
 	"jangada/internal/api"
 	"jangada/internal/app"
+	"jangada/internal/database"
 	"jangada/internal/deploy"
+	"jangada/internal/env"
 	"jangada/internal/remote"
+	"jangada/internal/service"
 	"jangada/internal/store"
 	"jangada/internal/terminal"
 	"jangada/internal/valid"
@@ -132,12 +135,16 @@ func (s *Server) tabPage(c *api.Ctx, kind string, now *tab) *Page {
 		return page
 	}
 	page.Crumbs = append(projectCrumbs(x.P, x.E), Link{Label: page.Heading, URL: x.URL})
-	status := s.status(x.Row)
-	badge := statusBadge(status)
-	if x.Kind == "application" && strings.HasPrefix(status, "exited") {
-		badge = Badge{"Exited", ""}
+	note := []any{statusBadge(s.status(x.Row)), HTML(" "), addresses(s.DB, x.Row)}
+	if kind == "application" {
+		if host := app.ServerOf(x.DB, x.Row); host != nil {
+			note = append(note, serverBadge(x.DB, host))
+		}
+		if x.DB.Exists(deploymentTable, "application_id=? AND status IN ('queued','in_progress')", x.Row.ID()) {
+			note = append(note, Link{Label: "Deploying", URL: x.URL + "/deployment"})
+		}
 	}
-	page.Note = []any{badge, HTML(" "), addresses(s.DB, x.Row)}
+	page.Note = note
 	if kind == "application" && x.Row.Str("build_pack") == "nixpacks" {
 		page.Body = append([]any{Alert{"warn", "Nixpacks is deprecated and receives maintenance updates only. Railpack is its recommended successor."}}, page.Body...)
 		if x.can("update") {
@@ -234,6 +241,7 @@ func (s *Server) resourcePages() {
 	s.tab(all, "", "Metrics", "metrics", nil, s.metrics)
 	s.tab(all, "", "Logs", "logs", func(x *place) bool { return x.can("viewSensitive") }, s.logsTab)
 	s.tab(all+" server", "", "Terminal", "terminal", admin, s.terminalTab)
+	s.tab(all, config, "Resource details", "details", nil, s.resourceDetails)
 	s.tab(all, config, "Danger zone", "danger", nil, s.dangerTab)
 }
 
@@ -241,13 +249,15 @@ func (s *Server) resourcePages() {
 
 // container is a container of a resource on one of its servers.
 type container struct {
-	Server  *store.Row
-	Name    string
-	Preview string // the pull request
+	Server         *store.Row
+	Name           string
+	Preview        string // the pull request
+	Service, State string
 }
 
 // containers asks the servers of a resource for its running containers.
-func (s *Server) containers(x *place) (out []container, problems []any) {
+func (s *Server) containers(x *place) ([]container, []any) { return s.resourceContainers(x, false) }
+func (s *Server) resourceContainers(x *place, logs bool) (out []container, problems []any) {
 	servers := []*store.Row{app.ServerOf(s.DB, x.Row)}
 	if x.Kind == "application" {
 		servers = append(servers, s.DB.All("servers", "id IN (SELECT server_id FROM additional_destinations WHERE application_id = ?)", x.Row.ID())...)
@@ -258,16 +268,32 @@ func (s *Server) containers(x *place) (out []container, problems []any) {
 			problems = append(problems, Alert{"warn", "The server is not reachable, so its containers are not in the list."})
 			continue
 		}
-		list, err := remote.Run(x.R.Context(), s.Remote, server, "docker ps --filter "+remote.Quote("label="+label)+` --format '{{.Names}} {{.Label "coolify.pullRequestId"}}'`)
+		ps := "docker ps"
+		if logs {
+			ps += " -a"
+		}
+		list, err := remote.Run(x.R.Context(), s.Remote, server, ps+" --filter "+remote.Quote("label="+label)+` --format '{{.Names}} {{.Label "coolify.pullRequestId"}}|{{.Label "com.docker.compose.service"}}|{{.Label "coolify.name"}}|{{.State}}'`)
 		if err != nil {
 			problems = append(problems, Alert{"bad", server.Str("name") + ": " + err.Error()})
 			continue
 		}
-		for _, line := range strings.Fields(strings.ReplaceAll(list, " ", ":")) {
-			name, preview, _ := strings.Cut(line, ":")
-			if valid.ContainerPattern.MatchString(name) {
-				out = append(out, container{server, name, preview})
+		for line := range strings.Lines(list) {
+			fields := strings.Split(strings.TrimSpace(line), "|")
+			name, preview, _ := strings.Cut(fields[0], " ")
+			if !valid.ContainerPattern.MatchString(name) {
+				continue
 			}
+			c := container{Server: server, Name: name, Preview: preview, State: "running"}
+			if len(fields) == 4 {
+				c.Service, c.State = fields[1], fields[3]
+				if c.Service == "" {
+					c.Service = fields[2]
+				}
+			}
+			if c.Preview == "" || x.Kind != "application" || store.ToInt(c.Preview) <= 0 {
+				c.Preview = "0"
+			}
+			out = append(out, c)
 		}
 	}
 	slices.SortFunc(out, func(a, b container) int { return strings.Compare(a.Name, b.Name) })
@@ -318,4 +344,69 @@ func (s *Server) dangerTab(x *place) []any {
 		remove.Off = "You do not have permission to delete this resource."
 	}
 	return append(body, Section{Title: "Delete " + x.Kind, Kind: "danger", Note: Text("Deletes " + name + ", its containers, and the data that you select."), Body: []any{remove}})
+}
+
+func (s *Server) resourceDetails(x *place) []any {
+	t := Table{Head: []string{"Resource", "Name", "UUID"}}
+	add := func(label string, r *store.Row) {
+		if r == nil {
+			return
+		}
+		name := r.Str("name")
+		if r.Has("human_name") && !r.Blank("human_name") {
+			name = r.Str("human_name")
+		}
+		t.Rows = append(t.Rows, Row{Cells: []any{label, name, r.UUID()}})
+	}
+	add(app.Headline(x.Kind), x.Row)
+	add("Environment", x.E)
+	add("Project", x.P)
+	host := app.ServerOf(x.DB, x.Row)
+	add("Server", host)
+	var out []any
+	if x.Kind == "database" && database.ConfigurationChanged(x.App, x.Row, false) || x.Kind == "service" && service.ConfigurationChanged(x.App, x.Row, false) {
+		out = append(out, Alert{"warn", "Configuration changed since the last deployment."})
+	}
+	if x.Kind == "service" {
+		for _, part := range service.Parts(x.DB, x.Row) {
+			add("Stack resource", part)
+		}
+
+		var missing []string
+		e := env.New(x.DB, x.Row)
+		for _, v := range x.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=? AND is_required=1 ORDER BY key", app.Class("services"), x.Row.ID()) {
+			if text(e.Real(v, true, nil)) == "" {
+				missing = append(missing, v.Str("key"))
+			}
+		}
+		if len(missing) > 0 {
+			out = append(out, Alert{"warn", "Missing required variables: " + strings.Join(missing, ", ")})
+		}
+	}
+	if x.Kind == "application" {
+		hostname := "No deployed container found"
+		if host != nil && app.Functional(x.DB, host) {
+			rows := remote.Try(x.R.Context(), x.Remote, host, "docker ps -a --filter "+remote.Quote("label=coolify.applicationId="+x.Row.Str("id"))+" --filter 'label=coolify.pullRequestId=0' --format '{{.Names}} {{.State}}'")
+			for line := range strings.Lines(rows) {
+				name, state, _ := strings.Cut(strings.TrimSpace(line), " ")
+				if !valid.ContainerPattern.MatchString(name) {
+					continue
+				}
+				if hostname == "No deployed container found" || state == "running" {
+					hostname = name
+				}
+				if state == "running" {
+					break
+				}
+			}
+		}
+		out = append(out, Facts{{"Internal hostname", hostname}, {"Network aliases", x.Row.Str("custom_network_aliases")}, {"Exposed ports", x.Row.Str("ports_exposes")}})
+		if last := x.DB.One(deploymentTable, "application_id=? AND status='finished' AND pull_request_id=0 ORDER BY id DESC", x.Row.ID()); last != nil && last.Map("configuration_snapshot") != nil {
+			diff := deploy.Diff(last.Map("configuration_snapshot"), deploy.Snapshot(x.App, x.DB, x.Row))
+			if diff["changed"] == true {
+				out = append(out, configurationChanges(diff, x.can("viewSensitive")))
+			}
+		}
+	}
+	return append([]any{t}, out...)
 }

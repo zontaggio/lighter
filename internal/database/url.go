@@ -1,6 +1,7 @@
 package database
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -13,7 +14,36 @@ import (
 
 var redisLegacy = regexp.MustCompile(`^[0-5](?:\.|-|$)`)
 
+// URLVariables is scoped to one database table. Different engines may have the same IDs.
+type URLVariables map[int64][]*store.Row
+
+func LoadURLVariables(d *store.DB, rows []*store.Row) URLVariables {
+	vars := URLVariables{}
+	if len(rows) == 0 {
+		return vars
+	}
+	switch Type(rows[0]) {
+	case "redis", "keydb", "dragonfly":
+	default:
+		return vars
+	}
+	ids := make([]int64, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID()
+	}
+	encoded, _ := json.Marshal(ids)
+	for _, v := range d.All("environment_variables", "resourceable_type=? AND resourceable_id IN (SELECT value FROM json_each(?)) AND is_runtime=1 AND is_preview=0 AND key IN ('REDIS_USERNAME','REDIS_PASSWORD')", app.Class(rows[0].T.Name), string(encoded)) {
+		id := v.Int("resourceable_id")
+		vars[id] = append(vars[id], v)
+	}
+	return vars
+}
+
 func URLs(d *store.DB, r, server *store.Row) (any, any) {
+	return LoadURLVariables(d, []*store.Row{r}).URLs(d, r, server)
+}
+
+func (vars URLVariables) URLs(d *store.DB, r, server *store.Row) (any, any) {
 	k := Type(r)
 	port := ports[k]
 	if port == 0 {
@@ -64,7 +94,16 @@ func URLs(d *store.DB, r, server *store.Row) (any, any) {
 			user = "default"
 		}
 		e := env.New(d, r)
-		for _, v := range d.All("environment_variables", "resourceable_type = ? AND resourceable_id = ? AND is_runtime = 1 AND key IN ('REDIS_USERNAME','REDIS_PASSWORD')", app.Class(r.T.Name), r.ID()) {
+		for _, v := range vars[r.ID()] {
+			if v.Str("key") == "REDIS_PASSWORD" && r.Bool("legacy_password_quoting") && !e.Remote(v) {
+				if k == "redis" {
+					if v.Bool("is_shown_once") {
+						return nil, nil
+					}
+					pass = v.Str("value")
+				}
+				continue
+			}
 			if e.Locked(v) {
 				return nil, nil
 			}
@@ -96,10 +135,7 @@ func URLs(d *store.DB, r, server *store.Row) (any, any) {
 	}
 	var external any
 	if server != nil && r.Bool("is_public") && r.Int("public_port") > 0 {
-		host := server.Str("ip")
-		if strings.Contains(host, ":") {
-			host = "[" + host + "]"
-		}
+		host := app.URLHost(server.Str("ip"))
 		external = makeURL(host, r.Int("public_port"))
 	}
 	return makeURL(r.UUID(), int64(port)), external

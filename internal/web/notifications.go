@@ -20,6 +20,12 @@ func (s *Server) notificationPages() {
 			r := notificationRow(c, channel)
 			c.Authorize("update", r)
 			throttleTest(c, channel)
+			if channel == "telegram" {
+				if err := notify.TryTelegram(c.R.Context(), s.App, r); err != nil {
+					c.Fail(422, "Telegram rejected the test notification. "+err.Error())
+				}
+				return 200, body{"toast": "Test notification sent."}
+			}
 			s.Jobs.Push("notify", body{"event": "test", "team": c.Team, "channel": channel})
 			return 200, body{"toast": "Test notification queued."}
 		})

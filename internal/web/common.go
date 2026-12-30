@@ -1,7 +1,9 @@
 package web
 
 import (
+	"cmp"
 	"net/url"
+	"slices"
 	"strings"
 
 	"jangada/internal/access"
@@ -21,6 +23,16 @@ func (s *Server) commonPages() {
 	s.tab("service", config, "Persistent Storage", "storages", nil, storageTab)
 	s.api.UI("POST /storage/{kind}/{uuid}/{file}/{action}", api.Ready, fileAction)
 	s.tab(commonKinds, config, "Tags", "tags", nil, tagTab)
+	s.api.UI("POST /tags/{kind}/{uuid}/{tag}", api.Ready, func(c *api.Ctx) (int, any) {
+		r := commonResource(c, c.Param("kind"))
+		c.Authorize("update", r)
+		tag := c.DB.One("tags", "uuid=? AND team_id=?", c.Param("tag"), c.Team)
+		if tag == nil {
+			c.Fail(404, "Tag not found.")
+		}
+		c.DB.Exec("INSERT OR IGNORE INTO taggables (tag_id,taggable_type,taggable_id) SELECT id,?,? FROM tags WHERE team_id=? AND id=?", app.Class(r.T.Name), r.ID(), c.Team, tag.ID())
+		return 200, body{}
+	})
 	s.tab("application database", config, "Resource Limits", "resource-limits", nil, limitsTab)
 	s.tab("application service", config, "Scheduled Tasks", "scheduled-tasks", nil, taskTab)
 	s.page("/tags", s.tagsPage)
@@ -46,6 +58,9 @@ func tagTab(x *place) []any {
 	}
 	out := []any{Section{Title: "Tags", Body: []any{t}}}
 	if x.can("update") {
+		for _, tag := range x.DB.All("tags", "team_id=? AND id NOT IN (SELECT tag_id FROM taggables WHERE taggable_type=? AND taggable_id=?) ORDER BY name", x.Team, app.Class(x.Row.T.Name), x.Row.ID()) {
+			out = append(out, Button{Label: "Add " + tag.Str("name"), Action: "POST /ui/tags/" + x.Kind + "/" + x.Row.UUID() + "/" + tag.UUID()})
+		}
 		out = append(out, Form{Title: "Add Tag", Action: "POST " + x.API + "/tags", Fields: []any{Field{Name: "tag_name", Label: "Tag name", Required: true}}, Submit: "Add"})
 	}
 	return out
@@ -73,10 +88,13 @@ func (s *Server) tagsPage(c *api.Ctx) *Page {
 		return p
 	}
 	if selected == nil {
-		c.Fail(404, "Tag not found.")
+		return goTo("/tags")
 	}
 	name := selected.Str("name")
 	p.Heading = name
+	var active []*store.Row
+	linked := map[string]bool{}
+	paths := map[int64]string{}
 	t := Table{Head: []string{"Resource", "Status", "Deployments"}, Empty: "No resources."}
 	for _, pair := range c.DB.Rows("SELECT taggable_type,taggable_id FROM taggables WHERE tag_id = ?", selected.ID()) {
 		table := app.TableOf(text(pair[0]))
@@ -96,19 +114,75 @@ func (s *Server) tagsPage(c *api.Ctx) *Page {
 			continue
 		}
 		at := resourceURL(project, e, r)
+		linked[r.UUID()] = true
 		var jobs []any
 		if table == "applications" {
 			for _, q := range c.DB.All("application_deployment_queues", "application_id = ? AND status IN ('queued','in_progress')", r.ID()) {
+				active = append(active, q)
+				paths[q.ID()] = at + "/deployment/" + q.Str("deployment_uuid")
 				jobs = append(jobs, Link{Label: q.Str("status"), URL: at + "/deployment/" + q.Str("deployment_uuid")})
 			}
 		}
 		t.Rows = append(t.Rows, Row{Cells: []any{Link{Label: r.Str("name"), URL: at}, statusBadge(s.status(r)), jobs}})
 	}
 	p.Body = []any{t, Facts{{"Webhook", strings.TrimRight(s.URL, "/") + "/api/v1/deploy?tag=" + url.QueryEscape(name)}}}
+	if len(active) > 0 {
+		order := c.R.URL.Query().Get("sort")
+		field, dir, _ := strings.Cut(order, "-")
+		column := map[string]string{"resource": "application_name", "server": "server_name", "status": "status"}[field]
+		slices.SortFunc(active, func(a, b *store.Row) int {
+			if column != "" && (dir == "asc" || dir == "desc") {
+				n := strings.Compare(strings.ToLower(a.Str(column)), strings.ToLower(b.Str(column)))
+				if dir == "desc" {
+					n = -n
+				}
+				if n != 0 {
+					return n
+				}
+			}
+			return cmp.Compare(a.ID(), b.ID())
+		})
+		list := Table{Head: []string{"Resource", "Server", "Status"}}
+		for _, q := range active {
+			list.Rows = append(list.Rows, Row{Cells: []any{Link{Label: q.Str("application_name"), URL: paths[q.ID()]}, q.Str("server_name"), q.Str("status")}})
+		}
+		options := []Option{{Label: "Default"}}
+		for _, key := range []string{"resource", "server", "status"} {
+			options = append(options, Option{Label: app.Headline(key) + " ascending", Value: key + "-asc"}, Option{Label: app.Headline(key) + " descending", Value: key + "-desc"})
+		}
+		p.Body = append([]any{Section{Title: "Active deployments", Body: []any{Query{Fields: []any{Field{Name: "sort", Label: "Sort by", Type: "select", Options: options, Value: order}}}, list}}}, p.Body...)
+	}
 	if c.Actor.CanTeam(access.Deploy, c.Team) {
 		p.Actions = []any{Button{Label: "Deploy", Action: "POST /deploy", Body: body{"tag": name}, Confirm: &Confirm{Title: "Deploy all resources with this tag?", Button: "Deploy"}}}
 	}
 	if c.Actor.Allow("update", selected) {
+		base := "/tags/" + url.PathEscape(name)
+		if c.R.URL.Query().Get("connect") == "1" {
+			table := Table{Head: []string{"Project / Environment", "Resource", ""}, Empty: "No resources."}
+			for _, kind := range access.ResourceTables {
+				for _, r := range s.visible(c, kind, "environment_id IN (SELECT id FROM environments WHERE project_id IN (SELECT id FROM projects WHERE team_id=?)) ORDER BY name", c.Team) {
+					if !c.Actor.Allow("update", r) {
+						continue
+					}
+					e := c.DB.Find("environments", r.Int("environment_id"))
+					if e == nil {
+						continue
+					}
+					project := c.DB.Find("projects", e.Int("project_id"))
+					if project == nil {
+						continue
+					}
+					action := Button{Label: "Connect", Action: "POST /ui/tags/" + kinds[kind][0] + "/" + r.UUID() + "/" + selected.UUID()}
+					if linked[r.UUID()] {
+						action = Button{Label: "Disconnect", Action: "DELETE /" + kinds[kind][0] + "s/" + r.UUID() + "/tags/" + selected.UUID()}
+					}
+					table.Rows = append(table.Rows, Row{Cells: []any{project.Str("name") + " / " + e.Str("name"), r.Str("name"), action}})
+				}
+			}
+			p.Body = append(p.Body, Section{Title: "Connect resources", Body: []any{table, Button{Label: "Done", URL: base}}})
+		} else {
+			p.Actions = append(p.Actions, Button{Label: "Connect resources", URL: base + "?connect=1"})
+		}
 		del := removeButton("Delete Tag", "DELETE /tags/"+selected.UUID())
 		del.Then = "/tags"
 		p.Body = append(p.Body, Form{Action: "PATCH /tags/" + selected.UUID(), Fields: []any{Field{Name: "name", Label: "Name", Value: name}}, Then: "/tags", Done: "Tag renamed."}, del)

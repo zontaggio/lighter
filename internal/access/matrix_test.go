@@ -327,3 +327,35 @@ func TestGrantVisibility(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetTeamPermissions(t *testing.T) {
+	d := apptest.New(t).DB
+	team := d.Find("teams", 0)
+	token := d.New("integration_tokens", map[string]any{"team_id": 0})
+	for _, role := range []string{"owner", "admin", "member", "outsider"} {
+		user := d.Create("users", map[string]any{"name": role, "email": role + "@example.test", "password": "x"})
+		if role != "outsider" {
+			d.Create("team_user", map[string]any{"user_id": user.ID(), "team_id": 0, "role": role})
+		}
+		a := &access.Actor{DB: d, User: user}
+		admin := role == "owner" || role == "admin"
+		if a.Allow("view", team) != (role != "outsider") || a.Allow("delete", team) != (role == "owner") || a.DenyCreate("teams", 0, nil) != "" {
+			t.Error(role)
+		}
+		for _, ability := range []string{"update", "manageMembers", "viewAdmin", "manageInvitations"} {
+			if a.Allow(ability, team) != admin {
+				t.Error(role, ability)
+			}
+		}
+		for _, ability := range []string{"view", "update", "delete"} {
+			if a.Allow(ability, token) != admin {
+				t.Error(role, ability)
+			}
+		}
+		for _, kind := range []string{"projects", "applications", "services", "databases"} {
+			if (a.DenyCreate(kind, 0, nil) == "") != admin {
+				t.Error(role, kind)
+			}
+		}
+	}
+}

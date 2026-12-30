@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -136,6 +138,49 @@ func TestCommandTimeout(t *testing.T) {
 		t.Setenv("SSH_COMMAND_TIMEOUT", raw)
 		if commandTimeout() != want {
 			t.Error(raw)
+		}
+	}
+}
+
+func TestCommandUTF8(t *testing.T) {
+	for _, text := range []string{"", "日本語", "Hello\x80\x81\x82World", "Processing image\x80\x81file.webp"} {
+		got, err := output(Result{Stdout: text}, nil)
+		if err != nil || !utf8.ValidString(got) || utf8.ValidString(text) && got != text {
+			t.Errorf("invalid result %q", got)
+		}
+		if _, err := json.Marshal(got); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+type attemptRunner struct {
+	Runner
+	calls  int
+	result Result
+	err    error
+}
+
+func (r *attemptRunner) Sleep(time.Duration) {}
+func (r *attemptRunner) Do(context.Context, Call) (Result, error) {
+	r.calls++
+	if r.calls == 1 {
+		return r.result, r.err
+	}
+	return Result{}, nil
+}
+func TestCommandRetry(t *testing.T) {
+	for _, tc := range []struct {
+		result Result
+		err    error
+		calls  int
+	}{
+		{Result{Code: 1, Stderr: "Connection refused"}, nil, 1}, {Result{Code: 124}, &Error{"timed out", 124}, 1}, {Result{}, &Lost{errors.New("connection closed")}, 1}, {Result{}, errors.New("connection refused"), 2},
+	} {
+		r := &attemptRunner{result: tc.result, err: tc.err}
+		_, _ = RunRaw(t.Context(), r, nil, "echo test")
+		if r.calls != tc.calls {
+			t.Fatal(tc.err, r.calls)
 		}
 	}
 }

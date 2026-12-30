@@ -157,6 +157,13 @@ func Flush(ctx context.Context, a *app.App, r *store.Row) error {
 	return nil
 }
 func Register(a *app.App) {
+	for table, field := range map[string]string{"standalone_keydbs": "keydb_password", "standalone_dragonflies": "dragonfly_password"} {
+		a.DB.On(table, func(_ *store.DB, event store.Event, r *store.Row) {
+			if event == store.Saving && r.Stored && r.Dirty(field) {
+				r.Set("legacy_password_quoting", false)
+			}
+		})
+	}
 	registerBackups(a)
 	registerImports(a)
 	registerDownloads(a)

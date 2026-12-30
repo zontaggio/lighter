@@ -175,3 +175,132 @@ func TestMongoHealth(t *testing.T) {
 		}
 	}
 }
+
+func TestRedisPasswordArguments(t *testing.T) {
+	for _, tc := range []struct{ table, engine, pass, want string }{
+		{"standalone_redis", "redis", "p4$$w'o rd$X", `redis-server --requirepass 'p4$$$$w'\''o rd$$X' --appendonly yes`},
+		{"standalone_keydbs", "keydb", "p4$$word", "keydb-server --requirepass 'p4$$$$word' --appendonly yes"},
+		{"standalone_dragonflies", "dragonfly", "p4$$word", "dragonfly --requirepass 'p4$$$$word'"},
+	} {
+		fields := map[string]any{"image": tc.engine + ":7"}
+		if tc.engine != "redis" {
+			fields[tc.engine+"_password"] = "column"
+		}
+		a, r, f := fixture(t, tc.table, fields)
+		d := a.DB
+		v := d.Create("environment_variables", map[string]any{"resourceable_type": app.Class(tc.table), "resourceable_id": r.ID(), "key": "REDIS_PASSWORD", "value": tc.pass, "uses_legacy_escaping": false})
+		check := func(want string) {
+			t.Helper()
+			if err := Start(t.Context(), a, r); err != nil {
+				t.Fatal(err)
+			}
+			for _, cmd := range f.Calls() {
+				for _, line := range strings.Split(cmd, "\n") {
+					if !strings.Contains(line, "/docker-compose.yml") || !strings.Contains(line, "base64 -d") {
+						continue
+					}
+					_, raw, _ := strings.Cut(line, "echo '")
+					raw, _, _ = strings.Cut(raw, "'")
+					data, _ := base64.StdEncoding.DecodeString(raw)
+					root, err := doc.ParseMap(string(data))
+					if err != nil || root.Map("services").Map(r.UUID()).Str("command") != want {
+						t.Fatalf("%s command differs for %q", tc.engine, want)
+					}
+					return
+				}
+			}
+			t.Fatal("no generated compose")
+		}
+		check(tc.want)
+		if tc.engine != "redis" {
+			continue
+		}
+		d.Create("shared_environment_variables", map[string]any{"team_id": 0, "type": "environment", "environment_id": r.Int("environment_id"), "key": "RPW", "value": "s3cret"})
+		d.Update(v, map[string]any{"value": "{{environment.RPW}}"})
+		check("redis-server --requirepass 's3cret' --appendonly yes")
+		if url, _ := URLs(d, r, nil); !strings.Contains(store.String(url), ":s3cret@") {
+			t.Error("unresolved URL")
+		}
+		d.Update(r, map[string]any{"legacy_password_quoting": true})
+		check("redis-server --requirepass '{{environment.RPW}}' --appendonly yes")
+		if url, _ := URLs(d, r, nil); !strings.Contains(store.String(url), "%7B%7Benvironment.RPW%7D%7D@") {
+			t.Error("changed legacy password")
+		}
+		for _, old := range []string{`ab\c`, "a'b", "a b", "ab;cd"} {
+			d.Update(v, map[string]any{"value": old})
+			check("redis-server --requirepass " + old + " --appendonly yes")
+		}
+		d.Update(r, map[string]any{"legacy_password_quoting": false, "redis_conf": "port 6379"})
+		d.Update(v, map[string]any{"value": "a b"})
+		check("redis-server /usr/local/etc/redis/redis.conf --requirepass 'a b'")
+	}
+}
+
+func TestActivityPrivateKey(t *testing.T) {
+	for _, complete := range []bool{false, true} {
+		var lines strings.Builder
+		o := startOutput{progress: func(s string) { lines.WriteString(s) }, locked: []string{"sample-value"}}
+		o.write(false, "before\n-----BEGIN OPEN")
+		o.write(false, "SSH PRIVATE KEY-----\nKEYBODY1\n")
+		o.write(false, "KEYBODY2\n")
+		if complete {
+			o.write(false, "-----END OPENSSH PRIVATE KEY-----\nafter\n")
+		}
+		o.write(true, "tail sample-value\n")
+		got := lines.String()
+		if strings.Contains(got, "KEYBODY") || strings.Contains(got, "sample-value") || !strings.Contains(got, "tail <REDACTED>") || strings.Contains(got, "after") != complete {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestDatabaseConfiguration(t *testing.T) {
+	a, r, _ := fixture(t, "standalone_postgresqls", map[string]any{"postgres_password": "private-password"})
+	if err := Start(t.Context(), a, r); err != nil {
+		t.Fatal(err)
+	}
+	if ConfigurationChanged(a, r, false) {
+		t.Fatal("changed immediately after start")
+	}
+	for _, field := range []string{"image", "postgres_initdb_args", "postgres_host_auth_method", "ports_mappings", "health_check_interval"} {
+		prev := r.Get(field)
+		a.DB.Update(r, map[string]any{field: "27"})
+		if !ConfigurationChanged(a, r, false) {
+			t.Fatal(field)
+		}
+		a.DB.Update(r, map[string]any{field: prev})
+	}
+	a.DB.Create("environment_variables", map[string]any{"resourceable_type": app.Class(r.T.Name), "resourceable_id": r.ID(), "key": "FLAG", "value": "first"})
+	if !ConfigurationChanged(a, r, false) {
+		t.Fatal("missed environment change")
+	}
+}
+
+func TestRedisListURLs(t *testing.T) {
+	for _, tc := range []struct{ table, engine string }{{"standalone_redis", "redis"}, {"standalone_keydbs", "keydb"}, {"standalone_dragonflies", "dragonfly"}} {
+		values := map[string]any{"image": tc.engine + ":7"}
+		if tc.engine != "redis" {
+			values[tc.engine+"_password"] = "column"
+		}
+		a, first, _ := fixture(t, tc.table, values)
+		d := a.DB
+		second := d.Create(tc.table, values)
+		rows := []*store.Row{first, second}
+		for i, r := range rows {
+			for _, preview := range []bool{false, true} {
+				d.Create("environment_variables", map[string]any{"resourceable_type": app.Class(tc.table), "resourceable_id": r.ID(), "key": "REDIS_PASSWORD", "value": store.String(i + 1), "is_preview": preview, "is_shown_once": preview})
+			}
+		}
+		vars := LoadURLVariables(d, rows)
+		d.Exec("DELETE FROM environment_variables WHERE is_preview=0")
+		for i, r := range rows {
+			in, _ := vars.URLs(d, r, nil)
+			if !strings.Contains(store.String(in), ":"+store.String(i+1)+"@") || tc.engine == "redis" && !strings.HasPrefix(store.String(in), "redis://default:") {
+				t.Fatal(tc.engine, in)
+			}
+		}
+		if d.Exists("environment_variables", "key='REDIS_USERNAME'") {
+			t.Fatal("read created a username")
+		}
+	}
+}

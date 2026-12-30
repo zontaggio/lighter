@@ -288,6 +288,47 @@ func (p *parser) externalWarning(decl *doc.Map, source, legacy string) {
 
 }
 
+// ExternalMounts lists mounts supplied by Docker, excluding older resources
+// that still use a local volume with the generated name.
+func ExternalMounts(db *store.DB, r, owner *store.Row) map[string]string {
+	out := map[string]string{}
+	if r.T.Name != "services" && (r.T.Name != "applications" || r.Str("build_pack") != "dockercompose" || r.Int("compose_parsing_version") < 3) {
+		return out
+	}
+	root, err := doc.ParseMap(r.Str("docker_compose_raw"))
+	if err != nil {
+		return out
+	}
+	for _, name := range root.Map("services").Keys() {
+		if r.T.Name == "services" && owner.Str("name") != name {
+			continue
+		}
+		for _, mount := range root.Map("services").Map(name).List("volumes") {
+			source, target, _ := strings.Cut(doc.Text(mount), ":")
+			target, _, _ = strings.Cut(target, ":")
+			if m, ok := mount.(*doc.Map); ok {
+				source, target = m.Str("source"), m.Str("target")
+			}
+			decl := root.Map("volumes").Map(source)
+			if target == "" || !store.ToBool(decl.Get("external")) && decl.Map("external") == nil {
+				continue
+			}
+			if db.Exists("local_persistent_volumes", "resource_type=? AND resource_id=? AND name=?", app.Class(owner.T.Name), owner.ID(), r.UUID()+"_"+slug(source)) {
+				continue
+			}
+			docker := decl.Str("name")
+			if docker == "" {
+				docker = decl.Map("external").Str("name")
+			}
+			if docker == "" {
+				docker = source
+			}
+			out[name+" "+target] = docker
+		}
+	}
+	return out
+}
+
 // Separate the mount fields without splitting variable defaults or drive letters.
 func splitVolume(raw string) (source, target, mode string) {
 	raw = strings.TrimSpace(raw)

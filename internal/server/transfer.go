@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"jangada/internal/access"
 	"jangada/internal/app"
+	"jangada/internal/dns"
 	"jangada/internal/remote"
 	"jangada/internal/sshkey"
 	"jangada/internal/store"
@@ -40,6 +41,7 @@ func MarkTransferred(a *app.App, s *store.Row, target, export string, marker boo
 	delete(t, "owner_marker_conflict")
 	meta["transfer"] = t
 	a.DB.Tx(func(db *store.DB) error {
+		t["parked_dns_record_ids"] = append(list(t["parked_dns_record_ids"]), dns.Park(db, s)...)
 		db.Update(app.SettingsOf(db, s), map[string]any{"force_disabled": true, "is_sentinel_enabled": false})
 		db.Update(s, map[string]any{"server_metadata": meta})
 		return nil
@@ -342,6 +344,8 @@ func Claim(ctx context.Context, a *app.App, h *store.Row) (map[string]any, error
 	if err := remote.Write(ctx, a.Remote, h, "/data/coolify/transfer/owner.json", string(marker)); err != nil {
 		return nil, errors.New("Could not write the ownership marker.")
 	}
+	parked := list(t["parked_dns_record_ids"])
+	delete(t, "parked_dns_record_ids")
 	t["status"] = "claimed"
 	t["finish"] = newChecklist(a.DB, h)
 	t["claimed_at"] = now
@@ -356,5 +360,16 @@ func Claim(ctx context.Context, a *app.App, h *store.Row) (map[string]any, error
 		db.Update(h, map[string]any{"server_metadata": meta})
 		return nil
 	})
-	return map[string]any{"server_uuid": h.UUID(), "claim": claim, "message": "This Coolify instance now manages the server."}, err
+	if err != nil {
+		return nil, err
+	}
+	var pending []any
+	for _, id := range parked {
+		if r := a.DB.One("managed_dns_records", "id = ? AND team_id = ? AND owned = 0", id, h.Int("team_id")); r != nil {
+			if err := dns.AdoptRecord(ctx, a, r, ""); err != nil {
+				pending = append(pending, r.UUID())
+			}
+		}
+	}
+	return map[string]any{"server_uuid": h.UUID(), "claim": claim, "message": "This Coolify instance now manages the server.", "unclaimed_dns_records": pending}, nil
 }

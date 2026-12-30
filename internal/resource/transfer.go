@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"jangada/internal/app"
+	"jangada/internal/deploy"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 )
@@ -24,15 +25,7 @@ func children(d *store.DB, r *store.Row) []*store.Row {
 func registerTransfers(a *app.App) {
 	a.Jobs.Register("host_path_clone", app.Kind{Run: func(j app.Job) error { return cloneHostPath(a, j) }})
 	a.Jobs.Register("finalize_resource_migration", app.Kind{Run: func(j app.Job) error {
-		r := a.DB.Find(j.Str("table"), j.Int("id"))
-		dest := a.DB.Find(j.Str("destination_table"), j.Int("destination_id"))
-		if r == nil || dest == nil {
-			return errors.New("Resource or destination not found.")
-		}
-		if r.Int("destination_id") != j.Int("source_destination_id") || r.Str("destination_type") != j.Str("source_destination_type") {
-			return errors.New("Source destination changed during migration.")
-		}
-		return applyDestination(a, r, dest)
+		return applyDestination(a, j)
 	}})
 	a.Jobs.Register("clone_volume_data_with_source_stopped", app.Kind{Run: func(j app.Job) (err error) {
 		r := a.DB.Find(j.Str("table"), j.Int("id"))
@@ -50,8 +43,8 @@ func registerTransfers(a *app.App) {
 			}()
 		}
 		if migration {
-			if r.Int("destination_id") != j.Int("source_destination_id") || r.Str("destination_type") != j.Str("source_destination_type") {
-				return errors.New("Source destination changed during migration.")
+			if _, _, err := migrationPair(a, a.DB, j); err != nil {
+				return err
 			}
 			if active, probe := runningContainers(j.Context, a, r); probe != nil || active != "" {
 				return errors.Join(probe, errors.New("Cannot copy data while the source may be running."))
@@ -209,15 +202,41 @@ func Migrate(ctx context.Context, a *app.App, r, dest *store.Row, volumes bool) 
 	if err := stopSource(ctx, a, r); err != nil {
 		return 0, err
 	}
+	args := map[string]any{"table": r.T.Name, "id": r.ID(), "source_destination_id": old.ID(), "source_destination_type": app.Class(old.T.Name), "destination_table": dest.T.Name, "destination_id": dest.ID(), "copies": copies,
+		"source_server_id": source.ID(), "target_server_id": target.ID(), "team_id": source.Int("team_id")}
 	if len(copies) == 0 {
-		return 0, applyDestination(a, r, dest)
+		return 0, applyDestination(a, app.Job{Args: args})
 	}
-	a.Jobs.Push("clone_volume_data_with_source_stopped", map[string]any{"table": r.T.Name, "id": r.ID(), "source_destination_id": old.ID(), "source_destination_type": app.Class(old.T.Name), "destination_table": dest.T.Name, "destination_id": dest.ID(), "copies": copies})
+	a.Jobs.Push("clone_volume_data_with_source_stopped", args)
 	return len(copies), nil
 }
 
-func applyDestination(a *app.App, r, dest *store.Row) error {
+// Check again after a worker restart and inside the transaction that commits the move.
+// The destination or its server may have changed hands during a long copy.
+func migrationPair(a *app.App, d *store.DB, j app.Job) (*store.Row, *store.Row, error) {
+	r := d.Find(j.Str("table"), j.Int("id"))
+	dest := d.Find(j.Str("destination_table"), j.Int("destination_id"))
+	if r == nil || dest == nil {
+		return nil, nil, errors.New("Resource or destination not found.")
+	}
+	if r.Int("destination_id") != j.Int("source_destination_id") || r.Str("destination_type") != j.Str("source_destination_type") {
+		return nil, nil, errors.New("Source destination changed during migration.")
+	}
+	source, target := app.ServerOf(d, r), d.Find("servers", dest.Int("server_id"))
+	team, ok := a.TeamOf(d, r)
+	if !ok || source == nil || target == nil || source.ID() == target.ID() || source.Int("team_id") != team || target.Int("team_id") != team ||
+		j.Args["team_id"] != nil && (team != j.Int("team_id") || source.ID() != j.Int("source_server_id") || target.ID() != j.Int("target_server_id")) {
+		return nil, nil, errors.New("Server or ownership changed during migration.")
+	}
+	return r, dest, nil
+}
+
+func applyDestination(a *app.App, j app.Job) error {
 	return a.DB.Tx(func(d *store.DB) error {
+		r, dest, err := migrationPair(a, d, j)
+		if err != nil {
+			return err
+		}
 		data := map[string]any{"destination_id": dest.ID(), "destination_type": app.Class(dest.T.Name)}
 		if r.T.Name == "services" {
 			data["server_id"] = dest.Int("server_id")
@@ -230,6 +249,9 @@ func applyDestination(a *app.App, r, dest *store.Row) error {
 		d.Update(r, data)
 		if r.T.Name == "applications" {
 			d.Exec("DELETE FROM additional_destinations WHERE application_id = ?", r.ID())
+			if server := d.Find("servers", dest.Int("server_id")); server != nil && server.Map("proxy")["type"] != "NONE" && d.Exists("application_settings", "application_id=? AND is_container_label_readonly_enabled=1", r.ID()) {
+				d.Update(r, map[string]any{"custom_labels": deploy.ApplicationLabels(d, r, dest)})
+			}
 		}
 		for _, owner := range children(d, r) {
 			if r.T.Name == "services" {

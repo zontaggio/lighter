@@ -287,8 +287,12 @@ func TestFirstUser(t *testing.T) {
 	b.redirects("/login", "/register")
 	x.web.RootWindowEnds = time.Now().Add(-time.Second)
 	in := body{"name": "Ana", "email": "ana@example.com", "password": "Aa1!aaaa", "password_confirmation": "Aa1!aaaa"}
+	b.sees("/register", "Restart the program")
+	b.refused(422, "setup window", "POST", "/ui/register", in)
+	x.web.RootWindowEnds = time.Time{}
 	b.refused(422, "setup window", "POST", "/ui/register", in)
 	x.web.RootWindowEnds = time.Now().Add(time.Minute)
+	b.sees("/register", "Create the root account", "Create account")
 	if out := b.must("POST", "/ui/register", in); out["redirect"] != "/settings" {
 		t.Errorf("the first user goes to %v", out["redirect"])
 	}
@@ -315,6 +319,7 @@ func TestPasswordReset(t *testing.T) {
 	x.app.UpdateSettings(body{"smtp_enabled": true})
 	b.sees("/login", `href="/forgot-password"`)
 	b.must("POST", "/ui/forgot-password", body{"email": "nobody@example.com"})
+	x.app.UpdateSettings(body{"fqdn": "https://control.example.test"})
 	b.must("POST", "/ui/forgot-password", body{"email": "Root@example.com"})
 	var message map[string]string
 	select {
@@ -326,12 +331,20 @@ func TestPasswordReset(t *testing.T) {
 		t.Fatal("reset mail was not delivered")
 	}
 	link, _ := url.Parse(message["url"])
+	if link.Host != "control.example.test" || link.Query().Get("email") != "root@example.com" {
+		t.Fatal("wrong reset destination")
+	}
 	b.sees(link.RequestURI(), "Reset password")
 	token := strings.TrimPrefix(link.Path, "/reset-password/")
 	in := body{"email": "root@example.com", "token": token, "password": "N3w!password", "password_confirmation": "N3w!password"}
 	b.refused(422, "token is invalid", "POST", "/ui/reset-password", body{"email": "root@example.com", "token": "x", "password": "N3w!password", "password_confirmation": "N3w!password"})
-	b.refused(422, "token is invalid", "POST", "/ui/reset-password", body{"email": "unknown@example.com", "token": "x", "password": "N3w!password", "password_confirmation": "N3w!password"})
+	b.refused(422, "token is invalid", "POST", "/ui/reset-password", body{"email": "absent@example.com", "token": "x", "password": "N3w!password", "password_confirmation": "N3w!password"})
+	u := x.app.DB.Find("users", 0)
+	x.app.DB.Update(u, body{"force_password_reset": true, "created_by_invitation": true})
 	b.must("POST", "/ui/reset-password", in)
+	if x.app.DB.Find("users", 0).Bool("force_password_reset") {
+		t.Fatal("still requires a password reset")
+	}
 	b.refused(422, "token is invalid", "POST", "/ui/reset-password", in)
 	old.redirects("/profile", "/login") // the reset ends every session
 	x.login("root@example.com", "N3w!password")
@@ -349,6 +362,10 @@ func TestInvitationOfNewUser(t *testing.T) {
 	b.sees(link.RequestURI(), "Root Team", "Accept invitation")
 	token := body{"token": link.Query().Get("token")}
 	b.must("POST", "/ui/auth/link", token)
+	if !x.app.DB.One("users", "email='new@example.com'").Null("email_verified_at") {
+		t.Fatal("link verified an address without an email")
+	}
+	x.browser().redirects(link.RequestURI(), "/login?notice=invitation")
 	b.redirects("/", "/force-password-reset")
 	b.sees("/force-password-reset", "Save password")
 	b.refused(403, "Set a new password", "POST", "/v1/projects", body{"name": "early"})
@@ -365,6 +382,9 @@ func TestInvitationOfNewUser(t *testing.T) {
 	if x.app.DB.Exists("personal_access_tokens", "name = ?", "admin's") {
 		t.Error("the token of a demoted admin still exists: " + key[:2])
 	}
+	for _, role := range []string{"admin", "owner", "member"} {
+		b.refused(403, "", "POST", "/ui/team/invitations", body{"email": "next@example.com", "role": role})
+	}
 	root.must("DELETE", "/ui/team/members/"+id, nil)
 	b.sees("/team", "new Team")
 }
@@ -375,11 +395,15 @@ func TestInvitationOfKnownUser(t *testing.T) {
 	u := x.user("ana@example.com")
 	ana, other := x.login("ana@example.com", rootPassword), x.login(x.user("eva@example.com").Str("email"), rootPassword)
 	link := func() string {
-		show := root.must("POST", "/ui/team/invitations", body{"email": "ana@example.com", "role": "member", "access": []any{body{"scope": "team", "uuid": nil, "levels": []any{"read", "write"}}}})["show"].(map[string]any)
+		show := root.must("POST", "/ui/team/invitations", body{"email": "Ana@Example.com", "role": "member", "access": []any{body{"scope": "team", "uuid": nil, "levels": []any{"read", "write"}}}})["show"].(map[string]any)
 		to, _ := url.Parse(show["value"].(string))
 		return to.RequestURI()
 	}
 	first := link()
+	ana = x.login("ana@example.com", rootPassword)
+	if account.Role(x.app.DB, 0, u.ID()) != "" || !x.app.DB.Exists("team_invitations", "email=?", u.Str("email")) {
+		t.Fatal("login consumed a pending invitation")
+	}
 	path, _, _ := strings.Cut(first, "?")
 	if status, _ := other.open(first); status != 400 {
 		t.Errorf("another user sees the invitation: %d", status)
@@ -394,6 +418,10 @@ func TestInvitationOfKnownUser(t *testing.T) {
 	first = link()
 	path, query, _ := strings.Cut(first, "?")
 	ana.sees(first, "Accept invitation")
+	ana.refused(400, "", "POST", "/ui"+path, body{"token": "wrong"})
+	if account.Role(x.app.DB, 0, u.ID()) != "" {
+		t.Fatal("invitation accepted without the token")
+	}
 	ana.sees(first+"&reset-password=1", "Accept invitation")
 	if account.Role(x.app.DB, 0, u.ID()) != "" || x.app.DB.Find("users", u.ID()).Str("password") != u.Str("password") {
 		t.Fatal("GET changed account")
@@ -585,9 +613,13 @@ func TestSettings(t *testing.T) {
 	b.sees("/team/audit?search=settings", "nstance")
 }
 
+func TestEditorControls(t *testing.T) { runScript(t, "controls") }
 func TestAppearance(t *testing.T) {
 	x := start(t)
 	b := x.root()
+	siteURL, _ := url.Parse(b.url)
+	b.http.Jar.SetCookies(siteURL, []*http.Cookie{{Name: "theme", Value: "custom"}, {Name: "accent", Value: "purple"}})
+	b.sees("/profile", "--accent:#6b16ed", "--main-text:#fff")
 	b.sees("/profile/appearance", "Color theme", "UI scale", "Navigation style", "Share code", "Chart times")
 	b.refused(422, "hex", "PATCH", "/ui/profile/appearance", body{"share": "red,blue,green,white"})
 	b.must("PATCH", "/ui/profile/appearance", body{"console": "nord", "scale": "90", "width": "full", "times": "utc", "share": "#123456,#234567,#345678,#456789"})

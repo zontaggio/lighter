@@ -192,13 +192,17 @@ func inspect(ctx context.Context, a *app.App, s *store.Row) ([]Container, error)
 	if swarm(app.SettingsOf(a.DB, s)) {
 		kind, arg = "service", "-q"
 	}
-	command := "ids=$(docker " + kind + " ls " + arg + ") && [ -z \"$ids\" ] || docker " + kind + " inspect $ids --format '{{json .}}'"
-	out, e := remote.Run(ctx, a.Remote, s, command)
+	prefix := ""
+	if s.Str("user") != "" && s.Str("user") != "root" {
+		prefix = "sudo "
+	}
+	command := "ids=$(" + prefix + "timeout -k 5s 10s docker " + kind + " ls " + arg + ") || exit $?; [ -z \"$ids\" ] || " + prefix + "timeout -k 5s 15s docker " + kind + " inspect $ids --format '{{json .}}'"
+	out, e := remote.RunRaw(ctx, a.Remote, s, command)
 	for range 3 { // a container can go away between the two commands
 		if e == nil || !strings.Contains(e.Error(), "No such container") {
 			break
 		}
-		out, e = remote.Run(ctx, a.Remote, s, command)
+		out, e = remote.RunRaw(ctx, a.Remote, s, command)
 	}
 	if e != nil || out == "" {
 		return nil, e
@@ -213,7 +217,7 @@ func inspect(ctx context.Context, a *app.App, s *store.Row) ([]Container, error)
 		cs = append(cs, c)
 	}
 	if kind == "service" {
-		out, e = remote.Run(ctx, a.Remote, s, "docker service ls --format '{{json .}}'")
+		out, e = remote.RunRaw(ctx, a.Remote, s, prefix+"timeout -k 5s 10s docker service ls --format '{{json .}}'")
 		if e != nil {
 			return nil, e
 		}

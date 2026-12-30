@@ -35,7 +35,7 @@ type start struct {
 	ctx                                    context.Context
 	db, server                             *store.Row
 	id, dir, kind, network, cert           string
-	ssl                                    bool
+	ssl, remotePassword                    bool
 	lines, after, variables, command, test []string
 	volumes                                []any
 	names, service                         *doc.Map
@@ -73,6 +73,24 @@ func (s *start) config(file, target, value string, chmod bool) {
 func Start(ctx context.Context, a *app.App, r *store.Row) error {
 	return startDatabase(ctx, a, r, nil)
 }
+func ConfigurationChanged(a *app.App, r *store.Row, save bool) bool {
+	var config strings.Builder
+	for _, k := range strings.Fields("image ports_mappings keydb_conf mariadb_conf mongo_conf mysql_conf postgres_initdb_args postgres_host_auth_method redis_conf sqlite_databases") {
+		if r.Has(k) {
+			config.WriteString(r.Str(k))
+		}
+	}
+	if r.Bool("health_check_enabled") {
+		config.WriteString("1")
+	} else {
+		config.WriteString("0")
+	}
+	for _, k := range strings.Fields("interval timeout retries start_period") {
+		config.WriteString("|" + r.Str("health_check_"+k))
+	}
+	return env.ConfigurationChanged(a, r, config.String(), save)
+}
+
 func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startOutput) error {
 	dest := app.Morph(a.DB, r, "destination")
 	server := app.ServerOf(a.DB, r)
@@ -94,6 +112,16 @@ func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startO
 		key := v.Str("key")
 		s.variable(key, e.Compose(v, raw))
 		s.values[key] = e.Command(v, raw)
+		if key == "REDIS_PASSWORD" && r.Has("legacy_password_quoting") {
+			s.remotePassword = e.Remote(v)
+			if r.Bool("legacy_password_quoting") && !s.remotePassword {
+				if s.kind == "redis" {
+					s.values[key] = v.Str("value")
+				} else {
+					s.values[key] = r.Str(s.kind + "_password")
+				}
+			}
+		}
 	}
 	if s.kind == "clickhouse" && anonymous(ctx, a, r, server) {
 		return errors.New("ClickHouse is using an anonymous data volume.")
@@ -134,6 +162,7 @@ func startDatabase(ctx context.Context, a *app.App, r *store.Row, output *startO
 		}
 		return errors.New(env.RedactText(err.Error(), known, locked))
 	}
+	ConfigurationChanged(a, r, true)
 	state := remote.Try(ctx, a.Remote, server, "docker container inspect "+remote.Quote(id)+" --format '{{json .}}'")
 	var info struct {
 		State struct {
@@ -383,10 +412,16 @@ func (s *start) redis() {
 	if k != "redis" {
 		pass = s.variable("REDIS_PASSWORD", r.Str(k+"_password"))
 	}
+	argument := remote.Quote(pass)
+	// Compose parsed old, unquoted passwords as command arguments. Changing the quoting
+	// can change either the stored password or the options of an existing database.
+	if r.Bool("legacy_password_quoting") && !s.remotePassword && strings.ContainsAny(pass, "\\'\";&|<> \t\r\n") {
+		argument = pass
+	}
 	cmd := k + "-server"
 	s.test = []string{"CMD", k + "-cli"}
 	if k == "dragonfly" {
-		cmd = "dragonfly --requirepass " + remote.Quote(pass)
+		cmd = "dragonfly --requirepass " + argument
 		s.test = []string{"CMD", "redis-cli", "-a", pass}
 		if s.ssl {
 			cmd += " --tls --tls_cert_file " + c + "/server.crt --tls_key_file " + c + "/server.key --tls_ca_cert_file " + c + "/coolify-ca.crt"
@@ -406,7 +441,7 @@ func (s *start) redis() {
 			}
 		}
 		if !requirePass.MatchString(conf) {
-			cmd += " --requirepass " + remote.Quote(pass)
+			cmd += " --requirepass " + argument
 			if k == "redis" {
 				s.test = append(s.test, "-a", pass, "--no-auth-warning")
 				if !oldRedis.MatchString(r.Str("image")) {

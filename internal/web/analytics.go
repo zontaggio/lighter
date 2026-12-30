@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"net/url"
 	"regexp"
 	"slices"
@@ -20,7 +21,13 @@ import (
 func (s *Server) analyticsPages() {
 	s.page("/analytics", func(c *api.Ctx) *Page {
 		wholeTeam(c)
-		return &Page{Title: "Analytics", Refresh: 60, Body: traffic(c, nil, false)}
+		out := traffic(c, nil, false)
+		if c.Actor.Admin(c.Team) {
+			if host := c.DB.One("servers", "team_id=? AND id IN (SELECT server_id FROM server_settings WHERE NOT is_traffic_analytics_enabled AND NOT is_swarm_manager AND NOT is_swarm_worker AND NOT is_build_server) ORDER BY id", c.Team); host != nil {
+				out = append(out, TrafficSetup{host.UUID(), host.Str("name")})
+			}
+		}
+		return &Page{Title: "Analytics", Refresh: 60, Body: out}
 	})
 	s.tab("application service server", "", "Analytics", "analytics", nil, func(x *place) []any {
 		out := traffic(x.Ctx, x.Row, false)
@@ -34,6 +41,7 @@ func (s *Server) analyticsPages() {
 type trafficTotals struct {
 	requests, in, out, visitors, errors int64
 	latency                             float64
+	point                               string
 }
 
 func (t *trafficTotals) add(m body) {
@@ -47,6 +55,16 @@ func (t *trafficTotals) add(m body) {
 	}
 	t.errors += store.ToInt(status["s4xx"]) + store.ToInt(status["s5xx"])
 	latency, _ := m["latency"].(body)
+	if latency == nil {
+		latency = m
+	}
+	if t.point == "" && m["lat"] != nil && m["lon"] != nil {
+		lat, e := strconv.ParseFloat(store.String(m["lat"]), 64)
+		lon, f := strconv.ParseFloat(store.String(m["lon"]), 64)
+		if e == nil && f == nil && math.Abs(lat) <= 90 && math.Abs(lon) <= 180 {
+			t.point = fmt.Sprintf("%g, %g", lat, lon)
+		}
+	}
 	p95, _ := strconv.ParseFloat(store.String(latency["p95"]), 64)
 	t.latency = max(t.latency, p95)
 }
@@ -90,7 +108,11 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 		if compact {
 			return nil
 		}
-		return []any{Query{Fields: fields}, Text("No traffic data. If traffic analytics is disabled, enable it on the server to start collecting requests.")}
+		message := "No traffic data. Enable traffic analytics on a server to see request analytics here."
+		if scope != nil {
+			message = "Collection is disabled. Enable Sentinel traffic analytics for this server to start collecting request analytics."
+		}
+		return []any{Query{Fields: fields}, Alert{"", "Traffic analytics is not enabled"}, Text(message)}
 	}
 	parts := []any{Query{Fields: fields}}
 	var total trafficTotals
@@ -136,14 +158,21 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 				if dim == "paths" {
 					label = store.String(m["path"])
 				}
-				label = trafficLabel(dim, label)
+				if dim == "city" {
+					if store.ToInt(m["requests"]) <= 0 {
+						continue
+					}
+					if !cityKey.MatchString(label) {
+						label = "__other__"
+					}
+				} else {
+					label = trafficLabel(dim, label)
+				}
 				if label == "" {
 					continue
 				}
 				group := dim
-				if dim == "useragent" && containerAgent.MatchString(strings.TrimSpace(label)) {
-					group = "container tools"
-				}
+
 				if groups[group] == nil {
 					groups[group] = map[string]*trafficTotals{}
 				}
@@ -172,21 +201,96 @@ func traffic(c *api.Ctx, scope *store.Row, compact bool) []any {
 		}
 		parts = append(parts, Fold{Label: "Traffic over time", Fields: []any{table}})
 	}
+	var places TrafficLocations
 	for _, dim := range slices.Sorted(maps.Keys(groups)) {
 		group := groups[dim]
 		labels := slices.Sorted(maps.Keys(group))
-		slices.SortStableFunc(labels, func(x, y string) int { return cmp.Compare(group[y].requests, group[x].requests) })
-		table := Table{Head: []string{settingLabel(dim), "Requests", "Bytes sent"}, Search: "Search " + dim}
+		slices.SortStableFunc(labels, func(x, y string) int {
+			if x != y {
+				if x == "__other__" {
+					return 1
+				}
+				if y == "__other__" {
+					return -1
+				}
+			}
+			return cmp.Compare(group[y].requests, group[x].requests)
+		})
+		table := TrafficBreakdown{Dimension: dim, Label: settingLabel(dim)}
+		realCity := false
 		for _, label := range labels {
 			t := group[label]
-			table.Rows = append(table.Rows, Row{Cells: []any{trafficCell(dim, label), fmt.Sprint(t.requests), fmt.Sprint(t.out)}})
+			var name any = label
+			if dim == "city" || dim == "country" {
+				loc := trafficLocation(dim, label, t.point)
+				if loc.Name != "Unknown" && loc.Name != "Other" {
+					realCity = true
+				}
+				name = loc
+			}
+			tool := dim == "useragent" && containerAgent.MatchString(strings.TrimSpace(label))
+			if tool {
+				table.Tooling++
+			}
+			table.Rows = append(table.Rows, trafficRow{[]any{name, fmt.Sprint(t.requests), fmt.Sprint(t.out)}, tool})
 		}
-		parts = append(parts, Fold{Label: settingLabel(dim), Fields: []any{table}})
+		switch dim {
+		case "city":
+			if realCity {
+				places.Cities = table
+			}
+		case "country":
+			places.Countries = table
+		default:
+			parts = append(parts, Fold{Label: table.Label, Fields: []any{table}})
+		}
+	}
+	if len(places.Cities.Rows)+len(places.Countries.Rows) > 0 {
+		parts = append(parts, Fold{Label: "Locations", Fields: []any{places}})
 	}
 	return parts
 }
 
+type TrafficSetup struct{ UUID, Name string }
+type TrafficBreakdown struct {
+	Dimension, Label string
+	Tooling          int
+	Rows             []trafficRow
+}
+type trafficRow struct {
+	Cells []any
+	Tool  bool
+}
+type TrafficLocations struct{ Countries, Cities TrafficBreakdown }
+type TrafficLocation struct{ Name, Region, Country, Point, Flag string }
+
 var containerAgent = regexp.MustCompile(`(?i)^(docker|docker-client|buildkit|containerd|podman|skopeo|cri-o)/`)
+var cityKey = regexp.MustCompile(`^[A-Za-z]{2}\|[^|]*\|`)
+var regionCode = regexp.MustCompile(`^[A-Z]{2,3}$`)
+
+func trafficLocation(dim, value, point string) TrafficLocation {
+	if value == "__other__" {
+		return TrafficLocation{Name: "Other"}
+	}
+	if dim == "country" {
+		if len(value) != 2 {
+			return TrafficLocation{Name: value}
+		}
+		return TrafficLocation{Country: strings.ToUpper(value), Flag: flag(value)}
+	}
+	fields := strings.SplitN(value, "|", 3)
+	location := TrafficLocation{Country: strings.ToUpper(fields[0]), Name: strings.TrimSpace(fields[2])}
+	if location.Name == "" {
+		location.Name = "Unknown"
+		return location
+	}
+	if region := strings.TrimSpace(fields[1]); regionCode.MatchString(region) {
+		location.Region = region + ", "
+	}
+	location.Point = point
+	return location
+}
+
 var countryCode = regexp.MustCompile(`^[a-zA-Z]{2}$`)
 
 func trafficLabel(dim, label string) string {

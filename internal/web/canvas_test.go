@@ -53,12 +53,8 @@ func TestDeploymentIndicator(t *testing.T) {
 	b.sees(path+"/deployment/build-example", "Force start", "Cancel")
 	other.refused(404, "", "POST", force, nil)
 	x.app.Remote = &apptest.Remote{Reply: func(string) remote.Result { return remote.Result{Code: 1} }}
-	if out := b.must("POST", force, nil); out["toast"] != "Deployment started." {
-		t.Fatal(out)
-	}
-	if out := b.must("POST", force, nil); !strings.Contains(text(out["toast"]), "no longer queued") {
-		t.Fatal(out)
-	}
+	b.must("POST", force, nil)
+	b.refused(409, "no longer queued", "POST", force, nil)
 	x.app.Jobs.Drain()
 	d.Update(q, body{"status": "finished"})
 	_, page = b.open("/projects")

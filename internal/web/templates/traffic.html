@@ -1,0 +1,14 @@
+{{define "TrafficSetup"}}<aside data-traffic-setup="{{.UUID}}" class="note"><button type="button" class="plain" title="Dismiss">Dismiss</button>
+This server can start collecting traffic analytics. <a href="/server/{{.UUID}}/analytics">Set up on {{.Name}}</a></aside>{{end}}
+{{define "TrafficBreakdown"}}
+<section data-breakdown="{{.Dimension}}">
+{{if .Tooling}}<button type="button" class="plain" data-tools>Show {{.Tooling}} container tooling agents</button>{{end}}
+<div class="field"><input type="search" aria-label="Search {{.Label}}" placeholder="Search {{.Label}}"></div>
+<div class="scroll"><table><thead><tr><th scope="col"><button type="button" class="plain">{{.Label}}</button></th>
+<th scope="col"><button type="button" class="plain">Requests</button></th><th scope="col"><button type="button" class="plain">Bytes sent</button></th></tr></thead>
+<tbody>{{range .Rows}}<tr{{if .Tool}} data-tool hidden{{end}}>{{range .Cells}}<td>{{render .}}</td>{{end}}</tr>{{end}}</tbody>
+</table></div><button type="button" hidden class="plain" data-more>Show all</button></section>{{end}}
+{{define "TrafficLocation"}}<span {{if .Point}}title="{{.Point}}"{{end}}>{{.Name}}{{if .Country}} <small>{{.Region}}{{if .Flag}}{{.Flag}} {{end}}<span data-country="{{.Country}}">{{.Country}}</span></small>{{end}}</span>{{end}}
+{{define "TrafficLocations"}}<section data-locations>
+{{if and .Countries.Rows .Cities.Rows}}<button type="button" class="plain">Countries</button><button type="button" class="plain">Cities</button>{{end}}
+{{if .Countries.Rows}}{{render .Countries}}{{end}}{{if .Cities.Rows}}{{render .Cities}}{{end}}</section>{{end}}

@@ -3,69 +3,162 @@ package web
 import (
 	"cmp"
 	"context"
-	"jangada/internal/env"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
-	"unicode/utf8"
 
 	"jangada/internal/access"
 	"jangada/internal/app"
+	"jangada/internal/env"
 	"jangada/internal/remote"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
 
-const logLines = 200
+const logLines = 100
+const maxDisplay = 5 << 20
 
-// logsTab shows the log of one container of a resource and follows it.
-func (s *Server) logsTab(x *place) []any {
-	list, body := s.containers(x)
+// Group replicas of a Compose service, keeping production and previews separate.
+func logSelection(list []container, q url.Values) ([]container, []any) {
 	if len(list) == 0 {
-		return append(body, Text("No container is running."))
+		return nil, nil
 	}
-	q := x.R.URL.Query()
-	now, options := list[0], []Option{}
+	previews := map[string]bool{}
+	pr := q.Get("pull_request_id")
 	for _, c := range list {
-		if c.Name == q.Get("container") {
-			now = c
+		previews[c.Preview] = true
+		if c.Name == q.Get("container") && pr == "" {
+			pr = c.Preview
 		}
-		label := c.Name
-		if len(list) > 0 && list[0].Server.ID() != list[len(list)-1].Server.ID() {
-			label += " · " + c.Server.Str("name")
-		}
-		if c.Preview != "" && c.Preview != "0" {
-			label += " (pull request " + c.Preview + ")"
-		}
-		options = append(options, Option{Value: c.Name, Label: label})
 	}
-	lines := logCount(q.Get("lines"))
-	source := url.Values{"server": {now.Server.UUID()}, "container": {now.Name}, "lines": {store.String(lines)}}
-	selected := now.Name
-	if len(list) > 1 {
-		options = append(options, Option{Value: "*", Label: "All containers"})
-		if q.Get("container") == "*" {
-			selected = "*"
-			source.Del("server")
-			source.Del("container")
-			for _, item := range list {
-				source.Add("server", item.Server.UUID())
-				source.Add("container", item.Name)
+	ids := slices.SortedFunc(maps.Keys(previews), func(a, b string) int {
+		if a == "0" || b == "0" {
+			return strings.Compare(a, b)
+		}
+		return cmp.Compare(store.ToInt(b), store.ToInt(a))
+	})
+	if !previews[pr] {
+		pr = ids[0]
+	}
+	var fields []any
+	if len(ids) > 1 || pr != "0" {
+		var opts []Option
+		for _, id := range ids {
+			label := "Production"
+			if id != "0" {
+				label = "Preview #" + id
+			}
+			opts = append(opts, Option{Value: id, Label: label})
+		}
+		fields = append(fields, Field{Name: "pull_request_id", Label: "Deployment", Type: "select", Value: pr, Options: opts})
+	}
+	groups := map[string][]container{}
+	selected := q.Get("service")
+	for _, c := range list {
+		if c.Preview != pr {
+			continue
+		}
+		key := c.Service
+		if key == "" {
+			key = c.Name
+			if i := strings.LastIndexByte(key, '-'); i > 0 {
+				key = key[:i]
+			}
+			key = app.Headline(key)
+			if key == "" {
+				key = c.Name
 			}
 		}
+		if c.Name == q.Get("container") {
+			selected = key
+		}
+		groups[key] = append(groups[key], c)
+	}
+	names := slices.SortedFunc(maps.Keys(groups), func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	var options []Option
+	first := ""
+	for _, key := range names {
+		group := groups[key]
+		running, starting, restarting := 0, false, false
+		for _, c := range group {
+			switch c.State {
+			case "running":
+				running++
+			case "starting":
+				starting = true
+			case "restarting":
+				restarting = true
+			}
+		}
+		if first == "" && running > 0 {
+			first = key
+		}
+		label := key
+
+		if group[0].Service == "" && pr != "0" {
+			label += " · " + group[0].Name + " (pull request " + pr + ")"
+		}
+		switch {
+		case restarting:
+			label += " · Restarting"
+		case starting:
+			label += " · Starting"
+		case running == 0:
+			label += " · Stopped"
+		case running < len(group):
+			label += " · Degraded"
+		}
+		if len(group) > 1 {
+			label += " · " + strconv.Itoa(len(group)) + " containers"
+		}
+		options = append(options, Option{Value: key, Label: label})
+	}
+	if len(groups[selected]) == 0 {
+		selected = first
+	}
+	if selected == "" {
+		selected = names[0]
+	}
+	fields = append(fields, Field{Name: "service", Type: "select", Label: "Service", Value: selected, Options: options})
+	return groups[selected], fields
+}
+
+func (s *Server) logsTab(x *place) []any {
+	list, body := s.resourceContainers(x, true)
+	if len(list) == 0 {
+		if len(body) > 0 {
+			return body
+		}
+		return []any{Text("No container is running.")}
+	}
+	q := x.R.URL.Query()
+	group, fields := logSelection(list, q)
+	now := group[0]
+	lines := within(q.Get("lines"), 1, 50000, logLines)
+	source := url.Values{"server": {now.Server.UUID()}, "container": {now.Name}, "lines": {store.String(lines)}}
+	for _, c := range group[1:] {
+		source.Add("also", c.Server.UUID()+":"+c.Name)
 	}
 	if q.Get("times") == "true" {
 		source.Set("times", "1")
 	}
-	return append(body, Query{Fields: []any{
-		Field{Name: "container", Label: "Container", Type: "select", Value: selected, Options: options},
-		Field{Name: "lines", Label: "Lines (-1 for all)", Type: "number", Value: lines},
-		Field{Name: "times", Label: "Show timestamps", Type: "check", Value: q.Get("times") == "true"},
-	}}, logOf("Log of "+selected, "/logs?"+source.Encode()))
+	if q.Get("all") == "true" {
+		source.Set("all", "1")
+	}
+	if q.Get("stream") == "false" {
+		source.Set("stream", "false")
+	}
+	fields = append(fields, Field{Name: "stream", Label: "Stream logs", Type: "select", Value: strconv.FormatBool(q.Get("stream") != "false"), Options: []Option{{Value: "true", Label: "On"}, {Value: "false", Label: "Off"}}})
+	fields = append(fields, Field{Name: "lines", Label: "Lines", Type: "number", Value: lines},
+		Field{Name: "all", Label: "Show all logs", Type: "check", Value: q.Get("all") == "true"},
+		Field{Name: "times", Label: "Show timestamps", Type: "check", Value: q.Get("times") == "true"})
+	return append(body, Query{Fields: fields}, logOf("Log of "+now.Name, "/logs?"+source.Encode()))
 }
 
 // logOf is a log with its tools: a filter, a button to stop following, and a download.
@@ -78,173 +171,124 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 	c := s.api.Open(w, r)
 	s.api.SignIn(c)
 	q := r.URL.Query()
-	names, hosts := q["container"], q["server"]
-	if !signedIn(c) || c.Blocked() != "" || len(names) == 0 || len(names) != len(hosts) || len(names) > 100 {
-		http.NotFound(w, r)
+	name := q.Get("container")
+	server := s.DB.One("servers", "team_id = ? AND uuid = ?", c.Team, q.Get("server"))
+	if !signedIn(c) || c.Blocked() != "" || server == nil || !valid.ContainerPattern.MatchString(name) {
+		http.Error(w, "Not found.", 404)
 		return
 	}
-	sources := make([]logSource, len(names))
-	// Validate the complete selection before running even an inspection command.
-	for i, name := range names {
-		host := s.DB.One("servers", "team_id=? AND uuid=?", c.Team, hosts[i])
-		if host == nil || !valid.ContainerPattern.MatchString(name) {
-			http.NotFound(w, r)
+	owner := s.ownerOf(r.Context(), server, name)
+	if owner == nil {
+		if !c.Actor.Admin(c.Team) || !c.Actor.WholeTeam(c.Team) {
+			http.Error(w, "You may not see this log.", 403)
 			return
 		}
-		sources[i] = logSource{host: host, name: name}
-	}
-	admin := c.Actor.Admin(c.Team) && c.Actor.WholeTeam(c.Team)
-	var owner *store.Row
-	for _, src := range sources {
-		row := s.ownerOf(r.Context(), src.host, src.name)
-		if row == nil && admin && len(sources) == 1 {
-			break
-		}
-		if row == nil || !c.Actor.Allow("viewSensitive", row) || owner != nil && (row.T != owner.T || row.ID() != owner.ID()) {
-			http.Error(w, "You may not see this log.", http.StatusForbidden)
-			return
-		}
-		owner = row
+	} else if team, ok := s.TeamOf(s.DB, owner); !ok || team != c.Team || !c.Actor.Allow("viewSensitive", owner) {
+		http.Error(w, "You may not see this log.", 403)
+		return
 	}
 	var known, locked []string
 	if owner != nil {
 		vars := s.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=?", app.Class(owner.T.Name), owner.ID())
 		known, locked = env.New(s.DB, owner).LogSecrets(vars, true)
 	}
-	lines := logCount(q.Get("lines"))
-	times := q.Get("times") != ""
-	stream(w, r, func(send func(string, any)) {
-		clean := func(event string, v any) {
-			if chunk, ok := v.(body); ok && event == "" {
-				chunk["text"] = env.RedactText(store.String(chunk["text"]), known, locked)
-			}
-			send(event, v)
-		}
-		if len(sources) == 1 {
-			src := sources[0]
-			s.followCommand(r.Context(), src.host, src.command(lines, times, true), clean)
+	targets := []container{{Server: server, Name: name}}
+	for _, extra := range q["also"] {
+		uuid, containerName, _ := strings.Cut(extra, ":")
+		other := s.DB.One("servers", "team_id=? AND uuid=?", c.Team, uuid)
+		if owner == nil || other == nil || !valid.ContainerPattern.MatchString(containerName) || len(targets) >= 64 {
+			http.Error(w, "Invalid log source.", 404)
 			return
 		}
-		for {
-			text, err := s.mergedLogs(r.Context(), sources, lines, times)
-			if err != nil {
-				clean("", body{"text": err.Error(), "err": true})
-				send("complete", 1)
-				return
-			}
-			if text != "" {
-				clean("", body{"text": text})
-			} else {
-				send("beat", 1)
-			}
-			select {
-			case <-r.Context().Done():
-				return
-			case <-time.After(3 * time.Second):
-			}
+		resource := s.ownerOf(r.Context(), other, containerName)
+		if resource == nil || resource.T.Name != owner.T.Name || resource.ID() != owner.ID() {
+			http.Error(w, "You may not see this log.", 403)
+			return
+		}
+		targets = append(targets, container{Server: other, Name: containerName})
+	}
+	tail := store.String(within(q.Get("lines"), 1, 50000, logLines))
+	if q.Get("all") == "1" {
+		tail = "all"
+	}
+	download := q.Get("download") == "1"
+	command := "docker logs"
+	if !download {
+		if q.Get("stream") != "false" {
+			command += " --follow"
+		}
+		command += " --tail " + tail
+	}
+	if q.Get("times") != "" || len(targets) > 1 {
+		command += " --timestamps"
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	run := func(send func(event string, v any)) {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for _, target := range targets {
+			wg.Go(func() {
+				defer app.Recover("runtime log")
+				cmd := command + " " + remote.Quote(target.Name)
+				if target.Server.Str("user") != "root" {
+					cmd = "sudo " + cmd
+				}
+				keys := map[bool]*env.PrivateKeyFilter{false: {}, true: {}}
+				s.followCommand(ctx, target.Server, cmd, func(event string, value any) {
+					if event == "end" {
+						return
+					}
+					if line, ok := value.(body); ok {
+						text := keys[store.ToBool(line["err"])].Filter(store.String(line["text"]))
+						line["text"] = env.RedactText(text, known, locked)
+						if len(targets) > 1 {
+							line["origin"] = target.Server.Str("name") + " / " + target.Name
+						}
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					send(event, value)
+				})
+			})
+		}
+		wg.Wait()
+		send("end", 1)
+	}
+	if !download {
+		stream(w, r, run)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Disposition", "attachment; filename=logs.txt")
+	remaining := 50 << 20
+	run(func(event string, value any) {
+		if event != "" || ctx.Err() != nil {
+			return
+		}
+		line := value.(body)
+		text := store.String(line["text"])
+		if origin, ok := line["origin"].(string); ok {
+			prefix := "[" + origin + "] "
+			text = prefix + strings.ReplaceAll(text, "\n", "\n"+prefix)
+		}
+		if len(text)+1 > remaining {
+			cancel()
+			_, _ = w.Write([]byte("Log download exceeded 50 MB.\n"))
+			return
+		}
+		remaining -= len(text) + 1
+		if _, err := w.Write([]byte(text + "\n")); err != nil {
+			cancel()
 		}
 	})
-}
-
-func logCount(v string) int {
-	if v == "-1" {
-		return -1
-	}
-	return within(v, 1, 50000, logLines)
-}
-
-type logSource struct {
-	host        *store.Row
-	name, since string
-}
-
-func (l logSource) command(lines int, times, follow bool) string {
-	cmd := "docker logs"
-	if l.host.Str("user") != "root" {
-		cmd = "sudo " + cmd
-	}
-	if follow {
-		cmd += " --follow"
-	}
-	if l.since != "" {
-		cmd += " --since " + remote.Quote(l.since)
-		lines = 50000
-	}
-	if lines < 0 {
-		cmd += " --tail all"
-	} else {
-		cmd += " --tail " + strconv.Itoa(lines)
-	}
-	if times {
-		cmd += " --timestamps"
-	}
-	return cmd + " " + remote.Quote(l.name)
-}
-
-func (s *Server) mergedLogs(ctx context.Context, sources []logSource, lines int, times bool) (string, error) {
-	type entry struct {
-		at          time.Time
-		label, text string
-	}
-	var entries []entry
-	const limit = 5 << 20
-	size := 0
-	for i, src := range sources {
-		if size > limit {
-			break
-		}
-		raw, err := remote.Run(ctx, s.Remote, src.host, src.command(lines, true, false)+" 2>&1")
-		if err != nil {
-			return "", err
-		}
-		prev, _ := time.Parse(time.RFC3339Nano, src.since)
-		latest := prev
-		for line := range strings.SplitSeq(raw, "\n") {
-			stamp, msg, ok := strings.Cut(line, " ")
-			at, err := time.Parse(time.RFC3339Nano, stamp)
-			if !ok || err != nil || !at.After(prev) {
-				continue
-			}
-			if at.After(latest) {
-				latest = at
-				sources[i].since = stamp
-			}
-			if times {
-				msg = line
-			}
-			label := src.host.Str("name") + " / " + src.name
-			entries = append(entries, entry{at, label, msg})
-			size += len(label) + len(msg) + 4
-			if size > limit {
-				break
-			}
-		}
-	}
-	slices.SortStableFunc(entries, func(a, b entry) int {
-		if d := a.at.Compare(b.at); d != 0 {
-			return d
-		}
-		return cmp.Compare(a.label, b.label)
-	})
-	var out strings.Builder
-	for _, e := range entries {
-		if out.Len() > 0 {
-			out.WriteByte('\n')
-		}
-		out.WriteString(e.label + " | " + e.text)
-		if out.Len() > limit {
-			text := out.String()[:limit]
-			for len(text) > 0 && !utf8.RuneStart(out.String()[len(text)]) {
-				text = text[:len(text)-1]
-			}
-			return strings.ToValidUTF8(text, "�") + "\n[... Output truncated at 5MB limit ...]", nil
-		}
-	}
-	return strings.ToValidUTF8(out.String(), "�"), nil
 }
 
 // followCommand runs a command and sends its lines until it ends or the browser leaves.
 func (s *Server) followCommand(ctx context.Context, server *store.Row, command string, send func(event string, v any)) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	type part struct {
 		err  bool
 		text string
@@ -281,6 +325,10 @@ func (s *Server) followCommand(ctx context.Context, server *store.Row, command s
 				send("end", 1)
 				return
 			}
+			if len(rest[p.err])+len(p.text) > maxDisplay {
+				send("", body{"text": "Log chunk exceeded 5 MB.", "err": true})
+				return
+			}
 			lines := strings.Split(rest[p.err]+ansi.ReplaceAllString(p.text, ""), "\n")
 			rest[p.err] = lines[len(lines)-1]
 			if len(lines) > 1 {
@@ -314,17 +362,29 @@ func (s *Server) ownerOf(ctx context.Context, server *store.Row, name string) *s
 			}
 		}
 	}
+	onHost := func(r *store.Row) *store.Row {
+		if r == nil {
+			return nil
+		}
+		if h := app.ServerOf(s.DB, r); h != nil && h.ID() == server.ID() {
+			return r
+		}
+		if r.T.Name == "applications" && s.DB.Exists("additional_destinations", "server_id=? AND application_id=?", server.ID(), r.ID()) {
+			return r
+		}
+		return nil
+	}
 	for label, table := range ownerLabels {
 		id := remote.Try(ctx, s.Remote, server, `docker inspect --format '{{index .Config.Labels "`+label+`"}}' `+remote.Quote(name))
 		if id == "" || id == "<no value>" {
 			continue
 		}
 		if table != "" {
-			return s.DB.Find(table, id)
+			return onHost(s.DB.Find(table, id))
 		}
 		for _, table := range access.DatabaseTables {
 			if r := s.DB.ByUUID(table, id); r != nil {
-				return r
+				return onHost(r)
 			}
 		}
 	}

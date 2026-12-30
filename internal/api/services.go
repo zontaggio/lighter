@@ -99,15 +99,6 @@ func showService(c *Ctx, r *store.Row) store.Show {
 	}
 	view := c.Show(r, "id")
 	view.Secrets = c.CanReadSecrets(r)
-	if view.Secrets {
-		e := env.New(c.DB, r)
-		for _, v := range c.DB.All("environment_variables", "resourceable_type = ? AND resourceable_id = ?", app.Class("services"), r.ID()) {
-			if e.Locked(v) {
-				view.Secrets = false
-				break
-			}
-		}
-	}
 	return view
 }
 func listServices(c *Ctx) (int, any) {

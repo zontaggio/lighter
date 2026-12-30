@@ -8,6 +8,32 @@ import (
 	"jangada/internal/apptest"
 )
 
+func TestConcurrentSessions(t *testing.T) {
+	a := apptest.New(t)
+	s := New(a)
+	req := httptest.NewRequest("GET", "/", nil)
+	w := httptest.NewRecorder()
+	s.Start(w, req, Session{User: 0, Team: 0})
+	req.AddCookie(w.Result().Cookies()[0])
+	slow, change, other := s.Get(req), s.Get(req), s.Get(req)
+	change.Team = 1
+	s.Save(change)
+	s.Save(slow)
+	if s.Get(req).Team != 1 {
+		t.Error("slow response undid a switch")
+	}
+	other.Team = 2
+	s.Save(other)
+	if s.Get(req).Team != 2 {
+		t.Error("explicit switch ignored")
+	}
+	a.DB.Update(a.DB.Find("users", 0), map[string]any{"password": "changed"})
+	s.Save(slow)
+	if s.Get(req) != nil || s.User(slow) != nil {
+		t.Fatal("session restored after password reset")
+	}
+}
+
 func TestSessionRotation(t *testing.T) {
 	s := New(apptest.New(t))
 	for _, scheme := range []string{"http", "https"} {

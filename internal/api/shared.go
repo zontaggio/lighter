@@ -4,7 +4,6 @@ import (
 	"maps"
 	"slices"
 
-	"jangada/internal/app"
 	"jangada/internal/dns"
 	"jangada/internal/store"
 	"jangada/internal/valid"
@@ -22,16 +21,6 @@ var variableRules = valid.Rules{
 
 func (s *Server) commonRoutes() {
 	s.resourceJobs()
-	s.DB.On("environment_variables", func(d *store.DB, event store.Event, v *store.Row) {
-		if event != store.Deleting && (event != store.Updated || !v.Dirty("key", "value", "is_shown_once")) {
-			return
-		}
-		if v.Bool("is_shown_once") {
-			if table := app.TableOf(v.Str("resourceable_type")); table == "applications" || table == "services" {
-				d.Exec("UPDATE "+table+" SET docker_compose = NULL WHERE id = ? AND docker_compose IS NOT NULL", v.Int("resourceable_id"))
-			}
-		}
-	})
 	dns.Register(s.App)
 	s.on("GET /dns/zones", "read", dnsZones)
 	for kind, path := range map[string]string{"team": "/team/envs", "project": "/projects/{uuid}/envs", "environment": "/projects/{uuid}/environments/{environment}/envs", "server": "/servers/{uuid}/envs"} {
@@ -133,6 +122,9 @@ func (c *Ctx) sharedVariables(kind string) (int, any) {
 			return 200, msg("Environment variable deleted.")
 		}
 		c.Authorize("update", v)
+		if c.Session != nil {
+			rules["new_locked_value"] = []any{"nullable|string"}
+		}
 		rules["key"] = []any{"nullable|string|max:255", valid.EnvKeyPattern}
 	} else if kind == "project" || kind == "environment" {
 		c.Authorize("update", parent)
@@ -154,6 +146,9 @@ func (c *Ctx) sharedVariables(kind string) (int, any) {
 		v = c.DB.Create(table, data)
 		audit("created")
 		return 201, map[string]any{"id": v.ID()}
+	}
+	if c.Session != nil {
+		lockedInput(v, c.In)
 	}
 	c.DB.Update(v, c.In)
 	audit("updated")

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"jangada/internal/apptest"
+	"jangada/internal/store"
 )
 
 func TestPublicAddresses(t *testing.T) {
@@ -87,5 +88,63 @@ func TestDNSOwnership(t *testing.T) {
 		if (err == nil) != test.ok || patched != test.ok {
 			t.Error(test, err)
 		}
+	}
+}
+
+func TestOrphanRecords(t *testing.T) {
+	a := apptest.New(t)
+	d := a.DB
+	Register(a)
+	project := d.Create("projects", map[string]any{"name": "p", "team_id": 0})
+	const name = "example.test"
+	resource := d.Create("applications", map[string]any{"id": 0, "name": "root", "environment_id": d.One("environments", "project_id=?", project.ID()).ID(), "git_repository": "", "git_branch": "", "build_pack": "dockerimage", "fqdn": "https://" + name})
+	token := d.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "cloudflare", "name": "example", "token": "test", "capabilities": []string{"dns"}})
+	zone := d.Create("dns_provider_zones", map[string]any{"integration_token_id": token.ID(), "name": name, "provider_zone_id": "zone"})
+	record := func(id int64, host string, owned bool) *store.Row {
+		return d.Create("managed_dns_records", map[string]any{"id": id, "team_id": 0, "integration_token_id": token.ID(), "dns_provider_zone_id": zone.ID(), "name": host, "provider_record_id": host, "type": "A", "content": "1.1.1.1", "owned": owned})
+	}
+	zero := record(0, name, true)
+	later := record(1, "later.example.test", true)
+	record(2, "unowned.example.test", false)
+	var calls []string
+	failed := true
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+		calls = append(calls, req.Method)
+		if failed {
+			return 503, ""
+		}
+		if req.Method == "DELETE" {
+			return 200, "{}"
+		}
+		r := later
+		if d.Find("managed_dns_records", later.ID()) == nil {
+			r = zero
+		}
+		return 200, `{"result":{"type":"A","name":"` + r.Str("name") + `","content":"1.1.1.1","comment":"` + comment(r.UUID()) + `"}}`
+	})
+	run := func() error { return a.Jobs.RunStep(t.Context(), "release_orphaned_records", nil) }
+	if run() != nil || len(calls) != 0 || d.Count("managed_dns_records", "") != 3 {
+		t.Fatal("grace period")
+	}
+	d.Exec("UPDATE managed_dns_records SET created_at=?", store.Now().Add(-2*time.Hour))
+	unlock, err := lock(0, later.Str("name"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := run()
+	unlock()
+	if busy == nil || len(calls) != 0 || d.Count("managed_dns_records", "") != 2 || !d.Exists("managed_dns_record_references", "resource_id=0 AND managed_dns_record_id=0") {
+		t.Fatal("lock, ownership or reference")
+	}
+	if run() == nil || len(calls) != 1 || d.Find("managed_dns_records", 1) == nil {
+		t.Fatal("retry after provider error")
+	}
+	failed = false
+	if run() != nil || len(calls) != 3 || calls[2] != "DELETE" || d.Find("managed_dns_records", 1) != nil {
+		t.Fatal(calls)
+	}
+	d.Exec("UPDATE applications SET deleted_at=? WHERE id=?", store.Now(), resource.ID())
+	if run() != nil || len(calls) != 5 || calls[4] != "DELETE" || d.Exists("managed_dns_records", "") {
+		t.Fatal(calls)
 	}
 }

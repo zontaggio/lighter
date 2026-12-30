@@ -95,6 +95,27 @@ func Cloudflare(ip netip.Addr) bool {
 	return false
 }
 
+// NormalizeHost stores IPv6 in canonical form without URL brackets.
+func NormalizeHost(host string) string {
+	host = strings.TrimSpace(host)
+	raw := host
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		raw = host[1 : len(host)-1]
+	}
+	if ip, err := netip.ParseAddr(raw); err == nil && ip.Zone() == "" && (raw == host || ip.Is6()) {
+		return ip.String()
+	}
+	return host
+}
+
+func URLHost(host string) string {
+	host = NormalizeHost(host)
+	if ip, err := netip.ParseAddr(host); err == nil && ip.Is6() {
+		return "[" + host + "]"
+	}
+	return host
+}
+
 // SSLip resolves a hostname for the generated domain, preferring an IPv4 address.
 func SSLip(host, publicIP string) string {
 	if host == "host.docker.internal" {
@@ -103,7 +124,7 @@ func SSLip(host, publicIP string) string {
 			host = "127.0.0.1"
 		}
 	}
-	host = strings.Trim(host, "[]")
+	host = NormalizeHost(host)
 	if net.ParseIP(host) == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -115,7 +136,14 @@ func SSLip(host, publicIP string) string {
 			}
 		}
 	}
-	return "http://" + strings.ReplaceAll(host, ":", "-") + ".sslip.io"
+	label := strings.ReplaceAll(host, ":", "-")
+	if strings.HasPrefix(label, "-") {
+		label = "0" + label
+	}
+	if strings.HasSuffix(label, "-") {
+		label += "0"
+	}
+	return "http://" + label + ".sslip.io"
 }
 
 // Do retries a failed dial once. Never replay a submission or a request

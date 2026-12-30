@@ -614,3 +614,29 @@ func TestMCPAccessLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoreServerIP(t *testing.T) {
+	s, invoke := mcpClient(t)
+	d := s.DB
+	other := d.Create("teams", card{"name": "Other"})
+	for _, team := range []int64{0, other.ID()} {
+		h := d.Create("servers", card{"name": "machine", "team_id": team, "ip": "1.2.3.4", "private_key_id": 0})
+		d.Update(h, card{"ip_previous": "192.0.2.15"})
+		call := func() string {
+			return invoke("manage_server", card{"action": "restore_previous_ip", "uuid": h.UUID()}, 200)
+		}
+		result := call()
+		if team != 0 {
+			if d.Find("servers", h.ID()).Str("ip") != "1.2.3.4" || !strings.Contains(strings.ToLower(result), "not found") {
+				t.Fatal(result)
+			}
+			continue
+		}
+		if d.Find("servers", h.ID()).Str("ip") != "192.0.2.15" || !strings.Contains(result, "Validation started") || d.Value("SELECT count(*) FROM jobs WHERE kind='validate_server'") != int64(1) {
+			t.Fatal(result)
+		}
+		if result = call(); !strings.Contains(result, "cannot be restored") {
+			t.Fatal(result)
+		}
+	}
+}

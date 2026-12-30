@@ -10,6 +10,7 @@ import (
 	"jangada/internal/app"
 	"jangada/internal/remote"
 	"jangada/internal/store"
+	"jangada/internal/valid"
 )
 
 type UnmanagedContainer struct{ ID, Names, Image, State, Status string }
@@ -30,7 +31,7 @@ func Unmanaged(ctx context.Context, a *app.App, h *store.Row) ([]UnmanagedContai
 			UnmanagedContainer
 			Labels string
 		}
-		if json.Unmarshal([]byte(line), &row) != nil || row.ID == "" || strings.Contains(row.Labels, "coolify.managed") {
+		if json.Unmarshal([]byte(line), &row) != nil || !valid.ContainerPattern.MatchString(row.ID) || strings.Contains(row.Labels, "coolify.managed") {
 			continue
 		}
 		if row.State == "" {

@@ -57,10 +57,23 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 		t.Fatal("execution not deleted")
 	}
 	const upload = "11111111-2222-4333-8444-555555555555"
+	const uploads = "/imports/uploads"
+	call("POST", uploads, read, "application/json", "{}", 403)
+	call("POST", uploads, root, "application/json", `{"file":"fake"}`, 422)
+	other := a.DB.Create("teams", map[string]any{"name": "other"})
+	a.DB.Create("team_user", map[string]any{"team_id": other.ID(), "user_id": 0, "role": "owner"})
+	outside, _ := CreateToken(a.DB, 0, other.ID(), "other", []string{"root"}, nil)
+	call("POST", uploads, outside, "application/json", "{}", 404)
+	var bad bytes.Buffer
+	writer := multipart.NewWriter(&bad)
+	writer.WriteField("file", "not a file")
+	writer.WriteField("upload_id", upload)
+	writer.Close()
+	call("POST", uploads, root, writer.FormDataContentType(), bad.String(), 422)
 	for _, tc := range []struct {
 		name, index, data string
 		want              int
-	}{{"test.php.sql", "0", "test", 422}, {"test.sql", "0", "SELECT ", 200}, {"test.sql", "1", "1;\n", 201}} {
+	}{{"test.php.sql", "0", "test", 422}, {"test.sql", "0", "SELECT too long", 422}, {"test.sql", "0", "SELECT ", 200}, {"test.sql", "0", "SELECT ", 200}, {"test.sql", "1", "1234567", 422}, {"test.sql", "1", "1;\n", 201}} {
 		var buf bytes.Buffer
 		w := multipart.NewWriter(&buf)
 		for k, v := range map[string]string{"upload_id": upload, "dztotalfilesize": "10", "dztotalchunkcount": "2", "dzchunkindex": tc.index} {
@@ -87,6 +100,8 @@ func TestDatabaseImportAndVolumeSchedule(t *testing.T) {
 	if got := call("GET", path, read, "", "", 200).Body.String(); strings.Contains(got, "private result") {
 		t.Fatal(got)
 	}
+	a.DB.Exec("UPDATE activity_log SET properties=json_remove(properties,'$.team_id') WHERE description='Database import'")
+	call("GET", path, root, "", "", 404)
 	call("POST", "/imports", root, "application/json", body, 422)
 	call("POST", "/imports", root, "application/json", `{"source":"server","path":"/tmp/../test.sql"}`, 422)
 	storage := a.DB.Create("s3_storages", map[string]any{"team_id": 0, "name": "Imports", "key": "test", "secret": "sample", "bucket": "example", "endpoint": "https://s3.amazonaws.com", "is_usable": true})

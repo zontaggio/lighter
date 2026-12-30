@@ -33,7 +33,7 @@ func DatabaseImport(c *Ctx, r *store.Row) (int, any) {
 			c.Fail(404, "Database import not found.")
 		}
 		p := x.Map("properties")
-		if p["operation"] != "database_import" || p["type_uuid"] != r.UUID() || store.ToInt(p["team_id"]) != c.Team {
+		if p["operation"] != "database_import" || !database.ActivityOf(x, r, c.Team) {
 			c.Fail(404, "Database import not found.")
 		}
 		result := map[string]any{"id": x.ID(), "status": p["status"], "exit_code": p["exitCode"], "output": nil, "created_at": x.Get("created_at"), "updated_at": x.Get("updated_at"), "finished_at": nil}
@@ -211,6 +211,7 @@ func uploadImport(c *Ctx, r *store.Row) (int, any) {
 		for k, v := range c.R.MultipartForm.Value {
 			c.In[k] = v[0]
 		}
+		delete(c.In, "file")
 		if len(c.R.MultipartForm.File["file"]) > 0 {
 			c.In["file"] = true
 		}
@@ -227,6 +228,9 @@ func uploadImport(c *Ctx, r *store.Row) (int, any) {
 	}
 	if n > 1 && total == 0 {
 		panic(app.Invalid("dztotalfilesize", "The total file size is required for an upload in more than one chunk."))
+	}
+	if h.Size > total && total > 0 {
+		c.Fail(422, "The upload is larger than its declared size.")
 	}
 	id := c.Str("upload_id")
 	file := database.UploadPath(c.App, c.Team, r, id)
@@ -255,6 +259,14 @@ func uploadImport(c *Ctx, r *store.Row) (int, any) {
 	}
 	reserveUpload(c, dir, total)
 	pending := filepath.Join(dir, fmt.Sprint(i)+".partial")
+	next := filepath.Join(dir, fmt.Sprint(i+1)+".partial")
+	progress := map[string]any{"upload_id": id, "status": true, "done": (i + 1) * 100 / n}
+	// A lost response can cause the client to retry the previous chunk.
+	if i+1 < n {
+		if _, err := os.Stat(next); err == nil {
+			return 200, progress
+		}
+	}
 	flags := os.O_APPEND | os.O_WRONLY
 	if i == 0 {
 		parts, _ := filepath.Glob(filepath.Join(dir, "*.partial"))
@@ -267,7 +279,6 @@ func uploadImport(c *Ctx, r *store.Row) (int, any) {
 	if err != nil {
 		c.Fail(422, "Missing upload chunk.")
 	}
-	defer os.Remove(pending)
 	info, err := out.Stat()
 	if err != nil {
 		out.Close()
@@ -278,15 +289,27 @@ func uploadImport(c *Ctx, r *store.Row) (int, any) {
 		out.Close()
 		c.Fail(422, "The upload is larger than its declared size.")
 	}
+	// A rejected chunk must not erase the previously accepted prefix.
+	committed := false
+	defer func() {
+		if !committed {
+			if i == 0 {
+				_ = os.Remove(pending)
+			} else {
+				_ = os.Truncate(pending, info.Size())
+			}
+		}
+	}()
 	_, err = io.Copy(out, in)
 	if closeErr := out.Close(); err != nil || closeErr != nil {
 		c.Fail(500, "Could not store the uploaded backup.")
 	}
 	if i+1 < n {
-		if err := os.Rename(pending, filepath.Join(dir, fmt.Sprint(i+1)+".partial")); err != nil {
+		if err := os.Rename(pending, next); err != nil {
 			panic(err)
 		}
-		return 200, map[string]any{"upload_id": id, "status": true, "done": (i + 1) * 100 / n}
+		committed = true
+		return 200, progress
 	}
 	mime, ok := database.InspectUpload(pending, ext, size)
 	if !ok || total > 0 && size != total {
@@ -295,6 +318,8 @@ func uploadImport(c *Ctx, r *store.Row) (int, any) {
 	if err := os.Link(pending, file); err != nil {
 		c.Fail(409, "Upload already completed.")
 	}
+	committed = true
+	_ = os.Remove(pending)
 	return 201, map[string]any{"upload_id": id, "filename": h.Filename, "mime_type": mime, "size": size}
 }
 

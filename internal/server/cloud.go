@@ -197,6 +197,16 @@ func CloudList(ctx context.Context, a *app.App, t *store.Row, resource, location
 	}
 	return nil, errors.New("Provider pagination limit exceeded.")
 }
+func hetznerIPv6(network string) string {
+	if p, err := netip.ParsePrefix(network); err == nil && p.Addr().Is6() {
+		return p.Masked().Addr().Next().String()
+	}
+	if ip, err := netip.ParseAddr(network); err == nil && ip.Is6() {
+		return ip.String()
+	}
+	return ""
+}
+
 func cloudIP(p string, v map[string]any, ipv4, ipv6 bool) string {
 	var candidates []string
 	switch p {
@@ -204,8 +214,8 @@ func cloudIP(p string, v map[string]any, ipv4, ipv6 bool) string {
 		net := object(v["public_net"])
 		for _, key := range []string{"ipv4", "ipv6"} {
 			ip := store.String(object(net[key])["ip"])
-			if prefix, e := netip.ParsePrefix(ip); e == nil {
-				ip = prefix.Masked().Addr().Next().String()
+			if key == "ipv6" {
+				ip = hetznerIPv6(ip)
 			}
 			candidates = append(candidates, ip)
 		}

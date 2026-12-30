@@ -28,6 +28,11 @@ func TestNotificationPages(t *testing.T) {
 		if x.app.DB.One(ch+"_notification_settings", "team_id=0").Bool(k) {
 			t.Fatal(ch)
 		}
+		if ch == "telegram" {
+			x.app.DB.Exec("UPDATE telegram_notification_settings SET telegram_chat_id='123' WHERE team_id=0")
+			x.app.DB.Update(x.app.DB.One("telegram_notification_settings", "team_id=0"), body{"telegram_token": "test"})
+			x.app.HTTP = apptest.HTTP(func(*http.Request) (int, string) { return 200, `{"ok":true}` })
+		}
 		b.must("POST", "/ui"+path+"/test", body{})
 		b.refused(429, "Too many", "POST", "/ui"+path+"/test", body{})
 	}
@@ -40,7 +45,7 @@ func TestNotificationPages(t *testing.T) {
 	}
 	b.must("PATCH", "/settings/email", body{"resend_enabled": false})
 	b.refused(422, "required", "PATCH", "/settings/email", body{"resend_enabled": true})
-	b.must("PATCH", "/settings/email", body{"smtp_port": 587, "smtp_password": "hidden-value", "smtp_ehlo_domain": "instance.example.org", "smtp_enabled": true})
+	b.must("PATCH", "/settings/email", body{"smtp_port": 587, "smtp_from_name": "Example Sender", "smtp_password": "hidden-value", "smtp_ehlo_domain": "instance.example.org", "smtp_enabled": true})
 	b.must("PATCH", "/settings/email", body{"resend_enabled": true, "resend_api_key": "hidden-value"})
 	if x.app.Settings().Bool("smtp_enabled") || !x.app.Settings().Bool("resend_enabled") {
 		t.Fatal("Resend not exclusive")
@@ -61,7 +66,7 @@ func TestNotificationPages(t *testing.T) {
 	sent := ""
 	x.web.Mail = func(_, event string, _ map[string]string) error { sent = event; return nil }
 	b.must("POST", "/ui/settings/email/test", body{})
-	if sent != "test" {
+	if sent != "test" || x.app.Settings().Str("smtp_from_name") != "Example Sender" {
 		t.Fatal(sent)
 	}
 }
@@ -119,6 +124,51 @@ func TestReleaseNotes(t *testing.T) {
 	}
 	other := x.login(x.user("other@example.com").Str("email"), rootPassword)
 	other.sees("/changelog", "2 unread")
+}
+
+func TestTelegramResponse(t *testing.T) {
+	for _, tc := range []struct {
+		code              int
+		description, want string
+		calls             int
+	}{
+		{400, "Bad Request: BUTTON_URL_INVALID", "", 2}, {400, "Bad Request: chat not found", "chat not found", 1}, {404, "Not Found", "@BotFather", 1}, {200, "", "", 1},
+	} {
+		x := start(t)
+		b := x.root()
+		x.app.URL = "http://localhost"
+		r := x.app.DB.One("telegram_notification_settings", "team_id=0")
+		x.app.DB.Update(r, body{"telegram_token": " test-token \n", "telegram_chat_id": " 123 "})
+		calls := 0
+		x.app.HTTP = apptest.HTTP(func(req *http.Request) (int, string) {
+			calls++
+			var m body
+			if err := json.NewDecoder(req.Body).Decode(&m); err != nil || req.URL.Path != "/bottest-token/sendMessage" || m["chat_id"] != "123" {
+				t.Fatal("telegram payload")
+			}
+			if (m["reply_markup"] != nil) != (calls == 1) {
+				t.Fatal("keyboard")
+			}
+			if calls == 1 && tc.code != 200 {
+				return tc.code, `{"ok":false,"description":"` + tc.description + `"}`
+			}
+			if calls == 2 && !strings.HasSuffix(m["text"].(string), "Go to your dashboard: http://localhost") {
+				t.Fatal(m)
+			}
+			return 200, `{"ok":true}`
+		})
+		const path = "/ui/notifications/telegram/test"
+		if tc.want == "" {
+			if b.must("POST", path, body{})["toast"] != "Test notification sent." {
+				t.Fatal(tc)
+			}
+		} else {
+			b.refused(422, tc.want, "POST", path, body{})
+		}
+		if calls != tc.calls || x.app.DB.Value("SELECT 1 FROM jobs WHERE kind='notify'") != nil {
+			t.Error(tc, calls)
+		}
+	}
 }
 
 func TestNotificationAccess(t *testing.T) {

@@ -326,6 +326,7 @@ func (d *deployment) execute(server *store.Row, cmd string, optional bool, attem
 	// SSH writes arbitrary chunks. Redact whole lines, including values split
 	// between writes, and batch long builds to limit writes to SQLite.
 	var pending [2]string
+	var keys [2]env.PrivateKeyFilter
 	var streamed [2]bool
 	kinds := [2]string{"stdout", "stderr"}
 	last := time.Now()
@@ -340,7 +341,9 @@ func (d *deployment) execute(server *store.Row, cmd string, optional bool, attem
 			return
 		}
 		if end := strings.LastIndexByte(pending[i], '\n'); end >= 0 {
-			d.log(pending[i][:end+1], kinds[i], display)
+			if clean := keys[i].Filter(pending[i][:end+1]); clean != "" {
+				d.log(clean, kinds[i], display)
+			}
 			pending[i] = pending[i][end+1:]
 			last = time.Now()
 		}
@@ -350,8 +353,8 @@ func (d *deployment) execute(server *store.Row, cmd string, optional bool, attem
 		if streamed[i] {
 			raw = pending[i]
 		}
-		if raw != "" {
-			d.log(raw, kinds[i], display)
+		if clean := keys[i].Filter(raw); clean != "" {
+			d.log(clean, kinds[i], display)
 		}
 	}
 	if err != nil {

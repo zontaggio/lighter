@@ -16,6 +16,7 @@ var initFilename = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
 
 func (s *Server) databasePages() {
 	s.page("/settings/backup", s.instanceBackupPage)
+	s.page("/settings/backup/{execution}", downloadInstanceBackup)
 	s.api.UI("PATCH /settings/downloads", api.Ready, saveDownloads)
 	s.api.UI("PATCH /settings/backup", api.Ready, saveInstanceBackup)
 	s.api.UI("POST /settings/backup", api.Ready, saveInstanceBackup)
@@ -38,6 +39,7 @@ func (s *Server) databasePages() {
 	s.api.UI("POST /databases/{uuid}/operation/{operation}", api.Ready, dbOperation)
 	s.page("/storages", storageList)
 	s.page("/storages/{uuid}", storagePage)
+	s.api.UI("PATCH /storages/{uuid}/backups", api.Ready, replaceBackupStorage)
 }
 func dbFields(r *store.Row, names string) []any {
 	var fields []any
@@ -52,7 +54,7 @@ func dbFields(r *store.Row, names string) []any {
 		if strings.HasSuffix(name, "_conf") {
 			kind = "code"
 		}
-		f := Field{Name: name, Type: kind, Value: r.Get(name)}
+		f := Field{Name: name, Type: kind, Value: r.Get(name), ReadOnly: api.DatabaseReadOnly(r, name)}
 		if kind == "check" {
 			f.Value = r.Bool(name)
 		}
@@ -70,6 +72,9 @@ func databaseGeneral(x *place) []any {
 	sensitive := x.can("viewSensitive")
 	var advanced []any
 	if sensitive {
+		if r.Has("custom_docker_run_options") {
+			main += " custom_docker_run_options"
+		}
 		for _, name := range strings.Fields(api.DatabaseFields[k]) {
 			if strings.HasSuffix(name, "_conf") {
 				advanced = append(advanced, dbFields(r, name)...)
@@ -88,6 +93,31 @@ func databaseGeneral(x *place) []any {
 	fields := dbFields(r, main)
 	form := Form{Title: headline(k), Fields: fields, Action: "PATCH " + x.API, Locked: !x.can("update")}
 	parts := []any{form}
+	if sensitive && x.can("update") {
+		if a := x.DB.One("activity_log", "subject_type=? AND subject_id=? AND event='inline' ORDER BY id DESC", app.Class(r.T.Name), r.ID()); a != nil && database.ActivityOf(a, r, x.Team) {
+			p := a.Map("properties")
+			if p["operation"] == "database-start" {
+				status := store.String(p["status"])
+				var entries []struct{ Output string }
+				var lines strings.Builder
+				if json.Unmarshal([]byte(a.Str("description")), &entries) == nil {
+					for _, entry := range entries {
+						lines.WriteString(entry.Output)
+					}
+				}
+				if lines.Len() == 0 {
+					lines.WriteString(store.String(p["output"]))
+				}
+				if p["exitCode"] == nil && (status == "queued" || status == "in_progress") {
+					parts = append(parts, HTML(`<span data-poll="2" hidden></span>`))
+					if lines.Len() == 0 {
+						lines.WriteString("Waiting for output.")
+					}
+				}
+				parts = append(parts, Log{Label: "Database start · " + status, Text: lines.String()})
+			}
+		}
+	}
 	if !sensitive {
 		return parts
 	}
@@ -211,7 +241,7 @@ func importTab(x *place) []any {
 	}
 	for _, a := range x.DB.All("activity_log", "subject_type=? AND subject_id=? AND description='Database import' ORDER BY id DESC LIMIT 10", app.Class(x.Row.T.Name), x.Row.ID()) {
 		p := a.Map("properties")
-		if p["type_uuid"] != x.Row.UUID() || store.ToInt(p["team_id"]) != x.Team {
+		if !database.ActivityOf(a, x.Row, x.Team) {
 			continue
 		}
 		log := Log{Label: "Import · " + store.String(p["status"])}

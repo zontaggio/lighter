@@ -66,6 +66,7 @@ func (d *DB) Import(dump io.Reader) (counts map[string]int, err error) {
 			return errors.New("incompatible migrations: the dump must come from Coolify 4.7.13")
 		}
 		delete(counts, "version")
+		tx.deduplicateVariables()
 		if left := tx.Rows("PRAGMA foreign_key_check"); len(left) > 0 {
 			return fmt.Errorf("%d rows name a record that is not in the dump, the first one in %v", len(left), left[0][0])
 		}
@@ -161,5 +162,31 @@ func (d *DB) importTable(head string, in *bufio.Reader, counts map[string]int) e
 		}
 		d.Exec(insert, values...)
 		counts[name]++
+	}
+}
+
+// Older compose parses sometimes appended a blank variable over an existing key.
+// Compare decrypted values only in groups with duplicates.
+func (d *DB) deduplicateVariables() {
+	const group = "resourceable_type,resourceable_id,is_preview,key"
+	rows := d.All("environment_variables", "("+group+") IN (SELECT "+group+" FROM environment_variables WHERE resourceable_type IS NOT NULL AND resourceable_id IS NOT NULL GROUP BY "+group+" HAVING count(*)>1) ORDER BY updated_at DESC,id DESC")
+	type key struct {
+		class   string
+		id      int64
+		preview bool
+		name    string
+	}
+	kept := map[key]*Row{}
+	for _, v := range rows {
+		k := key{v.Str("resourceable_type"), v.Int("resourceable_id"), v.Bool("is_preview"), v.Str("key")}
+		old := kept[k]
+		if old == nil {
+			kept[k] = v
+			continue
+		}
+		if old.Blank("value") && !v.Blank("value") {
+			kept[k], v = v, old
+		}
+		d.Exec("DELETE FROM environment_variables WHERE id=?", v.ID())
 	}
 }

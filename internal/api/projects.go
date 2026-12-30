@@ -3,6 +3,7 @@ package api
 import (
 	"jangada/internal/access"
 	"jangada/internal/app"
+	"jangada/internal/database"
 	"jangada/internal/store"
 	"jangada/internal/valid"
 )
@@ -76,9 +77,10 @@ func getEnvironment(c *Ctx) (int, any) {
 	for _, rel := range environmentRelations {
 		where, args := c.Actor.Visible(rel[1], c.Team)
 		rows := c.DB.All(rel[1], "environment_id = ? AND "+where, append([]any{e.ID()}, args...)...)
+		vars := database.LoadURLVariables(c.DB, rows)
 		shown := make([]any, len(rows))
 		for i, r := range rows {
-			shown[i] = c.Resource(r)
+			shown[i] = c.resourceWithVariables(r, vars)
 		}
 		e.With(rel[0], shown)
 	}
@@ -176,6 +178,9 @@ func deleteEnvironment(c *Ctx) (int, any) {
 
 // Resource shows an application, service, or database in a list.
 func (c *Ctx) Resource(r *store.Row) store.Show {
+	return c.resourceWithVariables(r, database.LoadURLVariables(c.DB, []*store.Row{r}))
+}
+func (c *Ctx) resourceWithVariables(r *store.Row, vars database.URLVariables) store.Show {
 	var show store.Show
 	switch r.T.Name {
 	case "applications":
@@ -185,7 +190,7 @@ func (c *Ctx) Resource(r *store.Row) store.Show {
 		show = showService(c, r)
 		show.Except["destination"] = true
 	default:
-		show = c.showDatabase(r)
+		show = c.showDatabase(r, vars)
 		delete(show.Except, "legacy_password_quoting")
 	}
 	delete(show.Except, "id")
