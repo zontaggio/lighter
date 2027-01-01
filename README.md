@@ -103,7 +103,8 @@ All of Coolify's API, pages, notifications, MCP tools, and scheduled work, with 
 - Coolify Cloud's parts are left out: subscriptions, limits, and its administration.
 - Hetzner, Hostinger, and the other cloud providers, the sign-in providers, and the messaging services are tested against simulated
   answers, not real accounts. The same goes for S3 Object Lock.
-- After a hard kill, a scheduled task does not run twice. The same promise for a deployment or a backup is not proven.
+- After a hard kill, an interrupted deployment, backup, or scheduled task ends as failed, sends its alert, and does not run again by itself.
+  The old version stays online, except for an application with port mappings, which may need a new deployment.
 - The program does not look for its own updates unless `VERSIONS_URL`, `UPDATE_URL`, and `CHANGELOG_URL` are set, and the one-click services
   are those of its release unless `TEMPLATES_URL` is. Run `install.sh` again instead.
 - The import leaves out the history of old database imports.
