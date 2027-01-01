@@ -205,6 +205,47 @@ func TestJobsRetryAndRunOnce(t *testing.T) {
 	}
 }
 
+// A full disk or a lock must not end the program or stop the jobs until the next start.
+func TestJobsSurviveDatabaseErrors(t *testing.T) {
+	a := start(t)
+	runs := make(chan bool, 9)
+	a.Jobs.Register("x", Kind{Run: func(Job) error { runs <- true; return nil }})
+	a.DB.Exec("CREATE TRIGGER broken BEFORE DELETE ON jobs BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+	a.Jobs.Start()
+	a.Jobs.Push("x", nil)
+	<-runs
+	time.Sleep(50 * time.Millisecond)
+	a.DB.Exec("DROP TRIGGER broken")
+	a.Jobs.Drain()
+	if len(runs) != 0 {
+		t.Error("a job ran again because its end was not stored")
+	}
+	a.DB.Exec("ALTER TABLE jobs RENAME TO away")
+	a.Jobs.poke()
+	time.Sleep(50 * time.Millisecond)
+	a.DB.Exec("ALTER TABLE away RENAME TO jobs")
+	a.Jobs.Push("x", nil)
+	select {
+	case <-runs:
+	case <-time.After(5 * time.Second):
+		t.Error("no job runs after a database error")
+	}
+}
+
+// Work that may have had effects does not run again after a restart, whether the process was killed or stopped.
+func TestJobsOnce(t *testing.T) {
+	a := start(t)
+	runs := 0
+	a.Jobs.Register("x", Kind{Once: true, Run: func(Job) error { runs++; return nil }})
+	a.Jobs.Push("x", map[string]any{"id": 1, "started": 1}) // as an interrupted run leaves it
+	a.Jobs.Push("x", nil)
+	a.Jobs.Push("x", map[string]any{"id": 2})
+	a.Jobs.Drain()
+	if left := a.DB.Value("SELECT count(*) FROM jobs"); runs != 2 || left != int64(0) {
+		t.Error(runs, left)
+	}
+}
+
 // A job that waits for something runs again with new args. Its key stays, and Tries does not count.
 func TestJobRunsLater(t *testing.T) {
 	a := start(t)

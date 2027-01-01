@@ -25,7 +25,7 @@ type entry struct {
 func Register(a *app.App) {
 	registerCleanup(a)
 	registerUpdates(a)
-	a.Jobs.Register("scheduled_task", app.Kind{Run: func(j app.Job) error { return task(a, j) }, Tries: 3, Backoff: 30 * time.Second})
+	a.Jobs.Register("scheduled_task", app.Kind{Run: func(j app.Job) error { return task(a, j) }, Once: true, Timeout: 11 * time.Hour}) // a task may set up to 10 hours
 	a.Jobs.Register("api_token_expiration_warning", app.Kind{Run: func(j app.Job) error { warn(a); return nil }})
 	a.Jobs.Register("prune_expired_tokens", app.Kind{Run: func(j app.Job) error {
 		a.DB.Exec("DELETE FROM personal_access_tokens WHERE expires_at < ?", store.Now().Add(-time.Hour))
@@ -59,8 +59,8 @@ func Start(ctx context.Context, a *app.App) func() {
 			})
 		})
 	}
-	app.Go("scheduler", func() {
-		defer close(done)
+	watch := func() {
+		defer app.Recover("scheduler")
 		var list []entry
 		for {
 			now := store.Now()
@@ -98,7 +98,17 @@ func Start(ctx context.Context, a *app.App) func() {
 				timer.Stop()
 			}
 		}
-	})
+	}
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil { // it starts again after a database error
+			watch()
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+			}
+		}
+	}()
 	return func() { cancel(); <-done }
 }
 

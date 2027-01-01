@@ -66,8 +66,12 @@ func TestRootCommands(t *testing.T) {
 	if run("root:reset-password", "a\nb\n") == nil || run("root:change-email", "broken\n") == nil {
 		t.Fatal("invalid input")
 	}
+	a.DB.Exec("INSERT INTO sessions(id,user_id,payload,last_activity) VALUES('open',0,'{}',?)", time.Now().Unix())
 	if err := run("root:reset-password", "one\none\n"); err != nil {
 		t.Fatal(err)
+	}
+	if a.DB.Exists("sessions", "id='open'") {
+		t.Error("the old password still has a session")
 	}
 	if err := run("root:change-email", "New@example.com\n"); err != nil {
 		t.Fatal(err)

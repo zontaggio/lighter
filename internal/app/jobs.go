@@ -31,6 +31,9 @@ type Kind struct {
 	Tries     int           // default 1
 	Backoff   time.Duration // wait before the next try
 	Timeout   time.Duration // default 1 hour
+	// Once is for work that can have had effects when the process dies: it does not run again after a restart.
+	// Whoever owns the work reports the interrupted run.
+	Once bool
 }
 
 // Later ends a run that has to wait for something, such as a lock. The job runs again after a while with these args and
@@ -123,7 +126,30 @@ func (q *Jobs) Start() {
 	// Keep the dispatcher in the wait group until it can no longer add
 	// workers or read from the database during shutdown.
 	q.running.Add(1)
-	Go("jobs", func() { defer q.running.Done(); q.loop() })
+	go func() {
+		defer q.running.Done()
+		for q.ctx.Err() == nil { // it starts again after a database error
+			func() { defer Recover("jobs"); q.loop() }()
+			q.pause()
+		}
+	}()
+}
+
+func (q *Jobs) pause() {
+	select {
+	case <-q.ctx.Done():
+	case <-time.After(time.Second):
+	}
+}
+
+// settle stores how a job ended. It tries until the database takes it, because a job that is still in the queue runs again.
+func (q *Jobs) settle(sql string, args ...any) {
+	for stored := false; !stored && q.ctx.Err() == nil; {
+		func() { defer Recover("jobs"); q.app.DB.Exec(sql, args...); stored = true }()
+		if !stored {
+			q.pause()
+		}
+	}
 }
 
 func (q *Jobs) loop() {
@@ -166,9 +192,17 @@ func (q *Jobs) run(id int64, name, raw string, attempt int) {
 	kind, known := q.kinds[name]
 	if !known {
 		slog.Error("unknown job dropped", "kind", name)
-		q.app.DB.Exec("DELETE FROM jobs WHERE id = ?", id)
 		<-q.slots
+		q.app.DB.Exec("DELETE FROM jobs WHERE id = ?", id)
 		return
+	}
+	if kind.Once {
+		if q.app.DB.Exec("UPDATE jobs SET args=json_set(args,'$.started',1) WHERE id=? AND json_extract(args,'$.started') IS NULL", id) == 0 {
+			slog.Warn("an interrupted job does not run again", "kind", name)
+			<-q.slots
+			q.app.DB.Exec("DELETE FROM jobs WHERE id=?", id)
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(q.ctx, kind.Timeout)
 	q.mu.Lock()
@@ -198,14 +232,14 @@ func (q *Jobs) run(id int64, name, raw string, attempt int) {
 		case q.ctx.Err() != nil: // the process stops: the row stays and the next start runs the job again
 		case errors.As(err, &later):
 			raw, _ := json.Marshal(later.Args)
-			q.app.DB.Exec("UPDATE jobs SET attempt = ?, run_at = ?, args = ? WHERE id = ?", attempt, time.Now().Add(later.After).UnixMilli(), string(raw), id)
+			q.settle("UPDATE jobs SET attempt = ?, run_at = ?, args = ? WHERE id = ?", attempt, time.Now().Add(later.After).UnixMilli(), string(raw), id)
 		case err != nil && attempt < kind.Tries:
-			q.app.DB.Exec("UPDATE jobs SET attempt = ?, run_at = ? WHERE id = ?", attempt, time.Now().Add(kind.Backoff).UnixMilli(), id)
+			q.settle("UPDATE jobs SET attempt = ?, run_at = ? WHERE id = ?", attempt, time.Now().Add(kind.Backoff).UnixMilli(), id)
 		default:
 			if err != nil {
 				slog.Error("job failed", "kind", name, "attempt", attempt, "error", err)
 			}
-			q.app.DB.Exec("DELETE FROM jobs WHERE id = ?", id)
+			q.settle("DELETE FROM jobs WHERE id = ?", id)
 		}
 		q.mu.Lock()
 		delete(q.active, id)

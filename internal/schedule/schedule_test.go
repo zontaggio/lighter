@@ -72,6 +72,14 @@ func TestCommand(t *testing.T) {
 		}
 	}
 }
+func TestTaskTimeout(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	if got := a.Jobs.Kind("scheduled_task").Timeout; got <= 36000*time.Second { // the longest timeout of a task
+		t.Error(got)
+	}
+}
+
 func TestTask(t *testing.T) {
 	a := apptest.New(t)
 	notify.Register(a)
@@ -94,7 +102,7 @@ func TestTask(t *testing.T) {
 	a.Remote = fake
 	run := func(want string) {
 		t.Helper()
-		if err := task(a, app.Job{Context: t.Context(), Args: args{"id": row.ID()}, Attempt: 3}); err != nil {
+		if err := task(a, app.Job{Context: t.Context(), Args: args{"id": row.ID()}, Attempt: 1}); err != nil {
 			t.Fatal(err)
 		}
 		if got := d.Value("SELECT status FROM scheduled_task_executions ORDER BY id DESC LIMIT 1"); got != want {

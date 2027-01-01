@@ -5,6 +5,7 @@ services:
     image: lighter
     container_name: lighter
     restart: always
+    stop_grace_period: 20s # requests, then jobs, get time to end
     env_file: .env
     volumes: ["${DATA:-/data/lighter}:/data/lighter"]
     ports: ["${APP_PORT:-8000}:8080"]

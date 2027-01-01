@@ -18,6 +18,21 @@ func Functional(db *store.DB, server *store.Row) bool {
 
 // ServerOf returns the server that a resource, a part of a service, or a preview runs on.
 func ServerOf(db *store.DB, r *store.Row) *store.Row {
+	s := serverOf(db, r)
+	if s == nil && r.T.Soft && !r.Null("deleted_at") {
+		// Both are being deleted. The containers of the resource are still on the server.
+		const any = "(deleted_at IS NULL OR deleted_at IS NOT NULL) AND id=?"
+		if r.T.Name == "services" {
+			return db.One("servers", any, r.Get("server_id"))
+		}
+		if d := Morph(db, r, "destination"); d != nil {
+			return db.One("servers", any, d.Get("server_id"))
+		}
+	}
+	return s
+}
+
+func serverOf(db *store.DB, r *store.Row) *store.Row {
 	switch r.T.Name {
 	case "servers":
 		return r

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -97,7 +98,14 @@ var commands = map[string]func(args []string) error{
 
 // health is for the health check of the container, which has no other program.
 func health([]string) error {
-	res, err := http.Get("http://127.0.0.1" + app.ConfigFromEnv().Listen + "/api/health")
+	host, port, err := net.SplitHostPort(app.ConfigFromEnv().Listen)
+	if err != nil {
+		return err
+	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	res, err := http.Get("http://" + net.JoinHostPort(host, port) + "/api/health")
 	if err == nil && res.StatusCode != 200 {
 		err = errors.New(res.Status)
 	}
@@ -230,6 +238,7 @@ func rootChange(field string) func([]string) error {
 				return errors.New("invalid or unavailable email address")
 			}
 		}
+		session.New(&app.App{DB: db}) // ends the sessions of the user after a new password
 		db.Update(u, map[string]any{field: value})
 		fmt.Println("Root " + field + " updated successfully.")
 		return nil

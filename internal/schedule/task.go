@@ -188,7 +188,7 @@ func task(a *app.App, j app.Job) error {
 		return nil
 	}
 	start := store.Now()
-	log := d.Create("scheduled_task_executions", args{"scheduled_task_id": t.ID(), "started_at": start, "retry_count": max(0, j.Attempt-1)})
+	log := d.Create("scheduled_task_executions", args{"scheduled_task_id": t.ID(), "started_at": start, "retry_count": 0})
 	status, message := execute(a, j, s, p, t)
 	j.Args["task_result"] = status
 	vars := d.All("environment_variables", "resourceable_type = ? AND resourceable_id = ?", app.Class(p.T.Name), p.ID())
@@ -199,9 +199,6 @@ func task(a *app.App, j app.Job) error {
 	a.Events.Send(app.Message{Team: team, Type: "scheduled_task_done", UUID: t.UUID()})
 	if status == "skipped" {
 		return nil
-	}
-	if status == "failed" && j.Attempt < 3 {
-		return errors.New("scheduled task failed")
 	}
 	return d.Tx(func(db *store.DB) error {
 		t = db.Find("scheduled_tasks", t.ID())
