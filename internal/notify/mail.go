@@ -17,6 +17,7 @@ import (
 	"net/smtp"
 	"net/textproto"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -223,7 +224,7 @@ func sendOnce(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 		}
 	}
 	if user := s.Str("smtp_username"); user != "" {
-		if e = client.Auth(smtp.PlainAuth("", user, s.Str("smtp_password"), host)); e != nil {
+		if e = client.Auth(&smtpLogin{user: user, password: s.Str("smtp_password"), host: host, clear: mode == "none"}); e != nil {
 			return e
 		}
 	}
@@ -275,6 +276,39 @@ func smtpSender(host, sender string) string {
 		}
 	}
 	return sender
+}
+
+// smtpLogin is PLAIN, or LOGIN for a server without it, such as Office 365.
+type smtpLogin struct {
+	user, password, host string
+	clear                bool // the user chose a connection without encryption
+}
+
+func (l *smtpLogin) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	local := server.Name == "localhost" || server.Name == "127.0.0.1" || server.Name == "::1"
+	if server.Name != l.host {
+		return "", nil, errors.New("wrong host name")
+	}
+	if !server.TLS && !local && !l.clear {
+		return "", nil, errors.New("unencrypted connection")
+	}
+	if slices.Contains(server.Auth, "LOGIN") && !slices.Contains(server.Auth, "PLAIN") {
+		return "LOGIN", nil, nil
+	}
+	return "PLAIN", []byte("\x00" + l.user + "\x00" + l.password), nil
+}
+
+// Next answers LOGIN, which asks for the name and then for the password.
+func (l *smtpLogin) Next(question []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	if q := strings.ToLower(string(question)); strings.HasPrefix(q, "user") {
+		return []byte(l.user), nil
+	} else if strings.HasPrefix(q, "pass") {
+		return []byte(l.password), nil
+	}
+	return nil, errors.New("unexpected question of the mail server")
 }
 
 func smtpModes(mode, port string) (implicit, startTLS bool) {

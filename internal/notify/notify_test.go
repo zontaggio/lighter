@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/smtp"
 	"net/textproto"
 	"reflect"
 	"strings"
@@ -951,5 +952,43 @@ func TestRestartLinks(t *testing.T) {
 		if err != nil || n.webhook["url"] != base+tc.path || !strings.Contains(n.slack, "*Project:* shop") {
 			t.Error(tc.path, n.webhook, err)
 		}
+	}
+}
+
+func TestSMTPLogin(t *testing.T) {
+	for name, tc := range map[string]struct {
+		server smtp.ServerInfo
+		clear  bool
+		want   string // the method, or empty when the password stays here
+	}{
+		"plain":                {smtp.ServerInfo{Name: "mail", TLS: true, Auth: []string{"LOGIN", "PLAIN"}}, false, "PLAIN"},
+		"only login":           {smtp.ServerInfo{Name: "mail", TLS: true, Auth: []string{"LOGIN", "XOAUTH2"}}, false, "LOGIN"},
+		"encryption went away": {smtp.ServerInfo{Name: "mail", Auth: []string{"PLAIN"}}, false, ""},
+		"no encryption chosen": {smtp.ServerInfo{Name: "mail", Auth: []string{"PLAIN"}}, true, "PLAIN"},
+		"other server":         {smtp.ServerInfo{Name: "other", TLS: true, Auth: []string{"PLAIN"}}, true, ""},
+	} {
+		l := &smtpLogin{user: "me", password: "sample", host: "mail", clear: tc.clear}
+		method, first, err := l.Start(&tc.server)
+		if method != tc.want || (err != nil) != (tc.want == "") || (string(first) == "\x00me\x00sample") != (tc.want == "PLAIN") {
+			t.Error(name, method, string(first), err)
+		}
+	}
+	l := &smtpLogin{user: "me", password: "sample"}
+	for question, want := range map[string]string{"Username:": "me", "Password:": "sample", "Pin:": ""} {
+		if got, err := l.Next([]byte(question), true); string(got) != want || (err != nil) != (want == "") {
+			t.Error(question, string(got), err)
+		}
+	}
+}
+
+// Discord and Pushover refuse a message with a long output, and then nobody hears of the failure.
+func TestBrief(t *testing.T) {
+	long := "step 1 " + strings.Repeat("é", 5000) + " disk full"
+	got := brief(long)
+	if n := len([]rune(got)); n > 800 || !strings.HasPrefix(got, "step 1") || !strings.HasSuffix(got, "disk full") {
+		t.Error(n, got)
+	}
+	if brief("short") != "short" {
+		t.Error("cuts a short output")
 	}
 }

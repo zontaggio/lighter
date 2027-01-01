@@ -49,6 +49,16 @@ func (n *notice) button(label, url string) {
 	}
 }
 
+// brief cuts an output for chats. They refuse a message that is too long (a Discord field takes 1024 characters, Pushover
+// 1024 in all), so nobody would hear of the failure. The start often names the step, the end the error.
+func brief(output string) string {
+	const most = 700
+	if r := []rune(output); len(r) > most {
+		return string(r[:most/2]) + "\n[... cut ...]\n" + string(r[len(r)-most/2:])
+	}
+	return output
+}
+
 func (n *notice) task(t *store.Row, j app.Job, success bool) {
 	name, output, url := t.Str("name"), j.Str("output"), store.String(n.webhook["url"])
 	n.ability = "update"
@@ -84,11 +94,11 @@ func (n *notice) task(t *store.Row, j app.Job, success bool) {
 		n.discordTitle = ":cross_mark: " + n.title
 		n.discord = detail
 		n.slack = detail
-		n.telegram = "Lighter: " + detail + "\n\nOutput: " + output
+		n.telegram = "Lighter: " + detail + "\n\nOutput: " + brief(output)
 		n.push = html.EscapeString(title) + "<br/>" + html.EscapeString(summary) + "<br/>"
 		if output != "" {
-			n.push += "<br/><b>Error Output:</b>" + html.EscapeString(output)
-			n.slack += "\n\n*Error Output:* " + output
+			n.push += "<br/><b>Error Output:</b>" + html.EscapeString(brief(output))
+			n.slack += "\n\n*Error Output:* " + brief(output)
 		}
 	}
 	n.pushTitle = n.title
@@ -364,7 +374,7 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 				subject = "[ACTION REQUIRED] Storage backup FAILED for " + name
 			}
 			w["error_output"] = output
-			n.field("Output", output, false)
+			n.field("Output", brief(output), false)
 		} else if event == "volume_backup_success" {
 			subject = "Storage backup successfully done for " + name
 			w["warning"] = nil
@@ -386,7 +396,7 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 			n.level = "warning"
 			w["success"] = true
 			w["s3_error"] = output
-			n.field("Storage Error", output, false)
+			n.field("Storage Error", brief(output), false)
 			n.title = "Database backup succeeded locally, storage upload failed"
 			subject = "Backup succeeded locally but the storage upload failed for " + name
 			summary = prefix + " was created successfully on local storage, but failed to upload to the backup storage."
@@ -403,14 +413,14 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 			n.push += "<br/><b>Trigger:</b> " + label
 		}
 		if event == "backup_success_with_s3_warning" {
-			n.slack += "\n\n*Storage Error:* " + output
-			n.telegram = "Lighter: " + prefix + " with frequency of " + frequency + " succeeded locally but failed to upload to the backup storage.\nTrigger: " + label + "\n\nStorage Error:\n" + output
-			n.push += "<br/><b>Storage Error:</b> " + html.EscapeString(output)
+			n.slack += "\n\n*Storage Error:* " + brief(output)
+			n.telegram = "Lighter: " + prefix + " with frequency of " + frequency + " succeeded locally but failed to upload to the backup storage.\nTrigger: " + label + "\n\nStorage Error:\n" + brief(output)
+			n.push += "<br/><b>Storage Error:</b> " + html.EscapeString(brief(output))
 		}
 		if n.critical {
-			n.slack += "\n\n*Error Output:* " + output
-			n.telegram += "\n\nReason:\n" + output
-			n.push += "<br/><b>Reason:</b> " + html.EscapeString(output)
+			n.slack += "\n\n*Error Output:* " + brief(output)
+			n.telegram += "\n\nReason:\n" + brief(output)
+			n.push += "<br/><b>Reason:</b> " + html.EscapeString(brief(output))
 		}
 		if volume {
 			n.slack += "\n\n<" + url + "|Open resource in Lighter>"
