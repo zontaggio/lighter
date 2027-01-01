@@ -3,6 +3,8 @@ package remote
 import (
 	"regexp"
 	"strings"
+
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Quote makes one shell word of the text, as escapeshellarg does.
@@ -111,4 +113,13 @@ func SudoCommand(command, user string) string {
 	command = strings.ReplaceAll(command, "||", "|| sudo ")
 	command = strings.ReplaceAll(command, "&&", "&& sudo ")
 	return sudoAfterPipes(command)
+}
+
+// DockerConfig expands HOME in the SSH shell before sudo changes it. The SSH user's
+// registry credentials should not switch the daemon selected for deployments.
+func DockerConfig(s *store.Row) string {
+	if user := s.Str("user"); user != "" && user != "root" {
+		return `DOCKER_CONTEXT=default DOCKER_CONFIG="$(find "$HOME/.docker/config.json" -maxdepth 0 -exec dirname {} \; 2>/dev/null)" `
+	}
+	return ""
 }

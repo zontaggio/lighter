@@ -130,6 +130,10 @@ func TestSSH(t *testing.T) {
 	if db.One("server_settings", "1").Blank("ssh_host_key") {
 		t.Fatal("missing learned host key")
 	}
+	// A reader that panics must not take the program with it.
+	if out, err := r.Do(ctx, Call{Server: server, Script: "echo one", Output: func(bool, string) { panic("store: disk I/O error") }}); err != nil || out.Stdout != "one\n" {
+		t.Fatal("panic in a reader", out, err)
+	}
 	var chunks strings.Builder
 	raw, err := r.Do(ctx, Call{Server: server, Script: `printf 'FROM alpine\nARG FIRST\n'; printf 'ARG SECOND\nRUN true\n'`, Output: func(stderr bool, data string) {
 		if !stderr {

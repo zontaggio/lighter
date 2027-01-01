@@ -274,6 +274,13 @@ func (r *Row) Dirty(columns ...string) bool {
 	return false
 }
 
+// Take copies the stored value of a column from a newer copy of the same row.
+func (r *Row) Take(from *Row, column string) {
+	i := r.T.col(column)
+	r.v[i] = from.v[i]
+	delete(r.dirty, i)
+}
+
 // Original returns the value of the column before the changes that are not saved.
 func (r *Row) Original(column string) any {
 	i := r.T.col(column)

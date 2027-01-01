@@ -92,6 +92,9 @@ func (s *SSH) acquire(ctx context.Context, server *store.Row) (*conn, error) {
 			return nil, err
 		}
 		current := s.DB.Find("servers", id)
+		if current == nil && !server.Null("deleted_at") { // its resources go before it does
+			current = s.DB.One("servers", "id=? AND deleted_at IS NOT NULL", id)
+		}
 		if current == nil || current.UUID() != server.UUID() {
 			return nil, errors.New("SSH server no longer exists")
 		}
@@ -131,8 +134,22 @@ func (s *SSH) acquire(ctx context.Context, server *store.Row) (*conn, error) {
 		s.mu.Unlock()
 		break
 	}
+	dialed := false
+	defer func() {
+		if dialed {
+			return
+		}
+		// The database panicked. Without this, every later call to the server waits for this dial.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		close(pending)
+		if s.dialing[id] == pending {
+			delete(s.dialing, id)
+		}
+	}()
 	settings := s.DB.One("server_settings", "server_id = ?", id)
 	client, err := s.dial(ctx, server, settings)
+	dialed = true
 	s.mu.Lock()
 	close(pending)
 	if s.dialing[id] != pending {
@@ -296,7 +313,12 @@ func (s *SSH) checkHostKey(config *ssh.ClientConfig, settings *store.Row) {
 	if config.HostKeyAlgorithms != nil {
 		config.HostKeyAlgorithms = append(config.HostKeyAlgorithms, ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoRSASHA512)
 	}
-	config.HostKeyCallback = func(_ string, _ net.Addr, key ssh.PublicKey) error {
+	config.HostKeyCallback = func(_ string, _ net.Addr, key ssh.PublicKey) (err error) {
+		defer func() { // the library calls this in its own goroutine, where a panic ends the program
+			if e := recover(); e != nil {
+				err = fmt.Errorf("check the host key: %v", e)
+			}
+		}()
 		line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
 		current := s.DB.Find("server_settings", settings.ID())
 		if current == nil {
@@ -347,7 +369,14 @@ func (w *writer) Write(b []byte) (int, error) {
 	}
 	w.all.Write(b)
 	if w.out != nil {
-		w.out(w.fail, string(b))
+		func() { // the library calls this in its own goroutine, where a panic ends the program
+			defer func() {
+				if e := recover(); e != nil {
+					slog.Error("handle the output of a command", "error", e)
+				}
+			}()
+			w.out(w.fail, string(b))
+		}()
 	}
 	return len(b), nil
 }
