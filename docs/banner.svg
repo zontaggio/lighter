@@ -1,20 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320">
-  <rect width="1280" height="320" fill="#0d3b45"/>
-  <g transform="translate(86 44) scale(3)">
-  <path fill="#f7f3e9" d="M23 6Q31 27 55 32Q38 34 23 44Q18 23 23 6Z"/>
-  <path fill="none" stroke="#ff7a4d" stroke-width="4" stroke-linecap="round" d="M18 12Q13 28 19 50"/>
-  <path stroke="#f7f3e9" stroke-width="6" stroke-linecap="round" d="M10 50H46"/>
-  <path stroke="#ff7a4d" stroke-width="3" stroke-linecap="round" d="M32 42L53 54"/>
-  <path stroke="#ff7a4d" stroke-width="5" stroke-linecap="round" d="M47 51L54 55"/>
-  </g>
-  <text x="306" y="190" fill="#f7f3e9" font-family="system-ui,sans-serif" font-weight="700" font-size="122" letter-spacing="-5">Jangada</text>
-  <circle cx="1065" cy="213" r="62" fill="#ff7a4d"/>
-  <path fill="#10292f" d="M1108 211Q1175 206 1210 182T1280 157V230H1108Z"/>
-  <path fill="#0b6b7a" d="M0 208Q130 213 256 230T690 225Q960 201 1280 211V320H0Z"/>
-  <path fill="#10292f" d="M0 267Q185 232 415 266T887 277T1280 248V320H0Z"/>
-  <g fill="none" stroke-linecap="round">
-    <path stroke="#ff7a4d" stroke-width="5" d="M1007 217h111m-124 10h47m17 0h35m-66 11h73m-42 12h22"/>
-    <path stroke="#f7f3e9" stroke-width="3" d="M912 118q16-2 25 10q4-14 20-18m-2-23q10 0 15 7q5-10 16-11"/>
-    <path stroke="#6fc9d6" stroke-width="3" opacity=".6" d="M46 227h65m12 0h24m626 11h106m18 0h19m211 43h60m-117 12h41M368 287h45"/>
+  <clipPath id="card"><rect width="1280" height="320" rx="18"/></clipPath>
+  <g clip-path="url(#card)">
+    <rect width="1280" height="320" fill="#0d3b45"/>
+    <circle cx="206" cy="232" r="190" fill="#11495a" opacity=".6"/>
+    <path fill="#0b6b7a" d="M0 226Q130 214 256 226T690 222Q960 206 1280 218V320H0Z"/>
+    <g transform="translate(70 21) scale(4.1)">
+      <path fill="#f7f3e9" d="M6 43H58L50 56H14Z"/>
+      <path fill="#ff6a3d" d="M31 4C30 19 50 22 50 34C50 36.5 49 38 48 39H31Z"/>
+      <path fill="#ffb259" d="M27 17C27 23 14 25 14 34C14 36.5 15 38 16 39H27Z"/>
+    </g>
+    <path fill="#10292f" d="M0 246Q100 226 206 240T415 246T887 256T1280 234V320H0Z"/>
+    <g fill="none" stroke-linecap="round" stroke-width="5">
+      <path stroke="#ff6a3d" d="M150 262h96m-70 15h54m-38 15h22"/>
+      <path stroke="#ffb259" d="M122 262h12m130 0h8"/>
+    </g>
+    <path fill="none" stroke="#6fc9d6" stroke-width="3" stroke-linecap="round" opacity=".5" d="M640 238h90m16 0h24m270-4h120m18 0h22"/>
+    <text x="392" y="134" fill="#f7f3e9" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-weight="750" font-size="128" letter-spacing="-6">Lighter</text>
+    <text x="398" y="197" fill="#9fd0d8" font-family="system-ui,-apple-system,'Segoe UI',sans-serif" font-size="30">Your own cloud, without the weight.</text>
   </g>
 </svg>

@@ -1,14 +1,14 @@
-![Jangada sailing at sunset](docs/banner.svg)
+![Lighter: your own cloud, without the weight](docs/banner.svg)
 
-# Jangada
+# Lighter
 
-[![CI](https://github.com/zontaggio/jangada/actions/workflows/ci.yml/badge.svg)](https://github.com/zontaggio/jangada/actions/workflows/ci.yml)
+[![CI](https://github.com/zontaggio/lighter/actions/workflows/ci.yml/badge.svg)](https://github.com/zontaggio/lighter/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-0b6e7f)](LICENSE)
 
-Deploy applications, databases, and 400 one-click services on your own servers. Jangada is [Coolify](https://coolify.io) 4.7.13
+Deploy applications, databases, and 400 one-click services on your own servers. Lighter is [Coolify](https://coolify.io) 4.7.13
 rewritten as one Go program with SQLite: no PHP, no Postgres, no Redis, no Node.
 
-A *jangada* is the light sailing raft of Brazil's northeast.
+A *lighter* is the flat barge that carries cargo to the ships. It is also what this is, next to Coolify: 17 MiB of memory instead of 422.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.webp">
@@ -33,13 +33,13 @@ A *jangada* is the light sailing raft of Brazil's northeast.
 
 Seven themes come with it, each for day and night, and *Profile > Appearance* also takes your own colors:
 
-![The dashboard in six themes: Farol, Areia, Mangue, Buganvília, Crepúsculo, and Abissal](docs/themes.webp)
+![The dashboard in six themes: Lighthouse, Sand, Mangrove, Bougainvillea, Dusk, and Abyss](docs/themes.webp)
 
 ## Numbers
 
 Both versions on the same machine, one after the other, with 20 projects and 100 applications:
 
-| | Coolify 4.7.13 | Jangada |
+| | Coolify 4.7.13 | Lighter |
 |---|---:|---:|
 | Memory, idle | 422 MiB | 17 MiB |
 | Memory, after the load below | 596 MiB | 132 MiB |
@@ -60,7 +60,7 @@ results are in [bench/results](bench/results), and `bench/bench.py` measures the
 On a Linux server with Docker and SSH:
 
 ```sh
-git clone https://github.com/zontaggio/jangada && cd jangada
+git clone https://github.com/zontaggio/lighter && cd lighter
 sudo ROOT_USER_EMAIL=you@example.com ROOT_USER_PASSWORD='…' ./install.sh
 ```
 
@@ -68,7 +68,10 @@ The password needs 8 characters, with upper and lower case letters, a number, an
 those before it. Without them, the first visitor of `/register` creates the administrator.
 
 It builds the image from this checkout, starts it on port 8000, and adds this machine as the first server. Run it again to update.
-Everything is in `/data/jangada`, and the key for the stored secrets in `.env`: keep a copy of both.
+Everything is in `/data/lighter`, and the key for the stored secrets in `.env`: keep a copy of both.
+
+Until the end of 2026 the name was *Jangada*. To update such an installation, run `git pull` and `./install.sh` in the same folder: it keeps
+your data where it is, replaces the container, and asks everybody to sign in once more.
 
 ## Move from Coolify
 
@@ -76,12 +79,12 @@ The new instance has the same `APP_KEY`, so secrets stay encrypted and are read 
 
 ```sh
 grep ^APP_KEY= /data/coolify/source/.env > .env
-printf 'APP_PORT=8000\nDATA=/data/jangada\n' >> .env
-mkdir -p /data/jangada/ssh && cp -r /data/coolify/ssh/keys /data/jangada/ssh/
+printf 'APP_PORT=8000\nDATA=/data/lighter\n' >> .env
+mkdir -p /data/lighter/ssh && cp -r /data/coolify/ssh/keys /data/lighter/ssh/
 docker exec coolify-db pg_dump --data-only -U coolify coolify > coolify.sql
 
-docker build -t jangada .
-docker run --rm -i --env-file .env -v /data/jangada:/data/jangada jangada import < coolify.sql
+docker build -t lighter .
+docker run --rm -i --env-file .env -v /data/lighter:/data/lighter lighter import < coolify.sql
 docker stop coolify coolify-db coolify-redis && ./install.sh
 ```
 
@@ -109,7 +112,7 @@ A few things differ from Coolify on purpose:
 
 - The nightly cleanup of images waits while a deployment or a start may be downloading one.
 - An address that is not a valid IP is refused in more places, and so is a compose service with a space in its name.
-- An account that still owns resources cannot be deleted in the browser. `jangada admin:delete-user --delete-resources` does it.
+- An account that still owns resources cannot be deleted in the browser. `lighter admin:delete-user --delete-resources` does it.
 - The main menu stays in place on every page: a resource or a server has its own menu beside its settings.
 - The dashboard starts with what needs attention, and a new resource is found with one search field.
 - A resource is added with a form below the canvas, not with a chain of cards.
@@ -128,5 +131,5 @@ bench/fork/run.sh down
 
 ## License
 
-Apache 2.0, like Coolify, whose authors made the product that this copies. See [NOTICE](NOTICE). Jangada is not affiliated with
+Apache 2.0, like Coolify, whose authors made the product that this copies. See [NOTICE](NOTICE). Lighter is not affiliated with
 them.
