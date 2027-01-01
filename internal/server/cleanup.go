@@ -149,7 +149,7 @@ func removeUnused(a *app.App, j app.Job, s *store.Row, pruneCache bool) ([]any, 
 	defer cancel()
 	log, kept := []any{}, ""
 	skip := func(command, output string) { log = append(log, payload{"command": command, "output": output}) }
-	apps := Resources(db, s, "applications")
+	apps := append(Resources(db, s, "applications"), additionalApplications(db, s)...)
 	commands := expiredImageCommands(ctx, a, s, apps)
 	commands = append(commands, `docker ps -a --filter status=created --filter status=exited --filter status=dead --filter label=coolify.managed=true --format '{{.ID}} coolify.proxy={{.Label "coolify.proxy"}} coolify.type={{.Label "coolify.type"}}' | grep -v -E 'coolify\.proxy=true |coolify\.type=(database|application|service)$' | awk '{print $1}' | xargs -r docker rm`)
 

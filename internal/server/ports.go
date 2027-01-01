@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zontaggio/lighter/internal/app"
 	"github.com/zontaggio/lighter/internal/doc"
 	"github.com/zontaggio/lighter/internal/remote"
 	"github.com/zontaggio/lighter/internal/store"
@@ -224,7 +225,8 @@ else cat /proc/net/tcp /proc/net/tcp6 | grep -E '^ *[0-9]+: [0-9A-F]+:%04X [0-9A
 // A timed out batch gets a serial retry with the same per-command deadline.
 func portConflict(ctx context.Context, runner remote.Runner, s *store.Row, ports map[int][]string) int {
 	type result struct{ busy, timeout bool }
-	check := func(p int) result {
+	check := func(p int) (r result) {
+		defer app.Recover("port check") // in a goroutine of its own
 		check, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		out, err := remote.Run(check, runner, s, "sh -c "+remote.Quote(portScript(p, ports[p])))

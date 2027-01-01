@@ -122,7 +122,7 @@ func StartProxy(ctx context.Context, a *app.App, s *store.Row, force bool) error
 			}
 		}
 	} else {
-		commands = append(commands, "echo 'import /dynamic/*.caddy' | tee "+remote.Quote(path+"/dynamic/Caddyfile")+" > /dev/null", "docker compose -f "+file+" pull", "docker stop -t 30 coolify-proxy 2>/dev/null || true", "docker rm -f coolify-proxy 2>/dev/null || true")
+		commands = append(commands, "grep -qsF 'import /dynamic/*.caddy' "+remote.Quote(path+"/dynamic/Caddyfile")+" || echo 'import /dynamic/*.caddy' | tee "+remote.Quote(path+"/dynamic/Caddyfile")+" > /dev/null", remote.DockerConfig(s)+"docker compose -f "+file+" pull", "docker stop -t 30 coolify-proxy 2>/dev/null || true", "docker rm -f coolify-proxy 2>/dev/null || true")
 		if ProxyType(s) != "TRAEFIK" {
 			commands = append(commands, "docker rm -f coolify-proxy-logrotate 2>/dev/null || true")
 		}
@@ -161,7 +161,7 @@ func restartProxy(ctx context.Context, a *app.App, s *store.Row) error {
 		return err
 	}
 	file := remote.Quote(strings.TrimRight(ProxyPath(a, s), "/") + "/docker-compose.yml")
-	if _, err := remote.Run(ctx, a.Remote, s, "docker compose -f "+file+" pull"); err != nil {
+	if _, err := remote.Run(ctx, a.Remote, s, remote.DockerConfig(s)+"docker compose -f "+file+" pull"); err != nil {
 		return err
 	}
 	if err := StopProxy(ctx, a, s, false, 30); err != nil {

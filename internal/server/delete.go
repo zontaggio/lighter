@@ -70,6 +70,10 @@ func deleteHost(a *app.App, j app.Job) error {
 		a.Jobs.PushAt(store.Now().Add(10*time.Second), "", "delete_server", j.Args)
 		return nil
 	}
+	if !Transferred(h) && (!cloud || !h.Blank("hostinger_virtual_machine_id")) && app.Functional(a.DB, h) {
+		// It would go on sending its reports for a server that no longer exists.
+		remote.Try(j.Context, a.Remote, h, "docker rm -f coolify-sentinel")
+	}
 	if cloud {
 		token, err := CloudDeletionToken(a.DB, h)
 		if err != nil {

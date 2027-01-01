@@ -186,6 +186,11 @@ func serverResources(db *store.DB, s *store.Row, table string, withDeleted bool)
 	return db.All(table, scope+"((destination_type=? AND destination_id IN (SELECT id FROM standalone_dockers WHERE server_id=?)) OR (destination_type=? AND destination_id IN (SELECT id FROM swarm_dockers WHERE server_id=?)))", app.Class("standalone_dockers"), s.ID(), app.Class("swarm_dockers"), s.ID())
 }
 
+// additionalApplications returns the applications that run here too, besides their main server.
+func additionalApplications(db *store.DB, s *store.Row) []*store.Row {
+	return db.All("applications", "id IN (SELECT application_id FROM additional_destinations WHERE server_id=?)", s.ID())
+}
+
 type Container struct {
 	Name         string
 	RestartCount int64

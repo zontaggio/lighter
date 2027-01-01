@@ -28,12 +28,27 @@ func ProxyPath(a *app.App, s *store.Row) string {
 	return path
 }
 func SetProxy(db *store.DB, s *store.Row, values map[string]any) {
-	p := maps.Clone(s.Map("proxy"))
-	if p == nil {
-		p = map[string]any{}
+	merge := func(r *store.Row) map[string]any {
+		p := maps.Clone(r.Map("proxy"))
+		if p == nil {
+			p = map[string]any{}
+		}
+		maps.Copy(p, values)
+		return map[string]any{"proxy": p}
 	}
-	maps.Copy(p, values)
-	db.Update(s, map[string]any{"proxy": p})
+	// A start takes minutes, and a user can change the proxy meanwhile. Only the given values may change.
+	if err := db.Tx(func(tx *store.DB) error {
+		current := tx.One("servers", "id=? AND (deleted_at IS NULL OR deleted_at IS NOT NULL)", s.ID())
+		if current == nil {
+			tx.Update(s, merge(s))
+			return nil
+		}
+		tx.Update(current, merge(current))
+		s.Take(current, "proxy")
+		return nil
+	}); err != nil {
+		panic(err)
+	}
 }
 
 var networkName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")

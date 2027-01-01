@@ -4,6 +4,7 @@ package terminal
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -102,7 +103,15 @@ func (t *Terminals) Open(ctx context.Context, db *store.DB, actor *access.Actor,
 	t.mu.Lock()
 	t.open[s.ID] = s
 	t.mu.Unlock()
-	s.audit("started", nil)
+	func() {
+		defer func() {
+			if e := recover(); e != nil {
+				s.close()
+				panic(e)
+			}
+		}()
+		s.audit("started", nil)
+	}()
 	go s.read()
 	go s.watch()
 	return s
@@ -164,6 +173,12 @@ func (s *Shell) read() {
 
 func (s *Shell) watch() {
 	defer app.Recover("terminal")
+	defer func() {
+		if e := recover(); e != nil { // nobody would check the access from here on
+			slog.Error("check the access to a terminal", "error", e)
+			s.End("error", "access to this terminal could not be checked.")
+		}
+	}()
 	check, left := time.NewTicker(Recheck), time.NewTicker(Grace/4)
 	defer check.Stop()
 	defer left.Stop()
@@ -232,10 +247,7 @@ func (s *Shell) Resize(columns, rows int) error { return s.shell.Resize(columns,
 func (s *Shell) End(reason, notice string) {
 	s.once.Do(func() {
 		s.Reason, s.Notice = reason, notice
-		s.all.mu.Lock()
-		delete(s.all.open, s.ID)
-		s.all.mu.Unlock()
-		close(s.Done)
+		s.forget()
 		if s.Mode == "attach" && reason != "exited" { // let go of the process before the connection closes
 			s.shell.Write([]byte("\x10\x11"))
 			time.Sleep(200 * time.Millisecond)
@@ -243,6 +255,18 @@ func (s *Shell) End(reason, notice string) {
 		s.shell.Close()
 		s.audit("ended", map[string]any{"reason": reason, "duration_seconds": int(store.Now().Sub(s.started).Seconds())})
 	})
+}
+
+func (s *Shell) forget() {
+	s.all.mu.Lock()
+	delete(s.all.open, s.ID)
+	s.all.mu.Unlock()
+	close(s.Done)
+}
+
+// close ends a shell that did not start properly.
+func (s *Shell) close() {
+	s.once.Do(func() { s.forget(); s.shell.Close() })
 }
 
 func (s *Shell) audit(action string, more map[string]any) {

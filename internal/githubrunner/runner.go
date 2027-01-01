@@ -210,7 +210,7 @@ func start(a *app.App, ctx context.Context, e, c, s *store.Row) error {
 	if mem := c.Str("memory_limit"); mem != "" {
 		limits += " --memory " + remote.Quote(mem) + " --memory-swap " + remote.Quote(mem)
 	}
-	commands := []string{"docker network create " + flags + " " + name, "docker pull " + image + " || docker image inspect " + image + " > /dev/null", "mkdir -p " + directory}
+	commands := []string{"docker network create " + flags + " " + name, remote.DockerConfig(s) + "docker pull " + image + " || docker image inspect " + image + " > /dev/null", "mkdir -p " + directory}
 	volumes := " -v " + name + "-sock:/var/run -v " + name + "-work:/home/runner/_work -v " + name + "-externals:/home/runner/externals"
 	dind := c.Str("docker_mode") != "none"
 	if dind {

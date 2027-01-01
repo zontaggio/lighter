@@ -227,3 +227,67 @@ func TestCleanupImages(t *testing.T) {
 		t.Error("an image name ran as a command")
 	}
 }
+
+// An application that also runs here keeps its images, which a rollback needs.
+func TestCleanupAdditionalApplications(t *testing.T) {
+	a := apptest.New(t)
+	Register(a)
+	d := a.DB
+	p := d.Create("projects", payload{"team_id": 0, "name": "p"})
+	e := d.One("environments", "project_id=?", p.ID())
+	r := d.Create("applications", payload{"name": "web", "environment_id": e.ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "git_repository": "a/b", "git_branch": "main", "build_pack": "nixpacks"})
+	h := d.Create("servers", payload{"team_id": 0, "name": "second", "ip": "192.0.2.7", "private_key_id": 0})
+	d.Update(app.SettingsOf(d, h), payload{"is_reachable": true, "is_usable": true})
+	d.Create("additional_destinations", payload{"application_id": r.ID(), "server_id": h.ID(), "standalone_docker_id": d.One("standalone_dockers", "server_id=?", h.ID()).ID()})
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	a.Jobs.Push("docker_cleanup", payload{"server": h.ID(), "manual": true})
+	a.Jobs.Drain()
+	for _, call := range fake.Calls() {
+		if strings.Contains(call, "docker images --digests") && !strings.Contains(call, r.UUID()) {
+			t.Error("removes the images of the application:", call)
+		}
+	}
+	if x := d.One("docker_cleanup_executions", "1 ORDER BY id DESC"); x.Str("status") != "success" {
+		t.Error(x.Str("message"))
+	}
+}
+
+// A start takes minutes. What the user changes meanwhile stays.
+func TestSetProxyKeepsChanges(t *testing.T) {
+	a := apptest.New(t)
+	old := a.DB.Find("servers", 0)
+	SetProxy(a.DB, old, payload{"type": "TRAEFIK", "status": "starting"})
+	SetProxy(a.DB, a.DB.Find("servers", 0), payload{"redirect_url": "https://example.org"})
+	SetProxy(a.DB, old, payload{"status": "running"})
+	for name, p := range map[string]payload{"stored": a.DB.Find("servers", 0).Map("proxy"), "in use": old.Map("proxy")} {
+		if p["redirect_url"] != "https://example.org" || p["status"] != "running" || p["type"] != "TRAEFIK" {
+			t.Error(name, p)
+		}
+	}
+}
+
+// The maintenance pages of Caddy are in the file that a start of the proxy also writes.
+func TestStartKeepsCaddyfile(t *testing.T) {
+	a := apptest.New(t)
+	s := a.DB.Find("servers", 0)
+	SetProxy(a.DB, s, payload{"type": "CADDY"})
+	a.DB.Update(app.SettingsOf(a.DB, s), payload{"is_reachable": true, "is_usable": true})
+	fake := &apptest.Remote{}
+	a.Remote = fake
+	StartProxy(t.Context(), a, s, true)
+	file := filepath.Join(t.TempDir(), "Caddyfile")
+	line := ""
+	for _, l := range strings.Split(strings.Join(fake.Calls(), "\n"), "\n") {
+		if strings.Contains(l, "tee ") && strings.Contains(l, "/dynamic/Caddyfile") {
+			line = strings.ReplaceAll(l, ProxyPath(a, s)+"/dynamic/Caddyfile", file)
+		}
+	}
+	for content, want := range map[string]string{"": "import /dynamic/*.caddy\n", "import /dynamic/*.caddy\nexample.org {\n}\n": "import /dynamic/*.caddy\nexample.org {\n}\n"} {
+		os.WriteFile(file, []byte(content), 0o600)
+		out, err := exec.Command("sh", "-c", line).CombinedOutput()
+		if got, _ := os.ReadFile(file); string(got) != want || err != nil {
+			t.Errorf("%q: %q %v %s", line, got, err, out)
+		}
+	}
+}

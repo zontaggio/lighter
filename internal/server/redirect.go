@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/zontaggio/lighter/internal/app"
@@ -83,12 +84,8 @@ func SetupRedirect(ctx context.Context, a *app.App, h *store.Row) error {
 	}
 	if !swarm(st) {
 		use := enabled && redirect == ""
-		for _, table := range []string{"applications", "services"} {
-			for _, r := range Resources(a.DB, h, table) {
-				if r.Bool("is_maintenance_enabled") {
-					use = true
-				}
-			}
+		for _, r := range slices.Concat(Resources(a.DB, h, "applications"), additionalApplications(a.DB, h), Resources(a.DB, h, "services")) {
+			use = use || r.Bool("is_maintenance_enabled")
 		}
 		if use {
 			path := a.BasePath + "/proxy/error-pages"
