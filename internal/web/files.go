@@ -377,7 +377,11 @@ func (s *Server) fileChange(x *place) (int, any) {
 	default:
 		x.Fail(404, "Unknown file operation.")
 	}
-	ctx, cancel := context.WithTimeout(x.R.Context(), 30*time.Second)
+	limit := 30 * time.Second
+	if op == "upload" {
+		limit = time.Hour // 250 MB take time on a slow line, and a part of a file blocks the next try
+	}
+	ctx, cancel := context.WithTimeout(x.R.Context(), limit)
 	defer cancel()
 	result, err := s.Remote.Do(ctx, remote.Call{Server: t.Server, Command: exec + "sh -c " + remote.Quote(cmd), Input: data, Reader: input})
 	if err != nil || result.Code != 0 {

@@ -102,6 +102,7 @@ func TestServerTabs(t *testing.T) {
 	b.sees(path+"/swarm", "deprecated")
 	b.refused(422, "deprecated", "PATCH", ui+"/settings", body{"is_swarm_worker": true})
 	b.sees(path+"/terminal-access", "Allow the terminal")
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	b.must("PATCH", ui+"/settings", body{"is_terminal_enabled": false})
 	b.sees(path+"/terminal", "Terminal access is disabled")
 	b.sees(path+"/advanced", "Concurrent builds")
@@ -481,6 +482,8 @@ func TestHostControls(t *testing.T) {
 	b.sees(path+"/security/host-key", "Trusted host key")
 	b.sees(path+"/security", "Check connection", "Reachable")
 	b.must("POST", "/ui"+path+"/jobs/server_connection_check", body{})
+	b.refused(423, "Confirm your password", "POST", endpoint+"/host-key/reset", body{})
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	b.must("POST", endpoint+"/host-key/reset", body{})
 	b.sees(path+"/cloudflare-tunnel", "Cloudflare tunnel")
 	b.must("PATCH", endpoint+"/cloudflare-tunnel", body{"is_cloudflare_tunnel": true})
@@ -836,6 +839,7 @@ func TestHostSettings(t *testing.T) {
 	for field, val := range (body{"backup_compression_cpu_percentage": 30, "server_disk_usage_check_frequency": "*/-1 * * * *", "server_timezone": "Invalid/Zone", "server_role": "build"}) {
 		b.refused(422, field, "PATCH", path, body{field: val})
 	}
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	db.Update(h, body{"description": "preserve: value"})
 	for range 2 {
 		b.must("PATCH", path, body{"server_timezone": "America/Sao_Paulo", "backup_compression_cpu_percentage": 75, "server_disk_usage_check_frequency": "0 23 * * *", "is_terminal_enabled": false})
@@ -875,6 +879,7 @@ func TestAdditionalServerDeletion(t *testing.T) {
 	dest := db.One("standalone_dockers", "server_id=?", h.ID())
 	db.Create("additional_destinations", body{"application_id": r.ID(), "server_id": h.ID(), "standalone_docker_id": dest.ID()})
 	q := db.Create("application_deployment_queues", body{"application_id": r.ID(), "deployment_uuid": "example-queued", "server_id": h.ID(), "status": "queued"})
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	b.must("DELETE", "/servers/"+h.UUID(), body{})
 	if db.Find("application_deployment_queues", q.ID()).Str("status") != "failed" {
 		t.Error("queued deployment")
@@ -1016,6 +1021,8 @@ func TestDeleteHostResources(t *testing.T) {
 		b.sees("/server/"+h.UUID()+"/delete", "remove_resources_from_server", "force=true")
 		jobs := make(chan app.Job, 1)
 		x.app.Jobs.Register("delete_resource", app.Kind{Run: func(j app.Job) error { jobs <- j; return nil }})
+		b.refused(423, "Confirm your password", "DELETE", "/servers/"+h.UUID()+"?force=true", body{"remove_resources_from_server": remove})
+		b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 		b.must("DELETE", "/servers/"+h.UUID()+"?force=true", body{"remove_resources_from_server": remove})
 		x.app.Jobs.Drain()
 		select {

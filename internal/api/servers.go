@@ -366,6 +366,7 @@ func validateServer(c *Ctx) (int, any) {
 }
 func resetHostKey(c *Ctx) (int, any) {
 	r := managedServer(c)
+	c.NeedPassword()
 	c.Check(nil, valid.Rules{"ssh_host_key": {"nullable", "string", "max:16384"}})
 	key, prints := hostKeys(c.Str("ssh_host_key"))
 	if c.Filled("ssh_host_key") && key == "" {
@@ -388,6 +389,7 @@ func restoreIP(c *Ctx) (int, any) {
 func deleteServer(c *Ctx) (int, any) {
 	r := c.Server(c.Param("uuid"))
 	c.Authorize("delete", r)
+	c.NeedPassword()
 	for _, k := range []string{"remove_ssh_key", "delete_from_provider", "remove_resources_from_server"} {
 		if _, ok := c.In[k].(bool); ok {
 			continue

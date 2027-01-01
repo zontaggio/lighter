@@ -352,6 +352,9 @@ func (s *Server) changeHostSettings(c *api.Ctx) (int, any) {
 		}
 	}
 	terminal := st.Dirty("is_terminal_enabled")
+	if terminal {
+		c.NeedPassword()
+	}
 	c.DB.Save(st)
 	if len(changed) > 0 {
 		c.Audit("ui.server.settings_updated", body{"team_id": c.Team, "server_uuid": h.UUID(), "changed_fields": changed})

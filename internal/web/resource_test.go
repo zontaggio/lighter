@@ -1,10 +1,14 @@
 package web
 
 import (
+	"bufio"
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/zontaggio/lighter/internal/app"
@@ -110,7 +114,7 @@ func TestLogs(t *testing.T) {
 	}
 	viewer := Server{App: x.app}
 	var output string
-	viewer.followCommand(t.Context(), x.app.DB.Find("servers", 0), "docker logs web-1", func(event string, value any) {
+	viewer.followCommand(t.Context(), x.app.DB.Find("servers", 0), "docker logs web-1", nil, func(event string, value any) {
 		if event == "" {
 			output += store.String(value.(body)["text"])
 		}
@@ -119,6 +123,78 @@ func TestLogs(t *testing.T) {
 		t.Error("raw ANSI size ignored")
 	}
 
+}
+
+// lateOutput prints after its command was cut off, as the SSH library does.
+type lateOutput struct {
+	apptest.Remote
+	printed sync.WaitGroup
+}
+
+func (r *lateOutput) Do(ctx context.Context, c remote.Call) (remote.Result, error) {
+	c.Output(false, "one\n")
+	<-ctx.Done()
+	for range 50 {
+		r.printed.Go(func() { time.Sleep(time.Millisecond); c.Output(false, "late\n") })
+	}
+	return remote.Result{}, ctx.Err()
+}
+
+func TestLogOutputAfterClose(t *testing.T) {
+	x := start(t)
+	late := &lateOutput{}
+	x.app.Remote = late
+	ctx, leave := context.WithCancel(t.Context())
+	viewer := Server{App: x.app}
+	viewer.followCommand(ctx, x.app.DB.Find("servers", 0), "docker logs web-1", nil, func(string, any) { leave() })
+	time.Sleep(10 * time.Millisecond) // the command ends after the page is gone
+	late.printed.Wait()
+}
+
+// An open log ends when its reader loses the access.
+func TestLogRevoked(t *testing.T) {
+	beat := logBeat
+	logBeat = 20 * time.Millisecond
+	t.Cleanup(func() { logBeat = beat })
+	x := start(t)
+	u := x.user("admin@example.org")
+	x.app.DB.Exec("INSERT INTO team_user(team_id,user_id,role) VALUES(0,?,'admin')", u.ID())
+	b := x.login("admin@example.org", rootPassword)
+	b.must("POST", "/ui/team/switch", body{"team": 0})
+	x.app.Remote = &endless{}
+	r, _ := http.NewRequestWithContext(t.Context(), "GET", x.url+"/logs?container=web-1&server="+x.app.DB.Find("servers", 0).UUID(), nil)
+	res, err := b.http.Do(r)
+	if err != nil || res.StatusCode != 200 {
+		t.Fatal(res, err)
+	}
+	defer res.Body.Close()
+	lines := bufio.NewScanner(res.Body)
+	for seen := 0; seen < 3 && lines.Scan(); {
+		if strings.Contains(lines.Text(), "no longer have access") {
+			t.Fatal("ended early")
+		} else if strings.Contains(lines.Text(), "beat") {
+			seen++
+		}
+	}
+	x.app.DB.Exec("DELETE FROM team_user WHERE team_id=0 AND user_id=?", u.ID())
+	rest := ""
+	for lines.Scan() { // ends, or the test hits its time limit
+		rest += lines.Text()
+	}
+	if !strings.Contains(rest, "no longer have access") {
+		t.Error(rest)
+	}
+}
+
+// endless follows a log until the reader leaves.
+type endless struct{ apptest.Remote }
+
+func (e *endless) Do(ctx context.Context, c remote.Call) (remote.Result, error) {
+	if !strings.Contains(c.Script+c.Command, "docker logs") {
+		return remote.Result{}, nil
+	}
+	<-ctx.Done()
+	return remote.Result{}, ctx.Err()
 }
 
 // Deleting asks for the password first, as the danger zone says.

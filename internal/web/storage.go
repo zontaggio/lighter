@@ -156,6 +156,7 @@ func mountPanel(x *place, owner, v *store.Row) Section {
 		}
 	} else if !readonly && !sqlite && x.can("delete") {
 		button := removeButton("Delete", "DELETE "+x.API+"/storages/"+v.UUID())
+		button.Confirm.Password = true
 		if file && !v.Bool("is_host_file") {
 			what := "file"
 			if v.Bool("is_directory") {

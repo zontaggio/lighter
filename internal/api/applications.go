@@ -595,6 +595,14 @@ func withoutGitCredentials(raw string) string {
 	u.User = nil
 	return u.String()
 }
+func gitHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return strings.ToLower(u.Scheme + "://" + u.Host)
+}
+
 func applicationSource(c *Ctx, r *store.Row, kind string) {
 	if kind == "" {
 		if c.Has("gitlab_app_uuid") && (c.Has("github_app_uuid") || c.Has("gitea_app_uuid")) {
@@ -617,6 +625,10 @@ func applicationSource(c *Ctx, r *store.Row, kind string) {
 			} else if c.Filled("git_https_username") && r.Blank("git_https_password") {
 				panic(app.Invalid("git_https_password", "The git_https_password is required with git_https_username."))
 			}
+		}
+		// A stored password is only for the host that it was entered for.
+		if r.Dirty("git_repository") && !c.Filled("git_https_password") && !r.Blank("git_https_password") && gitHost(store.String(r.Original("git_repository"))) != gitHost(r.Str("git_repository")) {
+			r.Set("git_https_password", nil).Set("git_https_username", nil)
 		}
 		if r.Dirty("git_repository") && !c.Has("github_app_uuid") && !c.Has("gitea_app_uuid") && !c.Has("gitlab_app_uuid") {
 			if s := app.Morph(c.DB, r, "source"); s != nil && !s.Bool("is_public") {

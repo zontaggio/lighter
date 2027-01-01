@@ -107,6 +107,7 @@ func storages(c *Ctx, r *store.Row) (int, any) {
 					checkSQLiteUsers(c, r)
 				}
 				resource.CheckBackup(c.DB, v)
+				c.NeedPassword()
 				if table == resource.Files && (c.Session == nil || c.Bool("delete_on_server", true)) {
 					if err := resource.FileOperation(c.R.Context(), c.App, v, nil, "delete"); err != nil {
 						c.Fail(422, err.Error())

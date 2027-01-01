@@ -231,6 +231,11 @@ func TestTerminalRevoked(t *testing.T) {
 		x.app.DB.Exec("UPDATE teams SET is_two_factor_required = 0")
 	}
 	b := x.root()
+	// A check that fails ends the shell too: nobody would check again.
+	events := b.watch(shell(b))
+	x.app.DB.Exec("ALTER TABLE server_settings RENAME TO hidden_settings")
+	x.next(events, "end:error")
+	x.app.DB.Exec("ALTER TABLE hidden_settings RENAME TO server_settings")
 	id := shell(b)
 	for i := 0; ; i++ { // nobody looks at it
 		if status, _ := b.send("POST", "/ui/terminal/"+id+"/size", body{"columns": 9, "rows": 9}); status == 404 {

@@ -234,7 +234,7 @@ func TestIsolation(t *testing.T) {
 		r, _ := http.NewRequest(method, x.url+url, strings.NewReader(in))
 		web := c.http
 		r.Header.Set("Content-Type", "application/json")
-		if strings.HasPrefix(url, "/api/v1/") {
+		if strings.HasPrefix(url, "/api/v1/") && c.token != "" {
 			web = http.DefaultClient
 			r.Header.Set("Authorization", "Bearer "+c.token)
 		} else {
@@ -285,6 +285,28 @@ func TestIsolation(t *testing.T) {
 		/settings/backup/{execution} /files/database/{uuid}/download /files/application/{uuid}/download /files/service/{uuid}/download /backups/{kind}/{uuid}/{schedule}/{execution}
 		/server/{uuid}/cloud /server/{uuid}/github-runners /server/{uuid}/delete /project/{project}/environment/{environment}/application/{uuid}/swarm
 		/project/{project}/environment/{environment}/database/{uuid}/connections`)
+	// A page reaches the public API with the access of its user, not with that of the whole team.
+	page := func(c client, path string) (int, string) {
+		c.token = ""
+		return call(c, "GET", "/api/v1"+path, "")
+	}
+	for _, path := range []string{"/servers", "/destinations", "/security/keys", "/teams/current/members", "/cloud-tokens"} {
+		if status, text := page(guest, path); status != 403 {
+			t.Errorf("a limited member gets %d from %s: %.100s", status, path, text)
+		}
+	}
+	for _, path := range []string{"/security/keys", "/security/keys/" + mine["keys"]} {
+		if status, text := page(owner, path); status != 200 || strings.Contains(text, "PRIVATE KEY") || !strings.Contains(text, "public_key") {
+			t.Errorf("a page reads %s: %d %.100s", path, status, text)
+		}
+	}
+	// The output of a program can hold its secrets.
+	for _, kind := range []string{"applications", "services", "databases"} {
+		path := "/" + kind + "/" + mine[kind] + "/logs?sub_service_name=web"
+		if status, text := page(reader, path); status != 403 {
+			t.Errorf("a member reads the logs of %s: %d %.100s", kind, status, text)
+		}
+	}
 	before := dump(db)
 	try := func(method, path string) {
 		switch path {

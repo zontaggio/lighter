@@ -213,6 +213,19 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 	if q.Get("all") == "1" || q.Get("lines") == "-1" {
 		tail = "all"
 	}
+	allowed := func() bool { // a stream stays open for hours
+		if !s.api.Sessions.StillOnTeam(c.Session) {
+			return false
+		}
+		actor := &access.Actor{DB: s.DB, User: s.DB.Find("users", c.Actor.User.ID())}
+		if actor.User == nil {
+			return false
+		}
+		if owner == nil {
+			return actor.Admin(c.Team) && actor.WholeTeam(c.Team)
+		}
+		return actor.Allow("viewSensitive", owner)
+	}
 	download := q.Get("download") == "1"
 	since := q["since"]
 	command := func(index int) string {
@@ -256,7 +269,7 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 					cmd += " 2>&1 | head -c 5242881"
 				}
 				keys := map[bool]*env.PrivateKeyFilter{false: {}, true: {}}
-				s.followCommand(ctx, target.Server, cmd, func(event string, value any) {
+				s.followCommand(ctx, target.Server, cmd, allowed, func(event string, value any) {
 					if event == "end" {
 						return
 					}
@@ -352,8 +365,11 @@ func (s *Server) containerLog(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// logBeat is how often an open log checks that its reader still has access.
+var logBeat = 25 * time.Second
+
 // followCommand runs a command and sends its lines until it ends or the browser leaves.
-func (s *Server) followCommand(ctx context.Context, server *store.Row, command string, send func(event string, v any)) {
+func (s *Server) followCommand(ctx context.Context, server *store.Row, command string, allowed func() bool, send func(event string, v any)) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type part struct {
@@ -371,37 +387,51 @@ func (s *Server) followCommand(ctx context.Context, server *store.Row, command s
 		if err == nil && res.Code != 0 {
 			err = remote.Failure(res)
 		}
-		done <- err
-		close(parts)
+		done <- err // parts stays open: a command that was cut off can still print
 	}()
-	beat := time.NewTicker(25 * time.Second)
+	beat := time.NewTicker(logBeat)
 	defer beat.Stop()
 	rest := map[bool]string{}
+	show := func(p part) bool {
+		if len(rest[p.err])+len(p.text) > maxDisplay {
+			send("", body{"text": "[... Output truncated at 5MB limit ...]", "err": true})
+			return false
+		}
+		lines := strings.Split(rest[p.err]+p.text, "\n")
+		rest[p.err] = lines[len(lines)-1]
+		if len(lines) > 1 {
+			send("", body{"text": ansi.ReplaceAllString(strings.Join(lines[:len(lines)-1], "\n"), ""), "err": p.err})
+		}
+		return true
+	}
 	for {
 		select {
-		case p, open := <-parts:
-			if !open {
-				for err, text := range rest {
-					if text != "" {
-						send("", body{"text": ansi.ReplaceAllString(text, ""), "err": err})
-					}
+		case p := <-parts:
+			if !show(p) {
+				return
+			}
+		case failure := <-done:
+			for range len(parts) {
+				if !show(<-parts) {
+					return
 				}
-				if err := <-done; err != nil && ctx.Err() == nil {
-					send("", body{"text": err.Error(), "err": true})
+			}
+			for err, text := range rest {
+				if text != "" {
+					send("", body{"text": ansi.ReplaceAllString(text, ""), "err": err})
 				}
+			}
+			if failure != nil && ctx.Err() == nil {
+				send("", body{"text": failure.Error(), "err": true})
+			}
+			send("end", 1)
+			return
+		case <-beat.C:
+			if !allowed() {
+				send("", body{"text": "You no longer have access to this log.", "err": true})
 				send("end", 1)
 				return
 			}
-			if len(rest[p.err])+len(p.text) > maxDisplay {
-				send("", body{"text": "[... Output truncated at 5MB limit ...]", "err": true})
-				return
-			}
-			lines := strings.Split(rest[p.err]+p.text, "\n")
-			rest[p.err] = lines[len(lines)-1]
-			if len(lines) > 1 {
-				send("", body{"text": ansi.ReplaceAllString(strings.Join(lines[:len(lines)-1], "\n"), ""), "err": p.err})
-			}
-		case <-beat.C:
 			send("beat", 1)
 		case <-ctx.Done():
 			return

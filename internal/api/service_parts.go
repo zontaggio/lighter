@@ -84,7 +84,7 @@ func serviceLogs(c *Ctx) (int, any) {
 		c.Fail(400, "Sub service name is required.")
 	}
 	r := c.Service(c.Param("uuid"))
-	c.Authorize("view", r)
+	c.Authorize("viewSensitive", r)
 	name := c.Str("sub_service_name") + "-" + r.UUID()
 	rows := remote.Try(c.R.Context(), c.Remote, app.ServerOf(c.DB, r), "docker ps -a --filter "+remote.Quote("label=coolify.serviceUuid="+r.UUID())+` --format '{{.ID}} {{.Names}} {{json (.Label "coolify.name")}}'`)
 	id := ""
@@ -114,7 +114,7 @@ func serviceLogs(c *Ctx) (int, any) {
 	return readServiceLogs(c, r, id, c.Bool("show_timestamps", false))
 }
 func partLogs(c *Ctx, kind string) (int, any) {
-	r, part := servicePart(c, kind, "view")
+	r, part := servicePart(c, kind, "viewSensitive")
 	server := checkServiceServer(c, r)
 	cn := part.Str("name") + "-" + r.UUID()
 	state := remote.Try(c.R.Context(), c.Remote, server, "docker inspect --format '{{json .State}}' "+remote.Quote(cn))

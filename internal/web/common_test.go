@@ -269,6 +269,8 @@ func TestServiceFileActions(t *testing.T) {
 	b.sees(page, "Convert to directory")
 	b.sees(page, "Also delete the file on the server")
 	x.app.Remote.(*apptest.Remote).Calls()
+	b.refused(423, "Confirm your password", "DELETE", base+"/"+f.UUID(), body{"delete_on_server": false})
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	b.must("DELETE", base+"/"+f.UUID(), body{"delete_on_server": false})
 	if d.Find("local_file_volumes", f.ID()) != nil || strings.Contains(strings.Join(x.app.Remote.(*apptest.Remote).Calls(), "\n"), "rm -rf") {
 		t.Fatal("file still exists")

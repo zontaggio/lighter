@@ -1702,13 +1702,45 @@ func TestDeleteWithoutDestination(t *testing.T) {
 			d.Update(r, card{"destination_id": 999999})
 			r = d.Create("application_previews", card{"application_id": r.ID(), "pull_request_id": 45, "pull_request_html_url": "https://example.org/45"})
 		} else {
-			d.Exec("UPDATE servers SET deleted_at=? WHERE id=0", store.Now())
+			d.Exec("UPDATE services SET server_id=999999 WHERE id=?", r.ID())
+			r = d.Find("services", r.ID())
 		}
 		v := d.Create("local_persistent_volumes", card{"resource_id": r.ID(), "resource_type": app.Class(r.T.Name), "mount_path": "/data", "name": "sample"})
 		d.Delete(r)
 		err := f.Jobs.Kind("delete_resource").Run(app.Job{Context: t.Context(), Args: card{"table": r.T.Name, "id": r.ID()}})
 		if err != nil || resource.WithDeleted(d, r.T.Name, r.ID()) != nil || d.Find(v.T.Name, v.ID()) != nil || len(f.Remote.(*apptest.Remote).Calls()) != 0 {
 			t.Error(table, err)
+		}
+	}
+}
+
+// Deleting a server with its resources also cleans the host, which is still there.
+func TestDeleteServerResources(t *testing.T) {
+	f := commonFixture(t, "applications")
+	d := f.DB
+	h := d.Create("servers", card{"team_id": 0, "name": "second", "ip": "192.0.2.7", "private_key_id": 0})
+	d.Update(app.SettingsOf(d, h), card{"is_reachable": true, "is_usable": true})
+	d.Update(f.row, card{"destination_id": d.One("standalone_dockers", "server_id=?", h.ID()).ID()})
+	fake := &apptest.Remote{Reply: func(command string) remote.Result {
+		if strings.Contains(command, "docker ps") {
+			return remote.Result{Stdout: `{"ID":"abc","Labels":""}`}
+		}
+		return remote.Result{}
+	}}
+	f.Remote = fake
+	f.path = "/api/v1/servers/" + h.UUID()
+	f.call("DELETE", "?force=true", "", 200)
+	f.Jobs.Drain() // the server waits for its resources
+	if err := f.Jobs.RunStep(t.Context(), "delete_server", card{"server": h.ID()}); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(fake.Calls(), "\n")
+	if resource.WithDeleted(d, "applications", f.row.ID()) != nil || d.Exists("servers", "id=? AND deleted_at IS NULL", h.ID()) {
+		t.Error("rows are left")
+	}
+	for _, want := range []string{"abc", "docker rm -f coolify-sentinel"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("no %q in\n%s", want, calls)
 		}
 	}
 }

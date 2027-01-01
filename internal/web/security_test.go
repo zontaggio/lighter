@@ -286,6 +286,8 @@ func TestRevokedSettings(t *testing.T) {
 	b.sees(paths["server"]+"/terminal-access", "Allow the terminal")
 	b.sees("/team/audit", "Audit log")
 	settings := "/ui" + paths["server"] + "/settings"
+	b.refused(423, "Confirm your password", "PATCH", settings, body{"is_terminal_enabled": false})
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	b.must("PATCH", settings, body{"is_terminal_enabled": false})
 	d.Update(role, body{"role": "member"})
 	b.refused(403, "", "PATCH", settings, body{"is_terminal_enabled": true})

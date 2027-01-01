@@ -226,6 +226,16 @@ func TestPublicRepositories(t *testing.T) {
 	check("fixture-password")
 	f.call("PATCH", "", `{"git_https_password":"new-value"}`, 200)
 	check("new-value")
+	// The stored password stays with its host: another host would receive it with the next clone.
+	repository := get().Str("git_repository")
+	f.call("PATCH", "", `{"git_repository":"`+strings.TrimSuffix(repository, ".git")+`-two.git"}`, 200)
+	check("new-value")
+	f.call("PATCH", "", `{"git_repository":"https://elsewhere.example.org/org/demo.git"}`, 200)
+	if !get().Null("git_https_username") || !get().Null("git_https_password") {
+		t.Error("another host gets the password")
+	}
+	f.call("PATCH", "", `{"git_repository":"`+repository+`","git_https_username":"fixture","git_https_password":"new-value"}`, 200)
+	check("new-value")
 	f.call("PATCH", "", `{"git_https_password":null}`, 200)
 	if !get().Null("git_https_username") || !get().Null("git_https_password") {
 		t.Error("incomplete removal")

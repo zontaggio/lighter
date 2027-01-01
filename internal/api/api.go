@@ -425,7 +425,7 @@ func (c *Ctx) fromPage() bool {
 // answerPage runs a request of a browser session. The session can do what its user can do, so the switch and the
 // allowed addresses of the public API do not matter.
 func (s *Server) answerPage(c *Ctx, path string) (int, any) {
-	path = strings.TrimPrefix(path, "/v1")
+	path, public := strings.CutPrefix(path, "/v1")
 	rt, params, _ := s.routes.find(c.R.Method, path)
 	if rt == nil {
 		return 404, msg("Not found.")
@@ -460,6 +460,9 @@ func (s *Server) answerPage(c *Ctx, path string) (int, any) {
 		}
 		if why := c.Blocked(); why != "" {
 			return 403, msg(why)
+		}
+		if public && !c.Actor.WholeTeam(c.Team) && !slices.Contains(scopedRoutes, rt.parts[0]) {
+			return 403, msg("Your access is limited to selected projects, environments, or resources.")
 		}
 	}
 	return rt.run(c)

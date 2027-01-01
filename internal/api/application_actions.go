@@ -374,7 +374,7 @@ var appANSI = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
 func applicationLogs(c *Ctx) (int, any) {
 	r := c.Application(c.Param("uuid"))
-	c.Authorize("view", r)
+	c.Authorize("viewSensitive", r)
 	var pr int64
 	if c.Param("pr") != "" {
 		pr = findPreview(c, r).Int("pull_request_id")

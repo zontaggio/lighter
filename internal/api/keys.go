@@ -38,7 +38,11 @@ func keyFor(c *Ctx, ability string) *store.Row {
 func showKey(c *Ctx, k *store.Row) store.Show {
 	key := k.Str("private_key")
 	kind, bits := sshkey.Info(key)
-	return c.Show(k.With("key_type", kind).With("key_bits", bits).With("is_weak", sshkey.Weak(key)).With("public_key", sshkey.Public(key)+" "))
+	var except []string
+	if c.Session != nil { // a page reveals a key with its own request, which asks for the password and is audited
+		except = []string{"private_key"}
+	}
+	return c.Show(k.With("key_type", kind).With("key_bits", bits).With("is_weak", sshkey.Weak(key)).With("public_key", sshkey.Public(key)+" "), except...)
 }
 func saveKey(c *Ctx) (int, any) {
 	create := c.R.Method == "POST"

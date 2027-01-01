@@ -213,6 +213,7 @@ func TestArchiveIsLeftAlone(t *testing.T) {
 	}
 	asked = nil
 	b.sees("/server/"+h.UUID(), "Take management")
+	b.must("POST", "/ui/confirm-password", body{"password": rootPassword})
 	b.must("DELETE", "/servers/"+h.UUID()+"?force=true&delete_from_hetzner=true", nil)
 	x.app.Jobs.Drain()
 	if err := x.app.Jobs.Kind("delete_server").Run(app.Job{Context: t.Context(), Args: body{"server": h.ID(), "delete_from_provider": true}}); err != nil {
