@@ -1,5 +1,6 @@
 #!/bin/bash
 # up: starts the official Coolify 4.7.13 with test data and writes API tokens to .tokens$SLOT.json.
+# secrets: only makes the passwords and the key that bench/fork also uses.
 # down: removes its containers, volumes, network, and tokens.
 # SLOT=1 to 9 starts one more instance beside the first, on port 18000+SLOT.
 set -euo pipefail
@@ -33,9 +34,10 @@ REGISTRY_URL=docker.io
 EOF
 )
 fi
+mkdir -p .keys; [ -f .keys/host ] || ssh-keygen -q -t ed25519 -N '' -C baseline-host -f .keys/host
 case "${1:-}" in
+secrets) ;;
 up)
-  mkdir -p .keys; [ -f .keys/host ] || ssh-keygen -q -t ed25519 -N '' -C baseline-host -f .keys/host
   $C up -d --wait host postgres redis
   $C up -d coolify
   $C exec -T -u root coolify sh -c 'mkdir -p storage/app/ssh/keys storage/app/ssh/mux; cat > "storage/app/ssh/keys/id.root@host.docker.internal"; chown -R www-data:www-data storage/app/ssh; chmod -R 700 storage/app/ssh' < .keys/host
