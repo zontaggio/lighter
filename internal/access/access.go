@@ -7,7 +7,7 @@ package access
 import (
 	"slices"
 
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 type Level string

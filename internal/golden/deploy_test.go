@@ -1,9 +1,9 @@
 package golden
 
 import (
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/deploy"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/deploy"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func init() {

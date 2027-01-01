@@ -2,16 +2,16 @@ package deploy
 
 import (
 	"encoding/base64"
-	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/lighter/internal/remote"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/sshkey"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func setup(t *testing.T) (*app.App, *store.Row) {

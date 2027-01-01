@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // shell runs a script from stdin. Some login shells, such as fish, cannot read POSIX scripts, and Alpine has no bash.

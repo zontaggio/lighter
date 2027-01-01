@@ -262,23 +262,23 @@ func TestLooks(t *testing.T) {
 	x := start(t)
 	b := x.root()
 	const path = "/profile/appearance"
-	b.sees("/", `data-look="jangada"`)
-	b.sees(path, `value="farol"`, "Crepúsculo", `value="jangada" checked`)
+	b.sees("/", `data-look="harbor"`)
+	b.sees(path, `value="lighthouse"`, "Bougainvillea", `value="harbor" checked`)
 	b.refused(422, "invalid", "PATCH", "/ui"+path, body{"look": "neon"})
-	b.must("PATCH", "/ui"+path, body{"look": "mangue"})
+	b.must("PATCH", "/ui"+path, body{"look": "mangrove"})
 	b.must("PATCH", "/ui"+path, body{"theme": "dark"})
-	b.sees("/", `data-look="mangue"`, `data-theme="dark"`)
+	b.sees("/", `data-look="mangrove"`, `data-theme="dark"`)
 	b.must("PATCH", "/ui"+path, body{"preset": presets[1].Value})
-	if _, html := b.open(path); strings.Contains(html, `value="mangue" checked`) {
+	if _, html := b.open(path); strings.Contains(html, `value="mangrove" checked`) {
 		t.Error("a theme seems chosen beside a person's own colors")
 	}
-	b.must("PATCH", "/ui"+path, body{"look": "areia"})
-	if _, html := b.open("/"); !strings.Contains(html, `data-look="areia"`) || strings.Contains(html, "--bg:#") {
+	b.must("PATCH", "/ui"+path, body{"look": "sand"})
+	if _, html := b.open("/"); !strings.Contains(html, `data-look="sand"`) || strings.Contains(html, "--bg:#") {
 		t.Error("choosing a theme must end the own colors")
 	}
 	address, _ := url.Parse(b.url)
 	b.http.Jar.SetCookies(address, []*http.Cookie{{Name: "look", Value: `x" onload="alert(1)`}})
-	b.sees("/", `data-look="jangada"`)
+	b.sees("/", `data-look="harbor"`)
 }
 
 // The menu is short: a group shows its pages when one of them is open, or when the person left it open.

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Job is one unit of background work. Args must survive JSON: the row in the jobs table is all that is left after

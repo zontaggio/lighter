@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Values that a user can choose end up in commands on servers. Here each of them in turn tries to run something, and
@@ -55,7 +55,7 @@ func TestInjection(t *testing.T) {
 		db.Exec("UPDATE server_settings SET is_reachable=1, is_usable=1")
 		r, _ := http.NewRequest(method, x.url+url, strings.NewReader(`{"name":"some"}`))
 		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("X-Requested-With", "Jangada")
+		r.Header.Set("X-Requested-With", "Lighter")
 		if res, err := b.http.Do(r); err == nil {
 			io.Copy(io.Discard, res.Body)
 			res.Body.Close()

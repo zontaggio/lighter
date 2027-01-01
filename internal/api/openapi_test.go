@@ -8,7 +8,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/lighter/internal/apptest"
 )
 
 // docs/openapi.yaml is for people who write clients. It is the document of Coolify, because the API is the same: the
@@ -118,7 +118,7 @@ func TestOpenAPI(t *testing.T) {
 		}
 	}
 	limit := api.Paths[application]["patch"].RequestBody.Content["application/json"].Schema.Properties["max_restart_count"]
-	if limit == nil || limit.Minimum != 0 || limit.Description != "Maximum Docker restart count before Jangada stops the container. Set to 0 to disable the limit." {
+	if limit == nil || limit.Minimum != 0 || limit.Description != "Maximum Docker restart count before Lighter stops the container. Set to 0 to disable the limit." {
 		t.Error(limit)
 	}
 	fields := func(s schema, keys string) {

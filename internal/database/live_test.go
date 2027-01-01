@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 // The baseline host has its own Docker daemon. Never run these commands on the outer host.
@@ -23,7 +23,7 @@ type baselineHost struct {
 
 func (h baselineHost) Do(ctx context.Context, c remote.Call) (remote.Result, error) {
 	// A shared registry rate limit can prevent a second pull of the same images for TLS.
-	if os.Getenv("JANGADA_BASELINE_CACHED") == "1" {
+	if os.Getenv("LIGHTER_BASELINE_CACHED") == "1" {
 		c.Script = strings.ReplaceAll(c.Script, " pull", " pull --policy missing")
 		c.Command = strings.ReplaceAll(c.Command, " pull", " pull --policy missing")
 	}
@@ -46,7 +46,7 @@ func (h baselineHost) Do(ctx context.Context, c remote.Call) (remote.Result, err
 }
 
 func TestLiveDatabase(t *testing.T) {
-	slot := os.Getenv("JANGADA_BASELINE_SLOT")
+	slot := os.Getenv("LIGHTER_BASELINE_SLOT")
 	if len(slot) != 1 || slot[0] < '1' || slot[0] > '9' {
 		t.Skip("requires a disposable baseline slot")
 	}
@@ -58,7 +58,7 @@ func TestLiveDatabase(t *testing.T) {
 			if redis {
 				table, fields = "standalone_redis", map[string]any{"image": "redis:7.4-alpine"}
 			}
-			tls := os.Getenv("JANGADA_BASELINE_TLS") == "1"
+			tls := os.Getenv("LIGHTER_BASELINE_TLS") == "1"
 			fields["enable_ssl"] = tls
 			a, r, _ := fixture(t, table, fields)
 			if redis {
@@ -68,7 +68,7 @@ func TestLiveDatabase(t *testing.T) {
 			}
 			a.Remote = baselineHost{a.Remote, "coolify-baseline" + slot + "-host-1"}
 			server := app.ServerOf(a.DB, r)
-			a.BasePath = "/data/jangada-test-" + r.UUID()
+			a.BasePath = "/data/lighter-test-" + r.UUID()
 			vol := a.DB.One("local_persistent_volumes", "resource_type=? AND resource_id=?", app.Class(table), r.ID()).Str("name")
 			defer remote.Try(context.Background(), a.Remote, server, "docker rm -f "+r.UUID()+" || true; docker volume rm "+vol+" || true; rm -rf "+a.BasePath)
 			run := func(cmd string) string {
@@ -118,7 +118,7 @@ func TestLiveDatabase(t *testing.T) {
 				b = schedule(a, r)
 			}
 			var s3 *store.Row
-			if os.Getenv("JANGADA_BASELINE_S3") == "1" {
+			if os.Getenv("LIGHTER_BASELINE_S3") == "1" {
 				name := "backup-" + r.UUID()
 				defer remote.Try(context.Background(), a.Remote, server, "docker rm -fv "+name)
 				run("docker run -d --name " + name + " --tmpfs /objects docker.io" + rcloneImage + " serve s3 /objects --addr :9000")
@@ -173,7 +173,7 @@ func TestLiveDatabase(t *testing.T) {
 }
 
 func TestLiveEngines(t *testing.T) {
-	slot := os.Getenv("JANGADA_BASELINE_SLOT")
+	slot := os.Getenv("LIGHTER_BASELINE_SLOT")
 	if len(slot) != 1 || slot[0] < '1' || slot[0] > '9' {
 		t.Skip("requires disposable baseline slot")
 	}
@@ -182,10 +182,10 @@ func TestLiveEngines(t *testing.T) {
 	} {
 		t.Run(tc.table, func(t *testing.T) {
 			ctx := t.Context()
-			if tc.table == "sqlites" && os.Getenv("JANGADA_BASELINE_MIRROR") == "1" {
+			if tc.table == "sqlites" && os.Getenv("LIGHTER_BASELINE_MIRROR") == "1" {
 				tc.image = "mirror.gcr.io/" + tc.image
 			}
-			if tc.table == "keydbs" && os.Getenv("JANGADA_BASELINE_CACHED") == "1" {
+			if tc.table == "keydbs" && os.Getenv("LIGHTER_BASELINE_CACHED") == "1" {
 				tc.image = "eqalpha/keydb:cached"
 			}
 			fields := map[string]any{"image": tc.image}
@@ -195,7 +195,7 @@ func TestLiveEngines(t *testing.T) {
 			a, r, _ := fixture(t, "standalone_"+tc.table, fields)
 			k := Type(r)
 			id := r.UUID()
-			tls := os.Getenv("JANGADA_BASELINE_TLS") == "1" && r.Has("enable_ssl")
+			tls := os.Getenv("LIGHTER_BASELINE_TLS") == "1" && r.Has("enable_ssl")
 			v := map[string]any{}
 			if tls {
 				v["enable_ssl"] = true
@@ -247,7 +247,7 @@ func TestLiveEngines(t *testing.T) {
 			}
 			a.DB.Update(r, v)
 			a.Remote = baselineHost{a.Remote, "coolify-baseline" + slot + "-host-1"}
-			a.BasePath = "/data/jangada-test-" + id
+			a.BasePath = "/data/lighter-test-" + id
 			server := app.ServerOf(a.DB, r)
 			defer remote.Try(context.Background(), a.Remote, server, "docker rm -fv "+id+" "+id+"-proxy || true; docker volume ls -q | grep "+id+" | xargs -r docker volume rm; rm -rf "+a.BasePath)
 			run := func(cmd string) string {

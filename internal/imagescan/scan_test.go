@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func id(n int) string { return fmt.Sprintf("sha256:%064x", n) }

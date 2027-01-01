@@ -3,11 +3,11 @@ package web
 import (
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/database"
-	"github.com/zontaggio/jangada/internal/resource"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/database"
+	"github.com/zontaggio/lighter/internal/resource"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func (s *Server) sqliteConnections(x *place) []any {

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/imagescan"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/imagescan"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // ships is a team with one server that scans and one project, to which a test adds resources with scan results.
@@ -149,7 +149,7 @@ func TestFleetList(t *testing.T) {
 	x.run("available-app", "update_available", nil)
 	now := x.run("now-app", "update_now", nil)
 	m := x.member("reader@example.com", nil)
-	m.inOrder(fleetPage+"?all=true", "now-app</a>", "Update now", "Update to 1.28.", "available-app</a>", "Security update", "nofix-app</a>", "No fix yet", "No fix released yet. Jangada checks daily.",
+	m.inOrder(fleetPage+"?all=true", "now-app</a>", "Update now", "Update to 1.28.", "available-app</a>", "Security update", "nofix-app</a>", "No fix yet", "No fix released yet. Lighter checks daily.",
 		"check-app</a>", "Check needed", "Check again: the vulnerability database is out of date.", "ok-9</a>", "No action needed", "ok-10</a>", "No action needed", "never-app</a>", "Not checked")
 
 	// The action leads to the resource.
@@ -158,7 +158,7 @@ func TestFleetList(t *testing.T) {
 	}
 
 	// Resources that were not scanned are hidden until the user shows them or filters by that status.
-	b.inOrder(fleetPage, "now-app</a>", "1 resource on 1 server was not scanned, so Jangada cannot tell.", "Show them")
+	b.inOrder(fleetPage, "now-app</a>", "1 resource on 1 server was not scanned, so Lighter cannot tell.", "Show them")
 	b.lacks(fleetPage, "never-app</a>")
 	b.inOrder(fleetPage+"?all=true", "never-app</a>", "Hide them")
 	b.sees(fleetPage+"?status=not_checked", "never-app</a>")
@@ -167,12 +167,12 @@ func TestFleetList(t *testing.T) {
 	// A server or an app that does not scan has no status, also when it has old results.
 	off := x.addServer(0, "off-server", false)
 	x.scan(x.add("off-app", x.environment, off, nil), "update_now", body{"server_id": off.ID()})
-	b.inOrder(fleetPage+"?all=true&search=", "now-app</a>", "never-app</a>", "off-app</a>", "Not checked", "Image scanning is off for this server.", "2 resources on 2 servers were not scanned, so Jangada cannot tell.")
+	b.inOrder(fleetPage+"?all=true&search=", "now-app</a>", "never-app</a>", "off-app</a>", "Not checked", "Image scanning is off for this server.", "2 resources on 2 servers were not scanned, so Lighter cannot tell.")
 	x.scans(now, false)
 	b.inOrder(fleetPage+"?all=true", "now-app</a>", "Not checked", "Image scanning is off for this app.", "3 resources on 2 servers")
 
 	for want, n := range map[string][2]int{"1 resource on 1 server was": {1, 1}, "1 resource was": {1, 0}, "3 resources on 2 servers were": {3, 2}} {
-		if got := notScanned(n[0], n[1]); got != want+" not scanned, so Jangada cannot tell." {
+		if got := notScanned(n[0], n[1]); got != want+" not scanned, so Lighter cannot tell." {
 			t.Error(got)
 		}
 	}
@@ -187,7 +187,7 @@ func TestFleetFilters(t *testing.T) {
 	far := x.addServer(0, "blog-server", true)
 	x.scan(x.add("blog-app", environment, far, nil), "update_available", body{"server_id": far.ID()})
 	b := x.root()
-	b.lacks(fleetPage, "not scanned, so Jangada cannot tell.", "Reset filters")
+	b.lacks(fleetPage, "not scanned, so Lighter cannot tell.", "Reset filters")
 	b.sees(fleetPage+"?status=update_now", "first-app</a>", "second-app</a>", "Update now (2)", "Security update (1)", "No fix yet (1)", "Not checked (0)", "Reset filters")
 	all := []string{"first-app", "second-app", "blog-app", "nofix-app"}
 	for query, want := range map[string]string{
@@ -269,7 +269,7 @@ func TestFleetSearch(t *testing.T) {
 	off := x.addServer(0, "off-server", false)
 	x.scan(x.add("off-app", x.environment, off, nil), "update_now", body{"server_id": off.ID()})
 	x.run("never-app", "", nil)
-	b.sees(fleetPage+"?search=openssl", "now-app</a>", "2 resources on 2 servers were not scanned, so Jangada cannot tell.")
+	b.sees(fleetPage+"?search=openssl", "now-app</a>", "2 resources on 2 servers were not scanned, so Lighter cannot tell.")
 	b.lacks(fleetPage+"?search=openssl", "off-app", "never-app", "Show them")
 }
 
@@ -289,7 +289,7 @@ func TestFleetAccess(t *testing.T) {
 	m.sees("/", "1 resource needs a security update now.")
 	for _, query := range []string{"", "?all=true", "?search=shared-lib", "?project=" + hidden.UUID(), "?server=" + far.UUID()} {
 		m.sees(fleetPage+query, "visible-app</a>", "scanning-server")
-		m.lacks(fleetPage+query, "hidden-app", "hidden-server", "unscanned-app", "Secret project", "not scanned, so Jangada cannot tell.")
+		m.lacks(fleetPage+query, "hidden-app", "hidden-server", "unscanned-app", "Secret project", "not scanned, so Lighter cannot tell.")
 	}
 	if _, text := m.open(fleetPage + "/export/csv?all=true"); !strings.Contains(text, "visible-app") || strings.Contains(text, "hidden-app") {
 		t.Error(text)

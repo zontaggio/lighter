@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 	"net/netip"
 	"net/url"
 	"os"
@@ -123,7 +123,7 @@ func checkSentinel(ctx context.Context, a *app.App, s *store.Row) error {
 		return err
 	}
 	if strings.Contains(status, "unhealthy") {
-		SetSentinelProblem(a, s, "The Sentinel container was unhealthy. Jangada restarted it.")
+		SetSentinelProblem(a, s, "The Sentinel container was unhealthy. Lighter restarted it.")
 	} else if strings.HasPrefix(status, "running") {
 		output := remote.Try(ctx, a.Remote, s, `docker exec coolify-sentinel sh -c 'curl -s --max-time 5 http://127.0.0.1:8888/api/version; echo; printf "Authorization: Bearer %s\n" "$TOKEN" | curl -sf --max-time 5 -H @- http://127.0.0.1:8888/api/push-status || true'`)
 		current, diagnostic, _ := strings.Cut(strings.TrimSpace(output), "\n")
@@ -132,7 +132,7 @@ func checkSentinel(ctx context.Context, a *app.App, s *store.Row) error {
 			Error    string `json:"last_error"`
 		}
 		if json.Unmarshal([]byte(diagnostic), &push) == nil && push.Failures > 0 && strings.TrimSpace(push.Error) != "" {
-			SetSentinelProblem(a, s, "Sentinel cannot push to Jangada: "+push.Error)
+			SetSentinelProblem(a, s, "Sentinel cannot push to Lighter: "+push.Error)
 		}
 		last := s.Time("sentinel_waiting_since")
 		if last.IsZero() {
@@ -202,7 +202,7 @@ func StartSentinel(ctx context.Context, a *app.App, s *store.Row, version string
 		endpoint = SentinelEndpoint(a)
 	}
 	if endpoint == "" {
-		return errors.New("Set an instance FQDN, public IP, or reachable Jangada URL before enabling Sentinel.")
+		return errors.New("Set an instance FQDN, public IP, or reachable Lighter URL before enabling Sentinel.")
 	}
 	if !SentinelTokenPattern.MatchString(st.Str("sentinel_token")) {
 		a.DB.Update(st, payload{"sentinel_token": app.NewSentinelToken(a.DB, s)})

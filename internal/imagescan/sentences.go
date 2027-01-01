@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Card is what the security page says about one image of a resource.
@@ -17,7 +17,7 @@ type Card struct {
 	Status, Label     string
 	Lines             []string
 	Problems          []Fields // the most important ones that the action fixes, or that have no fix
-	More, Source      string   // how many problems follow, and how Jangada knows all this
+	More, Source      string   // how many problems follow, and how Lighter knows all this
 	Action            *Action
 	With              string // the image whose update also updates this one
 	Others            []*Action
@@ -42,7 +42,7 @@ func (r Result) Cards(db *store.DB) (header string, cards []Card) {
 			noun = "this database"
 		}
 		if reason == "versions_unchecked" && db.Value("SELECT 1 FROM jobs WHERE key = ?", key("versions", x.scan)) != nil {
-			c.Label, c.Lines = "Checking", []string{"Jangada is checking for newer versions of " + strings.Replace(x.subject(), "This", "this", 1) + "."}
+			c.Label, c.Lines = "Checking", []string{"Lighter is checking for newer versions of " + strings.Replace(x.subject(), "This", "this", 1) + "."}
 		} else if len(r.rows) == 1 {
 			c.Lines = append([]string{x.headline(noun)}, x.lines()...)
 		} else {
@@ -166,7 +166,7 @@ func (s *state) why(reason string) string {
 		return "the last check was " + ago(s.checked)
 	}
 	return cmp.Or(map[string]string{"truncated": "the scan result was too large to read completely", "db_outdated": "the vulnerability database is out of date", "image_changed": "the running image is not the checked image",
-		"versions_unchecked": "Jangada has not checked for newer versions yet"}[reason], "the last check is incomplete")
+		"versions_unchecked": "Lighter has not checked for newer versions yet"}[reason], "the last check is incomplete")
 }
 
 // problems counts what attackers use: "3 security problems that attackers are using".
@@ -197,7 +197,7 @@ func (s *state) headline(noun string) string {
 	case "ok":
 		return "No action needed."
 	case "check_needed":
-		return "Jangada needs to check this image again: " + s.why(reason) + "."
+		return "Lighter needs to check this image again: " + s.why(reason) + "."
 	case "update_now":
 		return s.updateNow("This image", "A newer build of this image")
 	case "update_available":
@@ -214,7 +214,7 @@ func (s *state) headline(noun string) string {
 		if n > 1 {
 			ignore = "ignore the problems if the affected parts are not used"
 		}
-		return "This image has " + has + ", and no fixed version exists yet. Jangada checks every day and tells you when a fix is out. Until then, limit who can reach " + noun + ", or " + ignore + "."
+		return "This image has " + has + ", and no fixed version exists yet. Lighter checks every day and tells you when a fix is out. Until then, limit who can reach " + noun + ", or " + ignore + "."
 	}
 	return "This image has not been scanned yet."
 }
@@ -294,7 +294,7 @@ func (s *state) system() string {
 	return strings.TrimSpace(capital(store.String(s.eol["name"])) + " " + store.String(s.eol["version"]))
 }
 
-// subject names an image in a list. The tag of an image that Jangada builds is only a long commit.
+// subject names an image in a list. The tag of an image that Lighter builds is only a long commit.
 func (s *state) subject() string {
 	if s.scan != nil && !slices.Contains([]string{"pulled", "dockerimage"}, kindOf(s.scan, s.owner)) {
 		return "This app"
@@ -513,7 +513,7 @@ func agoText(v any) string {
 
 // scannedNews is what the scan of a better version found. A better one never adds a problem that attackers use.
 func scannedNews(e Fields) string {
-	text := " Jangada scanned it" + agoText(e["scanned_at"]) + ": it fixes these problems and adds none that attackers use."
+	text := " Lighter scanned it" + agoText(e["scanned_at"]) + ": it fixes these problems and adds none that attackers use."
 	switch n := store.ToInt(e["added"]); {
 	case n == 1:
 		text += " It has 1 other problem that attackers are not known to use."
@@ -523,7 +523,7 @@ func scannedNews(e Fields) string {
 	return text
 }
 
-// provenance says how Jangada knows that an action fixes the problems or, without one, that no fix exists. It only
+// provenance says how Lighter knows that an action fixes the problems or, without one, that no fix exists. It only
 // tells what the stored checks found.
 func (s *state) provenance(x *Action) string {
 	if x == nil {
@@ -588,7 +588,7 @@ func (s *state) noFixProvenance() string {
 			newer = append(newer, name)
 		}
 	}
-	text := "Jangada checked " + registryName(image) + when + ": "
+	text := "Lighter checked " + registryName(image) + when + ": "
 	switch line := releaseLine(tag, tag); {
 	case len(newer) > 1:
 		text += andList(newer) + " are newer, but not better."
@@ -632,7 +632,7 @@ func (s *state) packages() string {
 	return text + ". Some of them have a fixed version that the image does not include yet."
 }
 
-// majorVersion tells about a new major version. Jangada never offers one.
+// majorVersion tells about a new major version. Lighter never offers one.
 func (s *state) majorVersion(e Fields) string {
 	if e == nil {
 		return ""
@@ -652,7 +652,7 @@ func (s *state) majorVersion(e Fields) string {
 	if fixed < len(top) {
 		what = "some of them"
 	}
-	return " " + ref + ", a new major version, fixes " + what + ". Jangada does not change major versions for you, because they can need a data migration or code changes: read its upgrade notes first."
+	return " " + ref + ", a new major version, fixes " + what + ". Lighter does not change major versions for you, because they can need a data migration or code changes: read its upgrade notes first."
 }
 
 var databaseNames = map[string]string{"standalone_postgresqls": "PostgreSQL", "standalone_redis": "Redis", "standalone_mongodbs": "MongoDB", "standalone_mysqls": "MySQL", "standalone_mariadbs": "MariaDB", "standalone_keydbs": "KeyDB", "standalone_dragonflies": "Dragonfly", "standalone_clickhouses": "ClickHouse"}
@@ -661,13 +661,13 @@ var databaseNames = map[string]string{"standalone_postgresqls": "PostgreSQL", "s
 func (x *Action) Warning(r *store.Row) string {
 	switch {
 	case x.Type == "pull_latest":
-		return "Jangada pulls exactly the build that it scanned, not a build pushed after the check. The settings keep " + x.Image + ", so later restarts pull its newest build as usual."
+		return "Lighter pulls exactly the build that it scanned, not a build pushed after the check. The settings keep " + x.Image + ", so later restarts pull its newest build as usual."
 	case r.T.Name == "services":
 		return "One-click services pin versions that work together. Check the service template before you update."
 	case r.T.Name == "applications" && r.Str("build_pack") == "dockercompose":
-		return "Jangada redeploys the app with the new image. Your compose file in Git does not change: Jangada keeps using the new image until the file names another one."
+		return "Lighter redeploys the app with the new image. Your compose file in Git does not change: Lighter keeps using the new image until the file names another one."
 	case r.T.Name == "applications":
-		return "Jangada redeploys the app with the new image."
+		return "Lighter redeploys the app with the new image."
 	}
 	from, _ := ParseRef(x.Image)
 	if name, major := databaseNames[r.T.Name], majorOf(x.Target); name != "" && major != "" && major == majorOf(from.Tag) {

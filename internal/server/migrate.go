@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // The import gets this long before its result is asked for; a proxy in front of the target may stop waiting earlier.
@@ -44,7 +44,7 @@ func check(label string, ok bool, message string) gate {
 func migrationChecks(db *store.DB, h *store.Row) []gate {
 	deployments := db.Count("application_deployment_queues", "server_id=? AND status IN ('queued','in_progress')", h.ID())
 	out := []gate{
-		check("the server is not the Jangada host", h.ID() != 0, "The Jangada host (localhost) cannot be transferred between instances."),
+		check("the server is not the Lighter host", h.ID() != 0, "The Lighter host (localhost) cannot be transferred between instances."),
 		check("this instance manages the server", !Transferred(h), "This server was already transferred to another instance."),
 		check("no deployment is queued or running on the server", deployments == 0, fmt.Sprintf("%d deployment(s) on this server are queued or running. Wait until they finish or cancel them, then transfer the server.", deployments)),
 		check("no application of the server also runs on another server", !db.Exists("additional_destinations", "server_id=?", h.ID()), "Remove additional destinations before transferring this server."),
@@ -459,7 +459,7 @@ func exportHost(a *app.App, h *store.Row) (payload, error) {
 		}
 	}
 	b := payload{"schema_version": 1, "coolify_version": app.Version, "export_id": store.NewID(), "exported_at": store.Now().UTC().Format(time.RFC3339),
-		"source_instance": payload{"url": instanceAddress(a), "name": "Jangada"}, "warnings": []any{}, "post_transfer_checklist": []any{},
+		"source_instance": payload{"url": instanceAddress(a), "name": "Lighter"}, "warnings": []any{}, "post_transfer_checklist": []any{},
 		"server": host, "private_key": selected(key, "uuid name description private_key is_git_related fingerprint"), "destinations": destinations, "projects": []any{}}
 	if err := exportWorkloads(db, h, b); err != nil {
 		return nil, err

@@ -5,12 +5,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/sshkey"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func (s *Server) securityPages() {
@@ -76,7 +76,7 @@ func (s *Server) securityPage(c *api.Ctx, title string) *Page {
 func (s *Server) keysPage(c *api.Ctx) *Page {
 	p := s.securityPage(c, "Private keys")
 	p.Actions = []any{Menu{Label: "New key", Items: []Button{{Label: "Add manually", Opens: "manual-key"}, {Label: "Generate key", Opens: "generate-key"}}}}
-	p.Actions = append(p.Actions, Button{Label: "Clean up unused keys", Action: "POST /ui/security/keys/cleanup", Kind: "danger", Confirm: &Confirm{Title: "Delete unused private keys?", Text: "This permanently deletes all private keys that this team is not using in Jangada.", Button: "Delete unused keys", Password: true}})
+	p.Actions = append(p.Actions, Button{Label: "Clean up unused keys", Action: "POST /ui/security/keys/cleanup", Kind: "danger", Confirm: &Confirm{Title: "Delete unused private keys?", Text: "This permanently deletes all private keys that this team is not using in Lighter.", Button: "Delete unused keys", Password: true}})
 	fields := []any{Field{Name: "name", Label: "Name", Required: true}, Field{Name: "description", Label: "Description"}}
 	p.Body = []any{
 		Dialog{ID: "manual-key", Title: "Add Private Key Manually", Wide: true, Body: []any{Form{Action: "POST /security/keys", Submit: "Continue", Done: "Private key created successfully.", Then: "/security/private-key", Fields: append(fields, Field{Name: "private_key", Label: "Private key", Type: "code", Required: true})}}},

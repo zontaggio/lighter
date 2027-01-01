@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 	"html"
 	"io"
 	"net/http"
@@ -370,7 +370,7 @@ func (n notice) post(a *app.App, j app.Job, r *store.Row, ch string) error {
 		if n.webhook["event"] == "server_patch_check" {
 			description += store.String(n.webhook["url"])
 		}
-		body = data{"embeds": []data{{"title": n.discordTitle, "description": description, "fields": fields, "footer": data{"text": "Jangada v" + app.Version}, "color": discordColors[n.severity(ch)]}}}
+		body = data{"embeds": []data{{"title": n.discordTitle, "description": description, "fields": fields, "footer": data{"text": "Lighter v" + app.Version}, "color": discordColors[n.severity(ch)]}}}
 		if r.Bool("discord_ping_enabled") && (j.Bool("ping") || n.critical) {
 			body["content"] = "@here"
 		}
@@ -391,9 +391,9 @@ func (n notice) post(a *app.App, j app.Job, r *store.Row, ch string) error {
 			return data{"type": kind, "text": data{"type": format, "text": text}}
 		}
 		if strings.HasPrefix(endpoint, "https://hooks.slack.com/") {
-			body = data{"text": n.title, "blocks": []data{block("section", "plain_text", "Jangada Notification")}, "attachments": []data{{"color": color, "blocks": []data{block("header", "plain_text", n.title), block("section", "mrkdwn", n.slack)}}}}
+			body = data{"text": n.title, "blocks": []data{block("section", "plain_text", "Lighter Notification")}, "attachments": []data{{"color": color, "blocks": []data{block("header", "plain_text", n.title), block("section", "mrkdwn", n.slack)}}}}
 		} else {
-			body = data{"username": "Jangada", "attachments": []data{{"title": n.title, "color": color, "text": n.slack, "footer": "Jangada"}}}
+			body = data{"username": "Lighter", "attachments": []data{{"title": n.title, "color": color, "text": n.slack, "footer": "Lighter"}}}
 		}
 	}
 	return n.request(a, j, ch, endpoint, body)
@@ -566,7 +566,7 @@ func (n notice) claim(d *store.DB, j app.Job, now time.Time) bool {
 }
 
 func TryResend(ctx context.Context, a *app.App, r *store.Row, to string) error {
-	return sendOnce(ctx, a, r, []string{to}, email("Test Success", "This is a test email notification from Jangada."), true)
+	return sendOnce(ctx, a, r, []string{to}, email("Test Success", "This is a test email notification from Lighter."), true)
 }
 
 func TryTelegram(ctx context.Context, a *app.App, r *store.Row) error {

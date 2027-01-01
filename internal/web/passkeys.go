@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/passkey"
-	"github.com/zontaggio/jangada/internal/session"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/passkey"
+	"github.com/zontaggio/lighter/internal/session"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func relyingParty(c *api.Ctx) (string, []string) {
@@ -73,7 +73,7 @@ func (s *Server) passkeyPages() {
 			s.api.UI(method+" "+route, when, func(c *api.Ctx) (int, any) { return s.passkey(c, mode) })
 			s.mux.HandleFunc(method+" "+route, func(w http.ResponseWriter, r *http.Request) {
 				if method == "GET" {
-					r.Header.Set("X-Requested-With", "Jangada")
+					r.Header.Set("X-Requested-With", "Lighter")
 				}
 				r.URL.Path = "/api/ui" + route
 				s.api.ServeHTTP(w, r)
@@ -143,7 +143,7 @@ func (s *Server) passkey(c *api.Ctx, mode string) (int, any) {
 				keys = append(keys, body{"type": "public-key", "id": k.Str("credential_id")})
 			}
 			if mode == "register" {
-				o = body{"challenge": challenge, "timeout": 60000, "rp": body{"id": rp, "name": "Jangada"}, "user": body{"id": handle(u.Str("id")), "name": u.Str("email"), "displayName": u.Str("name")}, "attestation": "none", "authenticatorSelection": body{"residentKey": "required", "requireResidentKey": true, "userVerification": "required"}, "excludeCredentials": keys, "pubKeyCredParams": []any{body{"type": "public-key", "alg": -7}, body{"type": "public-key", "alg": -257}, body{"type": "public-key", "alg": -8}}}
+				o = body{"challenge": challenge, "timeout": 60000, "rp": body{"id": rp, "name": "Lighter"}, "user": body{"id": handle(u.Str("id")), "name": u.Str("email"), "displayName": u.Str("name")}, "attestation": "none", "authenticatorSelection": body{"residentKey": "required", "requireResidentKey": true, "userVerification": "required"}, "excludeCredentials": keys, "pubKeyCredParams": []any{body{"type": "public-key", "alg": -7}, body{"type": "public-key", "alg": -257}, body{"type": "public-key", "alg": -8}}}
 			} else {
 				o["allowCredentials"] = keys
 			}

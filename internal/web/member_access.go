@@ -4,9 +4,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 var memberLevels = []Option{{Value: "read", Label: "Read"}, {Value: "read:sensitive", Label: "Read secrets"}, {Value: "deploy", Label: "Deploy"}, {Value: "write", Label: "Write"}, {Value: "delete", Label: "Delete"}, {Value: "root", Label: "Full access"}}

@@ -8,13 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/schedule"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/service"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/schedule"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/service"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func (s *Server) serverRoutes() {
@@ -349,7 +349,7 @@ func managedServer(c *Ctx) *store.Row {
 	r := c.Server(c.Param("uuid"))
 	c.Authorize("update", r)
 	if server.Transferred(r) {
-		c.Fail(422, "This server was transferred to another Jangada instance.")
+		c.Fail(422, "This server was transferred to another Lighter instance.")
 	}
 	return r
 }
@@ -399,7 +399,7 @@ func deleteServer(c *Ctx) (int, any) {
 	cloud, remove, force := c.Bool("delete_from_provider", false), c.Bool("remove_ssh_key", false), c.Bool("force", false)
 	archive := server.Transferred(r)
 	if archive && (cloud || remove) {
-		c.Fail(422, "This server is managed by another Jangada instance. Delete its cloud server or SSH key from that instance.")
+		c.Fail(422, "This server is managed by another Lighter instance. Delete its cloud server or SSH key from that instance.")
 	}
 	hasResources := false
 	for _, table := range access.ResourceTables {

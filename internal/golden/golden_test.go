@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/sshkey"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // operations run what a user action starts. The row is the database, or the queued deployment. The answer is "" or

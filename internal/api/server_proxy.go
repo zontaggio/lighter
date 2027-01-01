@@ -2,9 +2,9 @@ package api
 
 import (
 	"encoding/base64"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/valid"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,7 +23,7 @@ func proxySettings(c *Ctx) (int, any) {
 		c.NeedJSON()
 		c.Check([]string{"redirect_enabled", "redirect_url", "proxy_error_page", "generate_exact_labels", "traefik_certificate_resolver", "proxy_type"}, valid.Rules{"redirect_enabled": {"boolean"}, "redirect_url": {"nullable", "string", "url"}, "proxy_error_page": {"nullable", "string"}, "generate_exact_labels": {"boolean"}, "traefik_certificate_resolver": {"nullable", "string", "max:255", regexp.MustCompile("^[A-Za-z0-9_-]+$")}, "proxy_type": {"nullable", "string"}})
 	case "PUT":
-		requireServerDeploy(c, "Jangada applies the proxy configuration on the server, so it needs a token with the deploy permission.")
+		requireServerDeploy(c, "Lighter applies the proxy configuration on the server, so it needs a token with the deploy permission.")
 		c.NeedJSON()
 		c.Check([]string{"configuration"}, valid.Rules{"configuration": {"required", "string"}}, valid.Messages{"configuration.required": "This field is required."})
 	}
@@ -71,7 +71,7 @@ func proxySettings(c *Ctx) (int, any) {
 		resolverChanged := c.Has("traefik_certificate_resolver") && c.Str("traefik_certificate_resolver") != st.Str("traefik_certificate_resolver")
 		apply := c.Has("redirect_enabled") || c.Has("redirect_url") || c.Has("proxy_error_page") || resolverChanged
 		if apply {
-			requireServerDeploy(c, "Jangada applies the redirect, the error page, and the certificate resolver on the server at once, so they need a token with the deploy permission.")
+			requireServerDeploy(c, "Lighter applies the redirect, the error page, and the certificate resolver on the server at once, so they need a token with the deploy permission.")
 		}
 		if c.Has("proxy_error_page") {
 			if len(c.Str("proxy_error_page")) > 1<<20 {

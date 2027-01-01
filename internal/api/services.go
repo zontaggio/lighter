@@ -10,14 +10,14 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/compose"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/env"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/service"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/compose"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/env"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/service"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func (s *Server) serviceRoutes() {
@@ -229,7 +229,7 @@ func saveService(c *Ctx) (int, any) {
 			panic(app.Invalid("docker_compose_raw", `Docker Compose file must contain a "services" section`))
 		}
 		if !create && !can(c.Actor.Token, "deploy") && !can(c.Actor.Token, "root") && newServiceFileContent(c, r, m.Map("services")) {
-			c.Fail(403, "Missing required permissions: deploy. Jangada writes the file content on the server immediately, so it needs a token with the deploy permission.")
+			c.Fail(403, "Missing required permissions: deploy. Lighter writes the file content on the server immediately, so it needs a token with the deploy permission.")
 		}
 		values["docker_compose_raw"] = string(b)
 	}
@@ -362,7 +362,7 @@ func deleteService(c *Ctx) (int, any) {
 	c.Authorize("delete", r)
 	c.NeedPassword()
 	if c.Bool("delete_from_coolify_only", false) {
-		c.Fail(422, "The delete_from_coolify_only parameter is no longer supported. Nothing was deleted. Send the request without it: Jangada removes the service also when the server is not reachable.")
+		c.Fail(422, "The delete_from_coolify_only parameter is no longer supported. Nothing was deleted. Send the request without it: Lighter removes the service also when the server is not reachable.")
 	}
 	c.DB.Delete(r)
 	args := map[string]any{"table": "services", "id": r.ID()}

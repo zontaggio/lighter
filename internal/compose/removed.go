@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/lighter/internal/doc"
 )
 
 var mountMode = regexp.MustCompile(`^[a-zA-Z,]+$`)

@@ -2,11 +2,11 @@ package server
 
 import (
 	"context"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -529,7 +529,7 @@ func TestDashboardTLS(t *testing.T) {
 			t.Fatal(err)
 		}
 		calls := strings.Join(f.Calls(), "\n")
-		for _, text := range []string{"jangada.yaml", "http://jangada:8080", "jangada-https", "jangada-terminal-wss", "jangada-reverb-wss", "Host(`example.org`) && PathPrefix(`/app/`)", "tls:"} {
+		for _, text := range []string{"lighter.yaml", "http://lighter:8080", "lighter-https", "lighter-terminal-wss", "lighter-reverb-wss", "Host(`example.org`) && PathPrefix(`/app/`)", "tls:"} {
 			if !strings.Contains(calls, text) {
 				t.Error(text, calls)
 				break
@@ -637,11 +637,14 @@ func TestDashboardRedirect(t *testing.T) {
 				t.Fatal(err)
 			}
 			out := strings.Join(f.Calls(), "\n")
+			if !strings.Contains(out, "rm -f") || !strings.Contains(out, "/dynamic/jangada."+map[string]string{"CADDY": "caddy", "TRAEFIK": "yaml"}[kind]) {
+				t.Error("the routes with the old name stay:", out)
+			}
 			if kind == "CADDY" {
 				if !strings.Contains(out, tc.address) || strings.Contains(out, "http://example.org,") == tc.force {
 					t.Error(out)
 				}
-			} else if strings.Count(out, "- jangada-gzip") != map[bool]int{true: 2, false: 1}[tc.url == "https://example.org" && !tc.force] || !strings.Contains(out, "compress:") || strings.Contains(out, "redirectScheme") != (tc.force && strings.HasPrefix(tc.url, "https:")) || !strings.Contains(out, "jangada-http") {
+			} else if strings.Count(out, "- lighter-gzip") != map[bool]int{true: 2, false: 1}[tc.url == "https://example.org" && !tc.force] || !strings.Contains(out, "compress:") || strings.Contains(out, "redirectScheme") != (tc.force && strings.HasPrefix(tc.url, "https:")) || !strings.Contains(out, "lighter-http") {
 				t.Error(out)
 			}
 		}

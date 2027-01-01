@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // SMTPColumns are the SMTP server in use. smtp_servers keeps the others, each with a name and an id.

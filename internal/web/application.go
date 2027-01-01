@@ -6,15 +6,15 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/compose"
-	"github.com/zontaggio/jangada/internal/deploy"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/env"
-	"github.com/zontaggio/jangada/internal/git"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/compose"
+	"github.com/zontaggio/lighter/internal/deploy"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/env"
+	"github.com/zontaggio/lighter/internal/git"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func swarmApp(x *place) bool { return x.Row.Str("destination_type") == app.Class("swarm_dockers") }
@@ -300,7 +300,7 @@ func healthApp(x *place) []any {
 	if x.Row.Bool("custom_healthcheck_found") {
 		message := "Docker uses the HEALTHCHECK from your Dockerfile."
 		if x.Row.Bool("health_check_enabled") {
-			message = "Jangada replaces the HEALTHCHECK from your Dockerfile with the check below."
+			message = "Lighter replaces the HEALTHCHECK from your Dockerfile with the check below."
 		}
 		out = append(out, Text(message))
 	}

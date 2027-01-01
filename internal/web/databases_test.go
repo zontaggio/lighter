@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/database"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/database"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func TestDatabasePages(t *testing.T) {
@@ -827,7 +827,7 @@ func TestBackupDestinations(t *testing.T) {
 		t.Fatal("wrong destinations")
 	}
 	b.sees("/storages/"+two.UUID(), "/settings/backup", "Instance Backup")
-	file := filepath.Join(x.app.DataDir, "backups", "jangada-20260301T000000Z-abc12345.tar.gz")
+	file := filepath.Join(x.app.DataDir, "backups", "lighter-20260301T000000Z-abc12345.tar.gz")
 	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -848,7 +848,7 @@ func TestBackupDestinations(t *testing.T) {
 	member.refused(403, "admins", "PATCH", action, body{"frequency": "daily", "s3_storage_uuids": []string{one.UUID()}})
 	d.Update(membership, body{"role": "admin"})
 	member.sees(path, "archive")
-	d.Update(e, body{"filename": filepath.Join(x.app.DataDir, "jangada.db")})
+	d.Update(e, body{"filename": filepath.Join(x.app.DataDir, "lighter.db")})
 	if status, _ := b.open(path); status != 404 {
 		t.Fatal(status)
 	}
@@ -1097,7 +1097,7 @@ func TestImportRunningState(t *testing.T) {
 	d.Update(r, body{"status": "running:healthy"})
 	action := "/v1/databases/" + r.UUID() + "/imports"
 	x.app.Remote = &apptest.Remote{Reply: func(cmd string) remote.Result {
-		if strings.Contains(cmd, "mkdir -m 700 /tmp/jangada-import-") {
+		if strings.Contains(cmd, "mkdir -m 700 /tmp/lighter-import-") {
 			return remote.Result{Code: 1, Stderr: "transfer failed"}
 		}
 		if strings.HasPrefix(cmd, "stat -c") {
@@ -1446,7 +1446,7 @@ func TestSQLiteResourceTeam(t *testing.T) {
 		t.Helper()
 		req, _ := http.NewRequest(method, member.url+path, strings.NewReader(`{"application_uuid":"`+uuid+`","mount_path":"/data"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Requested-With", "Jangada")
+		req.Header.Set("X-Requested-With", "Lighter")
 		req.Header.Set("X-Page-Team", "0")
 		res, err := member.http.Do(req)
 		if err != nil {
@@ -1507,7 +1507,7 @@ func TestDiscardStagedImport(t *testing.T) {
 		w.Close()
 		req, _ := http.NewRequest("POST", b.url+"/api"+path+"/uploads", &buf)
 		req.Header.Set("Content-Type", w.FormDataContentType())
-		req.Header.Set("X-Requested-With", "Jangada")
+		req.Header.Set("X-Requested-With", "Lighter")
 		res, err := b.http.Do(req)
 		if err != nil {
 			t.Fatal(err)

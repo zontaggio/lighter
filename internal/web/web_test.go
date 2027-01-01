@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/account"
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/account"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 type site struct {
@@ -88,7 +88,7 @@ func (b *browser) send(method, path string, in any) (int, map[string]any) {
 	raw, _ := json.Marshal(in)
 	r, _ := http.NewRequest(method, b.url+"/api"+path, strings.NewReader(string(raw)))
 	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("X-Requested-With", "Jangada")
+	r.Header.Set("X-Requested-With", "Lighter")
 	res, err := b.http.Do(r)
 	if err != nil {
 		b.Fatal(err)
@@ -962,7 +962,7 @@ func TestTeamMenu(t *testing.T) {
 	for _, path := range []string{"/v1/projects", "/v1/security/keys", "/v1/cloud-tokens", "/v1/security/integration-tokens", "/v1/s3-storages", "/v1/cloud-init-scripts", "/ui/sources/github", "/ui/sources/gitlab", "/ui/sources/gitea"} {
 		req, _ := http.NewRequest("POST", x.url+"/api"+path, strings.NewReader(`{"name":"wrong-team"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Requested-With", "Jangada")
+		req.Header.Set("X-Requested-With", "Lighter")
 		req.Header.Set("X-Page-Team", "0")
 		res, err := b.http.Do(req)
 		if err != nil {
@@ -1336,7 +1336,7 @@ func TestIdentityLimits(t *testing.T) {
 				req := httptest.NewRequest("POST", "/api/ui/"+path, strings.NewReader(`{"email":"`+email+`","password":"short"}`))
 				req.RemoteAddr = "127.0.0.1:1234"
 				req.Header.Set("X-Forwarded-For", "192.0.2."+strconv.Itoa(i+1))
-				req.Header.Set("X-Requested-With", "Jangada")
+				req.Header.Set("X-Requested-With", "Lighter")
 				req.Header.Set("Content-Type", "application/json")
 				w := httptest.NewRecorder()
 				x.web.api.ServeHTTP(w, req)
@@ -1727,7 +1727,7 @@ func TestEmptyScenes(t *testing.T) {
 	x.browser().sees("/login", `class="coast" aria-hidden="true"`)
 	b := x.root()
 	b.sees("/projects", "No projects yet.", `data-opens="new-project"`)
-	for _, scene := range []string{"raft", "buoy", "net", "wind", "search", "light"} {
+	for _, scene := range []string{"barge", "buoy", "net", "wind", "search", "light"} {
 		html, err := render(Empty{scene, []any{Text("No entries."), Button{Label: "Add one", URL: "/new"}}})
 		svg, _, found := strings.Cut(string(html), "</svg>")
 		if err != nil || !found || len(svg) > 1494 || !strings.Contains(svg, `aria-hidden="true"`) || strings.Count(svg, "<path") < 2 || !strings.Contains(string(html), "No entries.") || !strings.Contains(string(html), "Add one") {

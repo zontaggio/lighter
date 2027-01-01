@@ -1,7 +1,7 @@
 package githubrunner
 
 import (
-	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/lighter/internal/apptest"
 	"strings"
 	"testing"
 )

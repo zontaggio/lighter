@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/session"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/session"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Exercise the real router and middleware. Stop at handler entry so this
@@ -36,7 +36,7 @@ func TestRouteAbilities(t *testing.T) {
 		case "cookie":
 			req.AddCookie(cookie)
 		case "anonymous page":
-			req.Header.Set("X-Requested-With", "Jangada")
+			req.Header.Set("X-Requested-With", "Lighter")
 		default:
 			req.Header.Set("Authorization", "Bearer "+tokens[level])
 		}
@@ -138,7 +138,7 @@ func TestCanvasPermissions(t *testing.T) {
 				req := httptest.NewRequest(rt.method, path, strings.NewReader("{}"))
 				req.AddCookie(stranger)
 				req.Header.Set("Content-Type", "application/json")
-				req.Header.Set("X-Requested-With", "Jangada")
+				req.Header.Set("X-Requested-With", "Lighter")
 				rec := httptest.NewRecorder()
 				f.ServeCanvas(rec, req)
 				if rec.Code != 404 && rec.Code != 403 {
@@ -146,7 +146,7 @@ func TestCanvasPermissions(t *testing.T) {
 				}
 			}
 			req := httptest.NewRequest(rt.method, path, nil)
-			req.Header.Set("X-Requested-With", "Jangada")
+			req.Header.Set("X-Requested-With", "Lighter")
 			rec := httptest.NewRecorder()
 			f.ServeCanvas(rec, req)
 			if rec.Code != 401 {

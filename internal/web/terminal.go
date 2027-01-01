@@ -9,12 +9,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/terminal"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/terminal"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 // Terminal is a terminal with a choice of targets: "server uuid" or "server uuid:container". With Containers, the page

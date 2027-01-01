@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/lighter/internal/apptest"
 )
 
 func (b *browser) upload(path, field string, data []byte, want int) {
@@ -26,7 +26,7 @@ func (b *browser) upload(path, field string, data []byte, want int) {
 	m.Close()
 	req, _ := http.NewRequest("POST", b.url+"/api/ui"+path, &buf)
 	req.Header.Set("Content-Type", m.FormDataContentType())
-	req.Header.Set("X-Requested-With", "Jangada")
+	req.Header.Set("X-Requested-With", "Lighter")
 	res, err := b.http.Do(req)
 	if err != nil {
 		b.Fatal(err)
@@ -200,7 +200,7 @@ func TestAppIcons(t *testing.T) {
 		Name, Display string
 		Icons         []struct{ Src, Sizes, Purpose string }
 	}
-	if json.Unmarshal(read("site.webmanifest"), &manifest) != nil || manifest.Name != "Jangada" || manifest.Display != "standalone" || len(manifest.Icons) != 3 {
+	if json.Unmarshal(read("site.webmanifest"), &manifest) != nil || manifest.Name != "Lighter" || manifest.Display != "standalone" || len(manifest.Icons) != 3 {
 		t.Fatal("manifest")
 	}
 	for i, icon := range manifest.Icons {

@@ -9,12 +9,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/account"
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/imagescan"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/account"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/imagescan"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // fleet is the list of the security page of a team, or of one server: what each resource needs, or with a search the
@@ -170,9 +170,9 @@ func notScanned(resources, servers int) string {
 		text += " on " + plural(int64(servers), "server")
 	}
 	if resources == 1 {
-		return text + " was not scanned, so Jangada cannot tell."
+		return text + " was not scanned, so Lighter cannot tell."
 	}
-	return text + " were not scanned, so Jangada cannot tell."
+	return text + " were not scanned, so Lighter cannot tell."
 }
 
 func (f *fleet) parts(c *api.Ctx) []any {
@@ -212,7 +212,7 @@ func (f *fleet) parts(c *api.Ctx) []any {
 	case f.resources == 0:
 		table.Empty = "No resources yet. The resources of your team show here."
 	default:
-		table.Empty = "No resource was scanned yet. Resources that were not scanned are hidden. Jangada scans an image when it deploys or starts it on a server that scans images."
+		table.Empty = "No resource was scanned yet. Resources that were not scanned are hidden. Lighter scans an image when it deploys or starts it on a server that scans images."
 	}
 	for _, x := range f.rows {
 		name := Link{Label: x.Row.Str("name"), URL: x.url()}

@@ -21,12 +21,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/account"
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/oauth"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/terminal"
+	"github.com/zontaggio/lighter/internal/account"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/oauth"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/terminal"
 )
 
 type pageMux interface {
@@ -259,7 +259,7 @@ type frame struct {
 }
 
 func (s *Server) write(c *api.Ctx, status int, p *Page) {
-	f := frame{Page: p, Instance: "Jangada", TeamID: c.Team}
+	f := frame{Page: p, Instance: "Lighter", TeamID: c.Team}
 	if n := s.Settings().Str("instance_name"); n != "" {
 		f.Instance = n
 	}

@@ -1,8 +1,8 @@
-Jangada
+Lighter
 A rewrite in Go of Coolify 4.7.13, https://github.com/coollabsio/coolify
 Coolify is Copyright 2025 Andras Bacsai and its contributors, licensed under the Apache License, Version 2.0.
 
-Jangada has the same license. It is an independent project: Coolify's authors neither make nor support it, and the name Coolify
+Lighter has the same license. It is an independent project: Coolify's authors neither make nor support it, and the name Coolify
 is used only to say what this is compatible with.
 
 What comes from Coolify, changed or unchanged: the behavior and messages of the product, the database schema

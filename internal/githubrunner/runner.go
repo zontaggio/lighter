@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/git"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/git"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 const executions = "github_runner_executions"
@@ -77,7 +77,7 @@ func EnsureGroup(ctx context.Context, a *app.App, source *store.Row) (int64, boo
 			return 0, false, err
 		}
 	}
-	res, err := git.API(ctx, a, source, "POST", path+"runner-groups", fields{"name": "Jangada " + source.UUID(), "visibility": "all", "allows_public_repositories": true})
+	res, err := git.API(ctx, a, source, "POST", path+"runner-groups", fields{"name": "Lighter " + source.UUID(), "visibility": "all", "allows_public_repositories": true})
 	id := store.ToInt(res.Get("id"))
 	if err != nil || id == 0 {
 		return 0, false, errors.New("could not create runner group")
@@ -115,7 +115,7 @@ func matches(config, e *store.Row) bool {
 func stillProvisioning(a *app.App, e, s *store.Row) bool {
 	current := a.DB.Find("servers", s.ID())
 	if current == nil || server.Transferred(current) {
-		finish(a, e, "cancelled", "The server was transferred to another Jangada instance.")
+		finish(a, e, "cancelled", "The server was transferred to another Lighter instance.")
 		return false
 	}
 	return a.DB.Exists(executions, "id=? AND server_id=? AND status='provisioning'", e.ID(), s.ID())
@@ -176,7 +176,7 @@ func provision(a *app.App, j app.Job) error {
 const hook = `#!/bin/bash
 case "${GITHUB_EVENT_NAME:-}" in
   pull_request|pull_request_target|pull_request_review|pull_request_review_comment|"")
-    echo "::error::This Jangada runner does not run pull request jobs. Allow pull request jobs in the GitHub runner settings of the server to run them."
+    echo "::error::This Lighter runner does not run pull request jobs. Allow pull request jobs in the GitHub runner settings of the server to run them."
     exit 1
     ;;
 esac

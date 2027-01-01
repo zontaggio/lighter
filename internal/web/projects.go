@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/account"
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/service"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/account"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/service"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func (s *Server) projectPages() {
@@ -86,7 +86,7 @@ func (s *Server) dashboard(c *api.Ctx) *Page {
 		p.Actions = append(p.Actions, add)
 		add = nil
 	}
-	body = append([]any{list.section("Projects", cards, "raft", add)}, body...)
+	body = append([]any{list.section("Projects", cards, "barge", add)}, body...)
 	if stars := s.starred(c); len(stars.Items) > 0 {
 		body = append([]any{Section{Title: "Starred", Body: []any{stars}}}, body...)
 	}
@@ -328,7 +328,7 @@ func (s *Server) newProject(c *api.Ctx) any {
 func (s *Server) projectsPage(c *api.Ctx) *Page {
 	cards := s.projectCards(c, nil, s.resourcesOf(c))
 	page := &Page{Title: "Projects", Live: true, Actions: []any{Button{Label: "Canvas", URL: "/projects/canvas"}}}
-	page.cards(cards, "raft", s.newProject(c))
+	page.cards(cards, "barge", s.newProject(c))
 	return page
 }
 

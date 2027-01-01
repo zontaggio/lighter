@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/imagescan"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/imagescan"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func TestAdditionalDestinations(t *testing.T) {

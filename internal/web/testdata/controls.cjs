@@ -200,7 +200,7 @@ const proxy = {
 require('node:vm').runInNewContext(source.slice(sendStart, source.indexOf('\n}', sendStart) + 2), proxy)
 proxy.send('POST', '/api/ui/test').then(reply => {
   assert.equal(reply.ok, false)
-  assert.equal(ctx.explain(reply.data), 'Jangada did not receive a response. Please try again.')
+  assert.equal(ctx.explain(reply.data), 'Lighter did not receive a response. Please try again.')
 }).catch(e => { console.error(e); process.exitCode = 1 })
 
 {

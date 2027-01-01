@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/dns"
-	"github.com/zontaggio/jangada/internal/schedule"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/dns"
+	"github.com/zontaggio/lighter/internal/schedule"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 var transferID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
@@ -48,7 +48,7 @@ func BundleErrors(b map[string]any) []string {
 		errs = append(errs, "Missing coolify_version. Export the server again with Coolify "+app.Version+" or newer.")
 	}
 	if newerVersion(v, app.Version) {
-		errs = append(errs, fmt.Sprintf("This bundle was exported from Coolify %s. Upgrade this instance (Jangada %s) to %s or newer before you import it.", v, app.Version, v))
+		errs = append(errs, fmt.Sprintf("This bundle was exported from Coolify %s. Upgrade this instance (Lighter %s) to %s or newer before you import it.", v, app.Version, v))
 	}
 	if id, _ := b["export_id"].(string); id == "" {
 		errs = append(errs, "Missing export_id.")

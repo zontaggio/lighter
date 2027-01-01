@@ -12,31 +12,31 @@
 [data-theme=dark] { color-scheme: dark }
 
 /* A theme chooses these colors, for light and for dark. TestThemes checks that people can read them. */
-[data-look=jangada] {
+[data-look=harbor] {
   --bg: light-dark(#fdfefe, #0c1315); --side: light-dark(#f4f8f8, #090f11); --text: light-dark(#10242a, #e4ecec);
   --main: light-dark(#0b6b7a, #177c8b); --main-text: #fff; --link: light-dark(#0b6b7a, #6fc9d6); --accent: #ff7a4d;
   --console-bg: #08161a; --console-fg: #dbe7e4 }
-[data-look=farol] {
+[data-look=lighthouse] {
   --bg: light-dark(#ffffff, #0a0a0a); --side: light-dark(#ffffff, #0a0a0a); --text: light-dark(#141414, #ededed);
   --main: light-dark(#141414, #ededed); --main-text: light-dark(#ffffff, #141414); --link: light-dark(#141414, #ededed); --accent: #e5392f;
   --console-bg: #0f0f0f; --console-fg: #e6e6e6 }
-[data-look=areia] {
+[data-look=sand] {
   --bg: light-dark(#fcf9f3, #171310); --side: light-dark(#f6f1e6, #120f0c); --text: light-dark(#2e251b, #eee6da);
   --main: light-dark(#9c4526, #b0512f); --main-text: #fff; --link: light-dark(#93401f, #eaa483); --accent: light-dark(#c97f16, #e9b04a);
   --console-bg: #1d1712; --console-fg: #eadfce }
-[data-look=mangue] {
+[data-look=mangrove] {
   --bg: light-dark(#fbfcf9, #0f1410); --side: light-dark(#f3f6ee, #0b0f0c); --text: light-dark(#1b2a1f, #e4ebe2);
   --main: light-dark(#2d6a3e, #36794a); --main-text: #fff; --link: light-dark(#2a6239, #8fcf9c); --accent: light-dark(#d5782a, #ee9a4d);
   --console-bg: #0c1a11; --console-fg: #dce8da }
-[data-look=buganvilia] {
+[data-look=bougainvillea] {
   --bg: light-dark(#fffbfd, #161014); --side: light-dark(#fcf3f8, #110b0f); --text: light-dark(#2f1826, #f1e4eb);
   --main: light-dark(#a62569, #b43576); --main-text: #fff; --link: light-dark(#9c2262, #f092c0); --accent: light-dark(#d98410, #fbbf24);
   --console-bg: #1c0f17; --console-fg: #f0dfe8 }
-[data-look=crepusculo] {
+[data-look=dusk] {
   --bg: light-dark(#fcfbff, #12101b); --side: light-dark(#f5f3fc, #0d0b15); --text: light-dark(#221d39, #e8e4f5);
   --main: light-dark(#5b45b8, #6c54d0); --main-text: #fff; --link: light-dark(#5540b0, #b5a7f6); --accent: light-dark(#e8682a, #ff8a4c);
   --console-bg: #151126; --console-fg: #e2ddf4 }
-[data-look=abissal] {
+[data-look=abyss] {
   --bg: light-dark(#fafcfe, #000000); --side: light-dark(#f1f6fc, #000000); --text: light-dark(#0e1c34, #e3ebf7);
   --main: light-dark(#1c55c4, #2560d2); --main-text: #fff; --link: light-dark(#1a4fb8, #85b4ff); --accent: light-dark(#0c9c8c, #2ee6c8);
   --console-bg: #050b18; --console-fg: #d8e4f8 }
@@ -85,7 +85,7 @@ body > nav details > a[aria-current] { border-color: var(--accent) }
 kbd { color: inherit; opacity: .5 }
 .group { font-size: .78rem; color: var(--muted) }
 .brand { display: flex; align-items: center; gap: .6rem; font-weight: 680; font-size: 1.12rem; letter-spacing: -.01em }
-.brand .logo { --sail: var(--main-text); --hull: var(--main); --rope: var(--accent); width: 1.9rem; height: 1.9rem; flex: none }
+.brand .logo { --sail: var(--main-text); --hull: var(--main); --rope: color-mix(in srgb, var(--accent) 86%, #fff); width: 1.9rem; height: 1.9rem; flex: none }
 body > nav > .brand { margin: 0 .3rem .6rem }
 .brand > a { color: inherit; text-decoration: none }
 .brand > a:first-child { display: flex; align-items: center; gap: .6rem; min-width: 0; flex: 1 }

@@ -4,9 +4,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // catalogField identifies the provider collection and the value its create endpoint expects.

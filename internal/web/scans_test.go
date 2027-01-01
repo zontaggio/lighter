@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/imagescan"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/imagescan"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func TestImageScanPages(t *testing.T) {
@@ -106,7 +106,7 @@ func TestScanActions(t *testing.T) {
 		}
 	}
 	b.sees(pages["application"]+"/vulnerabilities", "Update now", "This image has a security problem that attackers are using. Update to 1.29 to fix it.", "Update to 1.29</button>", "Scan now", "Fixed by this update", "used by attackers", `href="https://nvd.nist.gov/vuln/detail/CVE-2025-1234"`,
-		"How Jangada knows: 1.29 is the newest 1.x release on Docker Hub. Jangada scanned it", "it fixes these problems and adds none that attackers use.", "nginx:alpine 111111111111 → nginx:1.29")
+		"How Lighter knows: 1.29 is the newest 1.x release on Docker Hub. Lighter scanned it", "it fixes these problems and adds none that attackers use.", "nginx:alpine 111111111111 → nginx:1.29")
 	b.sees(pages["database"]+"/vulnerabilities", "This is a patch release of PostgreSQL 17. Your data stays as it is. The database restarts and is unavailable for a few seconds.", "Restart the database.")
 	db.Create("service_applications", body{"name": "cache", "service_id": blog.ID(), "image": "redis:7"})
 	b.sees(pages["service"]+"/vulnerabilities", "1 of 2 images needs an update", "web · nginx:1", "cache · redis:7", "redis:7 has not been checked yet.", "One-click services pin versions that work together.")
@@ -246,7 +246,7 @@ func TestScanExport(t *testing.T) {
 		findings = append(findings, body{"id": "CVE-2026-3" + n, "severity": "high", "package": "linux-modules-6.8.0-" + n + "-generic", "version": "6.8.0-" + n + "." + n, "fixedIn": "6.8.0-135.1"})
 	}
 	db.Update(db.One("server_host_scans", "server_id = 0"), body{"findings": findings, "summary": body{"running_kernel": "6.8.0-130-generic"}})
-	b.sees(host+"?other=1", "The fixed kernel 6.8.0-139-generic is installed and starts at the next reboot.", "Fix installed, reboot needed", "Runs after the reboot", "Kernel not running", "Kernel update available", "Jangada updates linux-image-generic to 6.8.0-150.150.", "Needs a reboot to apply.")
+	b.sees(host+"?other=1", "The fixed kernel 6.8.0-139-generic is installed and starts at the next reboot.", "Fix installed, reboot needed", "Runs after the reboot", "Kernel not running", "Kernel update available", "Lighter updates linux-image-generic to 6.8.0-150.150.", "Needs a reboot to apply.")
 	b.must("POST", jobs, body{"vulnerable": "linux-modules-6.8.0-130-generic"})
 	if p := db.One("activity_log", "event = 'packages'").Map("properties"); store.String(p["packages"].([]any)[0]) != "linux-image-generic" {
 		t.Error(p)

@@ -10,8 +10,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 var oauthProviders = []string{"azure", "bitbucket", "clerk", "discord", "github", "gitlab", "google", "oidc", "authentik", "infomaniak", "zitadel"}
@@ -68,7 +68,7 @@ func (a *App) seedLocalhost(d *store.DB) {
 			return
 		}
 		user = strings.TrimSuffix(strings.TrimPrefix(filepath.Base(found[0]), "id."), "@host.docker.internal")
-		row := d.New("private_keys", map[string]any{"id": 0, "team_id": 0, "name": "localhost's key", "description": "The private key for the Jangada host machine (localhost).", "private_key": string(key)})
+		row := d.New("private_keys", map[string]any{"id": 0, "team_id": 0, "name": "localhost's key", "description": "The private key for the Lighter host machine (localhost).", "private_key": string(key)})
 		d.Save(row.With("legacy", true))
 	}
 	if d.Find("servers", 0) == nil {

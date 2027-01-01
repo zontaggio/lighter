@@ -14,14 +14,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/schedule"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/schedule"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func (s *Server) serverTabs() {
@@ -129,7 +129,7 @@ func (s *Server) serverTabs() {
 					if x.Row.ID() == 0 {
 						out = append(out, Text("Sync Sentinel to recreate it on the Docker network of this instance."))
 					} else if endpoint := st.Str("sentinel_custom_url"); endpoint != "" {
-						out = append(out, Text("The remote server needs outbound access to this Jangada URL."), Text("curl -fsS "+remote.Quote(strings.TrimRight(endpoint, "/")+"/api/health")), Text("Check DNS, TLS certificates, outbound firewall rules, and proxy settings."))
+						out = append(out, Text("The remote server needs outbound access to this Lighter URL."), Text("curl -fsS "+remote.Quote(strings.TrimRight(endpoint, "/")+"/api/health")), Text("Check DNS, TLS certificates, outbound firewall rules, and proxy settings."))
 					}
 				default:
 					out = append(out, Text("Sentinel is in sync."))
@@ -165,7 +165,7 @@ func (s *Server) serverTabs() {
 			for _, table := range access.ResourceTables {
 				if len(server.Resources(x.DB, x.Row, table)) > 0 {
 					action += "?force=true"
-					confirm.Text = "All resources on this server will be deleted from Jangada."
+					confirm.Text = "All resources on this server will be deleted from Lighter."
 					confirm.Checks = []Field{{Name: "remove_resources_from_server", Label: "Also remove the resources from the server.", Value: true}}
 					break
 				}
@@ -333,7 +333,7 @@ func (s *Server) changeHostSettings(c *api.Ctx) (int, any) {
 	if on := st.Bool("is_auto_security_updates_enabled"); st.Dirty("is_auto_security_updates_enabled") || on && st.Dirty("auto_security_updates_time") {
 		manager := store.String(st.Map("patch_check_result")["package_manager"])
 		if !server.AutomaticUpdates(manager) {
-			c.Fail(422, "Automatic security updates are supported only on Debian, Ubuntu, and RHEL-family servers. Run \"Check for updates\" first, so Jangada knows the package manager.")
+			c.Fail(422, "Automatic security updates are supported only on Debian, Ubuntu, and RHEL-family servers. Run \"Check for updates\" first, so Lighter knows the package manager.")
 		}
 		err := server.ConfigureAutomaticSecurityUpdates(c.R.Context(), c.App, h, manager, on, st.Str("auto_security_updates_time"))
 		details, level := body{"team_id": c.Team, "server_uuid": h.UUID(), "server_name": h.Str("name"), "enabled": on, "time": st.Str("auto_security_updates_time"), "package_manager": manager, "result": "success"}, "info"
@@ -483,7 +483,7 @@ func hourly(expr string) bool {
 
 func (s *Server) hostPatches(x *place) []any {
 	if !app.Functional(x.DB, x.Row) {
-		return []any{Alert{Kind: "warn", Text: "Jangada cannot reach this server. Validate it first."}}
+		return []any{Alert{Kind: "warn", Text: "Lighter cannot reach this server. Validate it first."}}
 	}
 	st := app.SettingsOf(x.DB, x.Row)
 	data := st.Map("patch_check_result")
@@ -493,7 +493,7 @@ func (s *Server) hostPatches(x *place) []any {
 	checking := server.PatchCheckRuns(x.DB, x.Row)
 	var out []any
 	if checking {
-		out = append(out, HTML(`<span data-poll="5" hidden></span>`), Alert{Text: "Jangada checks the installed packages. This can take several minutes."})
+		out = append(out, HTML(`<span data-poll="5" hidden></span>`), Alert{Text: "Lighter checks the installed packages. This can take several minutes."})
 	} else {
 		out = append(out, Button{Label: "Check for updates", Action: "POST /ui" + x.URL + "/jobs/server_patch_check"})
 	}
@@ -519,7 +519,7 @@ func (s *Server) hostPatches(x *place) []any {
 	if server.AutomaticUpdates(manager) {
 		toggle := Button{Label: "Turn on automatic security updates", Action: "PATCH /ui" + x.URL + "/settings", Body: body{"is_auto_security_updates_enabled": true}, Confirm: &Confirm{Title: "Turn on automatic security updates?", Points: []string{"The server installs security updates every day without asking.", "An update of Docker or a core library can restart services and containers.", "A new kernel starts only after a reboot, which stays your choice."}, Button: "Turn on"}}
 		if st.Bool("is_auto_security_updates_enabled") {
-			toggle = Button{Label: "Turn off automatic security updates", Action: toggle.Action, Body: body{"is_auto_security_updates_enabled": false}, Confirm: &Confirm{Title: "Turn off automatic security updates?", Points: []string{"Jangada removes its settings from the server.", "The server uses the default of its operating system again."}, Button: "Turn off"}}
+			toggle = Button{Label: "Turn off automatic security updates", Action: toggle.Action, Body: body{"is_auto_security_updates_enabled": false}, Confirm: &Confirm{Title: "Turn off automatic security updates?", Points: []string{"Lighter removes its settings from the server.", "The server uses the default of its operating system again."}, Button: "Turn off"}}
 		}
 		out = append(out, toggle)
 	}
@@ -546,7 +546,7 @@ func (s *Server) hostPatches(x *place) []any {
 	}
 	jobs := "POST /ui" + x.URL + "/jobs/"
 	if manager == "apt" || manager == "dnf" || manager == "zypper" {
-		out = append(out, Button{Label: "Remove unused packages", Action: jobs + "update_packages", Body: body{"unused": true}, Confirm: &Confirm{Title: "Remove unused packages?", Points: []string{"Jangada removes packages that nothing needs any more, and old kernels."}, Button: "Remove"}})
+		out = append(out, Button{Label: "Remove unused packages", Action: jobs + "update_packages", Body: body{"unused": true}, Confirm: &Confirm{Title: "Remove unused packages?", Points: []string{"Lighter removes packages that nothing needs any more, and old kernels."}, Button: "Remove"}})
 	}
 	if x.Row.ID() != 0 {
 		out = append(out, Button{Label: "Reboot server", Kind: "danger", Action: jobs + "reboot_server", Confirm: &Confirm{Title: "Reboot the server?", Points: []string{"All containers stop. Containers with a restart policy start again after the reboot.", "The server is away for a few minutes."}, Label: "Server name", Value: x.Row.Str("name"), Button: "Reboot"}})
@@ -593,7 +593,7 @@ func (s *Server) patchTable(x *place, updates []any, manager string) Section {
 			if risk != "" {
 				points = []string{risk + "."}
 			}
-			cells = append(cells, Button{Label: "Update", Name: "Update " + name, Action: action, Body: body{"packages": []string{name}}, Confirm: &Confirm{Title: "Update " + name + "?", Text: "Jangada cannot roll back a package update.", Points: points, Button: "Update"}})
+			cells = append(cells, Button{Label: "Update", Name: "Update " + name, Action: action, Body: body{"packages": []string{name}}, Confirm: &Confirm{Title: "Update " + name + "?", Text: "Lighter cannot roll back a package update.", Points: points, Button: "Update"}})
 			choices.Options = append(choices.Options, Option{Value: name, Label: name, Note: risk})
 		}
 		table.Rows = append(table.Rows, Row{Cells: cells})
@@ -602,10 +602,10 @@ func (s *Server) patchTable(x *place, updates []any, manager string) Section {
 	if risky > 0 {
 		points[1] = plural(int64(risky), "update") + " can restart Docker, the containers, or core services, or need a reboot."
 	}
-	out := Section{Title: "Package updates", Body: []any{Button{Label: "Update all packages", Kind: "primary", Action: action, Body: body{"all": true}, Confirm: &Confirm{Title: "Update all packages?", Text: "Jangada cannot roll back a package update.", Points: points, Label: "Type this to confirm", Value: "Update All Packages", Button: "Update all packages"}}}}
+	out := Section{Title: "Package updates", Body: []any{Button{Label: "Update all packages", Kind: "primary", Action: action, Body: body{"all": true}, Confirm: &Confirm{Title: "Update all packages?", Text: "Lighter cannot roll back a package update.", Points: points, Label: "Type this to confirm", Value: "Update All Packages", Button: "Update all packages"}}}}
 	if single {
 		table.Head = append(table.Head, "Action")
-		out.Body = append(out.Body, Button{Label: "Update selected packages", Opens: "patch-selection"}, Dialog{ID: "patch-selection", Title: "Update selected packages", Body: []any{Text("Jangada cannot roll back a package update."), Form{Action: action, Fields: []any{choices}, Submit: "Update"}}})
+		out.Body = append(out.Body, Button{Label: "Update selected packages", Opens: "patch-selection"}, Dialog{ID: "patch-selection", Title: "Update selected packages", Body: []any{Text("Lighter cannot roll back a package update."), Form{Action: action, Fields: []any{choices}, Submit: "Update"}}})
 	} else {
 		out.Note = "Arch Linux does not support partial upgrades, so packages cannot be updated one by one."
 	}
@@ -685,7 +685,7 @@ func (s *Server) hostTransfer(x *place) []any {
 			manager = ""
 		}
 		return append(out, Alert{Kind: "warn", Text: "This instance sends a new API token of your team to the other instance. Continue only if you trust it."}, Form{Title: "Transfer back", Note: "Undo the transfer. The instance that manages the server now transfers it back here, with all changes made there. This archive is replaced only when the import here succeeds, and the other instance keeps an archive. If the other instance is lost, use Take management on the server page.", Action: "POST /ui" + x.URL + "/transfer-back", Fields: []any{
-			Field{Name: "manager_url", Label: "Instance that manages the server now", Value: manager, Placeholder: "https://jangada.example.com", Required: true},
+			Field{Name: "manager_url", Label: "Instance that manages the server now", Value: manager, Placeholder: "https://lighter.example.com", Required: true},
 			Field{Name: "manager_token", Label: "API token of that instance", Type: "password", Required: true, Help: "A token with root, or with read:sensitive and write, from an admin or owner of that instance."},
 			Field{Name: "instance_url", Label: "URL of this instance", Value: s.instanceURL(), Required: true, Help: "The other instance reaches this instance here, with a token that expires in one hour."},
 		}, Submit: "Transfer back"})
@@ -694,7 +694,7 @@ func (s *Server) hostTransfer(x *place) []any {
 		return out
 	}
 	return append(out, Alert{Kind: "warn", Text: "All secrets of this server and its resources are sent to the target instance: private keys, credentials, and every environment variable value, also locked ones. Continue only if you trust that instance."}, Form{Title: "Move to another instance", Note: "This exports the server with its resources and imports it on the target, which then manages it. The containers keep running, and this instance stops managing the server. The server, the target, and the token are checked first; if a check fails, nothing is changed.", Action: "POST " + x.API + "/migrate", Fields: []any{
-		Field{Name: "target_url", Label: "Target URL", Placeholder: "https://jangada.example.com", Required: true, Help: "It must use https."},
+		Field{Name: "target_url", Label: "Target URL", Placeholder: "https://lighter.example.com", Required: true, Help: "It must use https."},
 		Field{Name: "target_token", Label: "Target API token", Type: "password", Required: true, Help: "A token of the target with root, or with write and deploy. It is used only for this transfer."},
 	}, Submit: "Start transfer"})
 }

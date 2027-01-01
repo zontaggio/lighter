@@ -10,19 +10,19 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
 )
 
 var preferences = []Field{
 	{Name: "look", Label: "Theme", Type: "looks", Options: []Option{
-		{Value: "jangada", Label: "Jangada", Note: "Sea and coral"},
-		{Value: "farol", Label: "Farol", Note: "Black, white, and one light"},
-		{Value: "areia", Label: "Areia", Note: "Warm like paper"},
-		{Value: "mangue", Label: "Mangue", Note: "Quiet green"},
-		{Value: "buganvilia", Label: "Buganvília", Note: "Pink in bloom"},
-		{Value: "crepusculo", Label: "Crepúsculo", Note: "Violet at dusk"},
-		{Value: "abissal", Label: "Abissal", Note: "Deep blue, black at night"}}},
+		{Value: "harbor", Label: "Harbor", Note: "Sea and coral"},
+		{Value: "lighthouse", Label: "Lighthouse", Note: "Black, white, and one light"},
+		{Value: "sand", Label: "Sand", Note: "Warm like paper"},
+		{Value: "mangrove", Label: "Mangrove", Note: "Quiet green"},
+		{Value: "bougainvillea", Label: "Bougainvillea", Note: "Pink in bloom"},
+		{Value: "dusk", Label: "Dusk", Note: "Violet at dusk"},
+		{Value: "abyss", Label: "Abyss", Note: "Deep blue, black at night"}}},
 	{Name: "theme", Label: "Light or dark", Options: []Option{{Value: "system", Label: "System"}, {Value: "light", Label: "Light"}, {Value: "dark", Label: "Dark"}, {Value: "custom", Label: "Custom"}}},
 	{Name: "console", Label: "Console theme", Options: []Option{{Value: "default", Label: "Of the theme"}, {Value: "light", Label: "Light"}, {Value: "nord", Label: "Nord"}, {Value: "dracula", Label: "Dracula"}}},
 	{Name: "scale", Label: "UI scale", Options: []Option{{Value: "100", Label: "100%"}, {Value: "90", Label: "90%"}, {Value: "80", Label: "80%"}}},

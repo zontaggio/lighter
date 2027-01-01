@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/lighter/internal/apptest"
 )
 
 func TestManagedDNS(t *testing.T) {

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/sshkey"
 )
 
 func TestCredentialPages(t *testing.T) {
@@ -457,7 +457,7 @@ func TestCredentialTabTeam(t *testing.T) {
 				raw, action = "{}", "deleted"
 			}
 			req, _ := http.NewRequest(method, b.url+"/api/v1"+tc.path, strings.NewReader(raw))
-			req.Header.Set("X-Requested-With", "Jangada")
+			req.Header.Set("X-Requested-With", "Lighter")
 			req.Header.Set("X-Page-Team", "0")
 			req.Header.Set("Content-Type", "application/json")
 			res, err := b.http.Do(req)

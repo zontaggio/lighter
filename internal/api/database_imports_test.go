@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 
-	"github.com/zontaggio/jangada/internal/database"
-	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/lighter/internal/database"
+	"github.com/zontaggio/lighter/internal/doc"
 	"mime/multipart"
 	"net/http/httptest"
 	"os"
@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/remote"
 )
 
 func TestDatabaseImportAndVolumeSchedule(t *testing.T) {

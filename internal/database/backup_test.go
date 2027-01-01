@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/notify"
-	"github.com/zontaggio/jangada/internal/remote"
-	sched "github.com/zontaggio/jangada/internal/schedule"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/notify"
+	"github.com/zontaggio/lighter/internal/remote"
+	sched "github.com/zontaggio/lighter/internal/schedule"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func schedule(a *app.App, r *store.Row) *store.Row {
@@ -813,7 +813,7 @@ func TestCloneDestinations(t *testing.T) {
 		}
 		f.Reply = func(cmd string) remote.Result {
 			if strings.Contains(cmd, "mktemp") {
-				return remote.Result{Stdout: "/var/tmp/jangada-clone.A123456789"}
+				return remote.Result{Stdout: "/var/tmp/lighter-clone.A123456789"}
 			}
 			if strings.Contains(cmd, "volume inspect") {
 				return remote.Result{Stdout: tc.info}
@@ -1503,7 +1503,7 @@ func TestVolumeCloneArchives(t *testing.T) {
 				case strings.Contains(cmd, "volume inspect"):
 					return remote.Result{Stdout: `[{"Driver":"local"}]`}
 				case strings.Contains(cmd, "mktemp"):
-					return remote.Result{Stdout: "/var/tmp/jangada-clone.A123456789"}
+					return remote.Result{Stdout: "/var/tmp/lighter-clone.A123456789"}
 				case fail && strings.Contains(cmd, "tar -C /source"):
 					return remote.Result{Code: 1}
 				}

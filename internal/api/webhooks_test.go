@@ -13,11 +13,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/session"
-	"github.com/zontaggio/jangada/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/session"
+	"github.com/zontaggio/lighter/internal/sshkey"
 )
 
 func TestWatchPaths(t *testing.T) {
@@ -207,7 +207,7 @@ func TestSourceCallbacks(t *testing.T) {
 			t.Fatal("wrong team")
 		}
 		req := httptest.NewRequest("POST", "/api/ui/sources/"+provider+"/"+src.UUID()+"/"+action, strings.NewReader("{}"))
-		req.Header.Set("X-Requested-With", "Jangada")
+		req.Header.Set("X-Requested-With", "Lighter")
 		req.Header.Set("Content-Type", "application/json")
 		login := httptest.NewRecorder()
 		s.Sessions.Start(login, req, session.Session{User: user, Team: 0})

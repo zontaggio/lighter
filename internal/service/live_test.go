@@ -9,15 +9,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/database"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/service"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/database"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/service"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // The baseline host has its own Docker daemon. Never run these commands on the outer host.
@@ -43,7 +43,7 @@ func (h baselineHost) Do(ctx context.Context, c remote.Call) (remote.Result, err
 }
 
 func TestLiveService(t *testing.T) {
-	slot := os.Getenv("JANGADA_BASELINE_SLOT")
+	slot := os.Getenv("LIGHTER_BASELINE_SLOT")
 	if len(slot) != 1 || slot[0] < '1' || slot[0] > '9' {
 		t.Skip("requires a disposable baseline slot")
 	}
@@ -139,13 +139,13 @@ func TestLiveService(t *testing.T) {
 					}
 					if name == "umami" && part.T.Name == "service_databases" && job == "restart_service" {
 						file := service.Workdir(a, r) + "/restore.sql"
-						if err := remote.Write(ctx, a.Remote, host, file, "CREATE TABLE jangada_marker AS SELECT 42 AS value;\n"); err != nil {
+						if err := remote.Write(ctx, a.Remote, host, file, "CREATE TABLE lighter_marker AS SELECT 42 AS value;\n"); err != nil {
 							t.Fatal(err)
 						}
 						if _, err := database.Restore(ctx, a, part, file, app.Job{}); err != nil {
 							t.Fatal(err)
 						}
-						if run("docker exec "+cn+" sh -ec "+remote.Quote(`psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc 'select value from jangada_marker'`)) != "42" {
+						if run("docker exec "+cn+" sh -ec "+remote.Quote(`psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc 'select value from lighter_marker'`)) != "42" {
 							t.Fatal("missing restored marker")
 						}
 					}

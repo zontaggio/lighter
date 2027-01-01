@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 	"slices"
 	"strings"
 )
@@ -35,7 +35,7 @@ func AnonymousVolume(ctx context.Context, a *app.App, r *store.Row) string {
 // StartBlocked tells why the database cannot start now.
 func StartBlocked(ctx context.Context, a *app.App, r *store.Row) error {
 	if name := AnonymousVolume(ctx, a, r); name != "" {
-		return app.Fail(422, "This database keeps its current data in the unnamed Docker volume "+name+". A start would use the data volume instead, and the current data would seem lost. Open the database in Jangada and click \"Keep current data\" first.")
+		return app.Fail(422, "This database keeps its current data in the unnamed Docker volume "+name+". A start would use the data volume instead, and the current data would seem lost. Open the database in Lighter and click \"Keep current data\" first.")
 	}
 	return nil
 }

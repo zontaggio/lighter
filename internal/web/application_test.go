@@ -12,13 +12,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/deploy"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/sshkey"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/deploy"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func TestNewResource(t *testing.T) {
@@ -1060,7 +1060,7 @@ func TestDockerfileHealthPage(t *testing.T) {
 	for _, tc := range []struct {
 		found, enabled bool
 		label          string
-	}{{true, false, "Docker uses"}, {true, true, "Jangada replaces"}, {false, true, ""}, {false, false, ""}} {
+	}{{true, false, "Docker uses"}, {true, true, "Lighter replaces"}, {false, true, ""}, {false, false, ""}} {
 		d.Update(r, body{"build_pack": "dockerfile", "custom_healthcheck_found": tc.found, "health_check_enabled": tc.enabled})
 		code, html := b.open(page)
 		if code != 200 || !strings.Contains(html, tc.label) || strings.Contains(html, "HEALTHCHECK from your Dockerfile") != tc.found {

@@ -13,16 +13,16 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/compose"
-	"github.com/zontaggio/jangada/internal/deploy"
-	"github.com/zontaggio/jangada/internal/env"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/resource"
-	"github.com/zontaggio/jangada/internal/sshkey"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/compose"
+	"github.com/zontaggio/lighter/internal/deploy"
+	"github.com/zontaggio/lighter/internal/env"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/resource"
+	"github.com/zontaggio/lighter/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/store"
 	"net/http"
 )
 
@@ -1824,7 +1824,7 @@ func TestKeyFormatsAndDescriptions(t *testing.T) {
 		}
 		desc, want := "0", "0"
 		if bits == 0 {
-			desc, want = "", "Created by Jangada via API"
+			desc, want = "", "Created by Lighter via API"
 			key = base64.StdEncoding.EncodeToString([]byte(key))
 		}
 		raw, _ := json.Marshal(card{"private_key": key, "description": desc})

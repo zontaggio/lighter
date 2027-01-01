@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Packages reads Syft's line-oriented package inventory. A trailer or a malformed

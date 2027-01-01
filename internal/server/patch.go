@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 var packageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+:-]*$`)
@@ -32,7 +32,7 @@ func (u PackageUpdate) commands(manager string) ([]string, error) {
 		// apt removes old kernels with the rest. dnf fails when there is no old kernel.
 		commands := map[string][]string{"apt": {"env DEBIAN_FRONTEND=noninteractive apt-get -y autoremove"}, "dnf": {"dnf autoremove -y", "sh -c 'dnf remove -y --oldinstallonly || true'"}, "zypper": {"zypper --non-interactive purge-kernels"}}[manager]
 		if commands == nil {
-			return nil, errors.New("Jangada cannot remove unused packages on this operating system.")
+			return nil, errors.New("Lighter cannot remove unused packages on this operating system.")
 		}
 		return commands, nil
 	}

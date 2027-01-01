@@ -210,7 +210,7 @@ def main():
     }
     with tempfile.TemporaryDirectory() as directory:
         env['DATA_DIR'] = directory
-        binary = f'{directory}/jangada'
+        binary = f'{directory}/lighter'
         subprocess.run(['go', 'build', '-o', binary, '.'], cwd=ROOT, check=True)
         dump = subprocess.run(
             ['docker', 'exec', f'coolify-baseline{SLOT}-postgres-1', 'pg_dump', '--data-only', '-U', 'coolify', 'coolify'],
@@ -223,7 +223,7 @@ def main():
             if not result.returncode or error not in result.stderr:
                 sys.exit('Expected import refusal: ' + error.decode())
 
-        target = f'{directory}/jangada.db'
+        target = f'{directory}/lighter.db'
         reject(dump[:len(dump)//2], b'dump')
         reject(dump.replace(b'2026_12_05_095534_', b'2030_12_05_095534_'), b'migrations')
         if os.path.exists(target):

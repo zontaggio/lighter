@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func registerCleanup(a *app.App) {
@@ -189,7 +189,7 @@ func Recover(a *app.App) error {
 	return a.DB.Tx(func(db *store.DB) error {
 		db.Exec("UPDATE application_deployment_queues SET finished_at=updated_at WHERE finished_at IS NULL AND updated_at IS NOT NULL AND status IN ('finished','failed','cancelled-by-user')")
 		for _, table := range []string{"scheduled_task_executions", "scheduled_database_backup_executions"} {
-			db.Exec("UPDATE "+table+" SET status='failed',message=?,finished_at=? WHERE status='running'", "Marked as failed during Jangada startup - job was interrupted", store.Now())
+			db.Exec("UPDATE "+table+" SET status='failed',message=?,finished_at=? WHERE status='running'", "Marked as failed during Lighter startup - job was interrupted", store.Now())
 		}
 		for _, q := range db.All(queues, "status IN ('in_progress','queued') ORDER BY id") {
 			db.Update(q, map[string]any{"status": "failed", "finished_at": store.Now(), "current_process_id": nil})

@@ -28,10 +28,10 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 type step struct {
@@ -102,10 +102,10 @@ func TestContract(t *testing.T) {
 			}
 			for i, got := range run(t, steps, ours(t)) {
 				var want answer
-				json.Unmarshal(product.ReplaceAll(lines[i], []byte("${1}Jangada")), &want)
+				json.Unmarshal(product.ReplaceAll(lines[i], []byte("${1}Lighter")), &want)
 				raw, _ := json.Marshal(got.Body)
 				got.Body = nil
-				json.Unmarshal(product.ReplaceAll(raw, []byte("${1}Jangada")), &got.Body)
+				json.Unmarshal(product.ReplaceAll(raw, []byte("${1}Lighter")), &got.Body)
 				at := fmt.Sprintf("step %d, %s", i+1, steps[i].Do)
 				if got.Status != want.Status {
 					t.Errorf("%s: status %d, want %d: %.300s", at, got.Status, want.Status, raw)

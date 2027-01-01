@@ -3,10 +3,10 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/session"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/session"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -44,7 +44,7 @@ func TestCanvas(t *testing.T) {
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.AddCookie(cookie)
-		r.Header.Set("X-Requested-With", "Jangada")
+		r.Header.Set("X-Requested-With", "Lighter")
 		s.ServeHTTP(w, r)
 		if w.Code != status || strings.Contains(w.Body.String(), "hidden-value") {
 			t.Fatalf("%s %s %d %s", method, path, w.Code, w.Body)
@@ -213,7 +213,7 @@ func TestCanvasTwoFactor(t *testing.T) {
 		r := httptest.NewRequest(method, "/canvas/api/projects", strings.NewReader(`{"name":"unexpected"}`))
 		r.AddCookie(cookie)
 		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("X-Requested-With", "Jangada")
+		r.Header.Set("X-Requested-With", "Lighter")
 		r.Header.Set("X-Canvas-Team", team.Str("id"))
 		w := httptest.NewRecorder()
 		s.ServeCanvas(w, r)
@@ -251,7 +251,7 @@ func TestCanvasPlaceholders(t *testing.T) {
 		f.Sessions.Start(login, httptest.NewRequest("GET", "/", nil), session.Session{User: user, Team: 0})
 		r := httptest.NewRequest("GET", "/api/ui/canvas"+path, nil)
 		r.AddCookie(login.Result().Cookies()[0])
-		r.Header.Set("X-Requested-With", "Jangada")
+		r.Header.Set("X-Requested-With", "Lighter")
 		w := httptest.NewRecorder()
 		f.ServeHTTP(w, r)
 		var data struct{ Nodes, Zones []card }

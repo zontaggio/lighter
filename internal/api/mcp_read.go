@@ -7,12 +7,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/env"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/service"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/env"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/service"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func mcpRange(name string, args card) (int64, int64) {
@@ -951,7 +951,7 @@ func (c *Ctx) mcpLogs(kind, uuid string, args card) (mcpResponse, string) {
 	if settings := app.SettingsOf(c.DB, host); settings != nil {
 		server["is_reachable"] = settings.Bool("is_reachable")
 		if !settings.Bool("is_reachable") {
-			return unavailable("server_unreachable", "Destination server is not reachable from Jangada; cannot fetch live logs.", nil)
+			return unavailable("server_unreachable", "Destination server is not reachable from Lighter; cannot fetch live logs.", nil)
 		}
 	}
 	if kind == "service" {

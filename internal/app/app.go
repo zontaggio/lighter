@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Version is the Coolify version whose behavior and API this build follows. Build is the version of the fork.
@@ -56,7 +56,7 @@ func ConfigFromEnv() Config {
 	}
 	return Config{
 		VersionsURL: os.Getenv("VERSIONS_URL"), ChangelogURL: os.Getenv("CHANGELOG_URL"), UpdateURL: os.Getenv("UPDATE_URL"), TemplatesURL: os.Getenv("TEMPLATES_URL"),
-		DataDir: env("DATA_DIR", "/data/jangada"), BasePath: env("BASE_CONFIG_PATH", "/data/coolify"), AppKey: os.Getenv("APP_KEY"), URL: os.Getenv("APP_URL"),
+		DataDir: env("DATA_DIR", "/data/lighter"), BasePath: env("BASE_CONFIG_PATH", "/data/coolify"), AppKey: os.Getenv("APP_KEY"), URL: os.Getenv("APP_URL"),
 		Listen: env("LISTEN", ":8080"), RegistryURL: registry, HelperImage: env("HELPER_IMAGE", registry+"/coollabsio/coolify-helper"), HelperVersion: env("HELPER_VERSION", "1.0.19"), HelperPinned: os.Getenv("HELPER_VERSION") != "",
 		RateLimit: int(store.ToInt(env("API_RATE_LIMIT", "200"))), FailedLimit: int(store.ToInt(env("API_FAILED_REQUEST_RATE_LIMIT", "30"))),
 		HostKeys: mode,
@@ -93,7 +93,29 @@ type App struct {
 	TokenFailing func(token *store.Row, lastRequest string)
 }
 
-func (c Config) Database() string { return filepath.Join(c.DataDir, "jangada.db") }
+func (c Config) Database() string { return filepath.Join(c.DataDir, "lighter.db") }
+
+// Adopt takes over the database of an installation from before 2027, when Lighter had the name Jangada. The rename is the last
+// step, so that an interrupted start does all of it again.
+func (c Config) Adopt() error {
+	old := filepath.Join(c.DataDir, "jangada.db")
+	if _, err := os.Lstat(c.Database()); err == nil {
+		return nil
+	}
+	if _, err := os.Lstat(old); err != nil {
+		return nil
+	}
+	db, err := store.Open(old, c.AppKey)
+	if err != nil {
+		return err
+	}
+	const dir = "/data/jangada/"
+	db.Exec("UPDATE scheduled_database_backup_executions SET filename=?||substr(filename,?) WHERE filename LIKE ?", c.DataDir+"/", len(dir)+1, dir+"%")
+	if err = db.Close(); err != nil { // this also empties the write-ahead log
+		return err
+	}
+	return os.Rename(old, c.Database())
+}
 
 func New(c Config) (*App, error) {
 	db, err := store.Open(c.Database(), c.AppKey)

@@ -3,10 +3,10 @@ package deploy
 import (
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/imagescan"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/imagescan"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func imageRepository(image string) string {

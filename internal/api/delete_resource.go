@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/zontaggio/jangada/internal/compose"
+	"github.com/zontaggio/lighter/internal/compose"
 	"log/slog"
 	"maps"
 	"slices"
@@ -13,14 +13,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/database"
-	"github.com/zontaggio/jangada/internal/deploy"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/resource"
-	"github.com/zontaggio/jangada/internal/service"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/database"
+	"github.com/zontaggio/lighter/internal/deploy"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/resource"
+	"github.com/zontaggio/lighter/internal/service"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func (s *Server) resourceJobs() {
@@ -45,7 +45,7 @@ func (s *Server) resourceJobs() {
 				}
 				slog.Warn("remote cleanup failed", "table", r.T.Name, "id", r.ID(), "error", err)
 				if team, ok := s.TeamOf(s.DB, r); ok && s.Jobs.Has("notify") && app.ServerOf(s.DB, r) != nil {
-					s.Jobs.Push("notify", map[string]any{"team": team, "event": "general_notification", "resource_id": r.ID(), "table": r.T.Name, "message": "The resource was removed from Jangada, but Docker resources may still exist on the server."})
+					s.Jobs.Push("notify", map[string]any{"team": team, "event": "general_notification", "resource_id": r.ID(), "table": r.T.Name, "message": "The resource was removed from Lighter, but Docker resources may still exist on the server."})
 				}
 			}
 			if j.Bool("delete_backups") {

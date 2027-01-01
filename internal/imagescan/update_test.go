@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/compose"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/compose"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func (k *kit) offered(r *store.Row) *Action {
@@ -46,11 +46,11 @@ func TestUpdateImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	k.same("tag", k.DB.Find("applications", image.ID()).Str("docker_registry_image_tag"), "1.29")
-	if err := Update(k.App, k.application("nixpacks", nil), x, started); err == nil || !strings.Contains(err.Error(), "Jangada builds the image") {
+	if err := Update(k.App, k.application("nixpacks", nil), x, started); err == nil || !strings.Contains(err.Error(), "Lighter builds the image") {
 		t.Error(err)
 	}
 
-	// Jangada's own database shows the problem without a button.
+	// Lighter's own database shows the problem without a button.
 	own := k.DB.Create("standalone_postgresqls", Fields{"id": 0, "name": "coolify-db", "image": "nginx:1.21", "environment_id": k.env, "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "postgres_password": "test"})
 	k.scanOf(own, 1, find("Ka"), newer)
 	if x := k.offered(own); x.Button || x.Sentence != ownText {

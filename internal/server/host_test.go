@@ -3,11 +3,11 @@ package server_test
 import (
 	"context"
 	"encoding/json"
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/server"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/server"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -18,7 +18,7 @@ import (
 
 // Run only inside the disposable baseline host. Its SSH private key is supplied on stdin.
 func TestDisposableHost(t *testing.T) {
-	if os.Getenv("JANGADA_TEST_DIND") != "1" {
+	if os.Getenv("LIGHTER_TEST_DIND") != "1" {
 		t.Skip("requires an isolated Docker host")
 	}
 	key, e := io.ReadAll(os.Stdin)

@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
 )
 
 // A backup goes to a real SFTP, FTPS, and WebDAV server, comes back unchanged, and is deleted.
-// SLOT=5 bench/baseline/run.sh up; JANGADA_BASELINE_SLOT=5 go test ./internal/database -run TestLiveStorages
+// SLOT=5 bench/baseline/run.sh up; LIGHTER_BASELINE_SLOT=5 go test ./internal/database -run TestLiveStorages
 func TestLiveStorages(t *testing.T) {
-	slot := os.Getenv("JANGADA_BASELINE_SLOT")
+	slot := os.Getenv("LIGHTER_BASELINE_SLOT")
 	if len(slot) != 1 || slot[0] < '1' || slot[0] > '9' {
 		t.Skip("requires a disposable baseline slot")
 	}

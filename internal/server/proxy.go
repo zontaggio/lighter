@@ -12,10 +12,10 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func swarm(s *store.Row) bool       { return s.Bool("is_swarm_manager") || s.Bool("is_swarm_worker") }
@@ -126,7 +126,7 @@ func SaveProxy(ctx context.Context, a *app.App, s *store.Row, config string) err
 		m, _ := doc.ParseMap(config)
 		for _, n := range []string{"traefik", "caddy"} {
 			if svc := m.Map("services").Map(n); svc != nil && svc.Str("container_name") != "coolify-proxy" {
-				return app.Invalid("configuration", "The "+n+" container_name must be coolify-proxy. Jangada uses this name to manage the proxy.")
+				return app.Invalid("configuration", "The "+n+" container_name must be coolify-proxy. Lighter uses this name to manage the proxy.")
 			}
 		}
 	}

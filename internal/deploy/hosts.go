@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/git"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/git"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Git's accept-new mode records previously unknown hosts. Keep the first key

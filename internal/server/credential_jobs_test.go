@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/sshkey"
 )
 
 func TestCredentialJobs(t *testing.T) {

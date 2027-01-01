@@ -7,14 +7,14 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/compose"
-	"github.com/zontaggio/jangada/internal/database"
-	"github.com/zontaggio/jangada/internal/deploy"
-	"github.com/zontaggio/jangada/internal/imagescan"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/compose"
+	"github.com/zontaggio/lighter/internal/database"
+	"github.com/zontaggio/lighter/internal/deploy"
+	"github.com/zontaggio/lighter/internal/imagescan"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func (s *Server) scanActions(path string) {
@@ -66,7 +66,7 @@ func updateImage(c *api.Ctx) (int, any) {
 	r := scanned(c)
 	c.Authorize("deploy", r)
 	if r.ID() == 0 && r.T.Name != "applications" {
-		c.Fail(403, "Update Jangada to get newer versions of its own images.")
+		c.Fail(403, "Update Lighter to get newer versions of its own images.")
 	}
 	var x *imagescan.Action
 	for _, one := range imagescan.Load(c.DB, c.Team, r).Actions {
@@ -111,21 +111,21 @@ func rebuildImage(c *api.Ctx) (int, any) {
 		c.Fail(404, "Unknown scope.")
 	}
 	if r.ID() == 0 {
-		c.Fail(403, "Jangada does not rebuild its own resources.")
+		c.Fail(403, "Lighter does not rebuild its own resources.")
 	}
 	q := c.DB.One(deploymentTable, "application_id = ? AND pull_request_id = 0 AND status = 'finished' ORDER BY id DESC", r.ID())
 	if q == nil {
 		c.Fail(409, "Deploy the app first.")
 	}
 	if commit := q.Str("commit"); r.Blank("dockerfile") && r.Str("build_pack") != "dockerimage" && (commit == "" || strings.EqualFold(commit, "HEAD")) {
-		c.Fail(409, "Jangada does not know which commit runs now. Redeploy the app first.")
+		c.Fail(409, "Lighter does not know which commit runs now. Redeploy the app first.")
 	}
 	host, home := c.DB.Find("servers", q.Get("server_id")), app.ServerOf(c.DB, r)
 	if host == nil || (home == nil || home.ID() != host.ID()) && !c.DB.Exists("additional_destinations", "application_id = ? AND server_id = ?", r.ID(), host.ID()) {
 		c.Fail(409, "The server of the running deployment is no longer one of this app.")
 	}
 	if server.Transferred(host) {
-		c.Fail(409, "Another Jangada instance manages this server now.")
+		c.Fail(409, "Another Lighter instance manages this server now.")
 	}
 	dest := c.DB.One("standalone_dockers", "id = ? AND server_id = ?", q.Get("destination_id"), host.ID())
 	result := deploy.Queue(c.App, c.DB, r, deploy.Options{Commit: q.Str("commit"), ForceRebuild: true, GitType: q.Str("git_type"), Server: host, Destination: dest, OnlyThisServer: q.Bool("only_this_server"), DockerRegistryImageTag: q.Str("docker_registry_image_tag")})
@@ -140,7 +140,7 @@ func rebuildImage(c *api.Ctx) (int, any) {
 func removeOverride(c *api.Ctx) (int, any) {
 	r, name := scanned(c), c.Param("service")
 	if server.Transferred(app.ServerOf(c.DB, r)) {
-		c.Fail(409, "This server is managed by another Jangada instance.")
+		c.Fail(409, "This server is managed by another Lighter instance.")
 	}
 	if r.T.Name != "applications" || r.Map("docker_compose_image_overrides")[name] == nil {
 		c.Fail(404, "Image override not found.")
@@ -159,7 +159,7 @@ func changeScanner(c *api.Ctx) (int, any) {
 		c.Fail(404, "Unknown scope.")
 	}
 	if server.Transferred(r) {
-		c.Fail(409, "This server is managed by another Jangada instance.")
+		c.Fail(409, "This server is managed by another Lighter instance.")
 	}
 	if c.R.Method == "DELETE" {
 		must(imagescan.DeleteData(c.R.Context(), c.App, r))
@@ -232,7 +232,7 @@ func securityBadge(security body) Badge {
 	return Badge{store.String(security["label"]), scanKinds[store.String(security["status"])]}
 }
 
-// imageCard explains one image: what to do, which problems that fixes, and how Jangada knows it.
+// imageCard explains one image: what to do, which problems that fixes, and how Lighter knows it.
 func imageCard(x *place, path string, card imagescan.Card) []any {
 	var out []any
 	for _, line := range card.Lines {
@@ -283,7 +283,7 @@ func imageCard(x *place, path string, card imagescan.Card) []any {
 		out = append(out, Text(card.More))
 	}
 	if card.Source != "" {
-		out = append(out, Text("How Jangada knows: "+card.Source))
+		out = append(out, Text("How Lighter knows: "+card.Source))
 	}
 	if n := len(card.Others); n > 0 {
 		table := Table{Head: []string{"Fix", ""}}
@@ -307,7 +307,7 @@ func actionButton(x *place, path string, card imagescan.Card, a *imagescan.Actio
 		label := "Update to " + a.Target
 		if a.Type == "pull_latest" {
 			confirm.Title, label = "Pull the newest build of "+a.Image+"?", "Pull latest and restart"
-			confirm.Points = []string{"Pull the build of " + a.Image + " that Jangada scanned."}
+			confirm.Points = []string{"Pull the build of " + a.Image + " that Lighter scanned."}
 		} else if len(a.Parts) == 1 {
 			confirm.Points = []string{strings.TrimSpace(a.Image+" "+card.Digest) + " → " + a.Ref}
 		} else {
@@ -318,7 +318,7 @@ func actionButton(x *place, path string, card imagescan.Card, a *imagescan.Actio
 		confirm.Points = append(confirm.Points, map[string]string{"application": "Redeploy the app.", "database": "Restart the database.", "service": "Pull the images and restart the service."}[x.Kind])
 		return Button{Label: label, Kind: "primary", Action: "POST " + path + "/update", Body: body{"key": a.Key()}, Done: "Update started.", Confirm: &confirm}
 	case a.Button && a.Type == "rebuild" && x.can("update") && x.can("deploy"):
-		return Button{Label: "Rebuild", Kind: "primary", Action: "POST " + path + "/rebuild", Done: "Rebuild started.", Confirm: &Confirm{Title: "Rebuild without cache?", Text: "Jangada builds the running commit again and deploys it."}}
+		return Button{Label: "Rebuild", Kind: "primary", Action: "POST " + path + "/rebuild", Done: "Rebuild started.", Confirm: &Confirm{Title: "Rebuild without cache?", Text: "Lighter builds the running commit again and deploys it."}}
 	case a.Copy != "":
 		return Text(a.Copy)
 	}
@@ -339,9 +339,9 @@ func scannerCard(x *place) []any {
 		facts = append(facts, Fact{"Disk space", fmt.Sprintf("%.1f GB", float64(store.ToInt(now.Disk))/1e9)})
 	}
 	out := []any{facts}
-	get := Button{Label: "Get scanner", Action: "POST " + path, Done: "Jangada is getting the scanner."}
+	get := Button{Label: "Get scanner", Action: "POST " + path, Done: "Lighter is getting the scanner."}
 	if now.State == "failed" {
-		out = append(out, Alert{Kind: "warn", Text: "Jangada could not get the scanner. It failed at: " + strings.ReplaceAll(now.Failed, "_", " ") + "."})
+		out = append(out, Alert{Kind: "warn", Text: "Lighter could not get the scanner. It failed at: " + strings.ReplaceAll(now.Failed, "_", " ") + "."})
 		get.Label = "Try again"
 	}
 	if now.State == "" || now.State == "failed" {

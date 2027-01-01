@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export SLOT="${SLOT:-}" PORT=$((18100 + ${SLOT:-0}))
-C="docker compose -p jangada-bench$SLOT --env-file ../baseline/.env -f compose.yml"
+C="docker compose -p lighter-bench$SLOT --env-file ../baseline/.env -f compose.yml"
 case "${1:-}" in
 up) [ -f ../baseline/.keys/host ] || { mkdir -p ../baseline/.keys; ssh-keygen -q -t ed25519 -N '' -C baseline-host -f ../baseline/.keys/host; }
   $C up -d --build --wait

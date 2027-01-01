@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/lighter/internal/api"
 )
 
 func TestMemberAccess(t *testing.T) {

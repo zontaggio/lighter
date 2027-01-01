@@ -1,8 +1,8 @@
 package app_test
 
 import (
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
 	"io/fs"
 	"os"
 	"path/filepath"

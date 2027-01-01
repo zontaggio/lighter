@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/compose"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/env"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/compose"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/env"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 	"os/exec"
 	"strings"
 	"testing"
@@ -459,13 +459,14 @@ func TestTraefikDrain(t *testing.T) {
 	// Docker inspect returns a JSON array for the health check and plain
 	// text for the status. Verify the marker is requested before polling.
 	for _, tc := range []struct{ test, want string }{
-		{`["CMD-SHELL","if [ -d /dev/shm/.jangada-draining ]; then exit 1; fi; wget -qO- http://127.0.0.1/"]`, "mark\ninspect\n"},
+		{`["CMD-SHELL","if [ -d /dev/shm/.lighter-draining ]; then exit 1; fi; wget -qO- http://127.0.0.1/"]`, "mark mkdir /dev/shm/.lighter-draining || exit 1; sleep 420; rmdir /dev/shm/.lighter-draining\ninspect\n"},
+		{`["CMD-SHELL","if [ -d /dev/shm/.jangada-draining ]; then exit 1; fi; wget -qO- http://127.0.0.1/"]`, "mark mkdir /dev/shm/.jangada-draining || exit 1; sleep 420; rmdir /dev/shm/.jangada-draining\ninspect\n"},
 		{`["CMD-SHELL","wget -qO- http://127.0.0.1/"]`, ""},
 	} {
 		script := `docker() {
   case "$*" in
     *Config.Healthcheck.Test*) echo '` + tc.test + `' ;;
-    exec*) echo mark ;;
+    exec*) for last; do :; done; echo "mark $last" ;;
     *State.Health.Status*) echo inspect >&2; echo unhealthy ;;
   esac
 }

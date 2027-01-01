@@ -28,7 +28,7 @@ are what holds the copy to the original.
 WAL mode, one connection that writes, and up to eight that read. A backup is `VACUUM INTO`, one file. What it rules out: two instances
 of the program on one database. Coolify does not offer that either.
 
-The columns that upstream encrypts stay encrypted, in the same format and with the same `APP_KEY`, so `jangada import` copies a
+The columns that upstream encrypts stay encrypted, in the same format and with the same `APP_KEY`, so `lighter import` copies a
 Coolify database without a change to them.
 
 ## 3. No Redis: queue, cache, locks, and live messages in the process

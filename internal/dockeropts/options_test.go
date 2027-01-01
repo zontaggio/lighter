@@ -1,7 +1,7 @@
 package dockeropts
 
 import (
-	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/lighter/internal/doc"
 	"reflect"
 	"testing"
 )

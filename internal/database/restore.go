@@ -10,12 +10,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/env"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/service"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/env"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/service"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 // The shell fragments are adapted from Coolify 4.7.13 DatabaseImportCommandBuilder.
@@ -120,14 +120,14 @@ func Restore(ctx context.Context, a *app.App, r *store.Row, file string, j app.J
 		return "", errors.New("The database server or container is invalid.")
 	}
 	op := importID(j)
-	dir := "/tmp/jangada-" + op
+	dir := "/tmp/lighter-" + op
 	path := dir + "/restore"
 	script, err := restoreScript(r, kind, path, j)
 	if err != nil {
 		return "", err
 	}
 	q := remote.Quote
-	exec := "docker exec -e JANGADA_IMPORT=" + op + " " + q(id) + " "
+	exec := "docker exec -e LIGHTER_IMPORT=" + op + " " + q(id) + " "
 	defer remote.Try(context.WithoutCancel(ctx), a.Remote, server, exec+"rm -rf "+dir)
 	copy := "cat -- " + q(file)
 	magic, err := remote.Run(ctx, a.Remote, server, "head -c 6 -- "+q(file)+" | od -An -tx1 | tr -d ' \\n'")
@@ -138,7 +138,7 @@ func Restore(ctx context.Context, a *app.App, r *store.Row, file string, j app.J
 		// Only the archive enters the disposable helper. No host path or Docker socket is mounted.
 		copy = "docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges --entrypoint sh " + q(a.HelperImage+":"+a.HelperTag()) + " -ec " + q(unpack) + " < " + q(file)
 	}
-	prepare := copy + " | docker exec -i -e JANGADA_IMPORT=" + op + " " + q(id) + " sh -ec " + q("umask 077; mkdir "+dir+"; cat > "+path+"; test -s "+path)
+	prepare := copy + " | docker exec -i -e LIGHTER_IMPORT=" + op + " " + q(id) + " sh -ec " + q("umask 077; mkdir "+dir+"; cat > "+path+"; test -s "+path)
 	runner := a.Remote
 	if x := a.DB.Find("activity_log", j.Int("activity_id")); x != nil && x.Map("properties")["type_uuid"] == r.UUID() {
 		known, locked := env.New(a.DB, r).LogSecrets(a.DB.All("environment_variables", "resourceable_type=? AND resourceable_id=?", app.Class(r.T.Name), r.ID()), true)

@@ -1,4 +1,4 @@
-// Jangada runs applications, databases, and services on your own servers. It is a rewrite of Coolify in one program.
+// Lighter runs applications, databases, and services on your own servers. It is a rewrite of Coolify in one program.
 package main
 
 import (
@@ -12,13 +12,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/deploy"
-	"github.com/zontaggio/jangada/internal/notify"
-	"github.com/zontaggio/jangada/internal/schedule"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/web"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/deploy"
+	"github.com/zontaggio/lighter/internal/notify"
+	"github.com/zontaggio/lighter/internal/schedule"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/web"
 )
 
 func main() {
@@ -31,7 +31,11 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	if err := run(args); err != nil {
+	err := app.ConfigFromEnv().Adopt()
+	if err == nil {
+		err = run(args)
+	}
+	if err != nil {
 		slog.Error("stopped", "error", err)
 		os.Exit(1)
 	}

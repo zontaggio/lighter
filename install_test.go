@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,8 +78,8 @@ func TestInstallHost(t *testing.T) {
 	script := strings.NewReplacer("ssh-keygen", "fake_keygen", "/root/.ssh", dir+"/ssh", "/data/coolify", dir+"/resources").Replace(string(raw))
 	script = strings.Replace(script, "set -eu", `set -eu
 id() { echo 0; }
-docker() { [ "$2" != build ] || [ "$FAIL" = 0 ]; }
-fake_keygen() { touch "$key"; echo 'ssh-ed25519 fresh jangada' > "$key.pub"; }`, 1)
+docker() { echo "$*" >> "$CALLS"; [ "$2" != build ] || [ "$FAIL" = 0 ]; }
+fake_keygen() { touch "$key"; echo 'ssh-ed25519 fresh lighter' > "$key.pub"; }`, 1)
 	file := filepath.Join(dir, "install.sh")
 	if err = os.WriteFile(file, []byte(script), 0700); err != nil {
 		t.Fatal(err)
@@ -88,13 +89,14 @@ fake_keygen() { touch "$key"; echo 'ssh-ed25519 fresh jangada' > "$key.pub"; }`,
 	if err = os.Mkdir(filepath.Dir(keys), 0700); err != nil {
 		t.Fatal(err)
 	}
-	const keep = "ssh-ed25519 admin jangada-ops\nssh-ed25519 host coolify\nno-pty ssh-ed25519 admin jangada\n"
-	if err = os.WriteFile(keys, []byte(keep+"ssh-ed25519 old jangada\n"), 0600); err != nil {
+	const keep = "ssh-ed25519 admin lighter-ops\nssh-ed25519 host coolify\nno-pty ssh-ed25519 admin lighter\n"
+	if err = os.WriteFile(keys, []byte(keep+"ssh-ed25519 old lighter\nssh-ed25519 older jangada\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	calls := filepath.Join(dir, "calls")
 	run := func(fail string) {
 		cmd := exec.Command("sh", file)
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "DATA=" + data, "FAIL=" + fail}
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "DATA=" + data, "FAIL=" + fail, "CALLS=" + calls}
 		if out, err := cmd.CombinedOutput(); (err != nil) != (fail == "1") {
 			t.Fatal(err, string(out))
 		}
@@ -116,8 +118,21 @@ fake_keygen() { touch "$key"; echo 'ssh-ed25519 fresh jangada' > "$key.pub"; }`,
 	if st, err := os.Stat(dir + "/resources"); err != nil || st.Mode().Perm() != 0750 {
 		t.Fatal(st, err)
 	}
-	if got, err := os.ReadFile(keys); err != nil || string(got) != keep+"ssh-ed25519 fresh jangada\n" {
+	if got, err := os.ReadFile(keys); err != nil || string(got) != keep+"ssh-ed25519 fresh lighter\n" {
 		t.Fatal(string(got), err)
+	}
+	// An installation with the old name keeps its key, and its container makes room for the new one.
+	key := data + "/ssh/keys/id.root@host.docker.internal"
+	if err = errors.Join(os.Remove(key), os.WriteFile(data+"/jangada.db", nil, 0600), os.Remove(calls)); err != nil {
+		t.Fatal(err)
+	}
+	run("0")
+	if _, err = os.Stat(key); !os.IsNotExist(err) {
+		t.Fatal("a second key for the same installation")
+	}
+	got, _ := os.ReadFile(calls)
+	if _, after, ok := strings.Cut(string(got), "rm -f jangada\n"); !ok || !strings.HasPrefix(after, "compose up ") {
+		t.Fatal(string(got))
 	}
 }
 
@@ -126,7 +141,7 @@ func TestInstalledImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(compose), "${DATA:-/data/jangada}:/data/jangada") {
+	if !strings.Contains(string(compose), "${DATA:-/data/lighter}:/data/lighter") {
 		t.Fatal("image storage is not persistent")
 	}
 	script, err := os.ReadFile("install.sh")

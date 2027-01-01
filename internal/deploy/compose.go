@@ -14,14 +14,14 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/compose"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/env"
-	"github.com/zontaggio/jangada/internal/git"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/compose"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/env"
+	"github.com/zontaggio/lighter/internal/git"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func LoadCompose(ctx context.Context, a *app.App, r *store.Row) (string, error) {
@@ -607,7 +607,7 @@ func checkBuildContexts(services *doc.Map, base, location string) error {
 		if p != ".." && !strings.HasPrefix(p, "../") {
 			continue
 		}
-		message := fmt.Sprintf("The build context %q of service %q is outside the repository. Jangada runs Docker Compose in the base directory (%s), so relative paths resolve from the base directory.", dir, name, base)
+		message := fmt.Sprintf("The build context %q of service %q is outside the repository. Lighter runs Docker Compose in the base directory (%s), so relative paths resolve from the base directory.", dir, name, base)
 		if sub := path.Dir(location); sub != "/" && sub != "." {
 			message += " To resolve paths from the Compose file directory, set Base Directory to " + path.Join(base, sub) + " and Docker Compose Location to /" + path.Base(location) + "."
 		}
@@ -768,7 +768,7 @@ func (d *deployment) composeDockerfiles(services *doc.Map, keys []string) {
 func composeArgWarning(name string, build any, keys []string) string {
 	b, _ := build.(*doc.Map)
 	dir := buildContext(build)
-	reason := "Jangada cannot inspect the build definition"
+	reason := "Lighter cannot inspect the build definition"
 	switch {
 	case b.Has("dockerfile_inline"):
 		reason = "the service uses an inline Dockerfile (dockerfile_inline)"

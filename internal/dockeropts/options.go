@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/lighter/internal/doc"
 	"go.yaml.in/yaml/v3"
 )
 

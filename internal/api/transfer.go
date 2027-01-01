@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func (s *Server) transferRoutes() {
@@ -55,7 +55,7 @@ func completeTransfer(c *Ctx) (int, any) {
 		}
 	}
 	if h.ID() == 0 {
-		c.Fail(422, "Cannot transfer the Jangada host itself.")
+		c.Fail(422, "Cannot transfer the Lighter host itself.")
 	}
 	server.MarkTransferred(c.App, h, address, c.Str("export_id"), false)
 	c.Audit("api.server.transfer_completed", map[string]any{"server_uuid": h.UUID(), "team_id": c.Team})
@@ -109,7 +109,7 @@ func checkImport(c *Ctx) (int, any) {
 		}
 		checks = append(checks, map[string]any{"label": label, "message": message, "ok": ok})
 	}
-	add("the transfer bundle version is supported", version == "" || version == "1", "This instance reads transfer bundle version 1, but the source sends version "+version+". Upgrade both instances to the same Jangada version.")
+	add("the transfer bundle version is supported", version == "" || version == "1", "This instance reads transfer bundle version 1, but the source sends version "+version+". Upgrade both instances to the same Lighter version.")
 	add("the team can have one more server", true, "")
 	except := int64(-1)
 	if archive := server.Archive(c.DB, c.Team, uuid); archive != nil {

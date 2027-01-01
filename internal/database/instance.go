@@ -9,10 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Instance archives include the key needed to read encrypted columns. Only root
@@ -27,7 +28,7 @@ func instanceBackup(ctx context.Context, a *app.App, b *store.Row) (err error) {
 		return err
 	}
 	defer os.RemoveAll(work)
-	name := "jangada-" + store.Now().UTC().Format("20060102T150405Z") + "-" + app.Secret(8) + ".tar.gz"
+	name := "lighter-" + store.Now().UTC().Format("20060102T150405Z") + "-" + app.Secret(8) + ".tar.gz"
 	file := filepath.Join(dir, name)
 	x := a.DB.Create(executionTable(b), map[string]any{scheduleKey(b): b.ID(), "status": "running", "filename": file})
 	warning := ""
@@ -50,7 +51,7 @@ func instanceBackup(ctx context.Context, a *app.App, b *store.Row) (err error) {
 		return err
 	}
 	defer source.Close()
-	if _, err = source.ExecContext(ctx, "VACUUM INTO ?", filepath.Join(work, "jangada.db")); err != nil {
+	if _, err = source.ExecContext(ctx, "VACUUM INTO ?", filepath.Join(work, "lighter.db")); err != nil {
 		return err
 	}
 	if err = os.WriteFile(filepath.Join(work, "APP_KEY"), []byte(a.AppKey), 0600); err != nil {
@@ -97,9 +98,13 @@ func instanceBackup(ctx context.Context, a *app.App, b *store.Row) (err error) {
 	}
 	return nil
 }
+
+// InstanceArchive matches the name of an archive. Those from before 2027 begin with the old name of Lighter.
+var InstanceArchive = regexp.MustCompile(`^(lighter|jangada)-[0-9]{8}T[0-9]{6}Z-[a-zA-Z0-9_-]+\.tar\.gz$`)
+
 func removeInstance(a *app.App, x *store.Row) error {
 	file := x.Str("filename")
-	if filepath.Dir(file) != filepath.Join(a.DataDir, "backups") || !strings.HasPrefix(filepath.Base(file), "jangada-") || !strings.HasSuffix(file, ".tar.gz") {
+	if filepath.Dir(file) != filepath.Join(a.DataDir, "backups") || !InstanceArchive.MatchString(filepath.Base(file)) {
 		return errors.New("Invalid instance backup path.")
 	}
 	if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
@@ -112,7 +117,11 @@ func instanceObject(ctx context.Context, a *app.App, s *store.Row, method, file 
 	if s.Int("team_id") != 0 || !s.Bool("is_usable") || s.Str("type") != "s3" || !strings.HasPrefix(s.Str("endpoint"), "https://") {
 		return errors.New("Choose a usable S3 storage with HTTPS.")
 	}
-	return s3Object(ctx, a, s, method, "github.com/zontaggio/jangada/"+filepath.Base(file), file)
+	dir, name := "lighter/", filepath.Base(file)
+	if strings.HasPrefix(name, "jangada-") {
+		dir = "github.com/zontaggio/jangada/" // where the version of that time put it
+	}
+	return s3Object(ctx, a, s, method, dir+name, file)
 }
 
 func packInstance(a *app.App, work string) error {
@@ -138,7 +147,7 @@ func packInstance(a *app.App, work string) error {
 		_, e = io.Copy(w, src)
 		return e
 	}
-	for _, name := range []string{"jangada.db", "APP_KEY"} {
+	for _, name := range []string{"lighter.db", "APP_KEY"} {
 		if err = add(work, name); err != nil {
 			break
 		}

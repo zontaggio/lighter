@@ -6,7 +6,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/zontaggio/jangada/internal/doc"
+	"github.com/zontaggio/lighter/internal/doc"
 )
 
 // Use YAML tokens so that a hash inside a secret or a block scalar never

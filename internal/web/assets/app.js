@@ -94,14 +94,14 @@ async function send(method, url, body) {
   try {
     res = await fetch(url, {
       method,
-      headers: { 'X-Requested-With': 'Jangada', 'X-Page-Team': document.documentElement.dataset.team, Accept: 'application/json', ...(body instanceof FormData || body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { 'X-Requested-With': 'Lighter', 'X-Page-Team': document.documentElement.dataset.team, Accept: 'application/json', ...(body instanceof FormData || body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
     })
   } catch {
     return { ok: false, data: { message: 'The server does not answer. Try again.' } }
   }
   const data = await res.json().catch(() => [502, 503, 504].includes(res.status)
-    ? { message: 'Jangada did not receive a response. Please try again.' } : {})
+    ? { message: 'Lighter did not receive a response. Please try again.' } : {})
   if (res.status === 401 && !document.body.classList.contains('plain-page')) location.href = '/login'
   return { ok: res.ok, status: res.status, data }
 }

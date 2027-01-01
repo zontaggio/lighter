@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 const caName = "Coolify CA Certificate"

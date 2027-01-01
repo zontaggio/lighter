@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func resourceURL(d *store.DB, base string, r *store.Row) string {
@@ -58,7 +58,7 @@ func (n *notice) task(t *store.Row, j app.Job, success bool) {
 	full := "Scheduled task (" + name + ") completed successfully with the following output:\n\n" + output
 	n.discordTitle = ":white_check_mark: " + n.title
 	n.discord = title
-	n.push = "Jangada: " + title
+	n.push = "Lighter: " + title
 	n.telegram = n.push
 	n.slack = title
 	if !success {
@@ -76,7 +76,7 @@ func (n *notice) task(t *store.Row, j app.Job, success bool) {
 			if count := t.Int("consecutive_failures"); count > 1 && !t.Null("failing_since") {
 				summary = fmt.Sprintf("It failed %d times in a row since %s UTC. ", count, t.Time("failing_since").UTC().Format(time.DateTime))
 			}
-			summary += "While it keeps failing, you get at most one notification each day. After 10 failures in a row over more than 24 hours, Jangada disables the task."
+			summary += "While it keeps failing, you get at most one notification each day. After 10 failures in a row over more than 24 hours, Lighter disables the task."
 		}
 		subject = "[ACTION REQUIRED] " + title
 		detail = title + "\n\n" + summary
@@ -84,7 +84,7 @@ func (n *notice) task(t *store.Row, j app.Job, success bool) {
 		n.discordTitle = ":cross_mark: " + n.title
 		n.discord = detail
 		n.slack = detail
-		n.telegram = "Jangada: " + detail + "\n\nOutput: " + output
+		n.telegram = "Lighter: " + detail + "\n\nOutput: " + output
 		n.push = html.EscapeString(title) + "<br/>" + html.EscapeString(summary) + "<br/>"
 		if output != "" {
 			n.push += "<br/><b>Error Output:</b>" + html.EscapeString(output)
@@ -94,14 +94,14 @@ func (n *notice) task(t *store.Row, j app.Job, success bool) {
 	n.pushTitle = n.title
 	if url != "" {
 		n.field("Scheduled task", "[Link]("+url+")", false)
-		n.button("Open task in Jangada", url)
+		n.button("Open task in Lighter", url)
 		n.slack += "\n\n*Task URL:* " + url
 		link := "\n\nClick [here](" + url + ") to view the task."
 		detail += link
 		full += link
 	}
-	n.withoutOutput = email("Jangada: "+subject, detail)
-	n.mail = email("Jangada: "+subject, full)
+	n.withoutOutput = email("Lighter: "+subject, detail)
+	n.mail = email("Lighter: "+subject, full)
 	if output != "" {
 		block := "<pre>\n" + mailText(output) + "\n</pre>"
 		n.mail.html = strings.Replace(n.mail.html, "<p>"+strings.ReplaceAll(mailText(output), "\n\n", "</p>\n<p>")+"</p>", block, 1)
@@ -149,7 +149,7 @@ func (n *notice) deployment(name string, success bool, gate data) {
 			n.title = "Pull request #" + pr + " successfully deployed"
 			subject = "Pull request #" + pr + " of " + name + " deployed successfully"
 			n.push = "New PR" + pr + " version successfully deployed of " + name
-			n.telegram = "Jangada: " + n.push
+			n.telegram = "Lighter: " + n.push
 			if domain != "" {
 				n.field("Application", "[Link]("+domain+")", false)
 			}
@@ -160,12 +160,12 @@ func (n *notice) deployment(name string, success bool, gate data) {
 		logs = "Deployment Logs"
 		n.discordTitle = ":cross_mark: Deployment failed"
 		subject = "Deployment failed of " + name + "."
-		n.telegram = "Jangada: Deployment failed of " + name + " (" + domain + "): "
+		n.telegram = "Lighter: Deployment failed of " + name + " (" + domain + "): "
 		n.push = "Deployment failed for " + name
 		if pr != "" {
 			n.title = "Pull request #" + pr + " deployment failed"
 			subject = "Deployment failed of pull request #" + pr + " of " + name + "."
-			n.telegram = "Jangada: Pull request #" + pr + " of " + name + " (" + domain + ") deployment failed: "
+			n.telegram = "Lighter: Pull request #" + pr + " of " + name + " (" + domain + ") deployment failed: "
 			n.push = "Pull request deployment failed for " + name
 		}
 		n.slack = n.push
@@ -178,7 +178,7 @@ func (n *notice) deployment(name string, success bool, gate data) {
 		}
 		n.title = blockedTitle(plain)
 		n.discordTitle = n.title
-		n.telegram = "Jangada: " + n.title + " (" + name + "): "
+		n.telegram = "Lighter: " + n.title + " (" + name + "): "
 		n.push = "The image scan blocked the deployment of " + name + "."
 		n.slack = n.push
 		domain = ""
@@ -200,7 +200,7 @@ func (n *notice) deployment(name string, success bool, gate data) {
 	}
 	n.button("Deployment logs", url)
 	n.slack += "\n\n*Project:* " + project + "\n*Environment:* " + environment + "\n*<" + url + "|Deployment Logs>*"
-	n.mail = email("Jangada: "+subject, subject+"\n\nDeployment logs: "+url)
+	n.mail = email("Lighter: "+subject, subject+"\n\nDeployment logs: "+url)
 	if gate["blocked"] != true {
 		intro := "A new version of " + mailText(name) + " is available"
 		if !success {
@@ -287,11 +287,11 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 	if trigger == "" {
 		trigger = "scheduled"
 	}
-	label := map[string]string{"scheduled": "Scheduled", "manual": "Manual", "before_update": "Before Jangada update"}[trigger]
+	label := map[string]string{"scheduled": "Scheduled", "manual": "Manual", "before_update": "Before Lighter update"}[trigger]
 	if volume {
 		w["resource_name"] = name
 		w["storage"] = storage
-		n.button("Open resource in Jangada", url)
+		n.button("Open resource in Lighter", url)
 	} else {
 		w["database_name"] = name
 		if event != "backup_missing" {
@@ -392,10 +392,10 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 			summary = prefix + " was created successfully on local storage, but failed to upload to the backup storage."
 		}
 		n.slack = summary + "\n\n*Frequency:* " + frequency
-		n.telegram = "Jangada: " + strings.Replace(strings.Replace(summary, " has FAILED.", " was FAILED.", 1), " was ", " with frequency of "+frequency+" was ", 1)
+		n.telegram = "Lighter: " + strings.Replace(strings.Replace(summary, " has FAILED.", " was FAILED.", 1), " was ", " with frequency of "+frequency+" was ", 1)
 		n.push = html.EscapeString(strings.Replace(summary, " has FAILED.", " was FAILED", 1)) + "<br/><br/><b>Frequency:</b> " + html.EscapeString(frequency) + "."
 		if volume {
-			n.telegram = "Jangada: " + summary + "\n\nFrequency: " + frequency
+			n.telegram = "Lighter: " + summary + "\n\nFrequency: " + frequency
 			n.push = html.EscapeString(summary) + "<br/><br/><b>Frequency:</b> " + html.EscapeString(frequency) + "."
 		} else {
 			n.slack += "\n\n*Trigger:* " + label
@@ -404,7 +404,7 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 		}
 		if event == "backup_success_with_s3_warning" {
 			n.slack += "\n\n*Storage Error:* " + output
-			n.telegram = "Jangada: " + prefix + " with frequency of " + frequency + " succeeded locally but failed to upload to the backup storage.\nTrigger: " + label + "\n\nStorage Error:\n" + output
+			n.telegram = "Lighter: " + prefix + " with frequency of " + frequency + " succeeded locally but failed to upload to the backup storage.\nTrigger: " + label + "\n\nStorage Error:\n" + output
 			n.push += "<br/><b>Storage Error:</b> " + html.EscapeString(output)
 		}
 		if n.critical {
@@ -413,7 +413,7 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 			n.push += "<br/><b>Reason:</b> " + html.EscapeString(output)
 		}
 		if volume {
-			n.slack += "\n\n<" + url + "|Open resource in Jangada>"
+			n.slack += "\n\n<" + url + "|Open resource in Lighter>"
 		}
 	}
 	n.discord = summary
@@ -421,13 +421,13 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 	n.pushTitle = n.title
 	if n.slack == "" {
 		n.slack = summary
-		n.telegram = "Jangada: " + summary
+		n.telegram = "Lighter: " + summary
 		n.push = html.EscapeString(summary)
 	}
 	text := summary
 	if event == "recovery_failed" {
-		n.title = "Jangada: [ACTION REQUIRED] " + n.title
-		n.telegram = "Jangada: [ACTION REQUIRED] " + summary
+		n.title = "Lighter: [ACTION REQUIRED] " + n.title
+		n.telegram = "Lighter: [ACTION REQUIRED] " + summary
 		n.push = "[ACTION REQUIRED] " + html.EscapeString(summary)
 	}
 	if strings.HasSuffix(event, "_missing") {
@@ -447,16 +447,16 @@ func (n *notice) backup(a *app.App, j app.Job, base string) error {
 	link := ""
 	if volume {
 		n.field("Resource", "[Link]("+url+")", false)
-		if !strings.Contains(n.slack, "|Open resource in Jangada>") {
-			n.slack += "\n\n<" + url + "|Open resource in Jangada>"
+		if !strings.Contains(n.slack, "|Open resource in Lighter>") {
+			n.slack += "\n\n<" + url + "|Open resource in Lighter>"
 		}
 		link = "\n<p>Click <a href=\"" + html.EscapeString(url) + "\">here</a> to open the resource.</p>"
 	}
 	renderMail := func(details, extra string) message {
-		m := email("Jangada: "+subject, text+details)
+		m := email("Lighter: "+subject, text+details)
 		m.html = mailHTML("<p>" + strings.ReplaceAll(mailText(text), "\n\n", "</p>\n<p>") + "</p>" + extra + link)
 		if link != "" {
-			m.text += "\n\nOpen resource in Jangada: " + url
+			m.text += "\n\nOpen resource in Lighter: " + url
 		}
 		return m
 	}
@@ -645,7 +645,7 @@ func (n notice) security(a *app.App, j app.Job, base string) (notice, error) {
 		} else if j.Bool("check_needed") {
 			n.title = "Check needed"
 			status = "check_needed"
-			text += ". Jangada could not check for a fixed version yet."
+			text += ". Lighter could not check for a fixed version yet."
 		} else {
 			text += ", and no fixed version exists yet."
 		}
@@ -681,8 +681,8 @@ func (n notice) security(a *app.App, j app.Job, base string) (notice, error) {
 	}
 	n.button("Open security status", url)
 	n.discordTitle, n.pushTitle = n.title, n.title
-	n.telegram = "Jangada: " + n.title + "\n\n" + text
-	n.mail = email("Jangada: "+n.title+subject, text+"\n\n"+url)
+	n.telegram = "Lighter: " + n.title + "\n\n" + text
+	n.mail = email("Lighter: "+n.title+subject, text+"\n\n"+url)
 	n.mail.html = mailHTML(body.String() + "<hr />\n<p>See all results on the <a href=\"" + html.EscapeString(url) + "\">Security page</a>.</p>")
 	return n, nil
 }
@@ -743,13 +743,13 @@ func (n notice) restart(a *app.App, j app.Job, base string) (notice, error) {
 	n.webhook = data{"event": "restart_limit_reached", "success": false, "message": n.title, "application_name": name, "application_uuid": r.UUID(), "resource_name": name, "resource_uuid": r.UUID(), "restart_count": count, "max_restart_count": maxCount, "url": url, "project": p.Str("name"), "environment": e.Str("name"), "fqdn": fqdn}
 	text := fmt.Sprintf("%s has been stopped after %d restarts (limit: %d)", name, count, maxCount)
 	n.discordTitle = ":warning: Restart limit reached"
-	n.discord = text + ".\n\n[Open Resource in Jangada](" + url + ")"
+	n.discord = text + ".\n\n[Open Resource in Lighter](" + url + ")"
 	n.slack = text + "\n\n*Project:* " + p.Str("name") + "\n*Environment:* " + e.Str("name") + "\n*Resource URL:* " + url
-	n.telegram = "Jangada: " + text + "."
+	n.telegram = "Lighter: " + text + "."
 	n.pushTitle = n.title
 	n.push = html.EscapeString(text) + "."
-	n.button("Open Resource in Jangada", url)
-	n.mail = email(fmt.Sprintf("Jangada: %s stopped - restart limit reached (%d/%d)", name, count, maxCount), text+".\n\n"+url)
+	n.button("Open Resource in Lighter", url)
+	n.mail = email(fmt.Sprintf("Lighter: %s stopped - restart limit reached (%d/%d)", name, count, maxCount), text+".\n\n"+url)
 	n.mail.html = mailHTML(fmt.Sprintf("<p>%s has been automatically stopped after %d restarts (limit: %d).</p>\n<p>The application appears to be in a restart loop. Please investigate the issue and redeploy when ready.</p>\n<p><a href=\"%s\">Check what is going on</a>.</p>", mailText(name), count, maxCount, html.EscapeString(url)))
 	return n, nil
 }

@@ -7,13 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/sshkey"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func serverAdmin(x *place) bool { return x.can("update") }
@@ -134,7 +134,7 @@ func validationReport(h *store.Row, index int) map[string]any {
 				break
 			}
 		}
-		if strings.HasPrefix(message, "Jangada could not read the Docker Engine version") {
+		if strings.HasPrefix(message, "Lighter could not read the Docker Engine version") {
 			pos = 5
 		}
 		if strings.Contains(message, "no such host") || strings.Contains(message, "lookup ") {

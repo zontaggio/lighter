@@ -1,10 +1,10 @@
 package api
 
 import (
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/dockeropts"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/dockeropts"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 	"net/url"
 	"regexp"
 	"strings"
@@ -143,7 +143,7 @@ func checkContainerNames(db *store.DB, r, server *store.Row, settings map[string
 	name := store.String(settings["custom_internal_name"])
 	prefix := store.String(settings["custom_container_name_prefix"])
 	if name != "" && settings["is_consistent_container_name_enabled"] != nil && !store.ToBool(settings["is_consistent_container_name_enabled"]) {
-		panic(app.Invalid("custom_internal_name", "Set is_consistent_container_name_enabled to true to use custom_internal_name. Jangada ignores the custom internal name while consistent container naming is turned off."))
+		panic(app.Invalid("custom_internal_name", "Set is_consistent_container_name_enabled to true to use custom_internal_name. Lighter ignores the custom internal name while consistent container naming is turned off."))
 	}
 	if name == "" && prefix == "" {
 		return

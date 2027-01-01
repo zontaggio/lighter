@@ -4,14 +4,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/database"
-	"github.com/zontaggio/jangada/internal/schedule"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/database"
+	"github.com/zontaggio/lighter/internal/schedule"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func instanceSchedule(c *api.Ctx) *store.Row {
@@ -55,7 +54,7 @@ func (s *Server) instanceBackupPage(c *api.Ctx) *Page {
 			logs.Rows = append(logs.Rows, Row{Cells: []any{e.Str("created_at"), e.Str("status"), archive, formatBytes(e.Int("size"), 2), e.Bool("s3_uploaded"), e.Str("message")}})
 		}
 	}
-	p.Body = append(p.Body, logs, Section{Title: "Restore the instance", Body: []any{Text("Stop Jangada. Preserve the existing data directory and unpack the archive into a new private directory. Set DATA_DIR to that directory and APP_KEY to the contents of the archived APP_KEY file. Remove that file after securely storing the key. Start the same Jangada version and verify sign-in and SSH connectivity. Never reuse WAL or SHM files from the old database.")}})
+	p.Body = append(p.Body, logs, Section{Title: "Restore the instance", Body: []any{Text("Stop Lighter. Preserve the existing data directory and unpack the archive into a new private directory. Set DATA_DIR to that directory and APP_KEY to the contents of the archived APP_KEY file. Remove that file after securely storing the key. Start the same Lighter version and verify sign-in and SSH connectivity. Never reuse WAL or SHM files from the old database.")}})
 	return s.settingsTabs(c, p)
 }
 func saveInstanceBackup(c *api.Ctx) (int, any) {
@@ -100,8 +99,6 @@ func saveDownloads(c *api.Ctx) (int, any) {
 	return 200, body{}
 }
 
-var instanceArchive = regexp.MustCompile(`^jangada-[0-9]{8}T[0-9]{6}Z-[a-zA-Z0-9_-]+\.tar\.gz$`)
-
 func downloadInstanceBackup(c *api.Ctx) *Page {
 	b := instanceSchedule(c)
 	e := c.DB.One("scheduled_database_backup_executions", "scheduled_database_backup_id=? AND uuid=? AND size>0", b.ID(), c.R.PathValue("execution"))
@@ -110,7 +107,7 @@ func downloadInstanceBackup(c *api.Ctx) *Page {
 	}
 	dir := filepath.Join(c.DataDir, "backups")
 	name := filepath.Base(e.Str("filename"))
-	if !instanceArchive.MatchString(name) || filepath.Join(dir, name) != e.Str("filename") {
+	if !database.InstanceArchive.MatchString(name) || filepath.Join(dir, name) != e.Str("filename") {
 		c.Fail(404, "Archive not found.")
 	}
 	f, err := os.OpenInRoot(dir, name)

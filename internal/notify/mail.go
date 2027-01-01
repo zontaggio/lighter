@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 type message struct{ subject, text, html string }
@@ -30,10 +30,10 @@ func mailText(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }
 func mailHTML(body string) string {
-	return "Hello,\n" + body + "\n\n<hr />\n\n\nThank you,<br>\nJangada\n\n"
+	return "Hello,\n" + body + "\n\n<hr />\n\n\nThank you,<br>\nLighter\n\n"
 }
 func email(subject, text string) message {
-	return message{subject, "Hello,\n\n" + text + "\n\nThank you,\nJangada", mailHTML("<p>" + strings.ReplaceAll(mailText(text), "\n\n", "</p>\n<p>") + "</p>")}
+	return message{subject, "Hello,\n\n" + text + "\n\nThank you,\nLighter", mailHTML("<p>" + strings.ReplaceAll(mailText(text), "\n\n", "</p>\n<p>") + "</p>")}
 }
 
 // Mail sends transactional mail using the instance provider. data contains url, team, code and minutes as appropriate.
@@ -48,23 +48,23 @@ func Mail(a *app.App, to, event string, data map[string]string) error {
 		if minutes == "" {
 			minutes = "60"
 		}
-		m = email("Jangada: Reset Password", "A password reset has been requested for this email address.\n\nClick [here]("+link+") to reset your password.\n\nThis link will expire in "+minutes+" minutes.")
+		m = email("Lighter: Reset Password", "A password reset has been requested for this email address.\n\nClick [here]("+link+") to reset your password.\n\nThis link will expire in "+minutes+" minutes.")
 	case "email_change_verification":
 		if minutes == "" {
 			minutes = "10"
 		}
-		m = email("Jangada: Verify Your New Email Address", "You have requested to change your email address to: "+to+"\n\nPlease use the following verification code to confirm this change:\n\nVerification Code: "+data["code"]+"\n\nThis code is valid for "+minutes+" minutes.\n\nIf you did not request this change, please ignore this email and your email address will remain unchanged.")
+		m = email("Lighter: Verify Your New Email Address", "You have requested to change your email address to: "+to+"\n\nPlease use the following verification code to confirm this change:\n\nVerification Code: "+data["code"]+"\n\nThis code is valid for "+minutes+" minutes.\n\nIf you did not request this change, please ignore this email and your email address will remain unchanged.")
 	case "invitation_link", "magic_link":
 		team := strings.Join(strings.Fields(data["team"]), " ")
-		m = email("Jangada: Invitation for "+team, "You have been invited to \""+team+"\" on \"Jangada\".\n\nPlease [click here]("+link+") to accept the invitation.\n\nIf you have any questions, please contact the team owner.\n\nIf it was not you who requested this invitation, please ignore this email.")
-		m.html = strings.Replace(m.html, mailText("\""+team+"\" on \"Jangada\""), "&quot;"+html.EscapeString(team)+"&quot; on &quot;Jangada&quot;", 1)
+		m = email("Lighter: Invitation for "+team, "You have been invited to \""+team+"\" on \"Lighter\".\n\nPlease [click here]("+link+") to accept the invitation.\n\nIf you have any questions, please contact the team owner.\n\nIf it was not you who requested this invitation, please ignore this email.")
+		m.html = strings.Replace(m.html, mailText("\""+team+"\" on \"Lighter\""), "&quot;"+html.EscapeString(team)+"&quot; on &quot;Lighter&quot;", 1)
 		m.html = strings.Replace(m.html, "team owner.</p>", "team owner.<br><br></p>", 1)
 	case "email_verification":
-		m = email("Jangada: Verify your email.", "Verify your email [here]("+link+").")
+		m = email("Lighter: Verify your email.", "Verify your email [here]("+link+").")
 	case "storage_failure":
-		m = email("Jangada: Backup Storage Connection Error", "Could not connect to backup storage "+data["name"]+". Check the endpoint and credentials [here]("+link+").")
+		m = email("Lighter: Backup Storage Connection Error", "Could not connect to backup storage "+data["name"]+". Check the endpoint and credentials [here]("+link+").")
 	case "test":
-		m = email("Jangada: Test Email", "If you are seeing this, it means that your Email settings are correct.")
+		m = email("Lighter: Test Email", "If you are seeing this, it means that your Email settings are correct.")
 	default:
 		return errors.New("unknown transactional email")
 	}
@@ -146,7 +146,7 @@ func sendOnce(ctx context.Context, a *app.App, s *store.Row, to []string, m mess
 		}
 	}
 	if strings.TrimSpace(name) == "" {
-		name = "Jangada"
+		name = "Lighter"
 	}
 	if len(to) == 0 {
 		return errors.New("no recipients")

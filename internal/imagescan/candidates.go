@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 const (
@@ -580,19 +580,19 @@ func CandidateNote(image, server string, result Fields) string {
 	name.Tag, name.Digest = "", ""
 	switch result["status"] {
 	case "no_better":
-		return "No newer version of " + name.String() + " is better yet. Jangada checks again every day."
+		return "No newer version of " + name.String() + " is better yet. Lighter checks again every day."
 	case "cannot_compare":
-		return "Jangada cannot compare versions of this image. Check the image page for a newer version."
+		return "Lighter cannot compare versions of this image. Check the image page for a newer version."
 	case "auth_required":
 		return "Cannot read the tags of " + name.String() + ". Log in to " + ref.Registry + " on " + server + "."
 	case "failed":
 		switch result["error"] {
 		case "daily_limit":
-			return "Daily limit of version checks reached on " + server + ". Jangada checks again tomorrow."
+			return "Daily limit of version checks reached on " + server + ". Lighter checks again tomorrow."
 		case "registry_tls":
 			return "Untrusted certificate on " + ref.Registry + ". Install its CA on " + server + "."
 		}
-		return "Jangada could not check for newer versions of " + name.String() + ". It tries again tomorrow."
+		return "Lighter could not check for newer versions of " + name.String() + ". It tries again tomorrow."
 	}
 	return ""
 }

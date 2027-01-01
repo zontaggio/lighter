@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 var licenseID = regexp.MustCompile(`^[a-zA-Z0-9.+-]{1,64}$`)
@@ -64,7 +64,7 @@ func SBOM(format, image string, packages []any) Fields {
 	}
 	if format == "cyclonedx" {
 		return Fields{"bomFormat": "CycloneDX", "specVersion": "1.6", "serialNumber": "urn:uuid:" + id, "version": 1, "components": items,
-			"metadata": Fields{"timestamp": stamp, "tools": Fields{"components": []Fields{{"type": "application", "name": "Jangada"}}}, "component": Fields{"type": "container", "bom-ref": "image", "name": image}}}
+			"metadata": Fields{"timestamp": stamp, "tools": Fields{"components": []Fields{{"type": "application", "name": "Lighter"}}}, "component": Fields{"type": "container", "bom-ref": "image", "name": image}}}
 	}
-	return Fields{"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT", "name": image, "documentNamespace": "https://coolify.io/spdx/" + id, "creationInfo": Fields{"created": stamp, "creators": []string{"Tool: Jangada"}}, "packages": items, "relationships": links}
+	return Fields{"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT", "name": image, "documentNamespace": "https://coolify.io/spdx/" + id, "creationInfo": Fields{"created": stamp, "creators": []string{"Tool: Lighter"}}, "packages": items, "relationships": links}
 }

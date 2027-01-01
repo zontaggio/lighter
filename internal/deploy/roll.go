@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/imagescan"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/imagescan"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Expand HOME in the SSH shell before sudo changes it. The SSH user's
@@ -321,7 +321,7 @@ func (d *deployment) pull(run func()) {
 // Traefik continues balancing between healthy replicas until Docker reports
 // the old one unhealthy. Let it finish serving while that event propagates.
 // /dev/shm is private to the container and is cleared on restart.
-const drainMarker = "/dev/shm/.jangada-draining"
+const drainMarker = "/dev/shm/.lighter-draining"
 
 func (d *deployment) drainHealth() bool {
 	proxy := d.server.Map("proxy")
@@ -330,10 +330,11 @@ func (d *deployment) drainHealth() bool {
 
 func drainCommand(name string) string {
 	n := remote.Quote(name)
-	// Older containers may lack the drain check. A detached timer clears the
+	// Older containers may lack the drain check, or have it with the old name of Lighter. A detached timer clears the
 	// marker if the worker is interrupted before stopping the container.
-	return `docker inspect --format '{{json .Config.Healthcheck.Test}}' ` + n + ` | grep -Fq '` + drainMarker + `' || exit 0
-docker exec -d ` + n + ` sh -c 'mkdir ` + drainMarker + ` || exit 1; sleep 420; rmdir ` + drainMarker + `' || exit 0
+	return `marker=$(docker inspect --format '{{json .Config.Healthcheck.Test}}' ` + n + ` | grep -Eo '/dev/shm/\.(lighter|jangada)-draining' | head -n 1)
+[ -n "$marker" ] || exit 0
+docker exec -d ` + n + ` sh -c "mkdir $marker || exit 1; sleep 420; rmdir $marker" || exit 0
 i=0
 while [ "$i" -lt 90 ] && [ "$(docker inspect --format '{{.State.Health.Status}}' ` + n + `)" = healthy ]; do
  sleep 1

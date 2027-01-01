@@ -2,10 +2,10 @@ package api
 
 import (
 	"encoding/base64"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/sshkey"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func (s *Server) keyRoutes() {
@@ -81,7 +81,7 @@ func saveKey(c *Ctx) (int, any) {
 			values["name"] = "key-" + store.NewID()
 		}
 		if c.Session == nil && !c.Filled("description") {
-			values["description"] = "Created by Jangada via API"
+			values["description"] = "Created by Lighter via API"
 		}
 		k = c.DB.Create("private_keys", values)
 	} else {

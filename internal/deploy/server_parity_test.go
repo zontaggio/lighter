@@ -1,7 +1,7 @@
 package deploy
 
 import (
-	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/lighter/internal/app"
 	"strings"
 	"testing"
 )

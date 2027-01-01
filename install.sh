@@ -1,7 +1,7 @@
 #!/bin/sh
-# Installs or updates Jangada from this checkout. Run it as root on a Linux server with Docker and an SSH server.
+# Installs or updates Lighter from this checkout. Run it as root on a Linux server with Docker and an SSH server.
 # ROOT_USER_EMAIL and ROOT_USER_PASSWORD make the first account; without them, the first visitor registers it.
-# Other settings: APP_PORT (8000), DATA (/data/jangada). An update keeps .env and all data.
+# Other settings: APP_PORT (8000), DATA (/data/lighter). An update keeps .env and all data.
 set -eu
 cd "$(dirname "$0")"
 stop() { echo "install.sh: $*" >&2; exit 1; }
@@ -56,7 +56,7 @@ if [ ! -f .env ]; then
   {
     echo "APP_KEY=base64:$(head -c 32 /dev/urandom | base64)"
     echo "APP_PORT=${APP_PORT:-8000}"
-    echo "DATA=${DATA:-/data/jangada}"
+    echo "DATA=${DATA:-/data/lighter}"
   } > .env
 fi
 tmp=$(mktemp .env.XXXXXX)
@@ -71,12 +71,12 @@ BUILD=$(git rev-parse --short HEAD 2>/dev/null || echo dev) docker compose build
 key="$data/ssh/keys/id.root@host.docker.internal"
 mkdir -p "$data/ssh/keys" "$data/images" /data/coolify /root/.ssh
 chmod 700 "$data" # it holds the database and private keys
-if [ ! -f "$key" ] && [ ! -f "$data/jangada.db" ]; then
-  ssh-keygen -q -t ed25519 -N '' -C jangada -f "$key"
+if [ ! -f "$key" ] && [ ! -f "$data/lighter.db" ] && [ ! -f "$data/jangada.db" ]; then
+  ssh-keygen -q -t ed25519 -N '' -C lighter -f "$key"
   authorized=/root/.ssh/authorized_keys
   tmp=$(mktemp "$authorized.XXXXXX")
   if [ -f "$authorized" ]; then
-    awk '!($1 == "ssh-ed25519" && NF == 3 && $3 == "jangada")' "$authorized" > "$tmp"
+    awk '!($1 == "ssh-ed25519" && NF == 3 && ($3 == "lighter" || $3 == "jangada"))' "$authorized" > "$tmp"
   fi
   cat "$key.pub" >> "$tmp"
   mv "$tmp" "$authorized"
@@ -84,10 +84,11 @@ if [ ! -f "$key" ] && [ ! -f "$data/jangada.db" ]; then
 fi
 
 docker network inspect coolify >/dev/null 2>&1 || docker network create --attachable coolify >/dev/null
+docker rm -f jangada >/dev/null 2>&1 || : # the same program under its old name; its data stays in $data
 docker compose up -d --no-build --wait
-docker compose exec -T jangada /jangada root:check ||
+docker compose exec -T lighter /lighter root:check ||
   stop "run it again with other values: sudo ROOT_USER_EMAIL=you@example.com ROOT_USER_PASSWORD='…' ./install.sh"
 if [ -n "${SUDO_USER:-}" ] && ! grep -q '^ROOT_USER_EMAIL=' .env; then
   echo "If you gave ROOT_USER_EMAIL and ROOT_USER_PASSWORD, sudo dropped them. Write them after sudo: sudo ROOT_USER_EMAIL=… ./install.sh"
 fi
-echo "Jangada runs on port $(sed -n 's/^APP_PORT=//p' .env). Keep a copy of $PWD/.env: without its APP_KEY, stored secrets are lost."
+echo "Lighter runs on port $(sed -n 's/^APP_PORT=//p' .env). Keep a copy of $PWD/.env: without its APP_KEY, stored secrets are lost."

@@ -1,7 +1,7 @@
 package web
 
 import (
-	"github.com/zontaggio/jangada/internal/api"
+	"github.com/zontaggio/lighter/internal/api"
 	"net/http"
 	"strings"
 )

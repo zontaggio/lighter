@@ -1,4 +1,4 @@
-module github.com/zontaggio/jangada
+module github.com/zontaggio/lighter
 
 go 1.27
 

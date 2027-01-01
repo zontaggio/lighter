@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 type Upgrade struct {
@@ -42,7 +42,7 @@ func UpgradeStatus(dir, running, target string) Upgrade {
 	u.Status, u.Message = "in_progress", parts[1]
 	if step >= 6 {
 		if running == "" || target == "" || app.NewerVersion(target, running) {
-			u.Message = "Waiting for Jangada " + target + " to come online."
+			u.Message = "Waiting for Lighter " + target + " to come online."
 		} else {
 			u.Status = "complete"
 		}

@@ -9,12 +9,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/dns"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/dns"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func (s *Server) serverFiles() {
@@ -136,7 +136,7 @@ func (s *Server) saveCA(c *api.Ctx) (int, any) {
 var dynamicName = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,254}$`)
 
 func validDynamicName(name string) bool {
-	return dynamicName.MatchString(name) && !strings.Contains(name, "..") && name != "jangada.yaml" && name != "coolify.yaml" && name != "coolify.yml" && name != "Caddyfile"
+	return dynamicName.MatchString(name) && !strings.Contains(name, "..") && name != "lighter.yaml" && name != "jangada.yaml" && name != "coolify.yaml" && name != "coolify.yml" && name != "Caddyfile"
 }
 
 func dynamicDir(a *app.App, h *store.Row) string {

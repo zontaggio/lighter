@@ -5,12 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/sshkey"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/store"
 	"io"
 	"maps"
 	"net"
@@ -1665,7 +1665,7 @@ func TestCloudFormTeam(t *testing.T) {
 	request := func(path string) int {
 		req, _ := http.NewRequest("GET", b.url+path, nil)
 		req.Header.Set("X-Page-Team", "0")
-		req.Header.Set("X-Requested-With", "Jangada")
+		req.Header.Set("X-Requested-With", "Lighter")
 		res, err := b.http.Do(req)
 		if err != nil {
 			t.Fatal(err)

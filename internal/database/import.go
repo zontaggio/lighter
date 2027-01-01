@@ -17,11 +17,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/env"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/env"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 const MaxImportBytes = 10 << 30
@@ -234,7 +234,7 @@ func importSource(j app.Job, a *app.App, r *store.Row) (out string, err error) {
 	ctx := j.Context
 	file := j.Str("path")
 	if j.Str("source") != "server" {
-		dir := "/tmp/jangada-import-" + importID(j)
+		dir := "/tmp/lighter-import-" + importID(j)
 		if _, err := remote.RunRaw(ctx, a.Remote, server, "mkdir -m 700 "+dir); err != nil {
 			return "", err
 		}
@@ -286,6 +286,6 @@ func stopImport(ctx context.Context, a *app.App, server *store.Row, container, o
 			return false
 		}
 	}
-	_, err := remote.Run(ctx, a.Remote, server, "rm -rf /tmp/jangada-import-"+op)
+	_, err := remote.Run(ctx, a.Remote, server, "rm -rf /tmp/lighter-import-"+op)
 	return err == nil
 }

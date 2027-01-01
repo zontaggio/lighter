@@ -4,10 +4,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/imagescan"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/imagescan"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func hostFindings(x *place) []any {
@@ -58,13 +58,13 @@ func hostFindings(x *place) []any {
 			}
 			points := []string{}
 			for _, fix := range fixes {
-				points = append(points, "Jangada updates "+store.String(fix["package"])+" to "+store.String(fix["new_version"])+".")
+				points = append(points, "Lighter updates "+store.String(fix["package"])+" to "+store.String(fix["new_version"])+".")
 				if risk := server.RiskLabels[store.String(fix["risk"])]; risk != "" && !slices.Contains(points, risk+".") {
 					points = append(points, risk+".")
 				}
 			}
 			if x.can("update") {
-				update = Button{Label: label, Action: "POST /ui" + x.URL + "/jobs/update_packages", Body: body{"vulnerable": name}, Confirm: &Confirm{Title: title, Text: "Jangada cannot roll back a package update.", Points: points, Button: "Update"}}
+				update = Button{Label: label, Action: "POST /ui" + x.URL + "/jobs/update_packages", Body: body{"vulnerable": name}, Confirm: &Confirm{Title: title, Text: "Lighter cannot roll back a package update.", Points: points, Button: "Update"}}
 			} else {
 				update = Badge{label, "ok"}
 			}

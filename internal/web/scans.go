@@ -9,13 +9,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/imagescan"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/imagescan"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 func (s *Server) scanPages() {
@@ -374,7 +374,7 @@ func saveScanSettings(c *api.Ctx) (int, any) {
 			rule[0] = "required"
 		}
 	} else if r.T.Name == "servers" && server.Transferred(r) {
-		c.Fail(409, "This server is managed by another Jangada instance.")
+		c.Fail(409, "This server is managed by another Lighter instance.")
 	}
 	if key != "" {
 		rules[key] = []any{"boolean"}

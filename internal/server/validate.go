@@ -4,9 +4,9 @@ import (
 	"context"
 
 	"errors"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 	"html"
 	"slices"
 	"strconv"
@@ -80,7 +80,7 @@ func checkConnection(ctx context.Context, a *app.App, s *store.Row) error {
 }
 func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attempt int) (err error) {
 	if Transferred(s) {
-		return errors.New("This server was transferred to another Jangada instance and cannot be revalidated here.")
+		return errors.New("This server was transferred to another Lighter instance and cannot be revalidated here.")
 	}
 	db := a.DB
 	st := app.SettingsOf(db, s)
@@ -169,10 +169,10 @@ func Validate(ctx context.Context, a *app.App, s *store.Row, install bool, attem
 		if s.Str("user") != "" && s.Str("user") != "root" {
 			command = "sudo " + command
 		}
-		return errors.New(`Jangada could not read the Docker Engine version. Run "` + command + `" on the server as the ` + html.EscapeString(s.Str("user")) + ` user. It must exit without an error and print only JSON. Text from shell startup files (for example ~/.bashrc) breaks the output.`)
+		return errors.New(`Lighter could not read the Docker Engine version. Run "` + command + `" on the server as the ` + html.EscapeString(s.Str("user")) + ` user. It must exit without an error and print only JSON. Text from shell startup files (for example ~/.bashrc) breaks the output.`)
 	}
 	if !usable {
-		return errors.New("Docker Engine " + html.EscapeString(docker) + ` is installed, but Jangada needs version 24 or newer. Please upgrade Docker: <a target="_blank" class="underline" href="https://docs.docker.com/engine/install/#server">documentation</a>.`)
+		return errors.New("Docker Engine " + html.EscapeString(docker) + ` is installed, but Lighter needs version 24 or newer. Please upgrade Docker: <a target="_blank" class="underline" href="https://docs.docker.com/engine/install/#server">documentation</a>.`)
 	}
 	if install {
 		gatherMetadata(ctx, a, s, docker)

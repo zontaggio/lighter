@@ -7,11 +7,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func TestInstanceBackup(t *testing.T) {
@@ -52,6 +53,22 @@ func TestInstanceBackup(t *testing.T) {
 	if len(uploads) != 2 || a.DB.Count(replicaTable(b), "execution_id=? AND s3_uploaded=1", x.ID()) != 2 || uploaded == 0 || x.Int("size") != uploaded {
 		t.Fatal("archive not uploaded")
 	}
+	for path := range uploads {
+		if !strings.HasSuffix(path, "/lighter/"+filepath.Base(x.Str("filename"))) || strings.Contains(path, "github.com") {
+			t.Error(path)
+		}
+	}
+	// Archives from before the new name are still found where they are.
+	clear(uploads)
+	a.HTTP = apptest.HTTP(func(req *http.Request) (int, string) { uploads[req.URL.Path] = true; return 204, "" })
+	if err = instanceObject(t.Context(), a, s, "DELETE", "/data/backups/jangada-20261230T000000Z-abcdefgh.tar.gz"); err != nil {
+		t.Fatal(err)
+	}
+	for path := range uploads {
+		if !strings.HasSuffix(path, "/github.com/zontaggio/jangada/jangada-20261230T000000Z-abcdefgh.tar.gz") {
+			t.Error(path)
+		}
+	}
 	f, err := os.Open(x.Str("filename"))
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +96,7 @@ func TestInstanceBackup(t *testing.T) {
 			t.Fatal(err)
 		}
 		switch h.Name {
-		case "jangada.db":
+		case "lighter.db":
 			if err = os.WriteFile(filepath.Join(dir, h.Name), data, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -89,7 +106,7 @@ func TestInstanceBackup(t *testing.T) {
 			ssh = len(data) > 0
 		}
 	}
-	db, err := store.Open(filepath.Join(dir, "jangada.db"), key)
+	db, err := store.Open(filepath.Join(dir, "lighter.db"), key)
 	if err != nil {
 		t.Fatal(err)
 	}

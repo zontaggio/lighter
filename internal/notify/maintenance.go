@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func (n notice) certificates(a *app.App, j app.Job, base string) (notice, error) {
@@ -47,10 +47,10 @@ func (n notice) certificates(a *app.App, j app.Job, base string) (notice, error)
 	n.discordTitle = n.title
 	n.discord = first + ".\n\n**Action Required:** These resources need to be redeployed manually."
 	n.slack = first + "\n\n**Action Required:** " + action + "\n\n**Resource URLs:**\n" + chat.String()
-	n.telegram = "Jangada: " + first + ".\n\nAction Required: " + action
+	n.telegram = "Lighter: " + first + ".\n\nAction Required: " + action
 	n.pushTitle = "SSL Certificates Renewed"
 	n.push = mailText(first) + "<br/><br/><b>Action Required:</b> " + action
-	n.mail = email("Jangada: [Action Required] SSL Certificates Renewed - Manual Redeployment Needed", first+".\n\n"+action+"\n\n"+chat.String())
+	n.mail = email("Lighter: [Action Required] SSL Certificates Renewed - Manual Redeployment Needed", first+".\n\n"+action+"\n\n"+chat.String())
 	n.mail.html = mailHTML(`<h2>SSL Certificates Renewed</h2>
 <p>SSL certificates have been renewed for the following resources:</p>
 <ul>
@@ -85,14 +85,14 @@ func (n notice) proxy(targets []data, base string) (notice, error) {
 		links.WriteString(link + "\n")
 		fmt.Fprintf(&items, "<li><a href=\"%s\"><strong>%s</strong></a>: %s</li>\n", html.EscapeString(link), mailText(name), mailText(version))
 	}
-	n.title = "Jangada: Traefik proxy outdated"
+	n.title = "Lighter: Traefik proxy outdated"
 	n.discordTitle = ":warning: " + n.title
 	n.discord = "**" + count + " server(s)** running outdated Traefik proxy. " + reason + "\n\n**Affected servers:**\n" + rows.String() + "⚠️ " + tip
 	n.slack = heading + "!\n*Affected servers:*\n" + slack.String() + ":warning: " + tip
-	n.telegram = "⚠️ Jangada: " + heading + "!\n\n" + reason + "\n📊 Affected servers:\n" + rows.String() + "⚠️ " + tip
+	n.telegram = "⚠️ Lighter: " + heading + "!\n\n" + reason + "\n📊 Affected servers:\n" + rows.String() + "⚠️ " + tip
 	n.pushTitle = "Traefik proxy outdated"
 	n.push = mailText(heading + "!\nAffected servers:\n" + rows.String() + tip)
-	n.mail = email("Jangada: "+heading, heading+"\n\n"+rows.String()+tip+"\n\n"+strings.TrimSpace(links.String()))
+	n.mail = email("Lighter: "+heading, heading+"\n\n"+rows.String()+tip+"\n\n"+strings.TrimSpace(links.String()))
 	n.mail.html = mailHTML(`<p>` + count + ` server(s) are running outdated Traefik proxy. ` + reason + `</p>
 <h2>Affected Servers</h2>
 <ul>
@@ -163,14 +163,14 @@ func (n notice) patches(a *app.App, j app.Job, name string) (notice, error) {
 		w["event"], w["error"], w["message"] = "server_patch_check_error", reason, "Failed to check patches"
 		details := fmt.Sprintf("• OS: %s\n• Package Manager: %s\n• Error: ", system, manager)
 		title := "[ERROR] Failed to check patches on " + name
-		n.title = "Jangada: [ERROR] Server patch check failed"
-		n.discordTitle, n.pushTitle = ":x: Jangada: "+title, "Server patch check failed"
+		n.title = "Lighter: [ERROR] Server patch check failed"
+		n.discordTitle, n.pushTitle = ":x: Lighter: "+title, "Server patch check failed"
 		n.discord = fmt.Sprintf("**Failed to check for updates** on server %s\n\n**Error Details:**\n%s%s\n\n[Manage Server](%s)", name, details, reason, link)
 		n.slack = fmt.Sprintf("Failed to check patches on '%s'!\n\n*Error Details:*\n%s`%s`\n\n\n:link: <%s|Manage Server>", name, details, reason, link)
-		n.telegram = "❌ Jangada: " + title + "!\n\n📊 Error Details:\n" + details + reason + "\n\n"
+		n.telegram = "❌ Lighter: " + title + "!\n\n📊 Error Details:\n" + details + reason + "\n\n"
 		n.push = mailText(title + "!\n\nError Details:\n" + details + reason + "\n\n")
 		n.button("Manage Server", link)
-		n.mail = email("Jangada: "+title, "Failed to check for updates on server "+name+".\n\n"+details+reason+"\n\n"+link)
+		n.mail = email("Lighter: "+title, "Failed to check for updates on server "+name+".\n\n"+details+reason+"\n\n"+link)
 		return n, nil
 	}
 	total := store.ToInt(p["total_updates"])
@@ -197,7 +197,7 @@ func (n notice) patches(a *app.App, j app.Job, name string) (notice, error) {
 	}
 	summary := "• " + strings.Join(lines, "\n• ") + "\n"
 	heading := fmt.Sprintf("[ACTION REQUIRED] %d server patches available on %s", total, name)
-	n.title = "Jangada: [ACTION REQUIRED] Server patches available"
+	n.title = "Lighter: [ACTION REQUIRED] Server patches available"
 	n.discordTitle = ":warning: " + n.title + " on " + name
 	end := ""
 	if len(updates) > 0 {
@@ -205,11 +205,11 @@ func (n notice) patches(a *app.App, j app.Job, name string) (notice, error) {
 	}
 	n.discord = patchSummary{head: fmt.Sprintf("**%d package updates** available for server %s\n\n**Summary:**\n", total, name), sample: "**Sample Updates:**", show: 5, critical: " **Critical packages detected** (%d packages may require restarts)"}.text(summary, updates, critical, end)
 	n.slack = patchSummary{head: fmt.Sprintf("%d server patches available on '%s'!\n\n*Summary:*\n", total, name), sample: "*Sample Updates:*", show: 5, code: "`", list: true, critical: ":warning: *Critical packages detected:* %d packages may require restarts"}.text(summary, updates, critical, "\n:link: <"+link+"|Manage Server Patches>")
-	n.telegram = patchSummary{head: "🔧 Jangada: " + heading + "!\n\n📊 Summary:\n", sample: "📦 Sample Updates:", show: 5, list: true, critical: "⚠️ Critical packages detected: %d packages may require restarts"}.text(summary, updates, critical, "")
+	n.telegram = patchSummary{head: "🔧 Lighter: " + heading + "!\n\n📊 Summary:\n", sample: "📦 Sample Updates:", show: 5, list: true, critical: "⚠️ Critical packages detected: %d packages may require restarts"}.text(summary, updates, critical, "")
 	n.pushTitle = "Server patches available"
 	n.push = mailText(patchSummary{head: heading + "!\n\nSummary:\n", sample: "Sample Updates:", show: 3, critical: "Critical packages detected: %d may require restarts"}.text(summary, updates, critical, ""))
 	n.button("Manage Server Patches", link)
-	n.mail = email("Jangada: "+heading+suffix, summary+link)
+	n.mail = email("Lighter: "+heading+suffix, summary+link)
 	if p["reboot_required"] == true {
 		lines = append(lines, "A reboot is required to apply installed updates.")
 	}
@@ -247,10 +247,10 @@ func (n notice) patches(a *app.App, j app.Job, name string) (notice, error) {
 <ol>
 <li>Review the available updates</li>
 <li>Plan maintenance window if critical packages are involved</li>
-<li>Apply updates through the Jangada dashboard</li>
+<li>Apply updates through the Lighter dashboard</li>
 <li>Monitor services after updates are applied</li>
 </ol>
 <hr />
-<p>You can manage server patches in your <a href="%s">Jangada Dashboard</a>.</p>`, total, mailText(name), facts.String(), items.String(), note, html.EscapeString(link)))
+<p>You can manage server patches in your <a href="%s">Lighter Dashboard</a>.</p>`, total, mailText(name), facts.String(), items.String(), note, html.EscapeString(link)))
 	return n, nil
 }

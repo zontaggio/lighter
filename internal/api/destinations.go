@@ -1,12 +1,12 @@
 package api
 
 import (
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 	"slices"
 	"strings"
 )
@@ -128,7 +128,7 @@ func destination(c *Ctx) (int, any) {
 			if table == "standalone_dockers" {
 				host := c.DB.Find("servers", d.Int("server_id"))
 				if server.Transferred(host) {
-					c.Fail(422, "This server was transferred to another Jangada instance.")
+					c.Fail(422, "This server was transferred to another Lighter instance.")
 				}
 				network := remote.Quote(d.Str("network"))
 				remote.Try(c.R.Context(), c.Remote, host, "docker network disconnect "+network+" coolify-proxy")

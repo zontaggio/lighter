@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/notify"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/notify"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 type object = map[string]any
@@ -212,7 +212,7 @@ func Validate(a *app.App, t *store.Row) error {
 			}
 			if e != nil {
 				if status == 0 {
-					panic(app.Fail(502, "Could not connect to the Cloudflare API. Check the network connection of Jangada and try again."))
+					panic(app.Fail(502, "Could not connect to the Cloudflare API. Check the network connection of Lighter and try again."))
 				}
 				err = e
 			}

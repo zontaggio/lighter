@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/dns"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/dns"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 	"maps"
 	"net/url"
 	"strings"
@@ -125,7 +125,7 @@ func replaceArchive(db *store.DB, h *store.Row) {
 
 func Claim(ctx context.Context, a *app.App, h *store.Row) (map[string]any, error) {
 	if h.ID() == 0 {
-		return nil, errors.New("Cannot claim the Jangada host itself.")
+		return nil, errors.New("Cannot claim the Lighter host itself.")
 	}
 	address := instanceAddress(a)
 	if address == "" {
@@ -176,5 +176,5 @@ func Claim(ctx context.Context, a *app.App, h *store.Row) (map[string]any, error
 			}
 		}
 	}
-	return map[string]any{"server_uuid": h.UUID(), "claim": claim, "message": "This Jangada instance now manages the server.", "unclaimed_dns_records": pending}, nil
+	return map[string]any{"server_uuid": h.UUID(), "claim": claim, "message": "This Lighter instance now manages the server.", "unclaimed_dns_records": pending}, nil
 }

@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/dns"
-	"github.com/zontaggio/jangada/internal/sshkey"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/dns"
+	"github.com/zontaggio/lighter/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 type importer struct {
@@ -400,7 +400,7 @@ func (i *importer) linkSqlite() {
 		if db := i.records["standalone_sqlites:"+store.String(volume.Get("sqlite"))]; db != nil {
 			i.db.Update(volume, payload{"standalone_sqlite_id": db.ID()})
 		} else {
-			i.warn("Volume %s mounts a SQLite database that is not part of this transfer. Jangada does not protect it when that database or its applications are deleted.", volume.Str("name"))
+			i.warn("Volume %s mounts a SQLite database that is not part of this transfer. Lighter does not protect it when that database or its applications are deleted.", volume.Str("name"))
 		}
 	}
 }

@@ -3,7 +3,7 @@ package app
 import (
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // classes are the PHP class names that Coolify stores in the *_type columns. Keeping them lets an existing Coolify

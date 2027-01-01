@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Coolify 4.7.13 public tool descriptions and schemas, prompt templates, recipes

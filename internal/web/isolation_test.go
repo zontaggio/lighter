@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/sshkey"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 const marker = "secret-marker-"
@@ -238,7 +238,7 @@ func TestIsolation(t *testing.T) {
 			web = http.DefaultClient
 			r.Header.Set("Authorization", "Bearer "+c.token)
 		} else {
-			r.Header.Set("X-Requested-With", "Jangada")
+			r.Header.Set("X-Requested-With", "Lighter")
 		}
 		res, err := web.Do(r)
 		if err != nil {

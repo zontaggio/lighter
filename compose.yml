@@ -1,13 +1,13 @@
 # The program on a server of its own: ./install.sh makes the .env file and the key, and starts this.
 services:
-  jangada:
+  lighter:
     build: {context: ., args: {BUILD: "${BUILD:-dev}"}}
-    image: jangada
-    container_name: jangada
+    image: lighter
+    container_name: lighter
     restart: always
     env_file: .env
-    volumes: ["${DATA:-/data/jangada}:/data/jangada"]
+    volumes: ["${DATA:-/data/lighter}:/data/lighter"]
     ports: ["${APP_PORT:-8000}:8080"]
     extra_hosts: ["host.docker.internal:host-gateway"]
-    networks: {coolify: {aliases: [coolify]}} # proxies and Sentinel find it under this name
+    networks: {coolify: {aliases: [coolify, jangada]}} # proxies and Sentinel find it under these names, the last from before 2027
 networks: {coolify: {external: true}}

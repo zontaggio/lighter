@@ -20,9 +20,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/sshkey"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func start(t *testing.T) *App {
@@ -93,6 +93,48 @@ func TestSeed(t *testing.T) {
 		t.Error("seed contacted existing servers")
 	}
 
+}
+
+func TestAdopt(t *testing.T) {
+	a := start(t)
+	c := a.Config
+	b := a.DB.Create("scheduled_database_backups", map[string]any{"database_type": "instance", "database_id": 0, "team_id": 0, "frequency": "daily"})
+	x := a.DB.Create("scheduled_database_backup_executions", map[string]any{"scheduled_database_backup_id": b.ID(), "status": "success", "filename": "/data/jangada/backups/jangada-20261230T000000Z-abcdefgh.tar.gz"})
+	other := a.DB.Create("scheduled_database_backup_executions", map[string]any{"scheduled_database_backup_id": b.ID(), "status": "success", "filename": "/data/coolify/backups/shop.dmp"})
+	a.DB.Close()
+	old := filepath.Join(c.DataDir, "jangada.db")
+	if err := os.Rename(c.Database(), old); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the second start finds nothing to do
+		if err := c.Adopt(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if left, _ := filepath.Glob(old + "*"); left != nil {
+		t.Error(left)
+	}
+	db, err := store.Open(c.Database(), c.AppKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if db.Find("users", 0).Str("email") != "root@example.com" {
+		t.Error("the account is lost")
+	}
+	if got := db.Find(x.T.Name, x.ID()).Str("filename"); got != c.DataDir+"/backups/jangada-20261230T000000Z-abcdefgh.tar.gz" {
+		t.Error(got)
+	}
+	if got := db.Find(x.T.Name, other.ID()).Str("filename"); got != "/data/coolify/backups/shop.dmp" {
+		t.Error(got)
+	}
+	// A database with the new name always wins.
+	if err := os.WriteFile(old, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Adopt(); err != nil {
+		t.Error(err)
+	}
 }
 
 func TestHooks(t *testing.T) {

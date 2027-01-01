@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func storedReport(r *store.Row) *Report {
@@ -88,7 +88,7 @@ func (d Decision) lines() (out []string) {
 		out = append(out, "Image scan: passed.")
 	}
 	if d.BaselineMissing {
-		out = append(out, "Jangada has no earlier scan of this app to compare with. This deploy becomes the baseline.")
+		out = append(out, "Lighter has no earlier scan of this app to compare with. This deploy becomes the baseline.")
 	}
 	if len(d.Carried) > 0 {
 		intro, problems, use, note := "Already in the running image: ", "a security problem", "are likely to use", "already running"
@@ -228,7 +228,7 @@ func (g *Gate) Check(ctx context.Context, ref string) (start string, err error) 
 	// Read first: a scan of the same image takes over the result of the running one.
 	running, missing := g.baseline(ref, im.id)
 	row := db.One("image_scans", own+"status = 'completed' AND image_id = ?", class, g.Row.ID(), im.id)
-	if row == nil { // from this deployment, before a restart of Jangada
+	if row == nil { // from this deployment, before a restart of Lighter
 		row = db.One("image_scans", own+"status = 'completed' AND deployment_queue_id = ? AND image_ref = ? ORDER BY id DESC", class, g.Row.ID(), g.Queue.ID(), ref)
 	}
 	if row != nil {

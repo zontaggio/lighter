@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Jangada
+  title: Lighter
   version: '0.1'
 servers:
   -
@@ -69,7 +69,7 @@ paths:
                   type: [string, 'null']
                   example: 'https://github.com/org/repo/pull/42'
                 git_type:
-                  description: 'Git provider that hosts the pull request. Sets the ref Jangada fetches (pull/{id}/head or merge-requests/{id}/head).'
+                  description: 'Git provider that hosts the pull request. Sets the ref Lighter fetches (pull/{id}/head or merge-requests/{id}/head).'
                   type: [string, 'null']
                   enum: [github, gitlab, gitea, bitbucket]
                 commit:
@@ -598,7 +598,7 @@ paths:
                 is_container_label_readonly_enabled:
                   type: boolean
                   default: true
-                  description: 'Let Jangada manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
+                  description: 'Let Lighter manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
                 is_raw_compose_deployment_enabled:
                   type: boolean
                   description: 'Deploy the raw Docker Compose definition.'
@@ -1045,7 +1045,7 @@ paths:
                 is_container_label_readonly_enabled:
                   type: boolean
                   default: true
-                  description: 'Let Jangada manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
+                  description: 'Let Lighter manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
                 is_raw_compose_deployment_enabled:
                   type: boolean
                   description: 'Deploy the raw Docker Compose definition.'
@@ -1494,7 +1494,7 @@ paths:
                 is_container_label_readonly_enabled:
                   type: boolean
                   default: true
-                  description: 'Let Jangada manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
+                  description: 'Let Lighter manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
                 is_raw_compose_deployment_enabled:
                   type: boolean
                   description: 'Deploy the raw Docker Compose definition.'
@@ -1941,7 +1941,7 @@ paths:
                 is_container_label_readonly_enabled:
                   type: boolean
                   default: true
-                  description: 'Let Jangada manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
+                  description: 'Let Lighter manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
                 is_raw_compose_deployment_enabled:
                   type: boolean
                   description: 'Deploy the raw Docker Compose definition.'
@@ -2325,7 +2325,7 @@ paths:
                 is_container_label_readonly_enabled:
                   type: boolean
                   default: true
-                  description: 'Let Jangada manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
+                  description: 'Let Lighter manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
                 is_raw_compose_deployment_enabled:
                   type: boolean
                   description: 'Deploy the raw Docker Compose definition.'
@@ -2695,7 +2695,7 @@ paths:
                 is_container_label_readonly_enabled:
                   type: boolean
                   default: true
-                  description: 'Let Jangada manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
+                  description: 'Let Lighter manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
                 is_raw_compose_deployment_enabled:
                   type: boolean
                   description: 'Deploy the raw Docker Compose definition.'
@@ -3253,7 +3253,7 @@ paths:
                 is_container_label_readonly_enabled:
                   type: boolean
                   default: true
-                  description: 'Let Jangada manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
+                  description: 'Let Lighter manage the container labels. True regenerates custom_labels from domains, redirect, and proxy settings. False keeps custom_labels as you set them: domains, redirect, and basic auth changes then do not change the labels.'
                 is_raw_compose_deployment_enabled:
                   type: boolean
                   description: 'Deploy the raw Docker Compose definition.'
@@ -3929,7 +3929,7 @@ paths:
       tags:
         - Applications
       summary: 'Migrate to Server'
-      description: 'Migrate an application to another destination/server owned by the authenticated team. Stops the application, optionally transfers persistent volume data when both servers are managed by Jangada, and updates database records. Redeploy after migration completes.'
+      description: 'Migrate an application to another destination/server owned by the authenticated team. Stops the application, optionally transfers persistent volume data when both servers are managed by Lighter, and updates database records. Redeploy after migration completes.'
       operationId: migrate-application-by-uuid
       parameters:
         -
@@ -4045,7 +4045,7 @@ paths:
                   description: 'Whether this is a directory mount (file only, default false).'
                 fs_path:
                   type: string
-                  description: 'Host path. Required for directory mounts and host file mounts. Optional for file mounts with content (default: inside the resource directory). An absolute path can be anywhere on the host; a relative path is inside the resource directory. A directory or file mount outside the resource directory needs a token with the deploy permission. Jangada never deletes a path outside the resource directory.'
+                  description: 'Host path. Required for directory mounts and host file mounts. Optional for file mounts with content (default: inside the resource directory). An absolute path can be anywhere on the host; a relative path is inside the resource directory. A directory or file mount outside the resource directory needs a token with the deploy permission. Lighter never deletes a path outside the resource directory.'
               type: object
               additionalProperties: false
       responses:
@@ -5004,7 +5004,7 @@ paths:
         '429':
           description: 'Too many uploads at the same time.'
         '507':
-          description: 'The backup uploads of the team or of all teams use their storage limit, or the Jangada host has not enough free disk space.'
+          description: 'The backup uploads of the team or of all teams use their storage limit, or the Lighter host has not enough free disk space.'
       security:
         -
           bearerAuth: []
@@ -6798,7 +6798,7 @@ paths:
       tags:
         - Databases
       summary: 'Migrate to Server'
-      description: 'Migrate a database to another destination/server owned by the authenticated team. Stops the database, optionally transfers persistent volume data when both servers are managed by Jangada, and updates database records. Redeploy after migration completes.'
+      description: 'Migrate a database to another destination/server owned by the authenticated team. Stops the database, optionally transfers persistent volume data when both servers are managed by Lighter, and updates database records. Redeploy after migration completes.'
       operationId: migrate-database-by-uuid
       parameters:
         -
@@ -7264,7 +7264,7 @@ paths:
                   description: 'Whether this is a directory mount (file only, default false).'
                 fs_path:
                   type: string
-                  description: 'Host path. Required for directory mounts and host file mounts. Optional for file mounts with content (default: inside the resource directory). An absolute path can be anywhere on the host; a relative path is inside the resource directory. A directory or file mount outside the resource directory needs a token with the deploy permission. Jangada never deletes a path outside the resource directory.'
+                  description: 'Host path. Required for directory mounts and host file mounts. Optional for file mounts with content (default: inside the resource directory). An absolute path can be anywhere on the host; a relative path is inside the resource directory. A directory or file mount outside the resource directory needs a token with the deploy permission. Lighter never deletes a path outside the resource directory.'
               type: object
               additionalProperties: false
       responses:
@@ -7844,7 +7844,7 @@ paths:
       tags:
         - Destinations
       summary: 'Create destination'
-      description: "Create a Docker network destination on a server owned by the authenticated team. The network must be new: Docker's built-in networks (bridge, host, none) and networks that already exist on a standalone server are rejected, because Jangada connects the proxy to the destination network."
+      description: "Create a Docker network destination on a server owned by the authenticated team. The network must be new: Docker's built-in networks (bridge, host, none) and networks that already exist on a standalone server are rejected, because Lighter connects the proxy to the destination network."
       operationId: create-server-destination
       parameters:
         -
@@ -8118,11 +8118,11 @@ paths:
       tags:
         - DigitalOcean
       summary: 'Create a server on DigitalOcean'
-      description: 'Create a DigitalOcean droplet and link it as a Jangada server. A cloud-init script or extra SSH key IDs need a token with the deploy permission.'
+      description: 'Create a DigitalOcean droplet and link it as a Lighter server. A cloud-init script or extra SSH key IDs need a token with the deploy permission.'
       operationId: create-digitalocean-server
       responses:
         '201':
-          description: 'DigitalOcean droplet created and linked to a Jangada server.'
+          description: 'DigitalOcean droplet created and linked to a Lighter server.'
         '401':
           $ref: '#/components/responses/401'
         '403':
@@ -8357,7 +8357,7 @@ paths:
         '401':
           $ref: '#/components/responses/401'
         '403':
-          description: 'No write access to the application. Without write access on the whole team, only a record that Jangada created and that no other resource uses can be replaced.'
+          description: 'No write access to the application. Without write access on the whole team, only a record that Lighter created and that no other resource uses can be replaced.'
         '404':
           $ref: '#/components/responses/404'
         '422':
@@ -8402,7 +8402,7 @@ paths:
         '401':
           $ref: '#/components/responses/401'
         '403':
-          description: 'No write access to the service. Without write access on the whole team, only a record that Jangada created and that no other resource uses can be replaced.'
+          description: 'No write access to the service. Without write access on the whole team, only a record that Lighter created and that no other resource uses can be replaced.'
         '404':
           $ref: '#/components/responses/404'
         '422':
@@ -8417,7 +8417,7 @@ paths:
       tags:
         - DNS
       summary: 'Release Application DNS Record'
-      description: 'Release the managed DNS record of a hostname that the application no longer uses. Jangada deletes the record at Cloudflare only when it created the record, the record did not change, and no other resource uses the hostname. Removing a domain through the API already queues this release; use this endpoint to retry it or to keep the record.'
+      description: 'Release the managed DNS record of a hostname that the application no longer uses. Lighter deletes the record at Cloudflare only when it created the record, the record did not change, and no other resource uses the hostname. Removing a domain through the API already queues this release; use this endpoint to retry it or to keep the record.'
       operationId: release-application-dns-record
       parameters:
         -
@@ -8471,7 +8471,7 @@ paths:
       tags:
         - DNS
       summary: 'Release Service DNS Record'
-      description: 'Release the managed DNS record of a hostname that the service no longer uses. Jangada deletes the record at Cloudflare only when it created the record, the record did not change, and no other resource uses the hostname. Removing a domain through the API already queues this release; use this endpoint to retry it or to keep the record.'
+      description: 'Release the managed DNS record of a hostname that the service no longer uses. Lighter deletes the record at Cloudflare only when it created the record, the record did not change, and no other resource uses the hostname. Removing a domain through the API already queues this release; use this endpoint to retry it or to keep the record.'
       operationId: release-service-dns-record
       parameters:
         -
@@ -9349,7 +9349,7 @@ paths:
       tags:
         - Hetzner
       summary: 'Create Hetzner Server'
-      description: 'Create a new server on Hetzner and register it in Jangada. A cloud-init script or extra SSH key IDs need a token with the deploy permission.'
+      description: 'Create a new server on Hetzner and register it in Lighter. A cloud-init script or extra SSH key IDs need a token with the deploy permission.'
       operationId: create-hetzner-server
       requestBody:
         description: 'Hetzner server creation parameters'
@@ -9560,7 +9560,7 @@ paths:
       operationId: create-hostinger-server
       responses:
         '201':
-          description: 'Hostinger VPS purchased and linked to a Jangada server.'
+          description: 'Hostinger VPS purchased and linked to a Lighter server.'
         '401':
           $ref: '#/components/responses/401'
         '403':
@@ -9685,7 +9685,7 @@ paths:
         '422':
           $ref: '#/components/responses/422'
         '502':
-          description: 'Jangada could not connect to the provider API.'
+          description: 'Lighter could not connect to the provider API.'
       security:
         -
           bearerAuth: []
@@ -9810,7 +9810,7 @@ paths:
         '422':
           $ref: '#/components/responses/422'
         '502':
-          description: 'Jangada could not connect to the provider API.'
+          description: 'Lighter could not connect to the provider API.'
       security:
         -
           bearerAuth: []
@@ -9849,7 +9849,7 @@ paths:
         '422':
           description: 'The token is not a Cloudflare token.'
         '502':
-          description: 'Jangada could not connect to the Cloudflare API.'
+          description: 'Lighter could not connect to the Cloudflare API.'
       security:
         -
           bearerAuth: []
@@ -10078,7 +10078,7 @@ paths:
   /version:
     get:
       summary: Version
-      description: 'Get Jangada version.'
+      description: 'Get Lighter version.'
       operationId: version
       responses:
         '200':
@@ -12564,7 +12564,7 @@ paths:
         '404':
           $ref: '#/components/responses/404'
         '409':
-          description: 'The instance does not allow image scanning, or another Jangada instance manages the server.'
+          description: 'The instance does not allow image scanning, or another Lighter instance manages the server.'
         '422':
           $ref: '#/components/responses/422'
       security:
@@ -12782,7 +12782,7 @@ paths:
         '400':
           $ref: '#/components/responses/400'
         '403':
-          description: 'The token needs the deploy permission to change the proxy type or a setting that Jangada applies on the server.'
+          description: 'The token needs the deploy permission to change the proxy type or a setting that Lighter applies on the server.'
         '404':
           $ref: '#/components/responses/404'
         '422':
@@ -13010,7 +13010,7 @@ paths:
     post:
       tags:
         - Servers
-      summary: 'Migrate server to another Jangada instance'
+      summary: 'Migrate server to another Lighter instance'
       description: 'Start a transfer in the background: export this server, import and claim it on the target instance (with the given token), then disable automations here. All secrets of the server, also locked environment variables, are sent to the target. Follow the progress with GET /servers/{uuid}/transfer. The target URL must use https. Requires read:sensitive and write, and the owner role of the server team.'
       operationId: migrate-server-between-instances
       parameters:
@@ -13138,7 +13138,7 @@ paths:
       tags:
         - Servers
       summary: 'Import server transfer bundle'
-      description: 'Import a server transfer bundle into this Jangada instance (adopt mode by default). This instance then manages the server, and Sentinel reports to it. Needs a token with the write and deploy permissions.'
+      description: 'Import a server transfer bundle into this Lighter instance (adopt mode by default). This instance then manages the server, and Sentinel reports to it. Needs a token with the write and deploy permissions.'
       operationId: import-server-transfer-bundle
       requestBody:
         required: true
@@ -13287,7 +13287,7 @@ paths:
                 ssh_host_key:
                   type: string
                   example: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA...'
-                  description: 'The SSH host key(s) of the server, as public key lines (for example the content of /etc/ssh/ssh_host_ed25519_key.pub) or known_hosts lines. Without it, Jangada trusts the key that the server sends on the first connection.'
+                  description: 'The SSH host key(s) of the server, as public key lines (for example the content of /etc/ssh/ssh_host_ed25519_key.pub) or known_hosts lines. Without it, Lighter trusts the key that the server sends on the first connection.'
               type: object
       responses:
         '201':
@@ -13381,7 +13381,7 @@ paths:
         -
           name: remove_resources_from_server
           in: query
-          description: 'With force=true, also remove the containers, volumes, and files of the resources from the server. Set it to false to delete the resources only from Jangada and leave them running on the server.'
+          description: 'With force=true, also remove the containers, volumes, and files of the resources from the server. Set it to false to delete the resources only from Lighter and leave them running on the server.'
           required: false
           schema:
             type: boolean
@@ -13490,11 +13490,11 @@ paths:
                 public_ipv4:
                   type: string
                   nullable: true
-                  description: 'Public IPv4 that DNS checks and DNS records use instead of the server IP, for servers that Jangada reaches over a private network. Ignored for localhost. Null removes it.'
+                  description: 'Public IPv4 that DNS checks and DNS records use instead of the server IP, for servers that Lighter reaches over a private network. Ignored for localhost. Null removes it.'
                 public_ipv6:
                   type: string
                   nullable: true
-                  description: 'Public IPv6 that DNS checks and DNS records use instead of the server IP, for servers that Jangada reaches over a private network. Ignored for localhost. Null removes it.'
+                  description: 'Public IPv6 that DNS checks and DNS records use instead of the server IP, for servers that Lighter reaches over a private network. Ignored for localhost. Null removes it.'
                 server_timezone:
                   type: string
                   description: 'Timezone of the server, for example Europe/Berlin. Scheduled tasks and backups use it.'
@@ -13640,7 +13640,7 @@ paths:
       tags:
         - Servers
       summary: 'Reset host key'
-      description: 'Remove the trusted SSH host key of the server, or trust the given key. Without ssh_host_key, Jangada trusts the key that the server sends on the next connection.'
+      description: 'Remove the trusted SSH host key of the server, or trust the given key. Without ssh_host_key, Lighter trusts the key that the server sends on the next connection.'
       operationId: reset-server-host-key-by-uuid
       parameters:
         -
@@ -13688,7 +13688,7 @@ paths:
       tags:
         - Servers
       summary: 'Restore previous IP'
-      description: 'Put back the IP address that Jangada replaced with a placeholder because the server stayed unreachable, then start a validation. Fails when the IP is not a placeholder, when there is no previous IP, or when another server uses the previous IP and SSH port.'
+      description: 'Put back the IP address that Lighter replaced with a placeholder because the server stayed unreachable, then start a validation. Fails when the IP is not a placeholder, when there is no previous IP, or when another server uses the previous IP and SSH port.'
       operationId: restore-server-previous-ip-by-uuid
       parameters:
         -
@@ -13861,7 +13861,7 @@ paths:
                   type: string
                   enum: [both, www, non-www]
                 max_restart_count:
-                  description: 'Maximum Docker restart count before Jangada stops the container. Set to 0 to disable the limit.'
+                  description: 'Maximum Docker restart count before Lighter stops the container. Set to 0 to disable the limit.'
                   type: [integer, 'null']
                   minimum: 0
               type: object
@@ -14195,7 +14195,7 @@ paths:
         '429':
           description: 'Too many uploads at the same time.'
         '507':
-          description: 'The backup uploads of the team or of all teams use their storage limit, or the Jangada host has not enough free disk space.'
+          description: 'The backup uploads of the team or of all teams use their storage limit, or the Lighter host has not enough free disk space.'
       security:
         -
           bearerAuth: []
@@ -15313,7 +15313,7 @@ paths:
       tags:
         - Services
       summary: 'Migrate to Server'
-      description: 'Migrate a service to another destination/server owned by the authenticated team. Stops the service, optionally transfers persistent volume data when both servers are managed by Jangada, and updates database records. Redeploy after migration completes.'
+      description: 'Migrate a service to another destination/server owned by the authenticated team. Stops the service, optionally transfers persistent volume data when both servers are managed by Lighter, and updates database records. Redeploy after migration completes.'
       operationId: migrate-service-by-uuid
       parameters:
         -
@@ -15546,7 +15546,7 @@ paths:
                   description: 'Whether this is a directory mount (file only, default false).'
                 fs_path:
                   type: string
-                  description: 'Host path. Required for directory mounts and host file mounts. Optional for file mounts with content (default: inside the resource directory). An absolute path can be anywhere on the host; a relative path is inside the resource directory. A directory or file mount outside the resource directory needs a token with the deploy permission. Jangada never deletes a path outside the resource directory.'
+                  description: 'Host path. Required for directory mounts and host file mounts. Optional for file mounts with content (default: inside the resource directory). An absolute path can be anywhere on the host; a relative path is inside the resource directory. A directory or file mount outside the resource directory needs a token with the deploy permission. Lighter never deletes a path outside the resource directory.'
               type: object
               additionalProperties: false
       responses:
@@ -17473,7 +17473,7 @@ paths:
       tags:
         - Vultr
       summary: 'Create Vultr Server'
-      description: 'Create a Vultr instance and link it as a Jangada server. A cloud-init script or extra SSH key IDs need a token with the deploy permission.'
+      description: 'Create a Vultr instance and link it as a Lighter server. A cloud-init script or extra SSH key IDs need a token with the deploy permission.'
       operationId: create-vultr-server
       responses:
         '201':
@@ -17812,7 +17812,7 @@ components:
         limits_cpu_shares:
           type: integer
         config_hash:
-          description: 'Internal hash that Jangada uses to find configuration changes that need a restart. It changes only when the database starts, so do not use it to compare configurations.'
+          description: 'Internal hash that Lighter uses to find configuration changes that need a restart. It changes only when the database starts, so do not use it to compare configurations.'
           type:
             - string
             - 'null'
@@ -18209,7 +18209,7 @@ components:
           $ref: '#/components/schemas/ApplicationPreview'
       type: object
     ManagedDnsRecord:
-      description: 'DNS record that Jangada manages at a DNS provider.'
+      description: 'DNS record that Lighter manages at a DNS provider.'
       properties:
         uuid:
           type: string
@@ -18224,7 +18224,7 @@ components:
           description: 'Server IP address that the record points to.'
           type: string
         owned:
-          description: 'Jangada created the record, so it can delete it.'
+          description: 'Lighter created the record, so it can delete it.'
           type: boolean
         integration_token_uuid:
           type: string
@@ -18960,7 +18960,7 @@ components:
           description: 'The date and time when the application was deleted.'
         compose_parsing_version:
           type: string
-          description: 'How Jangada parse the compose file.'
+          description: 'How Lighter parses the compose file.'
         custom_nginx_configuration:
           type: string
           nullable: true
@@ -19324,7 +19324,7 @@ components:
         disabled_reason:
           type: string
           nullable: true
-          description: 'Why Jangada disabled the task automatically. It is cleared when the task is enabled again.'
+          description: 'Why Lighter disabled the task automatically. It is cleared when the task is enabled again.'
         created_at:
           type: string
           format: date-time
@@ -19646,7 +19646,7 @@ components:
           description: 'The raw docker-compose.yml file of the service.'
         docker_compose:
           type: string
-          description: 'The docker-compose.yml file that is parsed and modified by Jangada.'
+          description: 'The docker-compose.yml file that is parsed and modified by Lighter.'
         destination_type:
           type: string
           description: 'Destination type.'

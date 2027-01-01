@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // The status of one image as the rules leave it.
@@ -30,7 +30,7 @@ func pull(again string) *Action {
 const (
 	newTag       = "16.4-alpine"
 	redeployPull = "A newer build of this image fixes it. Redeploy this app to pull it."
-	fixedNoted   = " Jangada scanned it 2 hours ago: it fixes these problems and adds none that attackers use."
+	fixedNoted   = " Lighter scanned it 2 hours ago: it fixes these problems and adds none that attackers use."
 )
 
 func TestSentences(t *testing.T) {
@@ -81,7 +81,7 @@ func TestSentences(t *testing.T) {
 		{"an exploited one stays", canUpdate(1, 1, 2, 0, to(newTag)), "Update to 16.4-alpine. This fixes 3 serious problems (1 critical, 2 high)."},
 		{"newer build", canUpdate(0, 1, 2, 0, pull("restart")), "A newer build of this image is available. Pull it and restart. This fixes 3 serious problems (1 critical, 2 high)." + use},
 		{"newer build of a compose app", canUpdate(0, 1, 2, 0, &Action{Type: "pull_latest", Sentence: redeployPull}), "A newer build of this image is available. Redeploy this app to pull it. This fixes 3 serious problems (1 critical, 2 high)." + use},
-		{"newer Jangada", canUpdate(0, 1, 2, 0, &Action{Type: "pull_latest", Sentence: ownText}), ownText + " This fixes 3 serious problems (1 critical, 2 high)." + use},
+		{"newer Lighter", canUpdate(0, 1, 2, 0, &Action{Type: "pull_latest", Sentence: ownText}), ownText + " This fixes 3 serious problems (1 critical, 2 high)." + use},
 		{"major version", canUpdate(0, 1, 0, 0, upgrade), "Upgrade lodash to 5.0.0 or later, then redeploy. This fixes 1 serious problem (1 critical)." + majorNote + " Attackers are not known to use it."},
 		{"update off an old system", eol(canUpdate(0, 1, 2, 0, to(newTag))), "Update to 16.4-alpine. This fixes 3 serious problems (1 critical, 2 high). It moves off Alpine 3.16, which no longer gets security fixes." + use},
 	} {
@@ -110,9 +110,9 @@ func TestSentences(t *testing.T) {
 	// Each reason for another check, also one that this version does not know.
 	partly := &state{images: 3, scanned: 1, checked: store.Now()}
 	old := &state{images: 1, scanned: 1, checked: store.Now().AddDate(0, 0, -4)}
-	k.same("part", partly.headline(""), "Jangada needs to check this image again: 1 of 3 images were checked.")
-	k.same("old", old.headline(""), "Jangada needs to check this image again: the last check was 4 days ago.")
-	for reason, want := range map[string]string{"db_outdated": "the vulnerability database is out of date", "image_changed": "the running image is not the checked image", "versions_unchecked": "Jangada has not checked for newer versions yet", "something_new": "the last check is incomplete"} {
+	k.same("part", partly.headline(""), "Lighter needs to check this image again: 1 of 3 images were checked.")
+	k.same("old", old.headline(""), "Lighter needs to check this image again: the last check was 4 days ago.")
+	for reason, want := range map[string]string{"db_outdated": "the vulnerability database is out of date", "image_changed": "the running image is not the checked image", "versions_unchecked": "Lighter has not checked for newer versions yet", "something_new": "the last check is incomplete"} {
 		k.same(reason, partly.why(reason), want)
 	}
 	k.same("no date", ago(time.Time{}), "a while ago")
@@ -146,7 +146,7 @@ func TestSentences(t *testing.T) {
 	k.same("until then", []any{noFix(1).advices("this app"), noFix(2).advices("this service")},
 		[]any{[]string{"Until then, limit access to this app, or ignore the problem if the part is not used."}, []string{"Until then, limit access to this service, or ignore problems in unused parts."}})
 
-	// An image that Jangada builds has only a commit as its tag.
+	// An image that Lighter builds has only a commit as its tag.
 	const built = "k8s0w4c:3f2a1c9e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39"
 	for _, tc := range []struct {
 		pack   string
@@ -175,9 +175,9 @@ func TestSentences(t *testing.T) {
 		return Fields{"kind": kind, "ref": ref, "better": false, "fixed_ids": fixed}
 	}
 	const one, two = "CVE-2024-6119", "CVE-2024-0001"
-	const runs = "Jangada checked Docker Hub 3 hours ago: you already run the newest 8.x version."
+	const runs = "Lighter checked Docker Hub 3 hours ago: you already run the newest 8.x version."
 	const included = " The problem is in openssl. Fixed versions exist, but the image does not include them yet."
-	const major = ", a new major version, fixes it. Jangada does not change major versions for you, because they can need a data migration or code changes: read its upgrade notes first."
+	const major = ", a new major version, fixes it. Lighter does not change major versions for you, because they can need a data migration or code changes: read its upgrade notes first."
 	for _, tc := range []struct {
 		name, raw, ref string
 		check          Fields
@@ -187,11 +187,11 @@ func TestSentences(t *testing.T) {
 		{"no fixed package", finding(one, ""), "mysql:8.0", check("no_better"), noFixYet, runs + " The problem is in openssl, and no fixed version of it exists yet."},
 		{"runs the newest", finding(one, "3.5.9"), "mysql:8.0", check("no_better"), "The fix is not in the newest mysql 8.x image yet.", runs + included},
 		{"two packages", finding(one, "3.5.9") + strings.Replace(finding(one, "3.5.9"), "openssl", "openssl-libs", 1), "mysql:8.0", check("no_better"), "The fix is not in the newest mysql 8.x image yet.", runs + included},
-		{"newer without the fix", finding(one, "3.5.9"), "mysql:8.0", check("no_better", worse("line", "mysql:8.4")), "The fix is not in the newest mysql 8.x image yet.", "Jangada checked Docker Hub 3 hours ago: 8.4 is newer, but not better." + included},
-		{"newer with the fix", finding(one, "3.5.9"), "mysql:8.0", check("no_better", worse("line", "mysql:8.4", one)), "The image does not include the fix yet.", "Jangada checked Docker Hub 3 hours ago: 8.4 is newer, but not better." + included},
+		{"newer without the fix", finding(one, "3.5.9"), "mysql:8.0", check("no_better", worse("line", "mysql:8.4")), "The fix is not in the newest mysql 8.x image yet.", "Lighter checked Docker Hub 3 hours ago: 8.4 is newer, but not better." + included},
+		{"newer with the fix", finding(one, "3.5.9"), "mysql:8.0", check("no_better", worse("line", "mysql:8.4", one)), "The image does not include the fix yet.", "Lighter checked Docker Hub 3 hours ago: 8.4 is newer, but not better." + included},
 		{"two newer", finding(one, ""), "quay.io/keycloak/keycloak:26.0", check("no_better", worse("same_tag", "quay.io/keycloak/keycloak:26.0"), worse("line", "quay.io/keycloak/keycloak:26.4")), noFixYet,
-			"Jangada checked Quay 3 hours ago: a newer build of 26.0 and 26.4 are newer, but not better. The problem is in openssl, and no fixed version of it exists yet."},
-		{"no version in the tag", finding(one, "3.5.9"), "mysql:latest", check("no_better"), "The image does not include the fix yet.", "Jangada checked Docker Hub 3 hours ago: you already run the newest build of latest." + included},
+			"Lighter checked Quay 3 hours ago: a newer build of 26.0 and 26.4 are newer, but not better. The problem is in openssl, and no fixed version of it exists yet."},
+		{"no version in the tag", finding(one, "3.5.9"), "mysql:latest", check("no_better"), "The image does not include the fix yet.", "Lighter checked Docker Hub 3 hours ago: you already run the newest build of latest." + included},
 		{"not checked", finding(one, "3.5.9") + finding(two, "3.5.9"), "mysql:8.0", Fields{"status": "auth_required"}, "The image does not include the fixes yet.", ""},
 		{"one of two", finding(one, "3.5.9") + finding(two, ""), "mysql:8.0", check("no_better"), "The image does not include some of the fixes yet.",
 			runs + " The problems are in openssl. Some of them have a fixed version that the image does not include yet."},
@@ -211,7 +211,7 @@ func TestSentences(t *testing.T) {
 	}
 	pack := k.application("nixpacks", nil)
 	builder := inspect(k.DB, k.scanOf(pack, 1, find("Ka"), Fields{"builds_image": true, "candidates": check("ok")}), pack, Policy{})
-	k.same("builder", []any{builder.sentence(), builder.advices("this app"), builder.provenance(nil), builder.security(nil)["action"]}, []any{"This app has a security problem that attackers are using. " + builderText, []string{}, "", "Needs a builder update in a Jangada release."})
+	k.same("builder", []any{builder.sentence(), builder.advices("this app"), builder.provenance(nil), builder.security(nil)["action"]}, []any{"This app has a security problem that attackers are using. " + builderText, []string{}, "", "Needs a builder update in a Lighter release."})
 
 	// Where a better version comes from.
 	offer := func(kind, ref string, more Fields) Fields {
@@ -270,12 +270,12 @@ func TestCards(t *testing.T) {
 	for _, c := range cards {
 		got = append(got, c.Name+" "+c.Label+": "+c.Lines[0])
 	}
-	k.same("rows", header+"\n"+strings.Join(got, "\n"), "1 of 3 images needs an update\nproxy Update now: nginx:1.21 has a security problem that attackers are using. Update to 1.29 to fix it.\ncache Check needed: redis:7 needs another check: Jangada has not checked for newer versions yet.\nmail Not checked: mailpit:1 has not been checked yet.")
+	k.same("rows", header+"\n"+strings.Join(got, "\n"), "1 of 3 images needs an update\nproxy Update now: nginx:1.21 has a security problem that attackers are using. Update to 1.29 to fix it.\ncache Check needed: redis:7 needs another check: Lighter has not checked for newer versions yet.\nmail Not checked: mailpit:1 has not been checked yet.")
 	if x := cards[0]; len(x.Problems) != 3 || x.Problems[0]["id"] != "Ka" || x.More != "and 2 more problems that this update fixes" || !strings.HasPrefix(x.Source, "1.29 is the newest 1.x release on Docker Hub.") || x.Action == nil || x.Digest != shortDigest(id(1)) {
 		t.Errorf("%+v", x)
 	}
 	checkCandidates(k.App, cards[1].Scan)
-	if _, cards = Load(k.DB, 0, r).Cards(k.DB); cards[1].Label != "Checking" || cards[1].Lines[0] != "Jangada is checking for newer versions of redis:7." {
+	if _, cards = Load(k.DB, 0, r).Cards(k.DB); cards[1].Label != "Checking" || cards[1].Lines[0] != "Lighter is checking for newer versions of redis:7." {
 		t.Error(cards[1])
 	}
 }

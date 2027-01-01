@@ -19,7 +19,7 @@ func TestRecoveryLimits(t *testing.T) {
 	for _, domain := range []string{"gmail.com", "example.com"} {
 		for i, local := range []string{"a.b", "ab+test", "ab", "a.b+mail"} {
 			req := httptest.NewRequest("POST", "/api/ui/forgot-password", strings.NewReader(`{"email":"`+local+"@"+domain+`"}`))
-			req.Header.Set("X-Requested-With", "Jangada")
+			req.Header.Set("X-Requested-With", "Lighter")
 			req.Header.Set("Content-Type", "application/json")
 			req.RemoteAddr = fmt.Sprintf("192.0.2.%d:2000", i+1)
 			w := httptest.NewRecorder()

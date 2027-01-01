@@ -1,6 +1,6 @@
-# Working on Jangada
+# Working on Lighter
 
-Jangada is a rewrite of Coolify 4.7.13 in one Go program with SQLite. `upstream/` holds the official source at commit
+Lighter is a rewrite of Coolify 4.7.13 in one Go program with SQLite. `upstream/` holds the official source at commit
 `521498a8` (not in git). It decides what is correct: same API answers, same commands on servers, same files.
 
 ## Rules

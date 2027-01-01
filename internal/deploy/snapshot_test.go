@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/app"
+	"github.com/zontaggio/lighter/internal/app"
 )
 
 func TestSnapshotChanges(t *testing.T) {

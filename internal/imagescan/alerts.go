@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func Register(a *app.App) {
@@ -286,7 +286,7 @@ func updateAlerts(a *app.App, d *store.DB, r, scan *store.Row, daily bool) Field
 			if !newFix {
 				digestAction = "Check again: the last check is incomplete."
 				if pending {
-					digestAction = "Check again: Jangada has not checked for newer versions yet."
+					digestAction = "Check again: Lighter has not checked for newer versions yet."
 				}
 				changes = nil
 			}

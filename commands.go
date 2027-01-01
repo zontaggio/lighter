@@ -16,20 +16,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/account"
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/database"
-	"github.com/zontaggio/jangada/internal/deploy"
-	"github.com/zontaggio/jangada/internal/oauth"
-	"github.com/zontaggio/jangada/internal/schedule"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/session"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/account"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/database"
+	"github.com/zontaggio/lighter/internal/deploy"
+	"github.com/zontaggio/lighter/internal/oauth"
+	"github.com/zontaggio/lighter/internal/schedule"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/session"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
-const usage = `usage: jangada [command]
+const usage = `usage: lighter [command]
 Without a command it runs the server. The other commands:
 
   cleanup:names [--model=Project] [--dry-run | --force] [--backup]
@@ -104,7 +104,7 @@ func health([]string) error {
 	return err
 }
 
-// importCoolify takes over the data of a Coolify: "pg_dump --data-only -U coolify coolify | jangada import".
+// importCoolify takes over the data of a Coolify: "pg_dump --data-only -U coolify coolify | lighter import".
 func importCoolify([]string) error {
 	c := app.ConfigFromEnv()
 	if _, err := os.Lstat(c.Database()); err == nil {
@@ -419,7 +419,7 @@ func deleteOwned(a *app.App, teams []int64, servers, resources []*store.Row) int
 
 func deleteServices(args []string) error {
 	if len(args) != 0 {
-		return errors.New("usage: jangada services:delete")
+		return errors.New("usage: lighter services:delete")
 	}
 	a, err := app.New(app.ConfigFromEnv())
 	if err != nil {

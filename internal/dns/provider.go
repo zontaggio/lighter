@@ -13,12 +13,12 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
-const teamAccess = "You need write access on the whole team to change a DNS record that Jangada did not create or that other resources use."
+const teamAccess = "You need write access on the whole team to change a DNS record that Lighter did not create or that other resources use."
 
 var unavailable = app.Fail(400, "Cloudflare DNS records could not be checked.")
 
@@ -60,7 +60,7 @@ func (z Zone) cloudflare(ctx context.Context, a *app.App, method, path string, b
 		resp, err = a.HTTP.Do(req.Clone(ctx))
 	}
 	if err != nil {
-		return 0, app.Fail(502, "Could not connect to the Cloudflare API. Check the network connection of Jangada and try again.")
+		return 0, app.Fail(502, "Could not connect to the Cloudflare API. Check the network connection of Lighter and try again.")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 403 {

@@ -1,8 +1,8 @@
 package deploy
 
 import (
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
 	"strings"
 	"testing"
 )

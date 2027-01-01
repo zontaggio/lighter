@@ -5,11 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/compose"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/resource"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/compose"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/resource"
 )
 
 func TestCloneSourceFailures(t *testing.T) {
@@ -89,7 +89,7 @@ func TestCloneArchiveDirectories(t *testing.T) {
 		user, dir string
 		fail      bool
 	}{
-		{"root", "", false}, {"alice", "/var/tmp/jangada-clone.A123456789", false}, {"alice", "/var/tmp/jangada-clone.A123456789", true}, {"alice", "/var/tmp/other", true},
+		{"root", "", false}, {"alice", "/var/tmp/lighter-clone.A123456789", false}, {"alice", "/var/tmp/lighter-clone.A123456789", true}, {"alice", "/var/tmp/other", true},
 	} {
 		d.Exec("UPDATE servers SET user=?", tc.user)
 		fake := &apptest.Remote{Reply: func(cmd string) remote.Result {

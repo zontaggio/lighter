@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/store"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/account"
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/session"
+	"github.com/zontaggio/lighter/internal/account"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/session"
 )
 
 func TestAllowSSOLink(t *testing.T) {
@@ -286,7 +286,7 @@ func TestImportPreservesExistingTarget(t *testing.T) {
 	for _, data := range []string{"not a database", ""} {
 		dir := t.TempDir()
 		t.Setenv("DATA_DIR", dir)
-		path := dir + "/jangada.db"
+		path := dir + "/lighter.db"
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}

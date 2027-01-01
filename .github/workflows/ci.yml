@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: docker build -t jangada .
+      - run: docker build -t lighter .
 
   commits:
     if: github.event_name == 'pull_request'

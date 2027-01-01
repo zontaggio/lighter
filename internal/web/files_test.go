@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/remote"
 )
 
 func TestFileBrowser(t *testing.T) {
@@ -109,7 +109,7 @@ func TestFileBrowser(t *testing.T) {
 		m.Close()
 		req, _ := http.NewRequest("POST", b.url+"/api"+base+"upload", &buf)
 		req.Header.Set("Content-Type", m.FormDataContentType())
-		req.Header.Set("X-Requested-With", "Jangada")
+		req.Header.Set("X-Requested-With", "Lighter")
 		res, err := b.http.Do(req)
 		if err != nil {
 			t.Fatal(err)

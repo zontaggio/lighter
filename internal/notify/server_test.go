@@ -11,15 +11,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // ours puts the name of the fork in a recording of the official messages. The fork has no support address.
 func ours(line []byte) []byte {
 	line = bytes.ReplaceAll(line, []byte(`<p><a href=\"https://coolify.io/docs/contact\">Contact Support</a></p>\n\n`), nil)
-	return bytes.ReplaceAll(line, []byte("Coolify"), []byte("Jangada"))
+	return bytes.ReplaceAll(line, []byte("Coolify"), []byte("Lighter"))
 }
 
 func TestServerNotifications(t *testing.T) {

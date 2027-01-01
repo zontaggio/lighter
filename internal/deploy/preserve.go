@@ -4,7 +4,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/lighter/internal/remote"
 )
 
 // Copy a checkout into a suffixed bind mount without following links in

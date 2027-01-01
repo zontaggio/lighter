@@ -13,7 +13,7 @@ function is_system(name) { return name == "mysql" || name == "sys" || name == "p
 tolower($0) ~ /^[ \t]*use[ \t]/ { skip = is_system(database($0)) }
 tolower($0) ~ /^[ \t]*create[ \t]+(database|schema)[ \t]/ { if (is_system(database($0))) { next } skip = 0 }
 /^\/\*!40103 SET TIME_ZONE=@OLD_TIME_ZONE/ { skip = 0 }
-!skip { print }' || echo 'Jangada could not filter the system databases of the backup;'; } | LC_ALL=C awk 'function emit(t,   r, k) {
+!skip { print }' || echo 'Lighter could not filter the system databases of the backup;'; } | LC_ALL=C awk 'function emit(t,   r, k) {
   if (dl != ";") { r = ""; while ((k = index(t, dl)) > 0) { r = r substr(t, 1, k - 1) ";"; t = substr(t, k + length(dl)) } t = r t }
   gsub(/;/, "\n", t)
   printf "%s", t
@@ -93,4 +93,4 @@ function is_system(name) { return name == "mysql" || name == "sys" || name == "p
 tolower($0) ~ /^[ \t]*use[ \t]/ { skip = is_system(database($0)) }
 tolower($0) ~ /^[ \t]*create[ \t]+(database|schema)[ \t]/ { if (is_system(database($0))) { next } skip = 0 }
 /^\/\*!40103 SET TIME_ZONE=@OLD_TIME_ZONE/ { skip = 0 }
-!skip { print }' || echo 'Jangada could not filter the system databases of the backup;'; } | mysql $client_safety -u root ${root_password:+"-p$root_password"} ${MYSQL_DATABASE:-default}
+!skip { print }' || echo 'Lighter could not filter the system databases of the backup;'; } | mysql $client_safety -u root ${root_password:+"-p$root_password"} ${MYSQL_DATABASE:-default}

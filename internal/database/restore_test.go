@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
-	"github.com/zontaggio/jangada/internal/remote"
+	"github.com/zontaggio/lighter/internal/remote"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func TestRestoreScripts(t *testing.T) {
@@ -686,7 +686,7 @@ func TestImportSignals(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "proc", pid), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "proc", pid, "environ"), []byte("LANG=C\x00JANGADA_IMPORT="+value+"\x00HOME=/\x00"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "proc", pid, "environ"), []byte("LANG=C\x00LIGHTER_IMPORT="+value+"\x00HOME=/\x00"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}

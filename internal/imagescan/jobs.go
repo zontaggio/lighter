@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 const (
@@ -203,7 +203,7 @@ func ScanNow(a *app.App, r *store.Row) error {
 	case running != nil:
 		return refuse("A scan is already running.")
 	case on != nil && server.Transferred(on):
-		return refuse("Another Jangada instance manages this server now.")
+		return refuse("Another Lighter instance manages this server now.")
 	case !Enabled(a.DB, r, on):
 		return refuse("Image scanning is off for this resource.")
 	case r.T.Name == "applications" && latestDeployment(a.DB, r) == 0 && len(Current(a.DB, r)) == 0:
@@ -221,7 +221,7 @@ func ScanNow(a *app.App, r *store.Row) error {
 // ScanHostNow queues a scan of the packages of a server.
 func ScanHostNow(a *app.App, s *store.Row) error {
 	if server.Transferred(s) {
-		return refuse("This server is managed by another Jangada instance.")
+		return refuse("This server is managed by another Lighter instance.")
 	}
 	if !canScan(a, s) {
 		return refuse("Turn on image scanning for this server first.")

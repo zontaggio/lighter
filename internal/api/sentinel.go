@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 type sentinelState struct {
@@ -56,7 +56,7 @@ func (s *Server) sentinelRoutes() {
 		switch c.In["containers"].(type) {
 		case []any, map[string]any:
 		default:
-			server.SetSentinelProblem(c.App, host, "Jangada rejected the push: the payload is not valid.")
+			server.SetSentinelProblem(c.App, host, "Lighter rejected the push: the payload is not valid.")
 		}
 		c.Check(nil, valid.Rules{"containers": {"present", "array"}})
 		server.SetSentinelProblem(c.App, host, "")

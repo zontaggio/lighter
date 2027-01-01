@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Action fixes problems of a scanned image. Its type is one of actionTypes.
@@ -49,8 +49,8 @@ func (x *Action) Key() string {
 var actionTypes = []string{"update_image", "pull_latest", "change_base", "rebuild", "upgrade_in_dockerfile", "upgrade_package", "rebuild_in_ci"}
 
 const (
-	ownText     = "Update Jangada to get a newer version."
-	builderText = "A fix exists, but it reaches this app only with a builder update in a Jangada release. To choose the base image yourself, use the Dockerfile build pack."
+	ownText     = "Update Lighter to get a newer version."
+	builderText = "A fix exists, but it reaches this app only with a builder update in a Lighter release. To choose the base image yourself, use the Dockerfile build pack."
 )
 
 var osPackages = []string{"apk", "deb", "rpm"}
@@ -591,8 +591,8 @@ func (s *state) security(off any) Fields {
 	case "update_now", "update_available":
 		action = s.actions[0].Sentence
 	case "no_fix":
-		if action = "No fix released yet. Jangada checks daily."; s.builder == s.open {
-			action = "Needs a builder update in a Jangada release."
+		if action = "No fix released yet. Lighter checks daily."; s.builder == s.open {
+			action = "Needs a builder update in a Lighter release."
 		}
 	case "check_needed":
 		action = "Check again: " + s.why(reason) + "."

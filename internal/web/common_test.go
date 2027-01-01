@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/account"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/account"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func TestProjectActions(t *testing.T) {
@@ -766,7 +766,7 @@ func TestSharedScopeAccess(t *testing.T) {
 		req, _ := http.NewRequest("POST", member.url+"/api"+tc.endpoint, strings.NewReader(`{"key":"ADDED","value":"new"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Page-Team", "0")
-		req.Header.Set("X-Requested-With", "Jangada")
+		req.Header.Set("X-Requested-With", "Lighter")
 		res, err := member.http.Do(req)
 		if err != nil {
 			t.Fatal(err)

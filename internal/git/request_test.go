@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/lighter/internal/apptest"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)

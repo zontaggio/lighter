@@ -15,11 +15,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 const (
@@ -76,21 +76,21 @@ func Message(code string, context Fields) string {
 	case "lock_busy":
 		return "Another scan is still running on " + host + "."
 	case "registry_auth":
-		return "Jangada cannot read this image from its registry. Log in to the registry on " + host + "."
+		return "Lighter cannot read this image from its registry. Log in to the registry on " + host + "."
 	case "build_server_off":
 		return "Image scanning is off on the build server."
 	case "scanning_off":
 		return "Turn on image scanning on " + host + "."
 	case "custom_command":
-		return "Jangada cannot check the image because this application uses a custom build or start command."
+		return "Lighter cannot check the image because this application uses a custom build or start command."
 	case "image_missing":
-		return "The image is not on " + host + ". Click Scan now to pull and scan it. An image that Jangada builds needs a new deploy."
+		return "The image is not on " + host + ". Click Scan now to pull and scan it. An image that Lighter builds needs a new deploy."
 	case "pull_failed":
-		return "Jangada could not pull the image to " + host + ". Check the image name, and log in to its registry on " + host + " if it is private."
+		return "Lighter could not pull the image to " + host + ". Check the image name, and log in to its registry on " + host + " if it is private."
 	case "truncated":
 		return "The scan result was too large to read completely."
 	case "no_package_database":
-		return "Jangada found no package database of a supported package manager (dpkg, rpm, apk, pacman) on " + host + "."
+		return "Lighter found no package database of a supported package manager (dpkg, rpm, apk, pacman) on " + host + "."
 	}
 	return "The scan could not run."
 }

@@ -17,12 +17,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/env"
-	"github.com/zontaggio/jangada/internal/session"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/env"
+	"github.com/zontaggio/lighter/internal/session"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
 // Handler returns the status and the body of the answer. A body is JSON, except for a Text. A handler can also end
@@ -419,7 +419,7 @@ func (s *Server) answer(c *Ctx, ip string) (status int, body any) {
 // fromPage tells whether a page of this program sent the request. Another site cannot send the header, because we answer
 // no preflight request, so the header also protects the session from forged requests.
 func (c *Ctx) fromPage() bool {
-	return c.R.Header.Get("X-Requested-With") == "Jangada" && c.R.Header.Get("Authorization") == ""
+	return c.R.Header.Get("X-Requested-With") == "Lighter" && c.R.Header.Get("Authorization") == ""
 }
 
 // answerPage runs a request of a browser session. The session can do what its user can do, so the switch and the

@@ -1,6 +1,6 @@
 package deploy
 
-import "github.com/zontaggio/jangada/internal/store"
+import "github.com/zontaggio/lighter/internal/store"
 
 // LogSkipped uses the deployment log format even when the worker never starts.
 func LogSkipped(db *store.DB, q *store.Row, reason string, details []string) {

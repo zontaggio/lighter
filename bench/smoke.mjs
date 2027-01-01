@@ -21,7 +21,7 @@ await page.waitForURL(url => url.pathname !== '/login')
 
 const api = async (method, path, body) => {
   const res = await page.evaluate(async ([method, path, body]) => {
-    const res = await fetch(path.startsWith('/ui') ? '/api' + path : '/api/v1' + path, { method, body: body && JSON.stringify(body), headers: { 'X-Requested-With': 'Jangada', 'Content-Type': 'application/json', Accept: 'application/json' } })
+    const res = await fetch(path.startsWith('/ui') ? '/api' + path : '/api/v1' + path, { method, body: body && JSON.stringify(body), headers: { 'X-Requested-With': 'Lighter', 'Content-Type': 'application/json', Accept: 'application/json' } })
     return { ok: res.ok, status: res.status, data: await res.json().catch(() => null) }
   }, [method, path, body])
   assert(res.ok, `${method} ${path}: ${res.status} ${JSON.stringify(res.data)}`)

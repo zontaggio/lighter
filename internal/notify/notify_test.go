@@ -15,9 +15,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func TestTargets(t *testing.T) {
@@ -242,7 +242,7 @@ func TestTransactional(t *testing.T) {
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
 		from = body["from"].(string)
-		if !strings.HasPrefix(body["subject"].(string), "Jangada: ") || strings.Contains(body["html"].(string), "<script>") || body["text"] == nil {
+		if !strings.HasPrefix(body["subject"].(string), "Lighter: ") || strings.Contains(body["html"].(string), "<script>") || body["text"] == nil {
 			t.Error(body)
 		}
 		return 200, `{"id":"sent"}`
@@ -256,7 +256,7 @@ func TestTransactional(t *testing.T) {
 		values data
 		want   string
 	}{
-		{data{"smtp_from_name": "   "}, `"Jangada" <sender@example.com>`},
+		{data{"smtp_from_name": "   "}, `"Lighter" <sender@example.com>`},
 		{data{"smtp_from_name": "Demo"}, `"Demo" <sender@example.com>`},
 		{data{"resend_from_name": "Test", "resend_from_address": "other@example.org"}, `"Test" <other@example.org>`},
 		{data{"smtp_from_address": "", "resend_from_address": ""}, ""},

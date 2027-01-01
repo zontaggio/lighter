@@ -6,13 +6,13 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/resource"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/resource"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 )
 
-const writeFileReason = "Jangada writes the file content on the server immediately, so it needs a token with the deploy permission."
+const writeFileReason = "Lighter writes the file content on the server immediately, so it needs a token with the deploy permission."
 
 func storages(c *Ctx, r *store.Row) (int, any) {
 	method := c.R.Method

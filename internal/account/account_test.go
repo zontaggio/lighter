@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // The values of RFC 6238, cut to six digits.

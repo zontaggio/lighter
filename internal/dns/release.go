@@ -5,15 +5,15 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 var Messages = map[string]string{
 	"deleted":            "The DNS record was deleted.",
 	"already_gone":       "The DNS record no longer existed.",
-	"not_owned":          "Jangada did not create the DNS record, so it was kept.",
-	"changed_externally": "The DNS record changed outside Jangada, so it was kept.",
+	"not_owned":          "Lighter did not create the DNS record, so it was kept.",
+	"changed_externally": "The DNS record changed outside Lighter, so it was kept.",
 	"kept":               "The DNS record was kept: another resource uses the hostname, or delete_record was false.",
 }
 var domainTables = []string{"applications", "application_previews", "service_applications"}

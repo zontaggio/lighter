@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 const denied = "You are not authorized to perform this action."
@@ -109,7 +109,7 @@ func (a *Actor) Deny(ability string, r *store.Row) string {
 				if whole && a.Admin(team) {
 					return ""
 				}
-				return "Only an admin can place resources on the server that runs Jangada."
+				return "Only an admin can place resources on the server that runs Lighter."
 			}
 			if whole || a.OnServer(Write, r) {
 				return ""
@@ -138,7 +138,7 @@ func (a *Actor) Deny(ability string, r *store.Row) string {
 			if a.Admin(team) || r.ID() != 0 && !a.DB.Exists("servers", "private_key_id = ? AND (id = 0 OR ip = 'host.docker.internal')", r.ID()) {
 				return ""
 			}
-			return "Only an admin can use the private key of the server that runs Jangada as a deploy key."
+			return "Only an admin can use the private key of the server that runs Lighter as a deploy key."
 		}
 		if view && team != 0 {
 			return yes(a.Member(team))

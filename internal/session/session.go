@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 const (
@@ -73,9 +73,9 @@ func (s *Store) forget(user int64) {
 // cookieName differs without HTTPS, because a browser does not let plain HTTP replace a Secure cookie of the same host.
 func cookieName(r *http.Request) string {
 	if _, err := strconv.ParseBool(os.Getenv("SESSION_SECURE_COOKIE")); err == nil || app.Secure(r) {
-		return "jangada_session"
+		return "lighter_session"
 	}
-	return "jangada_session_http"
+	return "lighter_session_http"
 }
 
 func hash(token string) string { h := sha256.Sum256([]byte(token)); return hex.EncodeToString(h[:]) }

@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/deploy"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/deploy"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func children(d *store.DB, r *store.Row) []*store.Row {
@@ -266,14 +266,14 @@ func applyDestination(a *app.App, j app.Job) error {
 	})
 }
 
-var cloneDirectory = regexp.MustCompile(`^/var/tmp/jangada-clone\.[a-zA-Z0-9]{10}$`)
+var cloneDirectory = regexp.MustCompile(`^/var/tmp/lighter-clone\.[a-zA-Z0-9]{10}$`)
 
 func CloneDirectory(ctx context.Context, a *app.App, s *store.Row) (string, error) {
 	var err error
 	dir := path.Join(a.BasePath, "clone", store.NewID())
 	if user := s.Str("user"); user != "" && user != "root" {
 		// Run as the SSH account so it can open the archive over SFTP.
-		dir, err = remote.RunRaw(ctx, a.Remote, s, "mktemp -d /var/tmp/jangada-clone.XXXXXXXXXX")
+		dir, err = remote.RunRaw(ctx, a.Remote, s, "mktemp -d /var/tmp/lighter-clone.XXXXXXXXXX")
 		if err != nil {
 			return "", err
 		}

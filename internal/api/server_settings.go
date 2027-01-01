@@ -1,12 +1,12 @@
 package api
 
 import (
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/imagescan"
-	"github.com/zontaggio/jangada/internal/schedule"
-	"github.com/zontaggio/jangada/internal/server"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/imagescan"
+	"github.com/zontaggio/lighter/internal/schedule"
+	"github.com/zontaggio/lighter/internal/server"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 	"maps"
 	"regexp"
 	"slices"
@@ -70,7 +70,7 @@ func (s *Server) serverSettingsRoutes() {
 			} else {
 				c.Authorize("update", host)
 				if name == "cloudflare-tunnel" && server.Transferred(host) {
-					c.Fail(422, "This server is managed by another Jangada instance.")
+					c.Fail(422, "This server is managed by another Lighter instance.")
 				}
 				if name == "cloudflare-tunnel" && host.ID() == 0 {
 					c.Fail(422, "Cloudflare Tunnel cannot be configured on the localhost server.")
@@ -96,7 +96,7 @@ func (s *Server) serverSettingsRoutes() {
 				}
 				previous := server.DrainType(st)
 				if name == "image-scanning" && server.Transferred(host) && (len(c.In) > 1 || !c.Has("is_image_scan_enabled") || c.Bool("is_image_scan_enabled", false)) {
-					c.Fail(409, "This server is managed by another Jangada instance.")
+					c.Fail(409, "This server is managed by another Lighter instance.")
 				}
 				st.Fill(c.Only(fields...))
 				if name == "log-drains" {

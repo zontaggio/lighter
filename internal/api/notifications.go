@@ -1,10 +1,10 @@
 package api
 
 import (
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/notify"
-	"github.com/zontaggio/jangada/internal/store"
-	"github.com/zontaggio/jangada/internal/valid"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/notify"
+	"github.com/zontaggio/lighter/internal/store"
+	"github.com/zontaggio/lighter/internal/valid"
 	"slices"
 	"strings"
 )
@@ -75,7 +75,7 @@ func notificationSettings(channel string) Handler {
 						if s, ok := v.(string); ok {
 							if m := notify.Validate(c.App, k, s); m != "" {
 								if prefix, _, blocked := strings.Cut(m, " Configure allowed internal targets:"); blocked && k == "smtp_host" && !c.Actor.InstanceAdmin() {
-									m = prefix + " Ask your Jangada administrator to allow this host."
+									m = prefix + " Ask your Lighter administrator to allow this host."
 								}
 								return []string{m}
 							}

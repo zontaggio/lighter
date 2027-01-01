@@ -1,9 +1,9 @@
 services:
-  jangada:
+  lighter:
     build: ../..
-    image: jangada:bench${SLOT:-}
+    image: lighter:bench${SLOT:-}
     environment: {APP_KEY: "${APP_KEY}", ROOT_USERNAME: "${ROOT_USERNAME}", ROOT_USER_EMAIL: "${ROOT_USER_EMAIL}", ROOT_USER_PASSWORD: "${ROOT_USER_PASSWORD}", API_RATE_LIMIT: "${API_RATE_LIMIT:-100000000}", API_FAILED_REQUEST_RATE_LIMIT: "0"}
-    volumes: ["data:/data/jangada", "../baseline/.keys/host:/data/jangada/ssh/keys/id.root@host.docker.internal:ro"]
+    volumes: ["data:/data/lighter", "../baseline/.keys/host:/data/lighter/ssh/keys/id.root@host.docker.internal:ro"]
     ports: ["127.0.0.1:${PORT:-18100}:8080"]
     depends_on: {host: {condition: service_healthy}}
   # The machine that the program runs on (the "localhost" server), the same one as in the baseline.

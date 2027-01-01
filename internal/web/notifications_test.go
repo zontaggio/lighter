@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/notify"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/notify"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 func TestNotificationPages(t *testing.T) {
@@ -471,5 +471,5 @@ func TestSMTPHostGuidance(t *testing.T) {
 	owner := x.login(x.user("owner@example.org").Str("email"), rootPassword)
 	settings := body{"smtp_host": "127.0.0.1"}
 	root.refused(422, "/settings/advanced#endpoint-section", "PATCH", "/notifications/email", settings)
-	owner.refused(422, "Ask your Jangada administrator", "PATCH", "/notifications/email", settings)
+	owner.refused(422, "Ask your Lighter administrator", "PATCH", "/notifications/email", settings)
 }

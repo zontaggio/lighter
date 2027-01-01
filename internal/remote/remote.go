@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 // Call is one command on a server. The zero values give a script that runs with the default time limit.
@@ -52,7 +52,7 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-var ErrHostKey = errors.New("The SSH host key of this server changed, so Jangada did not connect. An admin must check the new key on the Security page of the server.")
+var ErrHostKey = errors.New("The SSH host key of this server changed, so Lighter did not connect. An admin must check the new key on the Security page of the server.")
 
 const DefaultTimeout = time.Hour
 

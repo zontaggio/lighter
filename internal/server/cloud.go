@@ -18,9 +18,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/sshkey"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/sshkey"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 type provider struct{ base, validate, machines, key, field string }
@@ -55,7 +55,7 @@ func (e *HetznerError) Error() string {
 	case e.code == "maintenance" || e.status == 423 || e.status >= 500:
 		return "Hetzner cannot process the request now. Try again later."
 	case e.status == 401:
-		return "The Hetzner API token is invalid or expired. Update the cloud provider token in Jangada."
+		return "The Hetzner API token is invalid or expired. Update the cloud provider token in Lighter."
 	case e.status == 403:
 		return "The Hetzner API token does not have permission for this request. Use a token with read and write access."
 	case e.status == 404:

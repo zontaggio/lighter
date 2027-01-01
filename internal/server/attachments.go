@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/zontaggio/jangada/internal/access"
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/access"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 const previewFields = "pull_request_id pull_request_html_url pull_request_issue_comment_id fqdn status git_type docker_compose_domains docker_registry_image_tag domain_port_overrides max_restart_count keeps_production_values is_same_repository"

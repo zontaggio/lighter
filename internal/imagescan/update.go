@@ -8,16 +8,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zontaggio/jangada/internal/app"
-	"github.com/zontaggio/jangada/internal/compose"
-	"github.com/zontaggio/jangada/internal/doc"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/app"
+	"github.com/zontaggio/lighter/internal/compose"
+	"github.com/zontaggio/lighter/internal/doc"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/store"
 )
 
 const (
-	noComposeService = "No service of the compose file runs this image in a way Jangada can change. Change the version in the compose file."
-	otherWay         = "The compose file sets this image in a way Jangada cannot change. Change the version in the compose file."
+	noComposeService = "No service of the compose file runs this image in a way Lighter can change. Change the version in the compose file."
+	otherWay         = "The compose file sets this image in a way Lighter cannot change. Change the version in the compose file."
 )
 
 func refuse(message string) error { return app.Fail(409, message) }
@@ -53,9 +53,9 @@ func composeRefusal(db *store.DB, r *store.Row) string {
 	case r.Int("compose_parsing_version") < 3:
 		return "Change the version in the compose file of this app, then redeploy."
 	case !r.Blank("docker_compose_custom_build_command"):
-		return "This app uses a custom build command, so Jangada cannot choose the image. Change the image in your compose file."
+		return "This app uses a custom build command, so Lighter cannot choose the image. Change the image in your compose file."
 	case !r.Blank("docker_compose_custom_start_command"):
-		return "This app uses a custom start command, so Jangada cannot choose the image. Change the image in your compose file."
+		return "This app uses a custom start command, so Lighter cannot choose the image. Change the image in your compose file."
 	}
 	return ""
 }
@@ -114,10 +114,10 @@ func sameTag(a, b string) bool {
 // that start: when it fails, nothing changes.
 func Update(a *app.App, r *store.Row, x *Action, start func(*store.DB) error) error {
 	if r.T.Name == "applications" && r.Str("build_pack") != "dockerimage" && !isCompose(r) {
-		return refuse("Jangada builds the image of this app, so there is no image to update.")
+		return refuse("Lighter builds the image of this app, so there is no image to update.")
 	}
 	if len(x.Parts) == 0 || !x.Button {
-		return refuse("Jangada cannot run this update. Follow the steps on this page instead.")
+		return refuse("Lighter cannot run this update. Follow the steps on this page instead.")
 	}
 	pins := map[string]string{}
 	return a.DB.Tx(func(d *store.DB) error {
@@ -126,7 +126,7 @@ func Update(a *app.App, r *store.Row, x *Action, start func(*store.DB) error) er
 			if p.Digest != "" {
 				ref, err := ParseRef(p.Image)
 				if err != nil || !imageID.MatchString(p.Digest) {
-					return refuse("Jangada does not know the digest of the newer build. Check for newer versions again.")
+					return refuse("Lighter does not know the digest of the newer build. Check for newer versions again.")
 				}
 				pins[p.Image] = ref.Name() + "@" + p.Digest
 				continue
@@ -274,7 +274,7 @@ func (u *update) save() error {
 			u.db.Create("environment_variables", Fields{"key": name, "value": value, "is_preview": false, "resourceable_type": app.Class(u.r.T.Name), "resourceable_id": u.r.ID()})
 			continue
 		case row.Bool("is_shown_once"):
-			return refuse("The variable " + name + " is locked, so Jangada does not change it.")
+			return refuse("The variable " + name + " is locked, so Lighter does not change it.")
 		case strings.Contains(row.Str("value"), "{{"):
 			return refuse("The variable " + name + " refers to another variable. Change the version there.")
 		}

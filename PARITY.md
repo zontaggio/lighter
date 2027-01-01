@@ -169,7 +169,7 @@ Made by `go run ./tools/parity upstream`. A part counts only when a passing test
 - `tests/Feature/DatabaseReplicaConfigTest.php`: single SQLite store without PostgreSQL replicas
 - `tests/Feature/DatabaseStartActivityLoggingTest.php`: activity logging is unconditional
 - `tests/Feature/DecryptWithoutClassesTest.php`: no PHP object deserialization
-- `tests/Feature/DefaultLogChannelRotationTest.php`: Laravel daily file channel, Jangada logs to stderr
+- `tests/Feature/DefaultLogChannelRotationTest.php`: Laravel daily file channel, Lighter logs to stderr
 - `tests/Feature/DeploymentHorizonJobActiveTest.php`: SQLite replaces Redis and Horizon
 - `tests/Feature/DevHelperVersionValidationTest.php`: Coolify development tooling
 - `tests/Feature/DevHostDockerPathTest.php`: Coolify development tooling
@@ -189,7 +189,7 @@ Made by `go run ./tools/parity upstream`. A part counts only when a passing test
 - `tests/Feature/LivewireRequestFailurePreviewTest.php`: Livewire testing route
 - `tests/Feature/LivewireTemporaryUploadLimitTest.php`: Livewire temporary signed upload store
 - `tests/Feature/LocalFileVolumesUniqueIndexMigrationTest.php`: rollback to the old PostgreSQL schema
-- `tests/Feature/LockedDomainRowsAndDockerImagesTest.php`: Livewire hydration of client-side model properties; Jangada loads domain rows and image lists on the server
+- `tests/Feature/LockedDomainRowsAndDockerImagesTest.php`: Livewire hydration of client-side model properties; Lighter loads domain rows and image lists on the server
 - `tests/Feature/LogDrain/RemoveHighlightLogDrainMigrationTest.php`: upgrade of legacy Highlight drain installations
 - `tests/Feature/ModalConfirmationAttributesTest.php`: Livewire model attributes
 - `tests/Feature/ModalInputAttributesTest.php`: Livewire model attributes

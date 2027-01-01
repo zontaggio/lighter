@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/apptest"
+	"github.com/zontaggio/lighter/internal/apptest"
 )
 
 func TestConcurrentSessions(t *testing.T) {
@@ -102,7 +102,7 @@ func TestCookieSecurity(t *testing.T) {
 		setting, proto, name string
 		secure               bool
 	}{
-		{"", "", "jangada_session_http", false}, {"", "https", "jangada_session", true}, {"false", "https", "jangada_session", false}, {"false", "", "jangada_session", false}, {"true", "", "jangada_session", true},
+		{"", "", "lighter_session_http", false}, {"", "https", "lighter_session", true}, {"false", "https", "lighter_session", false}, {"false", "", "lighter_session", false}, {"true", "", "lighter_session", true},
 	} {
 		t.Setenv("SESSION_SECURE_COOKIE", tc.setting)
 		req := httptest.NewRequest("GET", "/", nil)

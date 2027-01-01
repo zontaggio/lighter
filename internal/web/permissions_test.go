@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zontaggio/jangada/internal/api"
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/remote"
-	"github.com/zontaggio/jangada/internal/session"
+	"github.com/zontaggio/lighter/internal/api"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/remote"
+	"github.com/zontaggio/lighter/internal/session"
 )
 
 type pagePatterns struct {
@@ -129,7 +129,7 @@ func TestPagePermissions(t *testing.T) {
 			continue // before login
 		}
 		req = httptest.NewRequest(method, fill(path), nil)
-		req.Header.Set("X-Requested-With", "Jangada")
+		req.Header.Set("X-Requested-With", "Lighter")
 		rec = httptest.NewRecorder()
 		s.ServeHTTP(rec, req)
 		if rec.Code != 401 {
@@ -212,7 +212,7 @@ func TestMemberResourceReads(t *testing.T) {
 				want = 404
 			}
 			req, _ := http.NewRequest("GET", x.url+tc.path, nil)
-			req.Header.Set("X-Requested-With", "Jangada")
+			req.Header.Set("X-Requested-With", "Lighter")
 			res, err := b.http.Do(req)
 			if err != nil {
 				t.Fatal(err)

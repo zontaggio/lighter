@@ -1,8 +1,8 @@
 package schedule
 
 import (
-	"github.com/zontaggio/jangada/internal/apptest"
-	"github.com/zontaggio/jangada/internal/store"
+	"github.com/zontaggio/lighter/internal/apptest"
+	"github.com/zontaggio/lighter/internal/store"
 	"strings"
 	"testing"
 )

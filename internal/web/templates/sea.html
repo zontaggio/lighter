@@ -1,11 +1,11 @@
-{{define "logo"}}<svg class="logo" aria-hidden="true" viewBox="0 0 64 64" fill="none" stroke-linecap="round"><rect width="64" height="64" rx="14" fill="var(--hull)"/><path fill="var(--sail)" d="M23 6Q31 27 55 32Q38 34 23 44Q18 23 23 6Z"/><path stroke="var(--rope)" stroke-width="4" d="M18 12Q13 28 19 50"/><path stroke="var(--sail)" stroke-width="6" d="M10 50H46"/><path stroke="var(--rope)" stroke-width="4" d="M32 42L54 55"/></svg>{{end}}
+{{define "logo"}}<svg class="logo" aria-hidden="true" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="var(--hull)"/><path fill="var(--sail)" d="M6 43H58L50 56H14Z"/><path fill="var(--rope)" d="M31 4C30 19 50 22 50 34C50 36.5 49 38 48 39H31Z"/><path fill="var(--rope)" opacity=".7" d="M27 17C27 23 14 25 14 34C14 36.5 15 38 16 39H27Z"/></svg>{{end}}
 
 {{define "Empty"}}
 <div class="still">
 <svg aria-hidden="true" width="160" height="110" viewBox="0 0 160 110" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-{{if eq .Scene "raft"}}
+{{if eq .Scene "barge"}}
   <circle class="sun" cx="104" cy="29" r="11"/>
-  {{template "raft"}}
+  {{template "barge"}}
 {{else if eq .Scene "buoy"}}
   <path d="M56 81l-6-16h60l-6 16M59 65l9-11h24l9 11M70 54l5-20h10l5 20M75 34V23h10v11M72 34h16M80 23v-6"/>
   <path class="sun" d="M53 70h54l-2 6H55zM78 26h4v5h-4z"/>
@@ -30,24 +30,24 @@
 {{render .Body}}
 </div>{{end}}
 
-{{define "raft"}}
-  <path d="M56 74Q46 42 60 14M63 10Q73 37 113 48Q84 52 61 68Q53 42 63 10M63 10Q59 45 113 48M48 74v-9h8m20 9V63h12v11M36 74h78a3 3 0 0 1 0 6H36a3 3 0 0 1 0-6Z"/>
-  <path stroke="var(--accent)" d="M83 66l42 18" stroke-width="3"/>
+{{define "barge"}}
+  <path d="M33 64H127L115 80H45ZM83 6C81 29 109 33 109 51Q109 56 106 58H83ZM77 26C77 35 59 37 59 51Q59 56 62 58H77Z"/>
+  <path stroke="var(--accent)" d="M53 72H107" stroke-width="3"/>
 {{end}}
 
 {{define "coast"}}
 <svg class="coast" aria-hidden="true" viewBox="0 0 280 180" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
   <circle class="sun" cx="199" cy="73" r="26"/>
   <path d="M40 59q7-1 11 5 3-8 11-9m2-13q5 0 8 4 2-6 8-7M173 25q9-1 15 6 3-9 13-10"/>
-  <g transform="translate(36 26) scale(1.16)">{{template "raft"}}</g>
-  <path d="M10 119h244m-94 0q35-9 62-19t43-7M20 133h43m20 0h49M226 133h16M101 144h73M42 144h22M125 155h25" opacity=".65"/>
+  <g transform="translate(36 26) scale(1.16)">{{template "barge"}}</g>
+  <path d="M10 119h244m-72 0q24-7 42-14t41-12M20 133h43m20 0h49M226 133h16M101 144h73M42 144h22M125 155h25" opacity=".65"/>
   <path stroke="var(--accent)" d="M186 125h30m-28 7h16m5 0h4m-18 7h8"/>
 </svg>{{end}}
 
 {{define "weather"}}<svg aria-hidden="true" viewBox="0 0 160 100" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 {{if eq . "bad"}}<path d="M96 21a9 9 0 0 1 17-4 8 8 0 0 1 14 5 6 6 0 0 1-1 12h-28a7 7 0 0 1-2-13Z" opacity=".65"/><path stroke="var(--accent)" d="M116 38l-5 7h7l-5 8"/>
-<g transform="rotate(-9 75 77)">{{template "raft"}}</g><path d="M8 84q8-9 16 0t16 0 16 0 16 0 16 0 16 0 16 0 16 0 16 0M30 94q7-7 14 0t14 0 14 0 14 0" opacity=".65"/>
-{{else}}{{if .}}<circle class="sun" cx="118" cy="30" r="12"/>{{end}}{{template "raft"}}<path d="M13 81h134M42 89h28m10 0h42" opacity=".65"/>{{end}}</svg>{{end}}
+<g transform="rotate(-9 75 77)">{{template "barge"}}</g><path d="M8 84q8-9 16 0t16 0 16 0 16 0 16 0 16 0 16 0 16 0 16 0M30 94q7-7 14 0t14 0 14 0 14 0" opacity=".65"/>
+{{else}}{{if .}}<circle class="sun" cx="118" cy="30" r="12"/>{{end}}{{template "barge"}}<path d="M13 81h134M42 89h28m10 0h42" opacity=".65"/>{{end}}</svg>{{end}}
 
 {{define "seascape"}}<svg aria-hidden="true" viewBox="0 0 160 96" preserveAspectRatio="xMidYMid slice" fill="none" stroke="var(--link)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-<rect width="160" height="96" fill="var(--bg)" stroke="none"/><circle cx="116" cy="34" r="12" fill="var(--accent)" stroke="none"/>{{template "raft"}}<path fill="var(--main)" stroke="none" d="M0 80h160v16H0z"/><path stroke="var(--main-text)" opacity=".55" d="M22 88h22m30 0h34m16 0h14"/></svg>{{end}}
+<rect width="160" height="96" fill="var(--bg)" stroke="none"/><circle cx="116" cy="34" r="12" fill="var(--accent)" stroke="none"/>{{template "barge"}}<path fill="var(--main)" stroke="none" d="M0 80h160v16H0z"/><path stroke="var(--main-text)" opacity=".55" d="M22 88h22m30 0h34m16 0h14"/></svg>{{end}}
