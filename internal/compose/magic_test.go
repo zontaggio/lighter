@@ -2,8 +2,10 @@ package compose
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/zontaggio/lighter/internal/app"
 	"github.com/zontaggio/lighter/internal/apptest"
 )
 
@@ -66,6 +68,41 @@ func TestDomainVariablesOfApplication(t *testing.T) {
 			} else if got := v.Str("value"); got != want {
 				t.Error(tc.name, key, got, want)
 			}
+		}
+	}
+}
+
+// Secrets of a secret manager only go into .env, and a value with a dollar arrives as it is.
+func TestEnvironmentValues(t *testing.T) {
+	db := apptest.New(t).DB
+	project := db.Create("projects", map[string]any{"name": "p", "team_id": 0})
+	r := db.Create("applications", map[string]any{
+		"name": "app", "git_repository": "a/b", "git_branch": "main", "environment_id": db.One("environments", "project_id=?", project.ID()).ID(), "destination_id": 0, "destination_type": app.Class("standalone_dockers"), "build_pack": "dockercompose",
+		"docker_compose_raw": `services:
+  web:
+    image: nginx
+    environment:
+      - SECRET
+      - PRICE
+      - OTHER=${WHOLE}
+`})
+	token := db.Create("integration_tokens", map[string]any{"team_id": 0, "provider": "vault", "name": "v", "token": "t", "capabilities": []any{}})
+	db.Create("secret_manager_links", map[string]any{"resourceable_type": app.Class("applications"), "resourceable_id": r.ID(), "integration_token_id": token.ID()})
+	for key, value := range map[string]string{"SECRET": "{{vault.ONE}}", "PRICE": "a$BAR", "WHOLE": "{{vault.TWO}}"} {
+		db.Create("environment_variables", map[string]any{"key": key, "value": value, "is_literal": key == "PRICE", "is_runtime": true, "is_preview": false, "resourceable_type": app.Class("applications"), "resourceable_id": r.ID()})
+	}
+	m, err := Parse(db, r, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := m.MarshalJSON()
+	got := string(raw)
+	if strings.Contains(got, "vault.") || !strings.Contains(got, "a$$BAR") {
+		t.Error(got)
+	}
+	for _, key := range []string{"SECRET", "WHOLE"} {
+		if !strings.Contains(got, "${"+key+"}") {
+			t.Error(key, got)
 		}
 	}
 }

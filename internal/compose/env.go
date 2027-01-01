@@ -417,7 +417,9 @@ func (p *parser) environmentFor(name string, s *doc.Map, cn, domain string) *doc
 				if (entries.Get(k) == nil || p.pr != 0) && domainKey.MatchString(k) {
 					continue
 				}
-				if v := p.vars[k]; v != nil && !v.Null("value") {
+				if v := p.vars[k]; v != nil && p.env.Remote(v) {
+					entries.Set(k, "${"+k+"}") // the value comes from the secret manager into .env
+				} else if v != nil && !v.Null("value") {
 					x, _ := p.env.Local(v)
 					entries.Set(k, p.env.Compose(v, x))
 				} else if v != nil && v.Bool("preserve_compose_null") {
@@ -425,7 +427,13 @@ func (p *parser) environmentFor(name string, s *doc.Map, cn, domain string) *doc
 				}
 			} else if r := plainRef.FindStringSubmatch(value); r != nil && !strings.HasPrefix(r[1], "SERVICE_") {
 				if v := p.vars[r[1]]; v != nil && !entries.Has(r[1]) {
-					entries.Set(r[1], v.Get("value"))
+					if x, ok := p.env.Local(v); !ok {
+						entries.Set(r[1], nil)
+					} else if p.env.Remote(v) {
+						entries.Set(r[1], "${"+r[1]+"}")
+					} else {
+						entries.Set(r[1], p.env.Compose(v, x))
+					}
 				}
 			} else if !p.publicPreview && strings.Contains(value, "{{") {
 				entries.Set(k, p.env.Resolve(value, nil))
