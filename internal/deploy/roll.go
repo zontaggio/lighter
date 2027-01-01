@@ -16,15 +16,6 @@ import (
 	"github.com/zontaggio/lighter/internal/store"
 )
 
-// Expand HOME in the SSH shell before sudo changes it. The SSH user's
-// registry credentials should not switch the daemon selected for deployments.
-func hostDockerConfig(s *store.Row) string {
-	if user := s.Str("user"); user != "" && user != "root" {
-		return `DOCKER_CONTEXT=default DOCKER_CONFIG="$(find "$HOME/.docker/config.json" -maxdepth 0 -exec dirname {} \; 2>/dev/null)" `
-	}
-	return ""
-}
-
 func sudo(s *store.Row, cmd string) string {
 	if u := s.Str("user"); u != "" && u != "root" {
 		return remote.SudoCommand(cmd, u)
@@ -131,6 +122,7 @@ func (d *deployment) startDeploy() {
 	if d.a.DB.Exec("UPDATE application_deployment_queues SET deploy_started_at = ? WHERE id = ? AND status = 'in_progress'", store.Now(), d.q.ID()) != 1 {
 		fail("Deployment cancelled.")
 	}
+	d.switching = true
 }
 
 // pins pulls the exact builds of a security update and gives them the tags that the start uses.
@@ -202,7 +194,7 @@ func (d *deployment) blocked(err error) {
 
 func (d *deployment) roll() {
 	if d.pr != 0 {
-		if pull := hostDockerConfig(d.server) + "docker pull " + remote.Quote(d.image); d.pack == "dockerimage" {
+		if pull := remote.DockerConfig(d.server) + "docker pull " + remote.Quote(d.image); d.pack == "dockerimage" {
 			d.pull(func() { d.host(pull) })
 		} else if d.builder != d.server {
 			d.host(pull)
@@ -263,7 +255,7 @@ func (d *deployment) roll() {
 		if d.pr == 0 && !pinned {
 			pull = " --pull always"
 		}
-		prefix = hostDockerConfig(d.server) + prefix
+		prefix = remote.DockerConfig(d.server) + prefix
 		d.host(prefix + " " + compose + " up" + pull + " --build -d")
 	} else {
 		d.helper(prefix + " " + compose + " up --build -d")
@@ -274,6 +266,7 @@ func (d *deployment) roll() {
 	if d.r.Bool("health_check_enabled") || d.r.Bool("custom_healthcheck_found") {
 		d.health()
 	}
+	d.rolledOut = true
 	// Another deployment may have started a container while this one was becoming healthy.
 	remaining := func() []string {
 		return slices.DeleteFunc(d.old(), func(name string) bool { return !slices.Contains(old, name) })

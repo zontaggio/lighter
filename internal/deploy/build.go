@@ -115,7 +115,7 @@ func (d *deployment) cached() bool {
 	inspect := "docker images -q " + d.image + " 2>/dev/null"
 	found := d.call(d.builder, inspect, true)
 	if found == "" && !d.r.Blank("docker_registry_image_name") {
-		d.call(d.builder, hostDockerConfig(d.builder)+"docker pull "+remote.Quote(d.image)+" 2>/dev/null", true)
+		d.call(d.builder, remote.DockerConfig(d.builder)+"docker pull "+remote.Quote(d.image)+" 2>/dev/null", true)
 		found = d.call(d.builder, inspect, true)
 	}
 	if found == "" {

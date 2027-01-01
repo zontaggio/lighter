@@ -209,7 +209,7 @@ func SyncMaintenance(ctx context.Context, a *app.App, s *store.Row) error {
 	}
 	m := newMaintenance()
 	pages := a.BasePath + "/proxy/error-pages"
-	dynamic := a.BasePath + "/proxy/dynamic"
+	dynamic := strings.TrimSuffix(server.ProxyPath(a, s), "/") + "/dynamic"
 	if _, err := remote.Run(ctx, a.Remote, s, "mkdir -p "+remote.Quote(pages)+" "+remote.Quote(dynamic)); err != nil {
 		return err
 	}

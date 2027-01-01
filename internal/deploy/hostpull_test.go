@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/zontaggio/lighter/internal/remote"
 )
 
 func TestHostPullConfig(t *testing.T) {
@@ -32,7 +34,7 @@ echo "${DOCKER_CONFIG:-$HOME/.docker} ${DOCKER_CONTEXT:-current}"
 			}
 		}
 		for _, action := range []string{"docker pull 'image:tag'", "docker compose up --pull always --build -d", "docker compose pull --ignore-buildable web"} {
-			script := sudo(server, hostDockerConfig(server)+action)
+			script := sudo(server, remote.DockerConfig(server)+action)
 			if v.user == "root" && script != action {
 				t.Fatal(script)
 			}

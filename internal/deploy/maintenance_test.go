@@ -34,6 +34,27 @@ func TestMaintenance(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Each proxy reads its own folder.
+func TestMaintenanceFolder(t *testing.T) {
+	a, r := setup(t)
+	s := a.DB.Find("servers", 0)
+	a.DB.Update(app.SettingsOf(a.DB, s), map[string]any{"is_usable": true, "is_reachable": true})
+	a.DB.Update(r, map[string]any{"fqdn": "https://example.org"})
+	for kind, want := range map[string]string{"TRAEFIK": "/data/coolify/proxy/dynamic", "CADDY": "/data/coolify/proxy/caddy/dynamic"} {
+		a.DB.Update(s, map[string]any{"proxy": map[string]any{"type": kind}})
+		fake := &apptest.Remote{}
+		a.Remote = fake
+		page := "down"
+		if err := SetMaintenance(t.Context(), a, r, true, &page); err != nil {
+			t.Fatal(err)
+		}
+		if calls := strings.Join(fake.Calls(), "\n"); !strings.Contains(calls, want+"/") || kind == "CADDY" && strings.Contains(calls, "/proxy/dynamic") {
+			t.Error(kind, calls)
+		}
+	}
+}
+
 func TestCustomMaintenance(t *testing.T) {
 	m := newMaintenance()
 	m.custom("app", "traefik.http.routers.web.rule=Host(example)\ntraefik.http.routers.web.priority=42\ntraefik.http.routers.web.tls.certResolver=custom\ncaddy_0=example.org\ncaddy_0.handle_path=/docs/*\ncaddy_1=bad {")

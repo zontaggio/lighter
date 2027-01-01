@@ -16,7 +16,7 @@ import (
 
 func registerCleanup(a *app.App) {
 	a.DB.On(queues, func(db *store.DB, event store.Event, q *store.Row) {
-		if event != store.Updated || !q.Dirty("status") || q.Str("status") != "failed" {
+		if event != store.Updated || !q.Dirty("status") || q.Str("status") != "failed" && q.Str("status") != "cancelled-by-user" {
 			return
 		}
 		team, ok := a.TeamOf(db, db.Find("applications", q.Get("application_id")))
@@ -191,8 +191,17 @@ func Recover(a *app.App) error {
 		for _, table := range []string{"scheduled_task_executions", "scheduled_database_backup_executions"} {
 			db.Exec("UPDATE "+table+" SET status='failed',message=?,finished_at=? WHERE status='running'", "Marked as failed during Lighter startup - job was interrupted", store.Now())
 		}
-		for _, q := range db.All(queues, "status IN ('in_progress','queued') ORDER BY id") {
+		open := db.All(queues, "status IN ('in_progress','queued') ORDER BY id")
+		for _, q := range open {
 			db.Update(q, map[string]any{"status": "failed", "finished_at": store.Now(), "current_process_id": nil})
+		}
+		told := map[string]bool{}
+		for _, q := range open { // one message for a deployment to several servers
+			key := cmp.Or(q.Str("parent_deployment_uuid"), q.Str("deployment_uuid"))
+			if r := db.Find("applications", q.Get("application_id")); r != nil && !told[key] {
+				told[key] = true
+				finish(a, db, q, r)
+			}
 		}
 		db.Exec("DELETE FROM jobs WHERE kind='application_deployment' AND json_extract(args,'$.id') IN (SELECT id FROM application_deployment_queues WHERE status='failed')")
 		return nil

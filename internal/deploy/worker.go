@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"path"
 	"regexp"
@@ -37,13 +38,16 @@ type deployment struct {
 	branch, domains, port, compose, hosts string
 	pr                                    int64
 
-	vars                                                 []*store.Row
-	values                                               *env.Env
-	known, locked                                        []string
-	builtins, serviceNames                               *doc.Map
-	batch                                                int
-	adminOutput                                          bool
-	persisted, skipCleanup, additional, swarm, rolledOut bool
+	vars                                      []*store.Row
+	values                                    *env.Env
+	known, locked                             []string
+	builtins, serviceNames                    *doc.Map
+	batch                                     int
+	adminOutput                               bool
+	persisted, skipCleanup, additional, swarm bool
+	rolledOut                                 bool // the new version is healthy: a later failure must not remove it
+	switching                                 bool // the containers change from here on, on the server and not on the build server
+	done                                      bool // the new version serves and the old one is gone
 
 	gate    imagescan.Gate
 	reused  bool     // the image of an earlier build runs again
@@ -103,6 +107,7 @@ var safePath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]*$`)
 var safeImage = regexp.MustCompile(`^(?:[a-zA-Z0-9]|\[[a-fA-F0-9:.]+\])[a-zA-Z0-9_./:@-]*$`)
 
 const failed = "failed: Deployment failed. Removing the new version of your application."
+const kept = "failed: Deployment failed after the new version became healthy. Keeping the new version of your application running."
 const stopped = "failed: ========================================"
 
 func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
@@ -117,6 +122,12 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	if q.Str("status") != "queued" && q.Str("status") != "in_progress" {
 		return nil
 	}
+	limit := time.Duration(app.SettingsOf(db, server).Int("dynamic_timeout")) * time.Second
+	if limit <= 0 {
+		limit = time.Hour
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	d := &deployment{ctx: ctx, a: a, q: q, r: r, server: server, builder: server, id: q.Str("deployment_uuid"), uuid: r.UUID(), pack: r.Str("build_pack"), commit: cmp.Or(strings.TrimSpace(q.Str("commit")), "HEAD"), pr: q.Int("pull_request_id"), branch: r.Str("git_branch"), domains: r.Str("fqdn")}
 	d.environment = db.Find("environments", r.Get("environment_id"))
 	d.project = db.Find("projects", d.environment.Get("project_id"))
@@ -157,14 +168,14 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	var initial map[string]any
 	defer func() {
 		failure := recover()
-		if ctx.Err() == context.Canceled {
+		if !d.done && ctx.Err() == context.Canceled {
 			// Shutdown leaves the durable job for the next process. User
 			// cancellation has its own helper cleanup and queue advancement.
 			return
 		}
-		if ctx.Err() == context.DeadlineExceeded {
+		if !d.done && ctx.Err() == context.DeadlineExceeded {
 			err = errors.New(failed)
-			d.log("Deployment exceeded the configured timeout of "+a.Jobs.Kind("application_deployment").Timeout.String()+".", "stderr", "")
+			d.note("Deployment exceeded the configured timeout of " + limit.String() + ".")
 		} else if failure != nil {
 			err = errors.New(failed)
 			message := strings.TrimSpace(fmt.Sprint(failure))
@@ -172,22 +183,30 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 				message = "Deployment failed without an error message."
 			}
 			if message != "" {
-				d.log(message, "stderr", "")
+				d.note(message)
 			}
 		}
-		if db.Value("SELECT status FROM application_deployment_queues WHERE id = ?", q.ID()) == "cancelled-by-user" {
+		cancelled := false
+		d.lasting(func() {
+			cancelled = db.Value("SELECT status FROM application_deployment_queues WHERE id = ?", q.ID()) == "cancelled-by-user"
+		})
+		if cancelled {
 			return
 		}
 		if !d.skipCleanup {
 			if d.compose != "" && !d.persisted {
 				if saveErr := d.save(); saveErr != nil {
 					err = errors.New(failed)
-					d.log(saveErr.Error(), "stderr", "")
+					d.note(saveErr.Error())
 				}
 			}
 			remote.Try(context.WithoutCancel(ctx), a.Remote, d.builder, app.DockerStop(a.DB, d.builder, 30, remote.Quote(d.id)))
 			if err != nil && d.removeFailedContainer() {
-				remote.Try(context.WithoutCancel(ctx), a.Remote, d.builder, remote.RemoveContainer(d.container))
+				host := d.builder
+				if d.switching {
+					host = d.server
+				}
+				remote.Try(context.WithoutCancel(ctx), a.Remote, host, remote.RemoveContainer(d.container))
 			}
 		}
 		status := "finished"
@@ -195,10 +214,12 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 			status = "failed"
 			if d.pr != 0 || d.pack == "dockercompose" {
 				err = errors.New(stopped)
+			} else if d.rolledOut {
+				err = errors.New(kept)
 			}
-			d.log(strings.TrimPrefix(err.Error(), "failed: "), "stderr", "")
+			d.note(strings.TrimPrefix(err.Error(), "failed: "))
 		}
-		d.complete(status, initial)
+		d.lasting(func() { d.complete(status, initial) })
 		if failure != nil {
 			if _, ok := failure.(abort); !ok {
 				panic(failure)
@@ -268,7 +289,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	if d.pack == "dockercompose" {
 		d.composePack()
 		initial = Snapshot(a, db, r)
-		d.command("post_deployment_command")
+		d.finalCommand()
 		return nil
 	}
 	if d.pack == "dockerimage" {
@@ -295,7 +316,7 @@ func run(ctx context.Context, a *app.App, q *store.Row) (err error) {
 	d.push()
 	d.roll()
 	d.rolledOut = true
-	d.command("post_deployment_command")
+	d.finalCommand()
 	return nil
 }
 
@@ -322,6 +343,43 @@ func (d *deployment) checkServers() {
 }
 
 func fail(reason string) { panic(abort(reason)) }
+
+// finalCommand runs when the new version serves already, so a command that fails does not fail the deployment.
+func (d *deployment) finalCommand() {
+	d.done = true
+	defer func() {
+		if e := recover(); e != nil {
+			d.note("Post-deployment command failed. " + fmt.Sprint(e))
+		}
+	}()
+	d.command("post_deployment_command")
+}
+
+// note is log for the end of a deployment, which goes on when the database does not take the line.
+func (d *deployment) note(text string) {
+	defer app.Recover("deployment log")
+	d.log(text, "stderr", "")
+}
+
+// lasting tries for an hour when the database fails, for example on a full disk: a deployment without an end blocks the
+// next ones.
+func (d *deployment) lasting(f func()) {
+	for try := 0; ; try++ {
+		failure := func() (e any) {
+			defer func() { e = recover() }()
+			f()
+			return nil
+		}()
+		if failure == nil {
+			return
+		}
+		if err, ok := failure.(error); !ok || !strings.HasPrefix(err.Error(), "store: ") || try == 360 || d.ctx.Err() == context.Canceled {
+			panic(failure)
+		}
+		slog.Error("store the end of a deployment", "deployment", d.id, "error", failure)
+		d.a.Remote.Sleep(10 * time.Second)
+	}
+}
 func (d *deployment) log(text, kind, cmd string) {
 	clean := func(s string) string { return env.RedactText(s, d.known, d.locked) }
 	storeLog(d.a.DB, d.q, clean(text), kind, optional(clean(cmd)), cmd != "" && !d.adminOutput, d.batch, d.adminOutput)
@@ -382,7 +440,8 @@ func (d *deployment) execute(server *store.Row, cmd string, optional bool, attem
 			last = time.Now()
 		}
 	}
-	out, err := remote.Retry(d.ctx, d.a.Remote, remote.Call{Server: server, Script: cmd, Output: output})
+	deadline, _ := d.ctx.Deadline()
+	out, err := remote.Retry(d.ctx, d.a.Remote, remote.Call{Server: server, Script: cmd, Output: output, Timeout: max(0, time.Until(deadline))})
 	for i, raw := range []string{out.Stdout, out.Stderr} {
 		if sensitive {
 			break
