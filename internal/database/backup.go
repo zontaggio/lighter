@@ -54,7 +54,7 @@ func registerBackups(a *app.App) {
 		return errors.Join(failures...)
 	}})
 	for kind, table := range map[string]string{"database_backup": schedules, "volume_backup": volumes} {
-		a.Jobs.Register(kind, app.Kind{Timeout: 11 * time.Hour, Run: func(j app.Job) error {
+		a.Jobs.Register(kind, app.Kind{Once: true, Timeout: 11 * time.Hour, Run: func(j app.Job) error {
 			b := a.DB.Find(table, j.Int("id"))
 			if b == nil || (j.Bool("scheduled") || j.Str("occurrence") != "") && !b.Bool("enabled") {
 				if j.Str("occurrence") != "" {
@@ -85,6 +85,7 @@ func registerBackups(a *app.App) {
 		}
 		return DeleteVolumeSchedule(j.Context, a, nil, b, false, true)
 	}})
+	registerInterrupted(a)
 	a.Jobs.Register("volume_backup_recovery", app.Kind{Run: func(j app.Job) error { return recoverVolumes(j.Context, a, j.Int("id")) }})
 	a.Jobs.Register("volume_clone", app.Kind{Run: func(j app.Job) error { return cloneVolume(a, j) }})
 }
@@ -208,7 +209,10 @@ func heartbeat(d *store.DB, x *store.Row) func() {
 			case <-stop:
 				return
 			case <-tick.C:
-				d.Exec("UPDATE "+table+" SET updated_at=? WHERE id=? AND status='running'", store.Now(), id)
+				func() {
+					defer app.Recover("backup heartbeat")
+					d.Exec("UPDATE "+table+" SET updated_at=? WHERE id=? AND status='running'", store.Now(), id)
+				}()
 			}
 		}
 	}()

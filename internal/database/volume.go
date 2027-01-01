@@ -130,11 +130,41 @@ done`)
 		}
 	}
 	cmd := "docker run --rm --name " + q("volume-backup-"+x.UUID()) + " --mount " + q(mount) + " alpine:3.22 sh -c " + q(volumeTar) + " | " + compressor(w.DB, w.server) + " > " + q(file)
-	_, err = remote.Run(w.ctx, w.Remote, w.server, "bash -o pipefail -ec "+q("umask 077; "+cmd))
+	cmd = "bash -o pipefail -ec " + q("umask 077; "+cmd)
+	if user := w.server.Str("user"); user != "" && user != "root" {
+		cmd = strings.Join(remote.Sudo([]string{cmd}, user), "\n")
+	}
+	res, err := remote.Retry(w.ctx, w.Remote, remote.Call{Server: w.server, Script: cmd, Timeout: left(w.ctx)})
+	if err == nil && res.Code != 0 {
+		err = remote.Failure(res)
+	}
 	if err != nil {
-		remote.Try(w.ctx, w.Remote, w.server, "rm -f -- "+q(file))
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), time.Minute)
+		defer cancel()
+		dropPartial(ctx, w.App, w.server, x)
 	}
 	return err
+}
+
+// left is the time until the deadline of a context, for a command that may take longer than the default limit.
+func left(ctx context.Context) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		return max(time.Until(deadline), time.Second)
+	}
+	return 0
+}
+
+// dropPartial removes what an interrupted backup left on the server: the container that writes and the unfinished file.
+func dropPartial(ctx context.Context, a *app.App, server, x *store.Row) error {
+	file := x.Str("filename")
+	if file == "" || filepath.Clean(file) != file || !strings.HasPrefix(file, filepath.Clean(a.BasePath)+"/backups/") || !safeID.MatchString(x.UUID()) {
+		return nil
+	}
+	if _, err := remote.Run(ctx, a.Remote, server, "docker rm -f "+remote.Quote("volume-backup-"+x.UUID())+" >/dev/null 2>&1 || true", "rm -f -- "+remote.Quote(file)); err != nil {
+		return err
+	}
+	a.DB.Update(x, map[string]any{"filename": nil})
+	return nil
 }
 
 func restartContainers(ctx context.Context, a *app.App, server, x *store.Row) error {
@@ -236,6 +266,9 @@ func recoverVolumes(ctx context.Context, a *app.App, id int64) error {
 				a.DB.Update(x, map[string]any{"recovery_needs_attention": false, "recovery_error": nil, "recovery_last_attempt_at": nil})
 			}
 			if x.Str("status") == "running" {
+				if !x.Bool("local_storage_deleted") && cleanup == nil {
+					err = errors.Join(err, dropPartial(ctx, a, server, x))
+				}
 				a.DB.Update(x, map[string]any{"status": "failed", "finished_at": store.Now(), "message": "The backup was interrupted."})
 			}
 			return err

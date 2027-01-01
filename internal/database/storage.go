@@ -367,7 +367,7 @@ test ! -f /cfg/failed`
 	default:
 		return "", errors.New("Invalid storage operation.")
 	}
-	res, err := a.Remote.Do(ctx, remote.Call{Server: server, Command: cmd + " " + remote.Quote(image) + fmt.Sprintf(" %d sh -c ", lifetime) + remote.Quote(script), Input: config, Stream: output != nil, Output: output})
+	res, err := a.Remote.Do(ctx, remote.Call{Server: server, Command: cmd + " " + remote.Quote(image) + fmt.Sprintf(" %d sh -c ", lifetime) + remote.Quote(script), Input: config, Stream: output != nil, Output: output, Timeout: left(ctx)})
 	if err != nil || res.Code != 0 {
 		sent := ""
 		if op == "stream" && err == nil {
